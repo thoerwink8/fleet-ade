@@ -207,7 +207,7 @@ const issueFleetBoardTicket = Effect.fnUntraced(function* (
   sessions: SessionStore.SessionStore["Service"],
   input?: {
     /** `null` mints an audience-less ticket like the pre-use clients did. */
-    readonly audience?: "fleet-board" | "media" | null | undefined;
+    readonly audience?: "fleet-board" | "media" | "rpc" | null | undefined;
     readonly scopes?: ReadonlyArray<
       typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope
     >;
@@ -356,6 +356,8 @@ it.live("登录 cookie 和 authorization 不透给上游，上游的 set-cookie 
       return promise;
     });
     expect(rawHeaders["set-cookie"]).toBeUndefined();
+    // The ticket rides in the request path, so an outbound link must never leak it as Referer.
+    expect(rawHeaders["referrer-policy"]).toBe("no-referrer");
   }).pipe(Effect.scoped),
 );
 
@@ -789,7 +791,10 @@ it.effect("续期过的票据过了签名过期时间照样转发，没续期过
     // Renewal lands a minute before the signed expiry, like the embed's lead time,
     // so the extension reaches past the deadline instead of merely repeating it.
     yield* TestClock.adjust(Duration.minutes(4));
-    yield* sessions.renewWebSocketToken(renewed.token);
+    yield* sessions.renewWebSocketToken(renewed.token, {
+      sessionId: renewed.session.sessionId,
+      audience: "fleet-board",
+    });
     yield* TestClock.adjust(Duration.minutes(2));
 
     const extended = yield* client.execute(
@@ -819,15 +824,115 @@ it.effect("已经过期的票据不能再续期，续期也只到会话活着为
     // The revoked token is renewed while it is still valid; revocation must still win
     // inside the extension window, not just after it would have ended anyway.
     yield* TestClock.adjust(Duration.minutes(4));
-    yield* sessions.renewWebSocketToken(revoked.token);
+    yield* sessions.renewWebSocketToken(revoked.token, {
+      sessionId: revoked.session.sessionId,
+      audience: "fleet-board",
+    });
     yield* TestClock.adjust(Duration.minutes(2));
-    const renewal = yield* Effect.flip(sessions.renewWebSocketToken(lapsed.token));
+    const renewal = yield* Effect.flip(
+      sessions.renewWebSocketToken(lapsed.token, {
+        sessionId: lapsed.session.sessionId,
+        audience: "fleet-board",
+      }),
+    );
     expect(renewal._tag).toBe("WebSocketTokenExpiredError");
 
     yield* sessions.revoke(revoked.session.sessionId);
 
     const response = yield* client.execute(
       HttpClientRequest.get(`${origin}/fleet-board/t/${revoked.token}/api/status`),
+    );
+    expect(response.status).toBe(401);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("别的会话拿不走这张票据：跨会话续期被拒，票据本身不受影响", () =>
+  Effect.gen(function* () {
+    const upstream = yield* Effect.acquireRelease(listenUpstream(), (fixture) =>
+      closeServer(fixture.server),
+    );
+    const { origin, client, sessions } = yield* serveFleetBoard(
+      testBoardService(nodePortOf(upstream.server)),
+    );
+    const owner = yield* issueFleetBoardTicket(sessions);
+    const intruder = yield* sessions.issue({ subject: "fleet-board-intruder" });
+
+    const stolen = yield* Effect.flip(
+      sessions.renewWebSocketToken(owner.token, {
+        sessionId: intruder.sessionId,
+        audience: "fleet-board",
+      }),
+    );
+    expect(stolen._tag).toBe("UnknownWebSocketSessionError");
+
+    // The owner's own renewal still succeeds, so a failed theft never burns the ticket.
+    const own = yield* sessions.renewWebSocketToken(owner.token, {
+      sessionId: owner.session.sessionId,
+      audience: "fleet-board",
+    });
+    expect(own.expiresAt.epochMilliseconds).toBeGreaterThan(0);
+
+    const response = yield* client.execute(
+      HttpClientRequest.get(`${origin}/fleet-board/t/${owner.token}/api/status`),
+    );
+    expect(response.status).toBe(200);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("rpc 用途的票据续不了期，看板票据照旧能续", () =>
+  Effect.gen(function* () {
+    const upstream = yield* Effect.acquireRelease(listenUpstream(), (fixture) =>
+      closeServer(fixture.server),
+    );
+    const { sessions } = yield* serveFleetBoard(testBoardService(nodePortOf(upstream.server)));
+    const rpcTicket = yield* issueFleetBoardTicket(sessions, { audience: "rpc" });
+
+    const rejected = yield* Effect.flip(
+      sessions.renewWebSocketToken(rpcTicket.token, {
+        sessionId: rpcTicket.session.sessionId,
+        audience: "fleet-board",
+      }),
+    );
+    expect(rejected._tag).toBe("UnknownWebSocketSessionError");
+
+    const boardTicket = yield* issueFleetBoardTicket(sessions);
+    const renewed = yield* sessions.renewWebSocketToken(boardTicket.token, {
+      sessionId: boardTicket.session.sessionId,
+      audience: "fleet-board",
+    });
+    expect(renewed.expiresAt.epochMilliseconds).toBeGreaterThan(0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("续期有总寿命：连续续期也撑不过签发后十二小时，到墙后看板路 401", () =>
+  Effect.gen(function* () {
+    const upstream = yield* Effect.acquireRelease(listenUpstream(), (fixture) =>
+      closeServer(fixture.server),
+    );
+    const { origin, client, sessions } = yield* serveFleetBoard(
+      testBoardService(nodePortOf(upstream.server)),
+    );
+    const aged = yield* issueFleetBoardTicket(sessions);
+    const renewInput = {
+      sessionId: aged.session.sessionId,
+      audience: "fleet-board" as const,
+    };
+
+    // Four-minute renewal steps mirror the embed's lead time: without a cap this
+    // chain would keep the ticket acceptable for the session's whole thirty days.
+    for (let step = 0; step < 180; step += 1) {
+      yield* sessions.renewWebSocketToken(aged.token, renewInput);
+      yield* TestClock.adjust(Duration.minutes(4));
+    }
+    // Time is now exactly twelve hours after minting. The last renewal at 11:56
+    // clamped its five-minute TTL to the wall, so renewal and proxy both die here;
+    // without the clamp the ticket would stay acceptable until 12:01.
+
+    const rejected = yield* Effect.flip(sessions.renewWebSocketToken(aged.token, renewInput));
+    expect(rejected._tag).toBe("WebSocketTokenExpiredError");
+
+    const response = yield* client.execute(
+      HttpClientRequest.get(`${origin}/fleet-board/t/${aged.token}/api/status`),
     );
     expect(response.status).toBe(401);
   }).pipe(Effect.scoped),

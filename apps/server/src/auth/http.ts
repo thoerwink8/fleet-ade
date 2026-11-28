@@ -421,10 +421,14 @@ export const layer = HttpApiBuilder.group(
         "webSocketTicketRenewal",
         Effect.fn("environment.auth.webSocketTicketRenewal")(
           function* (args) {
-            yield* annotateEnvironmentRequest(args.endpoint.name);
-            // Possession plus an authenticated session is the whole check: anyone who
-            // passes both could mint a fresh ticket anyway, so renewal grants nothing new.
-            return yield* serverAuth.renewWebSocketTicket(Redacted.value(args.payload.ticket));
+            // The ticket is a bearer credential in a URL, so renewal asks for proof
+            // beyond possession: the caller must own the ticket's session, and only
+            // fleet-board tickets renew, since that is the one long-lived ticket URL.
+            const session = yield* EnvironmentAuthenticatedPrincipal;
+            return yield* serverAuth.renewWebSocketTicket(Redacted.value(args.payload.ticket), {
+              sessionId: session.sessionId,
+              use: "fleet-board",
+            });
           },
           Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
             failEnvironmentAuthInvalid(

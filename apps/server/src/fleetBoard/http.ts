@@ -200,6 +200,9 @@ const routesFor = (
     );
 
     const headers = forwardHeaders(upstream.headers, STRIPPED_RESPONSE_HEADERS);
+    // The ticket lives in the request path, so any link the board renders must not
+    // hand the URL to another origin through the Referer header.
+    headers["referrer-policy"] = "no-referrer";
     // Event streams must reach the browser as they arrive; no-transform keeps the
     // server-wide compression middleware from buffering them.
     if ((upstream.headers["content-type"] ?? "").startsWith("text/event-stream")) {

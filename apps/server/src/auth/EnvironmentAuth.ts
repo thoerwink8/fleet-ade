@@ -463,11 +463,16 @@ export class EnvironmentAuth extends Context.Service<
       use: AuthWebSocketTicketUse,
     ) => Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError>;
     /**
-     * Extends acceptance of a currently valid ticket for one more TTL. The token
-     * string never changes, so a consumer carrying it in a URL keeps working.
+     * Extends acceptance of a currently valid ticket for one more TTL. The caller
+     * must own the ticket's session; `use` must match the ticket's audience. The
+     * token string never changes, so a consumer carrying it in a URL keeps working.
      */
     readonly renewWebSocketTicket: (
       token: string,
+      input: {
+        readonly sessionId: AuthSessionId;
+        readonly use: AuthWebSocketTicketUse;
+      },
     ) => Effect.Effect<
       AuthWebSocketTicketRenewalResult,
       ServerAuthCredentialError | ServerAuthInternalError
@@ -1225,8 +1230,8 @@ export const make = Effect.gen(function* () {
         Effect.withSpan("EnvironmentAuth.issueWebSocketTicket"),
       );
 
-  const renewWebSocketTicket: EnvironmentAuth["Service"]["renewWebSocketTicket"] = (token) =>
-    sessions.renewWebSocketToken(token).pipe(
+  const renewWebSocketTicket: EnvironmentAuth["Service"]["renewWebSocketTicket"] = (token, input) =>
+    sessions.renewWebSocketToken(token, { sessionId: input.sessionId, audience: input.use }).pipe(
       mapSessionVerificationErrors,
       Effect.map(
         (renewed) =>

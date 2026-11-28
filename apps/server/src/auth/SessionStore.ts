@@ -408,12 +408,16 @@ export class SessionStore extends Context.Service<
     ) => Effect.Effect<VerifiedWebSocketTicket, SessionCredentialError>;
     /**
      * Re-opens acceptance of a currently valid ticket for one more TTL without
-     * re-signing it: an iframe that carries the token in its path keeps working
-     * instead of reloading. An already-expired ticket cannot be renewed, and the
-     * session's own revocation or expiry still wins over any extension.
+     * re-signing it, so a consumer carrying it in a URL keeps working. The caller
+     * must own the ticket's session and name its audience. Acceptance never extends
+     * past the session's own expiry or twelve hours from minting.
      */
     readonly renewWebSocketToken: (
       token: string,
+      input: {
+        readonly sessionId: AuthSessionId;
+        readonly audience?: AuthWebSocketTicketUse | undefined;
+      },
     ) => Effect.Effect<{ readonly expiresAt: DateTime.DateTime }, SessionCredentialError>;
     readonly listActive: () => Effect.Effect<
       ReadonlyArray<AuthClientSession>,
@@ -988,22 +992,63 @@ const make = Effect.gen(function* () {
     "SessionStore.verifyWebSocketToken",
   )((token: string) => verifyWebSocketTokenEffect(token));
 
+  // One token is a bearer credential in a URL, so renewal binds three things: the
+  // caller owns the ticket's session, the ticket was minted for this audience, and
+  // acceptance never extends past the session's own expiry or twelve hours from mint.
+  const MAX_WEBSOCKET_RENEWALS = 4096;
+  const MAX_WEBSOCKET_TICKET_LIFETIME_MS = 12 * 60 * 60_000;
+
   const renewWebSocketToken: SessionStore["Service"]["renewWebSocketToken"] = Effect.fn(
     "SessionStore.renewWebSocketToken",
-  )(function* (token) {
+  )(function* (token, input) {
     // Verification runs first: a ticket past its effective expiry is dead for good,
     // and renewal never resurrects a revoked or expired session.
-    yield* verifyWebSocketTokenEffect(token);
+    const verified = yield* verifyWebSocketTokenEffect(token);
+    if (verified.sessionId !== input.sessionId) {
+      return yield* new UnknownWebSocketSessionError({ sessionId: verified.sessionId });
+    }
+    if (input.audience !== undefined && verified.audience !== input.audience) {
+      return yield* new UnknownWebSocketSessionError({ sessionId: verified.sessionId });
+    }
+    const claims = yield* decodeWebSocketClaims(
+      base64UrlDecodeUtf8(token.split(".")[0] ?? ""),
+    ).pipe(Effect.mapError((cause) => new InvalidWebSocketTokenPayloadError({ cause })));
     const observedAt = yield* DateTime.now;
-    const renewedUntil = Math.max(
-      webSocketRenewals.get(token) ?? 0,
-      observedAt.epochMilliseconds + Duration.toMillis(DEFAULT_WEBSOCKET_TOKEN_TTL),
+    const lifetimeEnd = Math.min(
+      claims.iat + MAX_WEBSOCKET_TICKET_LIFETIME_MS,
+      verified.expiresAt.epochMilliseconds,
+    );
+    if (observedAt.epochMilliseconds >= lifetimeEnd) {
+      return yield* new WebSocketTokenExpiredError({
+        sessionId: verified.sessionId,
+        expiresAt: verified.expiresAt,
+        observedAt,
+      });
+    }
+    const renewedUntil = Math.min(
+      Math.max(
+        webSocketRenewals.get(token) ?? 0,
+        observedAt.epochMilliseconds + Duration.toMillis(DEFAULT_WEBSOCKET_TOKEN_TTL),
+      ),
+      lifetimeEnd,
     );
     webSocketRenewals.set(token, renewedUntil);
     // Extensions accumulate only while their tickets do; sweeping here keeps the
-    // map bounded by live renewals without a timer of its own.
+    // map bounded by live renewals without a timer of its own. Past the cap the
+    // earliest-expiring extension goes first: its ticket was closest to dying anyway.
     for (const [otherToken, until] of webSocketRenewals) {
       if (until <= observedAt.epochMilliseconds) webSocketRenewals.delete(otherToken);
+    }
+    if (webSocketRenewals.size > MAX_WEBSOCKET_RENEWALS) {
+      let oldestToken: string | undefined;
+      let oldestUntil = Number.POSITIVE_INFINITY;
+      for (const [otherToken, until] of webSocketRenewals) {
+        if (until < oldestUntil) {
+          oldestUntil = until;
+          oldestToken = otherToken;
+        }
+      }
+      if (oldestToken !== undefined) webSocketRenewals.delete(oldestToken);
     }
     return { expiresAt: Option.getOrThrow(DateTime.make(renewedUntil)) };
   });
