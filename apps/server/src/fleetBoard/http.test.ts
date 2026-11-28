@@ -206,17 +206,22 @@ const serveFleetBoard = Effect.fnUntraced(function* (
 const issueFleetBoardTicket = Effect.fnUntraced(function* (
   sessions: SessionStore.SessionStore["Service"],
   input?: {
-    readonly audience?: "fleet-board" | "media";
-    readonly scopes?: ReadonlyArray<typeof AuthOrchestrationReadScope>;
+    /** `null` mints an audience-less ticket like the pre-use clients did. */
+    readonly audience?: "fleet-board" | "media" | null | undefined;
+    readonly scopes?: ReadonlyArray<
+      typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope
+    >;
   },
 ) {
   const session = yield* sessions.issue({
     subject: "fleet-board-ticket-test",
     ...(input?.scopes ? { scopes: input.scopes } : {}),
   });
-  const ticket = yield* sessions.issueWebSocketToken(session.sessionId, {
-    audience: input?.audience ?? "fleet-board",
-  });
+  const audience = input?.audience === undefined ? "fleet-board" : input.audience;
+  const ticket = yield* sessions.issueWebSocketToken(
+    session.sessionId,
+    audience === null ? undefined : { audience },
+  );
   return { session, token: ticket.token };
 });
 
@@ -707,7 +712,7 @@ it.live("会话缺少机群读权限时票据被 403，票据本身有效也救�
   }).pipe(Effect.scoped),
 );
 
-it.live("只读会话的票据照样能用看板的写接口：票据只看机群页，不拦看板自己的标记", () =>
+it.live("只读会话的票据写接口被 403，读写权限都全的票据才能写", () =>
   Effect.gen(function* () {
     const upstream = yield* Effect.acquireRelease(listenUpstream(), (fixture) =>
       closeServer(fixture.server),
@@ -719,12 +724,111 @@ it.live("只读会话的票据照样能用看板的写接口：票据只看机�
       scopes: [AuthOrchestrationReadScope],
     });
 
-    const response = yield* client.execute(
+    const write = yield* client.execute(
       HttpClientRequest.post(`${origin}/fleet-board/t/${token}/api/viewed`),
     );
-    expect(response.status).toBe(204);
+    expect(write.status).toBe(403);
+    expect(upstream.hits.every((hit) => hit.url === "/api/health")).toBe(true);
+
+    // Read still passes on the same read-only ticket, so the 403 is the write scope.
+    const read = yield* client.execute(
+      HttpClientRequest.get(`${origin}/fleet-board/t/${token}/api/status`),
+    );
+    expect(read.status).toBe(200);
+
+    const full = yield* issueFleetBoardTicket(sessions, {
+      scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+    });
+    const fullWrite = yield* client.execute(
+      HttpClientRequest.post(`${origin}/fleet-board/t/${full.token}/api/viewed`),
+    );
+    expect(fullWrite.status).toBe(204);
     expect(upstream.hits.some((hit) => hit.method === "POST" && hit.url === "/api/viewed")).toBe(
       true,
     );
+  }).pipe(Effect.scoped),
+);
+
+it.live("没有用途的旧票据进不了看板，同样会话签的机群票据照常能进", () =>
+  Effect.gen(function* () {
+    const upstream = yield* Effect.acquireRelease(listenUpstream(), (fixture) =>
+      closeServer(fixture.server),
+    );
+    const { origin, client, sessions } = yield* serveFleetBoard(
+      testBoardService(nodePortOf(upstream.server)),
+    );
+    const legacy = yield* issueFleetBoardTicket(sessions, { audience: null });
+
+    const response = yield* client.execute(
+      HttpClientRequest.get(`${origin}/fleet-board/t/${legacy.token}/api/status`),
+    );
+    expect(response.status).toBe(401);
+    expect(((yield* response.json) as { error: { code: string } }).error.code).toBe(
+      "invalid_ticket",
+    );
+
+    const valid = yield* issueFleetBoardTicket(sessions);
+    const validResponse = yield* client.execute(
+      HttpClientRequest.get(`${origin}/fleet-board/t/${valid.token}/api/status`),
+    );
+    expect(validResponse.status).toBe(200);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("续期过的票据过了签名过期时间照样转发，没续期过的照旧 401", () =>
+  Effect.gen(function* () {
+    const upstream = yield* Effect.acquireRelease(listenUpstream(), (fixture) =>
+      closeServer(fixture.server),
+    );
+    const { origin, client, sessions } = yield* serveFleetBoard(
+      testBoardService(nodePortOf(upstream.server)),
+    );
+    const renewed = yield* issueFleetBoardTicket(sessions);
+    const lapsed = yield* issueFleetBoardTicket(sessions);
+
+    // Renewal lands a minute before the signed expiry, like the embed's lead time,
+    // so the extension reaches past the deadline instead of merely repeating it.
+    yield* TestClock.adjust(Duration.minutes(4));
+    yield* sessions.renewWebSocketToken(renewed.token);
+    yield* TestClock.adjust(Duration.minutes(2));
+
+    const extended = yield* client.execute(
+      HttpClientRequest.get(`${origin}/fleet-board/t/${renewed.token}/api/status`),
+    );
+    expect(extended.status).toBe(200);
+
+    const expired = yield* client.execute(
+      HttpClientRequest.get(`${origin}/fleet-board/t/${lapsed.token}/api/status`),
+    );
+    expect(expired.status).toBe(401);
+    expect(upstream.hits.filter((hit) => hit.url === "/api/status")).toHaveLength(1);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("已经过期的票据不能再续期，续期也只到会话活着为止", () =>
+  Effect.gen(function* () {
+    const upstream = yield* Effect.acquireRelease(listenUpstream(), (fixture) =>
+      closeServer(fixture.server),
+    );
+    const { origin, client, sessions } = yield* serveFleetBoard(
+      testBoardService(nodePortOf(upstream.server)),
+    );
+    const lapsed = yield* issueFleetBoardTicket(sessions);
+    const revoked = yield* issueFleetBoardTicket(sessions);
+
+    // The revoked token is renewed while it is still valid; revocation must still win
+    // inside the extension window, not just after it would have ended anyway.
+    yield* TestClock.adjust(Duration.minutes(4));
+    yield* sessions.renewWebSocketToken(revoked.token);
+    yield* TestClock.adjust(Duration.minutes(2));
+    const renewal = yield* Effect.flip(sessions.renewWebSocketToken(lapsed.token));
+    expect(renewal._tag).toBe("WebSocketTokenExpiredError");
+
+    yield* sessions.revoke(revoked.session.sessionId);
+
+    const response = yield* client.execute(
+      HttpClientRequest.get(`${origin}/fleet-board/t/${revoked.token}/api/status`),
+    );
+    expect(response.status).toBe(401);
   }).pipe(Effect.scoped),
 );

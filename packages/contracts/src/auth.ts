@@ -248,6 +248,16 @@ export const AuthWebSocketTicketResult = Schema.Struct({
 });
 export type AuthWebSocketTicketResult = typeof AuthWebSocketTicketResult.Type;
 
+export const AuthWebSocketTicketRenewalRequest = Schema.Struct({
+  ticket: Schema.RedactedFromValue(TrimmedNonEmptyString),
+});
+export type AuthWebSocketTicketRenewalRequest = typeof AuthWebSocketTicketRenewalRequest.Type;
+
+export const AuthWebSocketTicketRenewalResult = Schema.Struct({
+  expiresAt: Schema.DateTimeUtc,
+});
+export type AuthWebSocketTicketRenewalResult = typeof AuthWebSocketTicketRenewalResult.Type;
+
 /**
  * The fleet board embed carries its ticket in the path because iframes and event
  * streams cannot send authorization headers. `use` travels in the mint path, never

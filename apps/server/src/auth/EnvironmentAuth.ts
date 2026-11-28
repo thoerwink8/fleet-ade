@@ -20,6 +20,7 @@ import {
   type ServerAuthSessionMethod,
   type AuthWebSocketTicketResult,
   type AuthWebSocketTicketUse,
+  type AuthWebSocketTicketRenewalResult,
   DpopFailureReason,
   type DpopFailureReason as DpopFailureReasonType,
   mcpClientScopes,
@@ -461,6 +462,16 @@ export class EnvironmentAuth extends Context.Service<
       token: string,
       use: AuthWebSocketTicketUse,
     ) => Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError>;
+    /**
+     * Extends acceptance of a currently valid ticket for one more TTL. The token
+     * string never changes, so a consumer carrying it in a URL keeps working.
+     */
+    readonly renewWebSocketTicket: (
+      token: string,
+    ) => Effect.Effect<
+      AuthWebSocketTicketRenewalResult,
+      ServerAuthCredentialError | ServerAuthInternalError
+    >;
     readonly issueStartupPairingUrl: (
       baseUrl: string,
     ) => Effect.Effect<string, ServerAuthInternalError>;
@@ -582,6 +593,14 @@ export const verifyWebSocketTicketEffect = Effect.fn("EnvironmentAuth.verifyWebS
     if (session.audience !== undefined && session.audience !== use) {
       return yield* new ServerAuthInvalidCredentialError({
         diagnostic: `WebSocket ticket was issued for the ${session.audience} route.`,
+      });
+    }
+    // The fleet board path admits no audience-less legacy ticket: its URL is long-lived
+    // browser chrome, so the ticket must prove it was minted for exactly this route.
+    // Other uses keep accepting pre-audience tickets their older clients still mint.
+    if (use === "fleet-board" && session.audience === undefined) {
+      return yield* new ServerAuthInvalidCredentialError({
+        diagnostic: "WebSocket ticket was minted before uses existed.",
       });
     }
     return {
@@ -1206,6 +1225,18 @@ export const make = Effect.gen(function* () {
         Effect.withSpan("EnvironmentAuth.issueWebSocketTicket"),
       );
 
+  const renewWebSocketTicket: EnvironmentAuth["Service"]["renewWebSocketTicket"] = (token) =>
+    sessions.renewWebSocketToken(token).pipe(
+      mapSessionVerificationErrors,
+      Effect.map(
+        (renewed) =>
+          ({
+            expiresAt: DateTime.toUtc(renewed.expiresAt),
+          }) satisfies AuthWebSocketTicketRenewalResult,
+      ),
+      Effect.withSpan("EnvironmentAuth.renewWebSocketTicket"),
+    );
+
   const authenticateHttpRequest: EnvironmentAuth["Service"]["authenticateHttpRequest"] = (
     request,
   ) =>
@@ -1364,6 +1395,7 @@ export const make = Effect.gen(function* () {
           Effect.provideService(SessionStore.SessionStore, sessions),
         ),
     ),
+    renewWebSocketTicket,
     issueStartupPairingUrl,
     authenticateMcpClient,
     issueMcpClientSession,

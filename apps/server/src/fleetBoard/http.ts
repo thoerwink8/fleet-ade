@@ -117,13 +117,9 @@ const routesFor = (
     }
   });
 
-  /**
-   * The ticket opens the board under its session's read scope for every method:
-   * the board is a local read view whose own write endpoints (marking entries
-   * viewed) cannot reach orchestration.
-   */
   const requireTicketSession = Effect.fn("FleetBoardHttp.requireTicketSession")(function* (
     token: string,
+    scope: typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope,
   ) {
     const principal = yield* auth
       .verifyWebSocketTicket(token, "fleet-board")
@@ -134,7 +130,9 @@ const routesFor = (
             : reject(503, "login_unreadable", "登录态读不了，不当成没登录"),
         ),
       );
-    if (!principal.scopes.includes(AuthOrchestrationReadScope)) {
+    // A ticket is a bearer credential for the whole board surface, so writes
+    // through it need the same operate scope a Bearer session would need.
+    if (!principal.scopes.includes(scope)) {
       return yield* reject(403, "insufficient_scope", "缺少机群权限，用不了机群看板");
     }
   });
@@ -152,7 +150,7 @@ const routesFor = (
     const request = yield* HttpServerRequest.HttpServerRequest;
     yield* ticket === undefined
       ? requireSession(scopeForMethod(request.method))
-      : requireTicketSession(ticket);
+      : requireTicketSession(ticket, scopeForMethod(request.method));
 
     // The board is the only program this port may serve. An unknown listener means a
     // squatter would run its HTML and scripts on this origin, so nothing is forwarded.

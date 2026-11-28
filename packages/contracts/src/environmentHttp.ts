@@ -35,6 +35,8 @@ import {
   AuthSessionState,
   AuthWebSocketTicketParams,
   AuthWebSocketTicketResult,
+  AuthWebSocketTicketRenewalRequest,
+  AuthWebSocketTicketRenewalResult,
   ServerAuthSessionMethod,
 } from "./auth.ts";
 import {
@@ -436,6 +438,16 @@ class EnvironmentAuthHttpApi extends HttpApiGroup.make("auth")
       success: AuthWebSocketTicketResult,
       // fleet-board tickets additionally answer 403 when the session lacks orchestration:read.
       error: [EnvironmentInternalError, EnvironmentScopeRequiredError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    // Static segment, not a `:use`: renewal re-opens acceptance of the same signed
+    // ticket, so the iframe that carries it never has to reload for a fresh one.
+    HttpApiEndpoint.post("webSocketTicketRenewal", "/api/auth/websocket-ticket/renew", {
+      headers: OptionalBearerHeaders,
+      payload: AuthWebSocketTicketRenewalRequest,
+      success: AuthWebSocketTicketRenewalResult,
+      error: [EnvironmentInternalError, EnvironmentAuthInvalidError],
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(

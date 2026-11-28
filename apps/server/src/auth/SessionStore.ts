@@ -406,6 +406,15 @@ export class SessionStore extends Context.Service<
     readonly verifyWebSocketToken: (
       token: string,
     ) => Effect.Effect<VerifiedWebSocketTicket, SessionCredentialError>;
+    /**
+     * Re-opens acceptance of a currently valid ticket for one more TTL without
+     * re-signing it: an iframe that carries the token in its path keeps working
+     * instead of reloading. An already-expired ticket cannot be renewed, and the
+     * session's own revocation or expiry still wins over any extension.
+     */
+    readonly renewWebSocketToken: (
+      token: string,
+    ) => Effect.Effect<{ readonly expiresAt: DateTime.DateTime }, SessionCredentialError>;
     readonly listActive: () => Effect.Effect<
       ReadonlyArray<AuthClientSession>,
       SessionCredentialInternalError
@@ -897,9 +906,11 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const verifyWebSocketToken: SessionStore["Service"]["verifyWebSocketToken"] = Effect.fn(
-    "SessionStore.verifyWebSocketToken",
-  )(function* (token) {
+  // Extensions live in memory only: a restarted server falls back to the signed
+  // expiry, so the iframe re-mints once instead of inheriting a forgotten renewal.
+  const webSocketRenewals = new Map<string, number>();
+
+  const verifyWebSocketTokenEffect = Effect.fnUntraced(function* (token: string) {
     const [encodedPayload, signature] = token.split(".");
     if (!encodedPayload || !signature) {
       return yield* new MalformedWebSocketTokenError({});
@@ -924,7 +935,11 @@ const make = Effect.gen(function* () {
         expirationClaim: claims.exp,
       });
     }
-    if (claims.exp <= observedAt.epochMilliseconds) {
+    // A renewal re-opens acceptance past the signed expiry; without one the
+    // signature's own deadline stands, so an unrenewed leak dies in five minutes.
+    const renewedUntil = webSocketRenewals.get(token);
+    const acceptUntil = Math.max(claims.exp, renewedUntil ?? 0);
+    if (acceptUntil <= observedAt.epochMilliseconds) {
       return yield* new WebSocketTokenExpiredError({
         sessionId: claims.sid,
         expiresAt: expiresAt.value,
@@ -967,6 +982,30 @@ const make = Effect.gen(function* () {
       ...(claims.aud ? { audience: claims.aud } : {}),
       ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
     } satisfies VerifiedWebSocketTicket;
+  });
+
+  const verifyWebSocketToken: SessionStore["Service"]["verifyWebSocketToken"] = Effect.fn(
+    "SessionStore.verifyWebSocketToken",
+  )((token: string) => verifyWebSocketTokenEffect(token));
+
+  const renewWebSocketToken: SessionStore["Service"]["renewWebSocketToken"] = Effect.fn(
+    "SessionStore.renewWebSocketToken",
+  )(function* (token) {
+    // Verification runs first: a ticket past its effective expiry is dead for good,
+    // and renewal never resurrects a revoked or expired session.
+    yield* verifyWebSocketTokenEffect(token);
+    const observedAt = yield* DateTime.now;
+    const renewedUntil = Math.max(
+      webSocketRenewals.get(token) ?? 0,
+      observedAt.epochMilliseconds + Duration.toMillis(DEFAULT_WEBSOCKET_TOKEN_TTL),
+    );
+    webSocketRenewals.set(token, renewedUntil);
+    // Extensions accumulate only while their tickets do; sweeping here keeps the
+    // map bounded by live renewals without a timer of its own.
+    for (const [otherToken, until] of webSocketRenewals) {
+      if (until <= observedAt.epochMilliseconds) webSocketRenewals.delete(otherToken);
+    }
+    return { expiresAt: Option.getOrThrow(DateTime.make(renewedUntil)) };
   });
 
   const listActive: SessionStore["Service"]["listActive"] = Effect.fn("SessionStore.listActive")(
@@ -1116,6 +1155,7 @@ const make = Effect.gen(function* () {
     verify,
     issueWebSocketToken,
     verifyWebSocketToken,
+    renewWebSocketToken,
     listActive,
     awaitInvalidation,
     get streamChanges() {

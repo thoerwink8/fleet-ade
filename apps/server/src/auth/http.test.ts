@@ -466,3 +466,107 @@ it.effect("机群票据只发给有机群读权限的会话，票据真实编码
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect("票据续期端点延长有效票据，篡改过的票据被 401", () =>
+  Effect.gen(function* () {
+    const random = yield* SecureRandom.SecureRandom;
+    const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
+      get: () => Effect.succeedNone,
+      set: () => Effect.void,
+      create: () => Effect.void,
+      getOrCreateRandom: () => Effect.die("Not used by these routes."),
+      remove: () => Effect.void,
+    });
+    const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
+      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
+    );
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
+      (environment) =>
+        Effect.promise(async () => {
+          const exchange = await environment.handler(postTokenExchange(DEV_TOKEN), requestContext);
+          expect(exchange.status).toBe(200);
+          const accessToken = decodeAccessTokenResult(await exchange.text()).access_token;
+
+          const minted = await environment.handler(
+            new Request("http://127.0.0.1/api/auth/websocket-ticket/fleet-board", {
+              method: "POST",
+              headers: { authorization: `Bearer ${accessToken}` },
+            }),
+            requestContext,
+          );
+          expect(minted.status).toBe(200);
+          const mintResult = decodeTicketResult(await minted.text());
+          const ticket = mintResult.ticket;
+
+          const renewed = await environment.handler(
+            postJson(
+              "/api/auth/websocket-ticket/renew",
+              { ticket },
+              { authorization: `Bearer ${accessToken}` },
+            ),
+            requestContext,
+          );
+          expect(renewed.status).toBe(200);
+          const renewalResult = JSON.parse(await renewed.text()) as { expiresAt: string };
+          // Renewal happens immediately after minting, so the new acceptance window
+          // ends no earlier than the original signed one.
+          expect(Date.parse(renewalResult.expiresAt)).toBeGreaterThanOrEqual(
+            Date.parse(mintResult.expiresAt),
+          );
+
+          const forged = await environment.handler(
+            postJson(
+              "/api/auth/websocket-ticket/renew",
+              { ticket: `${ticket.slice(0, -2)}xx` },
+              { authorization: `Bearer ${accessToken}` },
+            ),
+            requestContext,
+          );
+          expect(forged.status).toBe(401);
+        }),
+      (environment) => Effect.promise(() => environment.dispose()),
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("续期端点不认没登录的请求，伪造票据没有会话兜底", () =>
+  Effect.gen(function* () {
+    const random = yield* SecureRandom.SecureRandom;
+    const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
+      get: () => Effect.succeedNone,
+      set: () => Effect.void,
+      create: () => Effect.void,
+      getOrCreateRandom: () => Effect.die("Not used by these routes."),
+      remove: () => Effect.void,
+    });
+    const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
+      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
+    );
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
+      (environment) =>
+        Effect.promise(async () => {
+          const anonymous = await environment.handler(
+            postJson("/api/auth/websocket-ticket/renew", { ticket: "a.b" }),
+            requestContext,
+          );
+          expect(anonymous.status).toBe(401);
+
+          const exchange = await environment.handler(postTokenExchange(DEV_TOKEN), requestContext);
+          expect(exchange.status).toBe(200);
+          const accessToken = decodeAccessTokenResult(await exchange.text()).access_token;
+          const garbage = await environment.handler(
+            postJson(
+              "/api/auth/websocket-ticket/renew",
+              { ticket: "not-a-real-ticket" },
+              { authorization: `Bearer ${accessToken}` },
+            ),
+            requestContext,
+          );
+          expect(garbage.status).toBe(401);
+        }),
+      (environment) => Effect.promise(() => environment.dispose()),
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
