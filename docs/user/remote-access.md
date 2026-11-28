@@ -305,7 +305,8 @@ Open **机群** from the sidebar or the command palette. It has two tabs:
   changes a computer; to act on a thread, open it from its row.
 
 Both tabs follow the computer you pick, so a remote connection shows that
-computer's own board and its own recorded work.
+computer's own board and its own recorded work. A remote board stays open on
+its own; the connection renews the access that page holds without reloading it.
 
 ## Manage or revoke access
 

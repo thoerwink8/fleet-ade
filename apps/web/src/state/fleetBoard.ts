@@ -42,12 +42,24 @@ async function postForJson(
   connection: FleetBoardConnection,
   path: string,
   timeoutMs: number = REQUEST_TIMEOUT_MS,
+  payload?: unknown,
 ): Promise<{ readonly response: Response; readonly body: unknown } | FleetBoardRequestFailure> {
   let response: Response;
   try {
     response = await fetch(fleetBoardEndpoint(connection, path), {
       ...requestInit(connection),
       method: "POST",
+      ...(payload === undefined
+        ? {}
+        : {
+            headers: {
+              ...(connection.authorization === null
+                ? {}
+                : { authorization: `Bearer ${connection.authorization}` }),
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(payload),
+          }),
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
@@ -113,6 +125,32 @@ export async function mintFleetBoardTicket(
       token: Redacted.value(decoded.ticket),
       expiresAtEpochMs: decoded.expiresAt.epochMilliseconds,
     };
+  } catch {
+    return { _tag: "decode" };
+  }
+}
+
+const decodeRenewalResult = Schema.decodeUnknownSync(
+  Schema.Struct({ expiresAt: Schema.DateTimeUtcFromString }),
+);
+
+/**
+ * Extends the server-side acceptance window of the ticket the iframe already carries,
+ * so renewing never changes the iframe's URL and never drops the board's state.
+ */
+export async function renewFleetBoardTicket(
+  connection: FleetBoardConnection,
+  ticket: string,
+): Promise<{ readonly expiresAtEpochMs: number } | FleetBoardRequestFailure> {
+  const result = await postForJson(
+    connection,
+    "/api/auth/websocket-ticket/renew",
+    REQUEST_TIMEOUT_MS,
+    { ticket },
+  );
+  if ("_tag" in result) return result;
+  try {
+    return { expiresAtEpochMs: decodeRenewalResult(result.body).expiresAt.epochMilliseconds };
   } catch {
     return { _tag: "decode" };
   }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { ensureFleetBoard, mintFleetBoardTicket } from "./fleetBoard";
+import { ensureFleetBoard, mintFleetBoardTicket, renewFleetBoardTicket } from "./fleetBoard";
 
 const connection = { httpBaseUrl: "http://127.0.0.1:4001", authorization: null };
 
@@ -79,5 +79,31 @@ describe("fleet board requests", () => {
     );
 
     await expect(mintFleetBoardTicket(connection)).resolves.toEqual({ _tag: "http", status: 403 });
+  });
+
+  it("posts the carried ticket to the renewal endpoint and decodes the new expiry", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ expiresAt: "2026-11-29T00:09:00.000Z" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      renewFleetBoardTicket({ ...connection, authorization: "session-token" }, "abc.def"),
+    ).resolves.toEqual({ expiresAtEpochMs: Date.parse("2026-11-29T00:09:00.000Z") });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:4001/api/auth/websocket-ticket/renew");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ ticket: "abc.def" });
+    expect((init.headers as Record<string, string>).authorization).toBe("Bearer session-token");
+  });
+
+  it("maps a rejected renewal instead of treating the ticket as still valid", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("expired", { status: 401 })),
+    );
+
+    await expect(renewFleetBoardTicket(connection, "abc.def")).resolves.toEqual({
+      _tag: "http",
+      status: 401,
+    });
   });
 });

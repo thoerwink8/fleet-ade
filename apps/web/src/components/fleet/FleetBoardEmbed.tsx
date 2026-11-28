@@ -7,13 +7,13 @@ import { usePreparedConnection } from "~/state/session";
 import {
   ensureFleetBoard,
   mintFleetBoardTicket,
+  renewFleetBoardTicket,
   type FleetBoardConnection,
 } from "~/state/fleetBoard";
 
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Button } from "../ui/button";
 import {
-  fleetBoardEmbedUrl,
   fleetBoardRenewalDelayMs,
   resolveFleetBoardEmbed,
   type FleetBoardEmbedTicket,
@@ -134,40 +134,46 @@ export function FleetBoardEmbed({
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A manual retry must launch a fresh ensure even when the connection is unchanged.
   }, [httpBaseUrl, authToken, attempt]);
 
-  const renewTicket = useStableCallback(async () => {
+  const renewTicket = useStableCallback(async (token: string) => {
     if (httpBaseUrl === null || authToken === null) return null;
-    const minted = await mintFleetBoardTicket({
-      httpBaseUrl,
-      authorization: authToken,
-    });
-    if ("_tag" in minted) return null;
-    const url = fleetBoardEmbedUrl({
-      httpBaseUrl,
-      appOrigin: window.location.origin,
-      authorization: authToken,
-      ticket: minted,
-    });
-    if (url === null) return null;
-    return { src: url.src, ticket: minted };
+    const renewed = await renewFleetBoardTicket(
+      {
+        httpBaseUrl,
+        authorization: authToken,
+      },
+      token,
+    );
+    if ("_tag" in renewed) return null;
+    return renewed;
   });
 
   const ticketToken = state.kind === "ready" ? (state.ticket?.token ?? null) : null;
   const ticketExpiresAt = state.kind === "ready" ? (state.ticket?.expiresAtEpochMs ?? null) : null;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the iframe's ticket expires on a wall-clock timer; re-minting is synchronization with the server clock, not derived state
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the iframe's ticket expires on a wall-clock timer; extending its acceptance is synchronization with the server clock, not derived state
   useEffect(() => {
     if (ticketToken === null || ticketExpiresAt === null) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const renew = async () => {
       if (cancelled) return;
-      const next = await renewTicket();
+      const renewed = await renewTicket(ticketToken);
       if (cancelled) return;
-      if (next !== null) {
-        setState({ kind: "ready", src: next.src, ticket: next.ticket });
+      if (renewed !== null) {
+        // Only the expiry bookkeeping advances: src never changes, so the iframe
+        // element, its document, and the board's view state all survive renewal.
+        setState((current) =>
+          current.kind === "ready"
+            ? {
+                kind: "ready",
+                src: current.src,
+                ticket: { token: ticketToken, expiresAtEpochMs: renewed.expiresAtEpochMs },
+              }
+            : current,
+        );
         return;
       }
-      // Minting failed; the embedded copy dies at expiry, so retry sooner rather than later.
+      // Renewal failed; the embedded copy dies at expiry, so retry sooner rather than later.
       timer = setTimeout(renew, 30_000);
     };
     timer = setTimeout(

@@ -59,18 +59,29 @@ breaks sign-in.
 
 Bearer and DPoP clients obtain short-lived WebSocket tickets through authenticated
 HTTP so long-lived tokens stay out of socket URLs. A ticket names the route it
-opens: the RPC socket, or the preview-stream media route, which
+opens: the RPC socket, the preview-stream media route, or the fleet board, which
 share one ticket across `<img>`, `EventSource` and several sockets. A DPoP
 client's RPC ticket is bound to its proof key and the upgrade carries a fresh
 proof in the `dpop` query parameter, since a WebSocket cannot set headers; a
 ticket captured on a plain HTTP LAN route is useless without the key, and the
 proof's `jti` is consumed like any other. Media tickets stay bearer because each
 media request would need its own proof. Clients that predate this mint unbound
-tickets that open either route. Browser sessions can authenticate the upgrade
-with their cookie. A successful handshake grants no
-extra authority: [every RPC declares a required
+tickets that open the RPC and media routes; the fleet board route refuses them,
+because a ticket minted before that route existed must not reach it. Browser
+sessions can authenticate the upgrade with their cookie. A successful handshake
+grants no extra authority: [every RPC declares a required
 scope](../../apps/server/src/auth/RpcAuthorization.ts), and the WebSocket RPC
 group's `RpcScopeAuthorization` middleware checks it before any handler runs.
+The fleet board proxy checks the same way per request: reading it needs
+`orchestration:read`, anything else needs `orchestration:operate`.
+
+A ticket's signed expiry never moves. An authenticated client extends how long
+the server still accepts that exact token string, one TTL at a time, through
+`POST /api/auth/websocket-ticket/renew`. The extension lives only in the running
+server's memory, so a restart drops it and the signed expiry applies again. An
+expired ticket or a revoked session cannot be extended. The fleet board embed
+uses this so its iframe keeps the same URL, and the board's own view state,
+across the ticket's lifetime.
 
 Scope changes must not prevent older clients from connecting. Token exchange
 intersects recognized requests with the pairing grant; retired and unknown names

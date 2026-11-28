@@ -47,7 +47,7 @@ export function fleetBoardEmbedUrl(input: FleetBoardEmbedInput): FleetBoardEmbed
   };
 }
 
-/** How long after minting the parent re-points the iframe at a fresh ticket. */
+/** How long after minting the parent extends the ticket's acceptance server-side. */
 export function fleetBoardRenewalDelayMs(input: {
   readonly expiresAtEpochMs: number;
   readonly nowEpochMs: number;

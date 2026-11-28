@@ -1,7 +1,7 @@
 import "~/index.css";
 import { page, userEvent } from "vite-plus/test/browser";
 import { expect, it, vi } from "vite-plus/test";
-import { render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { FleetBoardPage } from "./FleetBoardPage";
 
 const mocks = vi.hoisted(() => ({
@@ -43,6 +43,26 @@ const mocks = vi.hoisted(() => ({
     eventBuffer: [],
     error: null as string | null,
   },
+  preparedConnection: {
+    _tag: "Some" as const,
+    value: {
+      httpBaseUrl: "http://127.0.0.1:4001",
+      socketUrl: "ws://127.0.0.1:4001/ws",
+      httpAuthorization: { _tag: "Bearer" as const, token: "session-token" },
+    },
+  },
+  ensureFleetBoard: vi.fn(async () => ({
+    status: "running" as const,
+    detail: null,
+    checkedAt: "2026-11-29T00:00:00.000Z",
+  })),
+  mintFleetBoardTicket: vi.fn(async () => ({
+    token: "abc.def",
+    expiresAtEpochMs: Date.parse("2026-11-29T00:05:00.000Z"),
+  })),
+  renewFleetBoardTicket: vi.fn(async () => ({
+    expiresAtEpochMs: Date.parse("2026-11-29T00:10:00.000Z"),
+  })),
 }));
 
 function setup(overrides?: {
@@ -89,6 +109,29 @@ function setup(overrides?: {
     ]);
   mocks.retrySummary.mockClear();
   mocks.retrySession.mockClear();
+  mocks.ensureFleetBoard.mockClear();
+  mocks.mintFleetBoardTicket.mockClear();
+  mocks.renewFleetBoardTicket.mockClear();
+  mocks.preparedConnection = {
+    _tag: "Some",
+    value: {
+      httpBaseUrl: "http://127.0.0.1:4001",
+      socketUrl: "ws://127.0.0.1:4001/ws",
+      httpAuthorization: { _tag: "Bearer", token: "session-token" },
+    },
+  };
+  mocks.ensureFleetBoard.mockResolvedValue({
+    status: "running",
+    detail: null,
+    checkedAt: "2026-11-29T00:00:00.000Z",
+  });
+  mocks.mintFleetBoardTicket.mockResolvedValue({
+    token: "abc.def",
+    expiresAtEpochMs: Date.parse("2026-11-29T00:05:00.000Z"),
+  });
+  mocks.renewFleetBoardTicket.mockResolvedValue({
+    expiresAtEpochMs: Date.parse("2026-11-29T00:10:00.000Z"),
+  });
 }
 
 vi.mock("~/state/fleetSummary", () => ({
@@ -110,6 +153,13 @@ vi.mock("~/state/session", async (importOriginal) => ({
   useEnvironmentsWithScope: () => new Set(mocks.readableIds),
   useEnvironmentSessionState: () => mocks.sessionState,
   useEnvironmentSessionRetry: () => mocks.retrySession,
+  usePreparedConnection: () => mocks.preparedConnection,
+}));
+
+vi.mock("~/state/fleetBoard", () => ({
+  ensureFleetBoard: (...args: unknown[]) => mocks.ensureFleetBoard(...args),
+  mintFleetBoardTicket: (...args: unknown[]) => mocks.mintFleetBoardTicket(...args),
+  renewFleetBoardTicket: (...args: unknown[]) => mocks.renewFleetBoardTicket(...args),
 }));
 vi.mock("~/state/peerLinks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/state/peerLinks")>()),
@@ -270,4 +320,59 @@ it("hides the loading badge and search box on zero-environment, forbidden, and r
   await expect
     .element(page.getByRole("searchbox", { name: "搜索机群任务" }))
     .not.toBeInTheDocument();
+});
+
+it.each([
+  ["看板没装", "not-installed"],
+  ["看板端口被占用", "port-taken"],
+  ["看板没起来", "failed"],
+] as const)("retries ensure from the %s state page", async (title, status) => {
+  setup();
+  mocks.ensureFleetBoard.mockResolvedValue({
+    status,
+    detail: "detail",
+    checkedAt: "2026-11-29T00:00:00.000Z",
+  });
+  await using _screen = await render(<FleetBoardPage />, { router: "/fleet" });
+  await expect.element(page.getByText(title)).toBeVisible();
+  expect(mocks.ensureFleetBoard).toHaveBeenCalledTimes(1);
+
+  await page.getByRole("button", { name: "重试" }).click();
+
+  await vi.waitFor(() => expect(mocks.ensureFleetBoard).toHaveBeenCalledTimes(2));
+});
+
+it("keeps the tasks page intact when leaving the board tab", async () => {
+  setup();
+  await using _screen = await render(<FleetBoardPage />, { router: "/fleet" });
+  await expect.element(page.getByTitle("机群看板")).toBeVisible();
+
+  await page.getByRole("button", { name: "租约任务" }).click();
+
+  await expect.element(page.getByTitle("机群看板")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /修机群看板/ })).toBeVisible();
+  await expect.element(page.getByRole("searchbox", { name: "搜索机群任务" })).toBeVisible();
+});
+
+it("renews the ticket on a fake clock without remounting the iframe", async () => {
+  vi.setSystemTime(new Date("2026-11-29T00:00:00.000Z"));
+  using _timers = fakeTimers();
+  setup();
+  await using _screen = await render(<FleetBoardPage />, { router: "/fleet" });
+  await expect.element(page.getByTitle("机群看板")).toBeVisible();
+  const iframe = document.querySelector("iframe");
+  if (iframe === null) throw new Error("the board iframe is missing");
+  expect(iframe.getAttribute("src")).toContain("/fleet-board/t/abc.def/");
+
+  await act(() => vi.advanceTimersByTime(3 * 60_000));
+  expect(mocks.renewFleetBoardTicket).not.toHaveBeenCalled();
+
+  await act(() => vi.advanceTimersByTime(60_000));
+  await vi.waitFor(() => expect(mocks.renewFleetBoardTicket).toHaveBeenCalledTimes(1));
+  expect(mocks.renewFleetBoardTicket).toHaveBeenCalledWith(
+    expect.objectContaining({ httpBaseUrl: "http://127.0.0.1:4001" }),
+    "abc.def",
+  );
+  expect(document.querySelector("iframe")).toBe(iframe);
+  expect(iframe.getAttribute("src")).toContain("/fleet-board/t/abc.def/");
 });
