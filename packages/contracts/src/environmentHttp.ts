@@ -114,6 +114,7 @@ export const EnvironmentInternalErrorReason = Schema.Literals([
   "browser_session_cookie_failed",
   "access_token_issuance_failed",
   "websocket_ticket_issuance_failed",
+  "websocket_ticket_renewal_failed",
   "pairing_credential_issuance_failed",
   "pairing_links_load_failed",
   "pairing_link_revoke_failed",

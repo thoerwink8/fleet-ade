@@ -51,11 +51,17 @@ const mocks = vi.hoisted(() => ({
       httpAuthorization: { _tag: "Bearer" as const, token: "session-token" },
     },
   },
-  ensureFleetBoard: vi.fn(async () => ({
-    status: "running" as const,
-    detail: null,
-    checkedAt: "2026-11-29T00:00:00.000Z",
-  })),
+  ensureFleetBoard: vi.fn(
+    async (): Promise<{
+      status: "running" | "not-installed" | "port-taken" | "failed";
+      detail: string | null;
+      checkedAt: string;
+    }> => ({
+      status: "running",
+      detail: null,
+      checkedAt: "2026-11-29T00:00:00.000Z",
+    }),
+  ),
   mintFleetBoardTicket: vi.fn(async () => ({
     token: "abc.def",
     expiresAtEpochMs: Date.parse("2026-11-29T00:05:00.000Z"),
@@ -157,9 +163,12 @@ vi.mock("~/state/session", async (importOriginal) => ({
 }));
 
 vi.mock("~/state/fleetBoard", () => ({
-  ensureFleetBoard: (...args: unknown[]) => mocks.ensureFleetBoard(...args),
-  mintFleetBoardTicket: (...args: unknown[]) => mocks.mintFleetBoardTicket(...args),
-  renewFleetBoardTicket: (...args: unknown[]) => mocks.renewFleetBoardTicket(...args),
+  ensureFleetBoard: (...args: Parameters<typeof mocks.ensureFleetBoard>) =>
+    mocks.ensureFleetBoard(...args),
+  mintFleetBoardTicket: (...args: Parameters<typeof mocks.mintFleetBoardTicket>) =>
+    mocks.mintFleetBoardTicket(...args),
+  renewFleetBoardTicket: (...args: Parameters<typeof mocks.renewFleetBoardTicket>) =>
+    mocks.renewFleetBoardTicket(...args),
 }));
 vi.mock("~/state/peerLinks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/state/peerLinks")>()),
