@@ -21,14 +21,15 @@ import { awaitAttachmentUploads, getUploadedAttachments } from "../../lib/attach
 import { findRevertCheckpoint } from "../../session-logic";
 import { type ChatMessage } from "../../types";
 import { randomUUID } from "~/lib/utils";
-import { stackedThreadToast, toastManager } from "../ui/toast";
 import { newThreadId } from "~/lib/utils";
 import {
   type ComposerFileAttachment,
   type ComposerImageAttachment,
+  type ComposerThreadTarget,
   useComposerDraftStore,
   DraftId,
 } from "../../composerDraftStore";
+import { dismissComposerSendFailure, reportComposerSendFailure } from "./composerSendFailureStore";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import { createModelSelection } from "@t3tools/shared/model";
 import type { ProviderInstanceEntry } from "../../providerInstances";
@@ -145,10 +146,11 @@ export async function startFanoutThread(input: {
   readonly retryKey: string;
   readonly model: string;
   readonly uncertainSubmissions: Map<string, ThreadId>;
+  readonly composerDraftTarget: ComposerThreadTarget;
   readonly start: (threadId: ThreadId) => Promise<AtomCommandResult<unknown, unknown>>;
   readonly openThread: (threadId: ThreadId) => void;
 }): Promise<boolean> {
-  const { retryKey, uncertainSubmissions } = input;
+  const { retryKey, uncertainSubmissions, composerDraftTarget } = input;
   const uncertainThreadId = uncertainSubmissions.get(retryKey);
   const targetThreadId = uncertainThreadId ?? newThreadId();
   let requestMayHaveStarted = false;
@@ -165,52 +167,47 @@ export async function startFanoutThread(input: {
       }
       throw error;
     }
+    dismissComposerSendFailure(composerDraftTarget);
     return true;
   } catch (error) {
     if (requestMayHaveStarted && !uncertainSubmissions.has(retryKey)) {
       uncertainSubmissions.set(retryKey, targetThreadId);
     }
     const retainedThreadId = uncertainSubmissions.get(retryKey);
-    const failureToastId = toastManager.add(
-      stackedThreadToast({
-        type: "error",
-        title: `无法启动 ${input.model}`,
-        description: error instanceof Error ? error.message : "无法发送消息。",
-        ...(retainedThreadId
-          ? {
-              timeout: 0,
-              data: {
-                secondaryActionProps: {
-                  children: "允许重试",
-                  onClick: () => {
-                    void readLocalApi()
-                      ?.dialogs.confirm(
-                        "上一次请求可能已经在运行，请先查看它的会话。再发送一次可能会产生重复的会话。",
-                        { title: "再发送一次？", confirmLabel: "仍要发送" },
-                      )
-                      .then(
-                        (confirmed) => {
-                          if (
-                            confirmed &&
-                            uncertainSubmissions.get(retryKey) === retainedThreadId
-                          ) {
-                            uncertainSubmissions.delete(retryKey);
-                            toastManager.close(failureToastId);
-                          }
-                        },
-                        () => undefined,
-                      );
-                  },
-                },
+    reportComposerSendFailure(composerDraftTarget, {
+      id: `fanout:${retryKey}`,
+      title: `无法启动 ${input.model}`,
+      description: error instanceof Error ? error.message : "无法发送消息。",
+      actions: retainedThreadId
+        ? [
+            {
+              id: "allow-retry",
+              label: "允许重试",
+              run: () => {
+                void readLocalApi()
+                  ?.dialogs.confirm(
+                    "上一次请求可能已经在运行，请先查看它的会话。再发送一次可能会产生重复的会话。",
+                    { title: "再发送一次？", confirmLabel: "仍要发送" },
+                  )
+                  .then(
+                    (confirmed) => {
+                      if (confirmed && uncertainSubmissions.get(retryKey) === retainedThreadId) {
+                        uncertainSubmissions.delete(retryKey);
+                        dismissComposerSendFailure(composerDraftTarget, `fanout:${retryKey}`);
+                      }
+                    },
+                    () => undefined,
+                  );
               },
-              actionProps: {
-                children: "打开会话",
-                onClick: () => input.openThread(retainedThreadId),
-              },
-            }
-          : {}),
-      }),
-    );
+            },
+            {
+              id: "open-thread",
+              label: "打开会话",
+              run: () => input.openThread(retainedThreadId),
+            },
+          ]
+        : [],
+    });
     return false;
   }
 }

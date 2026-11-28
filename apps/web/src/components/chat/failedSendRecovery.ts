@@ -13,6 +13,7 @@ import type { ComposerSendSnapshot } from "../ChatView.logic";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { restoreComposerDraft } from "./chatViewSend";
 import { autoStashDraftContent, formatAutoStashNoticeDescription } from "./composerAutoStash";
+import { reportComposerSendFailure } from "./composerSendFailureStore";
 
 export interface RecoverFailedComposerSendInput {
   readonly environmentId: EnvironmentId;
@@ -97,16 +98,13 @@ export async function recoverFailedComposerSend(
   }
 
   if (result.status === "unsaved-attachments-only") {
-    toastManager.add(
-      stackedThreadToast({
-        type: "error",
-        title: input.interrupted
-          ? "消息可能没发出去，附件未能存入暂存"
-          : "消息没发出去，附件未能存入暂存",
-        description: `未能存入暂存的文件：${result.unsavedFileNames.join("、")}（需重新添加）。`,
-        data: { hideCopyButton: true },
-      }),
-    );
+    reportComposerSendFailure(input.composerDraftTarget, {
+      title: input.interrupted
+        ? "消息可能没发出去，附件未能存入暂存"
+        : "消息没发出去，附件未能存入暂存",
+      description: `未能存入暂存的文件：${result.unsavedFileNames.join("、")}（需重新添加）。`,
+      actions: [],
+    });
     return { outcome: "unsaved-attachments-only" };
   }
 

@@ -130,6 +130,7 @@ import {
   resolveMultipleModelTargets,
 } from "./chatViewSend";
 import { recoverFailedComposerSend } from "./failedSendRecovery";
+import { dismissComposerSendFailure, reportComposerSendFailure } from "./composerSendFailureStore";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -1311,6 +1312,7 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        dismissComposerSendFailure(composerDraftTarget);
         if (checkoutPullRequestUrl) {
           linkCheckoutPullRequest(
             scopeThreadRef(environmentId, threadIdForSend),
@@ -1413,19 +1415,19 @@ export function useComposerSend(input: ComposerSendInput) {
           draftId &&
           (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey)
         ) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: submissionIntent === "background" ? "无法运行后台任务" : "无法开始会话",
-              description: failureReason,
-              actionProps: {
-                children: "打开草稿",
-                onClick: () => {
+          reportComposerSendFailure(composerDraftTarget, {
+            title: submissionIntent === "background" ? "无法运行后台任务" : "无法开始会话",
+            description: failureReason,
+            actions: [
+              {
+                id: "open-draft",
+                label: "打开草稿",
+                run: () => {
                   void navigate({ to: "/draft/$draftId", params: { draftId } });
                 },
               },
-            }),
-          );
+            ],
+          });
         }
       }
       recordDraftSendFailure(routeThreadKey, failureReason);

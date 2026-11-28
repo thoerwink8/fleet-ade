@@ -42,6 +42,7 @@ import {
   startFanoutThread,
 } from "./chatViewSend";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
+import { dismissComposerSendFailure, reportComposerSendFailure } from "./composerSendFailureStore";
 
 interface MultipleModelSendInput {
   readonly environmentId: EnvironmentId;
@@ -157,6 +158,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
               target.selection.instanceId,
               target.selection.model,
             ]),
+            composerDraftTarget,
             model: target.selection.model,
             uncertainSubmissions: uncertainSubmissionsRef.current,
             start: (targetThreadId) => {
@@ -254,15 +256,14 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       if (canRestoreDraft() && composerRef.current) {
         restoreFailedDraft();
       } else if (clearedDraft) {
-        const recoveryToastId = toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "有一条后台提示词没能发送",
-            description: "你较新的草稿没有变化。等输入框为空时，可以恢复这条发送失败的提示词。",
-            timeout: 0,
-            actionProps: {
-              children: "恢复提示词",
-              onClick: () => {
+        reportComposerSendFailure(composerDraftTarget, {
+          title: "有一条后台提示词没能发送",
+          description: "你较新的草稿没有变化。等输入框为空时，可以恢复这条发送失败的提示词。",
+          actions: [
+            {
+              id: "restore-prompt",
+              label: "恢复提示词",
+              run: () => {
                 if (
                   !draftId ||
                   !useComposerDraftStore.getState().getDraftSession(draftId) ||
@@ -271,18 +272,20 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                     useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
                   )
                 ) {
-                  toastManager.update(recoveryToastId, {
+                  reportComposerSendFailure(composerDraftTarget, {
+                    title: "有一条后台提示词没能发送",
                     description: "请回到原来的草稿，先发送或清空当前提示词，再进行恢复。",
+                    actions: [],
                   });
                   return;
                 }
                 restoreFailedDraft();
+                dismissComposerSendFailure(composerDraftTarget);
                 void navigate({ to: "/draft/$draftId", params: { draftId } });
-                toastManager.close(recoveryToastId);
               },
             },
-          }),
-        );
+          ],
+        });
       }
     }
     if (!releasedComposer) {
