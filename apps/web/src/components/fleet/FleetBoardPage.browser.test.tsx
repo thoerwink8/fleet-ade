@@ -66,9 +66,16 @@ const mocks = vi.hoisted(() => ({
     token: "abc.def",
     expiresAtEpochMs: Date.parse("2026-11-29T00:05:00.000Z"),
   })),
-  renewFleetBoardTicket: vi.fn(async () => ({
-    expiresAtEpochMs: Date.parse("2026-11-29T00:10:00.000Z"),
-  })),
+  renewFleetBoardTicket: vi.fn(
+    async (): Promise<
+      | { readonly expiresAtEpochMs: number }
+      | { readonly _tag: "http"; readonly status: number }
+      | { readonly _tag: "network"; readonly message: string }
+      | { readonly _tag: "decode" }
+    > => ({
+      expiresAtEpochMs: Date.parse("2026-11-29T00:10:00.000Z"),
+    }),
+  ),
 }));
 
 function setup(overrides?: {
@@ -384,4 +391,60 @@ it("renews the ticket on a fake clock without remounting the iframe", async () =
   );
   expect(document.querySelector("iframe")).toBe(iframe);
   expect(iframe.getAttribute("src")).toContain("/fleet-board/t/abc.def/");
+});
+
+it("mints a fresh ticket when renewal answers 401, so the board recovers from a dead ticket", async () => {
+  vi.setSystemTime(new Date("2026-11-29T00:00:00.000Z"));
+  using _timers = fakeTimers();
+  setup();
+  mocks.renewFleetBoardTicket.mockResolvedValue({ _tag: "http", status: 401 });
+  mocks.mintFleetBoardTicket.mockResolvedValueOnce({
+    token: "abc.def",
+    expiresAtEpochMs: Date.parse("2026-11-29T00:05:00.000Z"),
+  });
+  mocks.mintFleetBoardTicket.mockResolvedValue({
+    token: "ghi.jkl",
+    expiresAtEpochMs: Date.parse("2026-11-29T00:10:00.000Z"),
+  });
+  await using _screen = await render(<FleetBoardPage />, { router: "/fleet" });
+  await expect.element(page.getByTitle("机群看板")).toBeVisible();
+  expect(mocks.mintFleetBoardTicket).toHaveBeenCalledTimes(1);
+
+  await act(() => vi.advanceTimersByTime(4 * 60_000));
+
+  await vi.waitFor(() => expect(mocks.renewFleetBoardTicket).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(mocks.mintFleetBoardTicket).toHaveBeenCalledTimes(2));
+  // The dead ticket is abandoned instead of retried forever.
+  expect(mocks.renewFleetBoardTicket).toHaveBeenCalledTimes(1);
+  await expect
+    .element(page.getByTitle("机群看板"))
+    .toHaveAttribute("src", expect.stringContaining("/fleet-board/t/ghi.jkl/"));
+});
+
+it("skips a doomed renewal and re-mints at once when the page wakes past the ticket expiry", async () => {
+  vi.setSystemTime(new Date("2026-11-29T00:00:00.000Z"));
+  using _timers = fakeTimers();
+  setup();
+  mocks.mintFleetBoardTicket.mockResolvedValueOnce({
+    token: "abc.def",
+    expiresAtEpochMs: Date.parse("2026-11-29T00:05:00.000Z"),
+  });
+  mocks.mintFleetBoardTicket.mockResolvedValue({
+    token: "mno.pqr",
+    expiresAtEpochMs: Date.parse("2026-11-29T00:15:00.000Z"),
+  });
+  await using _screen = await render(<FleetBoardPage />, { router: "/fleet" });
+  await expect.element(page.getByTitle("机群看板")).toBeVisible();
+
+  // The tab slept through the whole ticket lifetime. fake-timer ticks fire callbacks
+  // at their original deadline, so only a system-time jump plus flushing the overdue
+  // timer reproduces a wake: the callback then runs with the clock already past expiry.
+  vi.setSystemTime(new Date("2026-11-29T00:06:00.000Z"));
+  await act(() => vi.runOnlyPendingTimers());
+
+  expect(mocks.renewFleetBoardTicket).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(mocks.mintFleetBoardTicket).toHaveBeenCalledTimes(2));
+  await expect
+    .element(page.getByTitle("机群看板"))
+    .toHaveAttribute("src", expect.stringContaining("/fleet-board/t/mno.pqr/"));
 });

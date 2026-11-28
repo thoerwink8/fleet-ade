@@ -134,18 +134,32 @@ export function FleetBoardEmbed({
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A manual retry must launch a fresh ensure even when the connection is unchanged.
   }, [httpBaseUrl, authToken, attempt]);
 
-  const renewTicket = useStableCallback(async (token: string) => {
-    if (httpBaseUrl === null || authToken === null) return null;
-    const renewed = await renewFleetBoardTicket(
-      {
-        httpBaseUrl,
-        authorization: authToken,
-      },
-      token,
-    );
-    if ("_tag" in renewed) return null;
-    return renewed;
-  });
+  const renewTicket = useStableCallback(
+    async (
+      token: string,
+    ): Promise<
+      | { readonly outcome: "renewed"; readonly expiresAtEpochMs: number }
+      | { readonly outcome: "temporary" }
+      | { readonly outcome: "dead" }
+    > => {
+      if (httpBaseUrl === null || authToken === null) return { outcome: "dead" };
+      const renewed = await renewFleetBoardTicket(
+        {
+          httpBaseUrl,
+          authorization: authToken,
+        },
+        token,
+      );
+      if ("_tag" in renewed) {
+        // 401 and 403 mean the server declared the ticket dead: past its lifetime,
+        // revoked with the session, or renewed away. Anything else can heal.
+        return renewed._tag === "http" && (renewed.status === 401 || renewed.status === 403)
+          ? { outcome: "dead" }
+          : { outcome: "temporary" };
+      }
+      return { outcome: "renewed", expiresAtEpochMs: renewed.expiresAtEpochMs };
+    },
+  );
 
   const ticketToken = state.kind === "ready" ? (state.ticket?.token ?? null) : null;
   const ticketExpiresAt = state.kind === "ready" ? (state.ticket?.expiresAtEpochMs ?? null) : null;
@@ -157,9 +171,15 @@ export function FleetBoardEmbed({
     let timer: ReturnType<typeof setTimeout> | undefined;
     const renew = async () => {
       if (cancelled) return;
-      const renewed = await renewTicket(ticketToken);
+      // Sleep, suspension, or a backgrounded tab can push now past expiry: renewal
+      // of a dead ticket is a guaranteed 401, so go straight back to ensure and mint.
+      if (Date.now() >= ticketExpiresAt) {
+        setAttempt((count) => count + 1);
+        return;
+      }
+      const result = await renewTicket(ticketToken);
       if (cancelled) return;
-      if (renewed !== null) {
+      if (result.outcome === "renewed") {
         // Only the expiry bookkeeping advances: src never changes, so the iframe
         // element, its document, and the board's view state all survive renewal.
         setState((current) =>
@@ -167,13 +187,19 @@ export function FleetBoardEmbed({
             ? {
                 kind: "ready",
                 src: current.src,
-                ticket: { token: ticketToken, expiresAtEpochMs: renewed.expiresAtEpochMs },
+                ticket: { token: ticketToken, expiresAtEpochMs: result.expiresAtEpochMs },
               }
             : current,
         );
         return;
       }
-      // Renewal failed; the embedded copy dies at expiry, so retry sooner rather than later.
+      if (result.outcome === "dead") {
+        // The ticket cannot be renewed anymore. A live board with a dead ticket is
+        // worse than a brief reload, so mint a fresh one through the usual path.
+        setAttempt((count) => count + 1);
+        return;
+      }
+      // Network and server hiccups heal; retry while the ticket still has time left.
       timer = setTimeout(renew, 30_000);
     };
     timer = setTimeout(
