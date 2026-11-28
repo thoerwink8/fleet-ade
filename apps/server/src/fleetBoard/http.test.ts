@@ -938,7 +938,7 @@ it.effect("续期有总寿命：连续续期也撑不过签发后十二小时，
   }).pipe(Effect.scoped),
 );
 
-it.effect("续期表有上限：超过上限逐出最早到期那条，过期条目在下次续期被清扫", () =>
+it.effect("续期表有上限：超过上限逐出最早到期那条，过期垃圾先于活条目被逐出", () =>
   Effect.gen(function* () {
     const sessions = yield* SessionStore.SessionStore;
     const session = yield* sessions.issue({ subject: "fleet-board-cap-test" });
@@ -973,14 +973,27 @@ it.effect("续期表有上限：超过上限逐出最早到期那条，过期条
     yield* sessions.verifyWebSocketToken(b.token);
     yield* sessions.verifyWebSocketToken(c.token);
 
-    // Sweep coverage: let b's extension lapse while c's still holds, then renew c.
-    // The renewal must sweep b's expired entry before the cap arithmetic runs, or c's
-    // own extension would be evicted and c would die at its signed expiry.
+    // Junk consumption: b's extension lapses while c's still holds, so the table sits
+    // full at the cap with one expired entry. Renewing d consumes the dead entry; c
+    // must survive this insert or the eviction evicts live entries while junk remains.
     yield* TestClock.adjust(Duration.seconds(99));
-    // Time is now T+7m1s: b's extension ended at T+7m1s exactly, c's reaches T+7m2s.
-    yield* sessions.renewWebSocketToken(c.token, renewInput);
-    yield* TestClock.adjust(Duration.minutes(1));
+    // Time is now T+7m1s: b's extension ended here exactly, c's reaches T+7m2s.
+    const d = yield* mintTicket();
+    yield* sessions.renewWebSocketToken(d.token, renewInput);
     yield* sessions.verifyWebSocketToken(c.token);
+
+    // With the junk consumed, the next overflow has nothing dead to drop, so the
+    // live entry expiring earliest (c, at T+7m2s) is the one that goes.
+    yield* TestClock.adjust(Duration.millis(500));
+    const e = yield* mintTicket();
+    yield* sessions.renewWebSocketToken(e.token, renewInput);
+    // Time is now T+7m1.5s. The table held c (until T+7m2s) and d (T+12m1s); inserting
+    // e crosses the cap and c's extension is evicted, killing c at once because its
+    // signed expiry (T+5m2s) is long past.
+    const crowdedOut = yield* Effect.flip(sessions.verifyWebSocketToken(c.token));
+    expect(crowdedOut._tag).toBe("WebSocketTokenExpiredError");
+    yield* sessions.verifyWebSocketToken(d.token);
+    yield* sessions.verifyWebSocketToken(e.token);
   }).pipe(
     Effect.scoped,
     Effect.provide(

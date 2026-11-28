@@ -944,7 +944,6 @@ const make = Effect.fn("SessionStore.make")(function* (options?: {
     // A renewal re-opens acceptance past the signed expiry; without one the
     // signature's own deadline stands, so an unrenewed leak dies in five minutes.
     const renewedUntil = webSocketRenewals.get(token);
-
     const acceptUntil = Math.max(claims.exp, renewedUntil ?? 0);
     if (acceptUntil <= observedAt.epochMilliseconds) {
       return yield* new WebSocketTokenExpiredError({
@@ -999,7 +998,6 @@ const make = Effect.fn("SessionStore.make")(function* (options?: {
   // caller owns the ticket's session, the ticket was minted for this audience, and
   // acceptance never extends past the session's own expiry or twelve hours from mint.
   const MAX_WEBSOCKET_RENEWALS = options?.maxWebSocketRenewals ?? 4096;
-
   const MAX_WEBSOCKET_TICKET_LIFETIME_MS = 12 * 60 * 60_000;
 
   const renewWebSocketToken: SessionStore["Service"]["renewWebSocketToken"] = Effect.fn(
@@ -1037,13 +1035,9 @@ const make = Effect.fn("SessionStore.make")(function* (options?: {
       lifetimeEnd,
     );
     webSocketRenewals.set(token, renewedUntil);
-
-    // Extensions accumulate only while their tickets do; sweeping here keeps the
-    // map bounded by live renewals without a timer of its own. Past the cap the
-    // earliest-expiring extension goes first: its ticket was closest to dying anyway.
-    for (const [otherToken, until] of webSocketRenewals) {
-      if (until <= observedAt.epochMilliseconds) webSocketRenewals.delete(otherToken);
-    }
+    // Past the cap the earliest-expiring extension goes first: its ticket was closest
+    // to dying anyway. Expired entries always lose to live ones here because their
+    // deadline is already in the past, so no separate sweep is needed.
     if (webSocketRenewals.size > MAX_WEBSOCKET_RENEWALS) {
       let oldestToken: string | undefined;
       let oldestUntil = Number.POSITIVE_INFINITY;
