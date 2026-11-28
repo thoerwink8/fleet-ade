@@ -937,3 +937,65 @@ it.effect("续期有总寿命：连续续期也撑不过签发后十二小时，
     expect(response.status).toBe(401);
   }).pipe(Effect.scoped),
 );
+
+it.effect("续期表有上限：超过上限逐出最早到期那条，过期条目在下次续期被清扫", () =>
+  Effect.gen(function* () {
+    const sessions = yield* SessionStore.SessionStore;
+    const session = yield* sessions.issue({ subject: "fleet-board-cap-test" });
+    const renewInput = { sessionId: session.sessionId, audience: "fleet-board" as const };
+    const mintTicket = () =>
+      sessions.issueWebSocketToken(session.sessionId, { audience: "fleet-board" });
+
+    // Mints a second apart: the signature is a deterministic HMAC of the claims, so
+    // two tickets minted in the same millisecond are byte-identical and would share
+    // one renewal entry.
+    const a = yield* mintTicket();
+    yield* TestClock.adjust(Duration.seconds(1));
+    const b = yield* mintTicket();
+    yield* TestClock.adjust(Duration.seconds(1));
+    const c = yield* mintTicket();
+
+    // Staggered renewals give each extension a distinct deadline. a dies first, so a
+    // cap eviction must pick exactly it and never the fresher entries.
+    yield* TestClock.adjust(Duration.minutes(1));
+    yield* sessions.renewWebSocketToken(a.token, renewInput);
+    yield* TestClock.adjust(Duration.minutes(1));
+    yield* sessions.renewWebSocketToken(b.token, renewInput);
+    yield* sessions.renewWebSocketToken(c.token, renewInput);
+    // Time is now T+2m2s. The table held a (until T+6m2s) and b (T+7m1s), so inserting
+    // c's entry crosses the cap of two and a's earliest-expiring extension is evicted.
+
+    yield* TestClock.adjust(Duration.seconds(200));
+    // Time is now T+5m22s: a's signed expiry (T+5m) passed. Without the eviction its
+    // extension would carry it to T+6m2s; with it, only b (T+7m1s) and c (T+7m2s) survive.
+    const evicted = yield* Effect.flip(sessions.verifyWebSocketToken(a.token));
+    expect(evicted._tag).toBe("WebSocketTokenExpiredError");
+    yield* sessions.verifyWebSocketToken(b.token);
+    yield* sessions.verifyWebSocketToken(c.token);
+
+    // Sweep coverage: let b's extension lapse while c's still holds, then renew c.
+    // The renewal must sweep b's expired entry before the cap arithmetic runs, or c's
+    // own extension would be evicted and c would die at its signed expiry.
+    yield* TestClock.adjust(Duration.seconds(99));
+    // Time is now T+7m1s: b's extension ended at T+7m1s exactly, c's reaches T+7m2s.
+    yield* sessions.renewWebSocketToken(c.token, renewInput);
+    yield* TestClock.adjust(Duration.minutes(1));
+    yield* sessions.verifyWebSocketToken(c.token);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.merge(
+        SessionStore.layerWith({ maxWebSocketRenewals: 2 }).pipe(
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+          Layer.provideMerge(ServerSecretStore.layer),
+          Layer.provideMerge(ServerEnvironment.layerIdentity),
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-fleet-board-cap-test-" }),
+          ),
+          Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)),
+        ),
+        TestClock.layer(),
+      ),
+    ),
+  ),
+);

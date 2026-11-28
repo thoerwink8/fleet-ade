@@ -508,7 +508,9 @@ function toAuthClientSession(input: Omit<AuthClientSession, "current">): AuthCli
   };
 }
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("SessionStore.make")(function* (options?: {
+  readonly maxWebSocketRenewals?: number;
+}) {
   const random = yield* SecureRandom.SecureRandom;
   const serverConfig = yield* ServerConfig.ServerConfig;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
@@ -942,6 +944,7 @@ const make = Effect.gen(function* () {
     // A renewal re-opens acceptance past the signed expiry; without one the
     // signature's own deadline stands, so an unrenewed leak dies in five minutes.
     const renewedUntil = webSocketRenewals.get(token);
+
     const acceptUntil = Math.max(claims.exp, renewedUntil ?? 0);
     if (acceptUntil <= observedAt.epochMilliseconds) {
       return yield* new WebSocketTokenExpiredError({
@@ -995,7 +998,8 @@ const make = Effect.gen(function* () {
   // One token is a bearer credential in a URL, so renewal binds three things: the
   // caller owns the ticket's session, the ticket was minted for this audience, and
   // acceptance never extends past the session's own expiry or twelve hours from mint.
-  const MAX_WEBSOCKET_RENEWALS = 4096;
+  const MAX_WEBSOCKET_RENEWALS = options?.maxWebSocketRenewals ?? 4096;
+
   const MAX_WEBSOCKET_TICKET_LIFETIME_MS = 12 * 60 * 60_000;
 
   const renewWebSocketToken: SessionStore["Service"]["renewWebSocketToken"] = Effect.fn(
@@ -1033,6 +1037,7 @@ const make = Effect.gen(function* () {
       lifetimeEnd,
     );
     webSocketRenewals.set(token, renewedUntil);
+
     // Extensions accumulate only while their tickets do; sweeping here keeps the
     // map bounded by live renewals without a timer of its own. Past the cap the
     // earliest-expiring extension goes first: its ticket was closest to dying anyway.
@@ -1213,4 +1218,10 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(SessionStore, make).pipe(Layer.provideMerge(AuthSessions.layer));
+export const layer = Layer.effect(SessionStore, make()).pipe(
+  Layer.provideMerge(AuthSessions.layer),
+);
+
+/** Tests size the renewal table down instead of minting thousands of tickets. */
+export const layerWith = (options: { readonly maxWebSocketRenewals: number }) =>
+  Layer.effect(SessionStore, make(options)).pipe(Layer.provideMerge(AuthSessions.layer));

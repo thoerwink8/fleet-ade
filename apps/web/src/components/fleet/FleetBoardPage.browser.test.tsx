@@ -448,3 +448,26 @@ it("skips a doomed renewal and re-mints at once when the page wakes past the tic
     .element(page.getByTitle("机群看板"))
     .toHaveAttribute("src", expect.stringContaining("/fleet-board/t/mno.pqr/"));
 });
+
+it("retries a network failure thirty seconds later without minting or changing the iframe", async () => {
+  vi.setSystemTime(new Date("2026-11-29T00:00:00.000Z"));
+  using _timers = fakeTimers();
+  setup();
+  mocks.renewFleetBoardTicket.mockResolvedValue({ _tag: "network", message: "offline" });
+  await using _screen = await render(<FleetBoardPage />, { router: "/fleet" });
+  await expect.element(page.getByTitle("机群看板")).toBeVisible();
+  const iframe = document.querySelector("iframe");
+  if (iframe === null) throw new Error("the board iframe is missing");
+
+  await act(() => vi.advanceTimersByTime(4 * 60_000));
+  await vi.waitFor(() => expect(mocks.renewFleetBoardTicket).toHaveBeenCalledTimes(1));
+  expect(mocks.mintFleetBoardTicket).toHaveBeenCalledTimes(1);
+  expect(document.querySelector("iframe")).toBe(iframe);
+
+  // A transient failure keeps the same ticket and retries; it does not re-mint.
+  await act(() => vi.advanceTimersByTime(30_000));
+  await vi.waitFor(() => expect(mocks.renewFleetBoardTicket).toHaveBeenCalledTimes(2));
+  expect(mocks.mintFleetBoardTicket).toHaveBeenCalledTimes(1);
+  expect(document.querySelector("iframe")).toBe(iframe);
+  expect(iframe.getAttribute("src")).toContain("/fleet-board/t/abc.def/");
+});
