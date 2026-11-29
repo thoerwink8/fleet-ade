@@ -773,6 +773,46 @@ describe("PullRequestOpener", () => {
     }),
   );
 
+  it.effect("a repeated open after creating returns the same pull request without recreating", () =>
+    Effect.gen(function* () {
+      const actions = yield* Ref.make<ReadonlyArray<string>>([]);
+      const created = yield* Ref.make<ReadonlyArray<string>>([]);
+      yield* Effect.gen(function* () {
+        const opener = yield* PullRequestOpener;
+        const draft = {
+          cwd: "/wt/6",
+          branch: BRANCH,
+          title: "fix tests",
+          issueBody: issue(6).body,
+          headSha: SHA,
+          lease: {
+            repo: claimKey.repo,
+            issue: claimKey.issue,
+            taskId: claimKey.taskId,
+            attempt: 1,
+            fencing: "1",
+          },
+        };
+        const first = yield* opener.open(draft);
+        const second = yield* opener.open(draft);
+        assert.strictEqual(first.number, 21);
+        assert.strictEqual(second.number, 21);
+        assert.deepStrictEqual(yield* Ref.get(created), ["main " + BRANCH]);
+      }).pipe(
+        Effect.provide(
+          openerLayer({
+            actions,
+            created,
+            listed: Ref.get(created).pipe(
+              Effect.map((items) => (items.length === 0 ? [] : [changeRequest(21, SHA)])),
+            ),
+            onCreate: () => Effect.void,
+          }),
+        ),
+      );
+    }),
+  );
+
   it.effect("refuses the push when the remote branch is not an ancestor", () =>
     Effect.gen(function* () {
       const actions = yield* Ref.make<ReadonlyArray<string>>([]);
