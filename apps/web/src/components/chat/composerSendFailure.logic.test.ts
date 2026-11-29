@@ -4,6 +4,7 @@ import {
   clearComposerSendFailure,
   upsertComposerSendFailure,
   visibleComposerSendFailures,
+  withComposerBannerActionFailure,
   type ComposerSendFailure,
   type ComposerSendFailureState,
 } from "./composerSendFailure.logic";
@@ -56,6 +57,18 @@ describe("composerSendFailure visibility", () => {
     ]);
   });
 
+  it("keeps pinned fanout and recovery entries when an ordinary failure arrives", () => {
+    let state = upsertComposerSendFailure({}, failure("fanout:a", "draft-1"), true);
+    state = upsertComposerSendFailure(state, failure("draft-recovery", "draft-1"), true);
+    state = upsertComposerSendFailure(state, failure("paste-failure", "draft-1"));
+
+    expect(visibleComposerSendFailures(state, "draft-1").map((entry) => entry.id)).toEqual([
+      "fanout:a",
+      "draft-recovery",
+      "paste-failure",
+    ]);
+  });
+
   it("updates a repeated failure without duplicating it", () => {
     let state = upsertComposerSendFailure({}, failure("draft-recovery", "draft-1"), true);
     state = upsertComposerSendFailure(
@@ -89,5 +102,34 @@ describe("clearComposerSendFailure", () => {
     const state = upsertComposerSendFailure({}, failure("a", "env:thread-a"));
 
     expect(clearComposerSendFailure(state, "env:missing")).toBe(state);
+  });
+});
+
+describe("withComposerBannerActionFailure", () => {
+  const item = {
+    id: "b",
+    variant: "warning" as const,
+    icon: null,
+    title: "已达到用量上限",
+    description: "17:30 重置",
+    dismissLabel: "关闭警告",
+  };
+
+  it("returns the original item when no failure is attached", () => {
+    expect(withComposerBannerActionFailure(item, undefined, () => {})).toBe(item);
+  });
+
+  it("replaces the banner in place with the failure copy and its own dismiss", () => {
+    const onDismiss = () => {};
+    const next = withComposerBannerActionFailure(
+      item,
+      { title: "无法暂缓会话", description: "重置时间已过" },
+      onDismiss,
+    );
+    expect(next.id).toBe("b");
+    expect(next.variant).toBe("error");
+    expect(next.title).toBe("无法暂缓会话");
+    expect(next.description).toBe("重置时间已过");
+    expect(next.onDismiss).toBe(onDismiss);
   });
 });

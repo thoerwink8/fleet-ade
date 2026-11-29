@@ -11,8 +11,8 @@ export function useComposerSendFailureBanners(
 ): ReadonlyArray<ComposerBannerStackItem> {
   return useComposerSendFailures(target).map((failure) => ({
     id: `composer-send-failure:${failure.id}`,
-    variant: "error",
-    group: "attention",
+    variant: failure.variant ?? "error",
+    group: "environment",
     icon: <CircleAlertIcon />,
     title: failure.title,
     ...(failure.description !== undefined ? { description: failure.description } : {}),
@@ -29,7 +29,8 @@ export function useComposerSendFailureBanners(
           ),
         }
       : {}),
-    dismissLabel: "关闭错误",
+    dismissLabel:
+      failure.variant === "error" || failure.variant === undefined ? "关闭错误" : "关闭提示",
     onDismiss: () => dismissComposerSendFailure(target, failure.id),
   }));
 }

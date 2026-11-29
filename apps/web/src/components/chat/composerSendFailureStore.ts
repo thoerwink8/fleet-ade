@@ -34,6 +34,7 @@ export function reportComposerSendFailure(
     title: failure.title,
     ...(failure.description !== undefined ? { description: failure.description } : {}),
     actions: failure.actions,
+    ...(failure.variant !== undefined ? { variant: failure.variant } : {}),
   };
   useComposerSendFailureStore.setState(
     (state) => upsertComposerSendFailure(state, record, failure.preserveTargetFailures),

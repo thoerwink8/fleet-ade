@@ -2856,6 +2856,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       pendingUserInputs,
       supportsQuestionAttachments,
       isLiteralPendingAnswer,
+      composerDraftTarget,
       projectSelectionRequired,
       questionAttachmentTarget,
       attachmentTargetKey,
@@ -2943,19 +2944,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return true;
     }
     if (composerInsertionBlock?.kind === "hard") {
-      toastManager.add({
-        type: "error",
+      reportComposerSendFailure(composerDraftTarget, {
         title: options.failureTitle ?? "无法添加到会话",
         description: composerInsertionBlock.reason,
+        actions: [],
       });
       return false;
     }
     const inserted = insertTextIntoEndImmediate(text, options);
     if (!inserted) {
-      toastManager.add({
-        type: "error",
+      reportComposerSendFailure(composerDraftTarget, {
         title: options.failureTitle ?? "无法添加到会话",
         description: "当前无法向输入框写入内容，请确认输入框可编辑后再试。",
+        actions: [],
       });
     }
     return inserted;
@@ -2966,10 +2967,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     for (const folder of folders) {
       const path = resolveDroppedFolderPath(folder, window.desktopBridge?.getPathForFile);
       if (path === null) {
-        toastManager.add({
-          type: "error",
+        reportComposerSendFailure(composerDraftTarget, {
           title: `无法获取“${folder.name}”的路径`,
           description: "请改为用 @ 输入文件夹路径。",
+          actions: [],
         });
         continue;
       }
@@ -2977,13 +2978,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ensureLeadingBoundary: true,
       });
       if (!inserted) {
-        toastManager.add({
-          type: "error",
+        reportComposerSendFailure(composerDraftTarget, {
           title: "无法添加文件夹",
           description:
             composerInsertionBlock?.kind === "hard"
               ? composerInsertionBlock.reason
               : "当前无法向输入框写入内容，请确认输入框可编辑后再试。",
+          actions: [],
         });
         break;
       }
@@ -3000,9 +3001,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       isDesktopRenderer: window.desktopBridge !== undefined,
     });
     if (target === "remote") {
-      toastManager.add({
-        type: "error",
+      reportComposerSendFailure(composerDraftTarget, {
         title: "只有在本机运行的后台服务上才能引用文件夹",
+        actions: [],
       });
       return;
     }
@@ -3011,10 +3012,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     if (composerInsertionBlock?.kind === "hard") {
-      toastManager.add({
-        type: "error",
+      reportComposerSendFailure(composerDraftTarget, {
         title: "无法添加文件夹",
         description: composerInsertionBlock.reason,
+        actions: [],
       });
       return;
     }
@@ -3099,13 +3100,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
   );
   const rejectMentionInsertStable = useStableCallback(() => {
-    toastManager.add({
-      type: "error",
+    reportComposerSendFailure(composerDraftTarget, {
       title: "无法添加到会话",
       description:
         composerInsertionBlock?.kind === "hard"
           ? composerInsertionBlock.reason
           : "当前无法向输入框写入内容，请确认输入框可编辑后再试。",
+      actions: [],
     });
   });
   const composerMentionDragHandlers = makeComposerMentionDragHandlers({
@@ -3161,10 +3162,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             ? "这个会话超出了附件大小限制，请换一个较短的会话。"
             : "请确认它所在的电脑已连接且为最新版本，然后重试。";
         pendingDraftWork.fail(targetKey, `无法读取拖入的会话：${failureReason}`);
-        toastManager.add({
-          type: "error",
+        reportComposerSendFailure(composerDraftTarget, {
           title: "无法读取拖入的会话",
           description: failureReason,
+          actions: [],
         });
       }
       toastManager.close(loadingToast);
@@ -3225,18 +3226,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         return;
       }
       if (questionThreadDropBlock?.kind === "hard") {
-        toastManager.add({
-          type: "error",
+        reportComposerSendFailure(composerDraftTarget, {
           title: "无法添加会话",
           description: questionThreadDropBlock.reason,
+          actions: [],
         });
         return;
       }
       if (!insertQuestionThreadContextsNow(records)) {
-        toastManager.add({
-          type: "error",
+        reportComposerSendFailure(composerDraftTarget, {
           title: "无法添加会话",
           description: "当前无法向输入框写入内容，请确认输入框可编辑后再试。",
+          actions: [],
         });
       }
     } else {
@@ -3251,27 +3252,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         insertFoldersNow(entry.folders);
       } else if (entry.kind === "mention") {
         if (!insertTextIntoEndImmediate(entry.text, { ensureLeadingBoundary: true })) {
-          toastManager.add({
-            type: "error",
+          reportComposerSendFailure(composerDraftTarget, {
             title: "无法添加到会话",
             description: "当前无法向输入框写入内容，请确认输入框可编辑后再试。",
+            actions: [],
           });
         }
       } else if (entry.kind === "pull-request") {
         if (!insertPullRequestReferenceNow(entry.pullRequest)) {
-          toastManager.add({
-            type: "error",
+          reportComposerSendFailure(composerDraftTarget, {
             title: "无法添加到会话",
             description: "当前无法向输入框写入内容，请确认输入框可编辑后再试。",
+            actions: [],
           });
         }
       } else if (entry.kind === "question-thread-contexts") {
         if (questionAttachmentTarget !== null) {
           if (!insertQuestionThreadContextsNow(entry.records)) {
-            toastManager.add({
-              type: "error",
+            reportComposerSendFailure(composerDraftTarget, {
               title: "无法添加会话",
               description: "当前无法向输入框写入内容，请确认输入框可编辑后再试。",
+              actions: [],
             });
           }
         } else {
@@ -3284,10 +3285,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           clipboardData: entry.clipboardData,
         });
         if (!inserted) {
-          toastManager.add({
-            type: "error",
+          reportComposerSendFailure(composerDraftTarget, {
             title: entry.failureTitle ?? "无法添加到会话",
             description: "当前无法向输入框写入内容，请确认输入框可编辑后再试。",
+            actions: [],
           });
         }
       }
@@ -3304,15 +3305,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (composerInsertionBlock?.kind === "transient") return;
     const entries = queue.takeForTarget(composerDraftTargetKey);
     if (composerInsertionBlock?.kind === "hard") {
-      toastManager.add({
-        type: "error",
+      reportComposerSendFailure(composerDraftTarget, {
         title: "无法添加到输入框",
         description: composerInsertionBlock.reason,
+        actions: [],
       });
       return;
     }
     flushPendingInsertionsStable(entries);
-  }, [composerDraftTargetKey, composerInsertionBlock, flushPendingInsertionsStable]);
+  }, [
+    composerDraftTarget,
+    composerDraftTargetKey,
+    composerInsertionBlock,
+    flushPendingInsertionsStable,
+  ]);
 
   const onComposerMentionDragLeaveCapture = (event: React.DragEvent<HTMLFormElement>) => {
     if (!dataTransferHasComposerMention(event.dataTransfer.types)) return;
@@ -3545,10 +3551,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         // Answers are plain text, so a terminal excerpt cannot ride along with one. Writing it
         // to the thread draft instead would hide it until the question closes.
         if (activePendingProgress) {
-          toastManager.add({
-            type: "info",
+          reportComposerSendFailure(composerDraftTarget, {
             title: "终端输出无法添加到问题回答中。",
             description: "先回答或关闭问题，再将其添加到会话中。",
+            variant: "info",
+            actions: [],
           });
           return;
         }

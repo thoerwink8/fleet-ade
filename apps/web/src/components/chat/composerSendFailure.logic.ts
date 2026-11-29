@@ -1,3 +1,25 @@
+import type { ComposerBannerStackItem } from "./ComposerBannerStack";
+
+export interface ComposerBannerActionFailure {
+  readonly title: string;
+  readonly description: string;
+}
+
+export function withComposerBannerActionFailure(
+  item: ComposerBannerStackItem,
+  failure: ComposerBannerActionFailure | undefined,
+  onDismiss: () => void,
+): ComposerBannerStackItem {
+  if (!failure) return item;
+  return {
+    ...item,
+    variant: "error",
+    title: failure.title,
+    description: failure.description,
+    dismissLabel: "关闭操作错误",
+    onDismiss,
+  };
+}
 import { composerTargetKey } from "../../composerDraftStore";
 import type { ComposerThreadTarget } from "../../composerDraftStore";
 
@@ -15,7 +37,10 @@ export interface ComposerSendFailure {
   readonly targetKey: string;
   readonly title: string;
   readonly description?: string;
+  readonly variant?: "error" | "warning" | "info";
   readonly actions: ReadonlyArray<ComposerSendFailureAction>;
+  /** Fanout/recovery entries survive ordinary failures: each model keeps its own retry action. */
+  readonly pinned?: boolean;
 }
 
 export type ComposerSendFailureState = Readonly<Record<string, ReadonlyArray<ComposerSendFailure>>>;
@@ -35,17 +60,22 @@ export function visibleComposerSendFailures(
 }
 
 /**
- * Ordinary send failures replace earlier ones. Fanout and recovery failures opt into retaining
- * sibling entries so one model cannot erase another model's retry actions.
+ * Ordinary send failures replace earlier ordinary ones. Fanout and recovery failures are pinned
+ * entries that survive them, so one paste or send failure cannot erase another model's retry
+ * actions.
  */
 export function upsertComposerSendFailure(
   state: ComposerSendFailureState,
   failure: ComposerSendFailure,
   preserveTargetFailures = false,
 ): ComposerSendFailureState {
-  const current = preserveTargetFailures ? (state[failure.targetKey] ?? []) : [];
-  const withoutSameId = current.filter((entry) => entry.id !== failure.id);
-  return { ...state, [failure.targetKey]: [...withoutSameId, failure] };
+  const current = state[failure.targetKey] ?? [];
+  const retained = preserveTargetFailures
+    ? current
+    : current.filter((entry) => entry.pinned === true);
+  const withoutSameId = retained.filter((entry) => entry.id !== failure.id);
+  const next = preserveTargetFailures ? { ...failure, pinned: true as const } : failure;
+  return { ...state, [failure.targetKey]: [...withoutSameId, next] };
 }
 
 /** Removes one failure, or the whole target for dismissal and deletion. */

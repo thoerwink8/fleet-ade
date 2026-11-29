@@ -47,7 +47,7 @@ import { randomUUID } from "~/lib/utils";
 import { readPreparedConnection } from "~/state/session";
 import { resolveAssetUrl } from "~/assets/assetUrls";
 import { toKindScopedComposerContextId } from "@t3tools/shared/composerContextReferences";
-import { toastManager } from "../ui/toast";
+import { reportComposerSendFailure } from "./composerSendFailureStore";
 import {
   type ComposerDraftContextRecords,
   uploadedContextRecordFromDraft,
@@ -160,10 +160,10 @@ export function useComposerContextImport(input: {
   ) => {
     const fail = (reason: string) => {
       pendingDraftWork.fail(importTargetKey, `无法把“${record.name}”放入这条消息：${reason}`);
-      toastManager.add({
-        type: "error",
+      reportComposerSendFailure(composerDraftTarget, {
         title: `无法把 ${record.name} 放入这条消息`,
         description: `${reason}请移除这个标签，或重新添加文件。`,
+        actions: [],
       });
     };
     let file = copiedComposerAttachmentFile(sourceEnvironmentId, record.attachmentId);

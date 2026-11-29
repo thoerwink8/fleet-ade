@@ -17,7 +17,10 @@ import { OpenAI } from "../Icons";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { InlineButton } from "../ui/button";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
-import { toastManager } from "../ui/toast";
+import {
+  withComposerBannerActionFailure,
+  type ComposerBannerActionFailure,
+} from "./composerSendFailure.logic";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 
 type RecoveryProps = {
@@ -31,6 +34,9 @@ type RecoveryProps = {
   recovery: OrchestrationV2LimitRecovery | null;
   timestampFormat: TimestampFormat;
   onChange: (recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void>;
+  actionFailure?: ComposerBannerActionFailure | undefined;
+  reportActionFailure?: (id: string, failure: ComposerBannerActionFailure) => void;
+  dismissActionFailure?: (id: string) => void;
 };
 
 export function usageLimitRecoveryBannerItem(props: RecoveryProps): ComposerBannerStackItem {
@@ -65,32 +71,34 @@ export function usageLimitRecoveryBannerItem(props: RecoveryProps): ComposerBann
       ? `${when} 自动继续`
       : `${when} 重置`
     : "重置时间未知，请手动重试";
-  if (!chatGptLimit) {
-    return {
-      id: `usage-limit-recovery:${runId}`,
-      variant: "warning",
-      group: "environment",
-      icon: <GaugeIcon />,
-      title: "已达到用量上限",
-      description: resetDescription,
-      actions: recoveryActions,
-    };
-  }
-  // OpenAI's partner guidelines specify this ChatGPT notice and its actions.
-  return {
-    id: `usage-limit-recovery:${runId}`,
-    variant: "warning",
-    group: "environment",
-    icon: <OpenAI aria-hidden="true" />,
-    title: "已达到 ChatGPT 用量上限",
-    description: resetDescription,
-    actions: (
-      <>
-        {recoveryActions}
-        <ChatGptUsageButton size="sm" variant="ghost" />
-      </>
-    ),
-  };
+  const item: ComposerBannerStackItem = !chatGptLimit
+    ? {
+        id: `usage-limit-recovery:${runId}`,
+        variant: "warning",
+        group: "environment",
+        icon: <GaugeIcon />,
+        title: "已达到用量上限",
+        description: resetDescription,
+        actions: recoveryActions,
+      }
+    : {
+        id: `usage-limit-recovery:${runId}`,
+        variant: "warning",
+        group: "environment",
+        // OpenAI's partner guidelines specify this ChatGPT notice and its actions.
+        icon: <OpenAI aria-hidden="true" />,
+        title: "已达到 ChatGPT 用量上限",
+        description: resetDescription,
+        actions: (
+          <>
+            {recoveryActions}
+            <ChatGptUsageButton size="sm" variant="ghost" />
+          </>
+        ),
+      };
+  return withComposerBannerActionFailure(item, props.actionFailure, () =>
+    props.dismissActionFailure?.(item.id),
+  );
 }
 
 export function getUsageLimitRecoveryButtonsState(input: {
@@ -113,7 +121,15 @@ export function getUsageLimitRecoveryButtonsState(input: {
   };
 }
 
-function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: RecoveryProps) {
+function RecoveryActions({
+  runId,
+  resetAt,
+  recovery,
+  snoozedUntil,
+  onChange,
+  reportActionFailure,
+  dismissActionFailure,
+}: RecoveryProps) {
   const [pendingResume, setPendingResume] = useState(false);
   const [pendingSnooze, setPendingSnooze] = useState(false);
 
@@ -127,9 +143,10 @@ function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: R
   async function toggle(action: "resume" | "snooze") {
     if (resetAt === null) return;
     if (action === "resume" ? pendingResume : pendingSnooze) return;
+    const id = `usage-limit-recovery:${runId}`;
+    dismissActionFailure?.(id);
     if (action === "snooze" && !snoozed && Date.parse(resetAt) <= Date.now()) {
-      toastManager.add({
-        type: "error",
+      reportActionFailure?.(id, {
         title: "无法暂缓会话",
         description: "重置时间已过，请手动重试这个会话。",
       });
@@ -146,8 +163,7 @@ function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: R
         ...(action === "resume" ? { autoResume: !scheduled } : { snooze: !snoozed }),
       });
     } catch (cause) {
-      toastManager.add({
-        type: "error",
+      reportActionFailure?.(id, {
         title: action === "resume" ? "无法修改自动继续" : "无法暂缓会话",
         description: cause instanceof Error ? cause.message : "发生错误。",
       });
