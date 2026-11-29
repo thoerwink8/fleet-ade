@@ -372,9 +372,15 @@ const make = Effect.gen(function* () {
       // A machine that takes the work over continues the pushed commits: fetch the
       // remote head of this branch first and fall back to main only for a branch
       // that was never pushed. Reading the remote head is what makes takeover lossless.
-      const remoteHead = yield* git
+      const remoteHeadExit = yield* git
         .fetchWorktreeBaseCommit({ cwd, refName: branch })
-        .pipe(Effect.orElseSucceed(() => null));
+        .pipe(Effect.exit);
+      // A read failure is not "never pushed": falling back to main would restart
+      // the branch from scratch, so the dispatch refuses and the run retries later.
+      if (Exit.isFailure(remoteHeadExit)) {
+        return yield* failed("remote branch head is unreadable; refusing to restart from main");
+      }
+      const remoteHead = remoteHeadExit.value;
       if (existing.includes(branch)) {
         if (remoteHead !== null) {
           // A stale local branch fast-forwards to the pushed head; a diverged one is

@@ -91,6 +91,8 @@ interface FakeGit {
   readonly ancestorPairs: Set<string>;
   /** every branch --force call, in order. */
   readonly forceAdvances: Array<{ readonly branch: string; readonly sha: string }>;
+  /** branches whose remote-head read fails instead of answering. */
+  readonly unreadable: Set<string>;
   readonly creations: Array<{
     readonly refName: string;
     readonly newRefName?: string;
@@ -159,6 +161,9 @@ const sessionLayer = (
   const git = Layer.succeed(GitWorkflowService.GitWorkflowService, {
     fetchWorktreeBaseCommit: (input: { readonly refName: string }) => {
       const pushed = fake.remoteHeads.get(input.refName);
+      if (fake.unreadable.has(input.refName)) {
+        return Effect.fail(new FakeWorktreeError({ detail: "remote read failed" }));
+      }
       if (input.refName === "main") {
         return Effect.succeed({ commitSha: "base", remoteRefName: "origin/main" });
       }
@@ -332,6 +337,7 @@ const run = <E, R>(
       localShas: new Map(),
       ancestorPairs: new Set(),
       forceAdvances: [],
+      unreadable: new Set(),
       creations: [],
     };
     yield* body({ opened, created, visible, git }).pipe(
@@ -741,6 +747,41 @@ describe("DispatchSession", () => {
             baseRefName: "refs/remotes/origin/pipeline/5",
           },
         ]);
+      }),
+    ),
+  );
+
+  it.effect("远端分支头读不到时拒绝派发：不建树、不推、写明读不到", () =>
+    run(enabled, [issue(5)], ({ created, opened, git }) =>
+      Effect.gen(function* () {
+        const branch = worktreeBranch("thoerwink8/fleet-ade", 5);
+        git.remoteHeads.set(branch, "pushed-sha");
+        git.unreadable.add(branch);
+        yield* (yield* PipelineRuns).tick;
+        yield* (yield* DispatchSession.DispatchSession).tick;
+
+        // 读不到就失败：这轮既不建树也不推，续一次后下轮重试。
+        assert.deepStrictEqual(yield* Ref.get(created), []);
+        assert.deepStrictEqual(yield* Ref.get(opened), []);
+        assert.deepStrictEqual(git.creations, []);
+        assert.deepStrictEqual(git.forceAdvances, []);
+        const renewed = (yield* (yield* PipelineRuns).list).runs;
+        assert.strictEqual(renewed.length, 1);
+        assert.strictEqual(renewed[0]?.status, "claimed");
+        assert.strictEqual(renewed[0]?.detail, "已续一次");
+        assert.strictEqual(renewed[0]?.renewedOnce, true);
+
+        // 远端还是读不到：续过一次的认领这次卡住，原因写明读不到。
+        yield* (yield* DispatchSession.DispatchSession).tick;
+        assert.deepStrictEqual(yield* Ref.get(created), []);
+        const stuck = (yield* (yield* PipelineRuns).list).runs;
+        assert.strictEqual(stuck.length, 1);
+        assert.strictEqual(stuck[0]?.status, "stuck");
+        assert.strictEqual(stuck[0]?.stuckReason, "会话失败");
+        assert.strictEqual(
+          stuck[0]?.detail,
+          "remote branch head is unreadable; refusing to restart from main",
+        );
       }),
     ),
   );

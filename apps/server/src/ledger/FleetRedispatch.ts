@@ -90,8 +90,9 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
   const asFleetClaimsError = (error: unknown) =>
     isFleetClaimsError(error) ? error : storageError(error);
 
-  // Invoked once at construction: the service interface holds the effect itself, not a call.
-  const tick = Effect.fn("FleetRedispatch.tick")(function* () {
+  // Effect.gen, not Effect.fn: the interface holds the effect itself, so there is
+  // no reusable call site to name. The span keeps the trace boundary.
+  const tick = Effect.gen(function* () {
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
     const snapshot = yield* terms
@@ -234,7 +235,7 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
 
     yield* summary.setAwaitingMachine(awaitingMachine).pipe(Effect.mapError(asFleetClaimsError));
     return { coordinator: true, assigned, awaitingMachine };
-  })();
+  }).pipe(Effect.withSpan("FleetRedispatch.tick"));
 
   return FleetRedispatch.of({ tick });
 });
