@@ -150,6 +150,7 @@ import * as FleetClaims from "./ledger/FleetClaims.ts";
 import * as FleetCoordinator from "./ledger/FleetCoordinator.ts";
 import * as FleetCoordinatorSessions from "./ledger/FleetCoordinatorSessions.ts";
 import * as FleetHeartbeat from "./ledger/FleetHeartbeat.ts";
+import * as FleetRedispatch from "./ledger/FleetRedispatch.ts";
 import * as FleetSummaryReporter from "./ledger/FleetSummaryReporter.ts";
 import * as Scheduler from "./scheduling/Scheduler.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
@@ -633,6 +634,18 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* scheduler.register("fleet-summary-cleanup", summary.cleanupDone);
     }),
   ).pipe(Layer.provide(Scheduler.layer), Layer.provide(FleetSummary.layer)),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const scheduler = yield* Scheduler.Scheduler;
+      const redispatch = yield* FleetRedispatch.FleetRedispatch;
+      yield* scheduler.register("fleet-redispatch", redispatch.tick.pipe(Effect.asVoid));
+    }),
+  ).pipe(
+    Layer.provide(Scheduler.layer),
+    Layer.provide(FleetRedispatch.layer),
+    Layer.provide(FleetClaims.layerShared),
+    Layer.provide(FleetSummary.layer),
+  ),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,

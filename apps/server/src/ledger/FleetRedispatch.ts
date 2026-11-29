@@ -1,0 +1,259 @@
+import {
+  EnvironmentId,
+  type FleetClaimKey,
+  FleetClaimsError,
+  type FleetTaskStatus,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as CoordinatorTerm from "./coordinatorTerm.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as FleetClaims from "./FleetClaims.ts";
+import * as FleetSummary from "./FleetSummary.ts";
+import * as NodeReads from "./nodeReads.ts";
+import * as LedgerDb from "./LedgerDb.ts";
+
+/** Mirrors the lease write side: a heartbeat older than this means the machine is gone. */
+const ENVIRONMENT_ONLINE_TTL_MS = 90_000;
+/** Active leases one machine may hold before redispatch treats it as full. */
+const MACHINE_ACTIVE_LEASE_CAP = 4;
+/** Holder identity of a redispatched attempt. It must differ from every environment id: renewals match holder_environment, and equality would flip them to session scope. */
+const REDISPATCH_HOLDER = "redispatch";
+
+interface ClaimRow {
+  readonly repo: string;
+  readonly issue: number;
+  readonly task_id: string;
+  readonly claimed_by: string;
+  readonly holder_environment: string | null;
+  readonly lease_until: string;
+  readonly attempt: number;
+  readonly fencing: string | null;
+  readonly state: string | null;
+  readonly parent_task_id: string | null;
+  readonly task_status: FleetTaskStatus;
+}
+
+export interface RedispatchAssignment {
+  readonly repo: string;
+  readonly issue: number;
+  readonly taskId: string;
+  readonly environmentId: string;
+  readonly attempt: number;
+}
+
+export interface RedispatchTickResult {
+  readonly coordinator: boolean;
+  readonly assigned: ReadonlyArray<RedispatchAssignment>;
+  /** Expired subtasks that stayed undispatched because no online machine had capacity. */
+  readonly awaitingMachine: ReadonlyArray<FleetClaimKey>;
+}
+
+export class FleetRedispatch extends Context.Service<
+  FleetRedispatch,
+  {
+    /** One decision round. A machine that does not hold the coordinator term answers empty. */
+    readonly tick: Effect.Effect<RedispatchTickResult, FleetClaimsError>;
+  }
+>()("t3/ledger/FleetRedispatch") {}
+
+const keyOf = (row: { readonly repo: string; readonly issue: number; readonly task_id: string }) =>
+  `${row.repo}\n${row.issue}\n${row.task_id}`;
+
+const leaseHeld = (row: ClaimRow, nowMs: number) =>
+  row.state === "running" && Date.parse(row.lease_until) > nowMs;
+
+/** Terminal per-attempt truth: completed and cancelled never re-enter dispatch. */
+const terminal = (status: FleetTaskStatus) => status === "completed" || status === "cancelled";
+
+const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number) {
+  const sql = yield* SqlClient.SqlClient;
+  const terms = yield* CoordinatorTerm.CoordinatorTerm;
+  const fleetClaims = yield* FleetClaims.FleetClaims;
+  const summary = yield* FleetSummary.FleetSummary;
+  const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
+  const fleetId = yield* environment.getEnvironmentId;
+  yield* NodeReads.migrate;
+
+  const storageError = (cause: unknown) =>
+    new FleetClaimsError({
+      reason: "storage",
+      message: "Fleet redispatch storage is unavailable.",
+      cause,
+    });
+  const isFleetClaimsError = Schema.is(FleetClaimsError);
+  const asFleetClaimsError = (error: unknown) =>
+    isFleetClaimsError(error) ? error : storageError(error);
+
+  // Invoked once at construction: the service interface holds the effect itself, not a call.
+  const tick = Effect.fn("FleetRedispatch.tick")(function* () {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+    const snapshot = yield* terms
+      .read(CoordinatorTerm.FLEET_TERM_KEY)
+      .pipe(Effect.mapError(storageError));
+    if (snapshot.term > 0 && snapshot.coordinatorId !== fleetId) {
+      return { coordinator: false, assigned: [], awaitingMachine: [] };
+    }
+
+    // The coordinator itself is online whenever this loop runs; heartbeats only
+    // ever arrive for linked machines that execute, so self is written here.
+    yield* sql`
+      INSERT INTO fleet_environment_heartbeats (environment_id, last_seen)
+      VALUES (${fleetId}, ${nowIso})
+      ON CONFLICT(environment_id) DO UPDATE SET last_seen = excluded.last_seen
+    `.pipe(Effect.mapError(storageError));
+
+    const scan = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const rows = yield* sql<ClaimRow>`
+            SELECT repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
+              fencing, state, parent_task_id, task_status
+            FROM node_claims
+          `;
+          const heartbeatCutoff = DateTime.formatIso(
+            DateTime.makeUnsafe(nowMs - ENVIRONMENT_ONLINE_TTL_MS),
+          );
+          const heartbeats = yield* sql<{ readonly environment_id: string }>`
+            SELECT environment_id FROM fleet_environment_heartbeats
+            WHERE last_seen > ${heartbeatCutoff}
+          `;
+          return { rows, heartbeats };
+        }),
+      )
+      .pipe(Effect.mapError(storageError));
+
+    const rowsByKey = new Map(scan.rows.map((row) => [keyOf(row), row]));
+    // Walk up the chain: a completed, cancelled, missing or cyclic parent ends
+    // the line, so its subtasks never re-enter dispatch. An expired or released
+    // parent does not end it; that is the parent's own takeover problem.
+    const parentEnded = (row: ClaimRow) => {
+      const visited = new Set<string>([keyOf(row)]);
+      let parentId = row.parent_task_id;
+      while (parentId !== null) {
+        const parent = rowsByKey.get(`${row.repo}\n${row.issue}\n${parentId}`);
+        if (parent === undefined) return true;
+        if (terminal(parent.task_status)) return true;
+        if (!visited.add(keyOf(parent))) return true;
+        parentId = parent.parent_task_id;
+      }
+      return false;
+    };
+
+    // Only machines the fleet can still hear are candidates; the dead holder is
+    // excluded implicitly when its heartbeats stopped. Capacity is the machine's
+    // active leases, the only cross-machine load the coordinator can measure.
+    const online = new Set(scan.heartbeats.map((row) => row.environment_id));
+    // Assignments inside this round count toward load immediately, or one round
+    // would pile every expired subtask onto the same least-loaded machine.
+    const loads = new Map<string, number>();
+    for (const row of scan.rows) {
+      if (row.holder_environment !== null && leaseHeld(row, nowMs)) {
+        loads.set(row.holder_environment, (loads.get(row.holder_environment) ?? 0) + 1);
+      }
+    }
+    const selectMachine = () => {
+      // Load decides first; on ties a dedicated executor beats the coordinator,
+      // which already carries the control plane.
+      const candidates = [...online]
+        .map((environmentId) => ({ environmentId, load: loads.get(environmentId) ?? 0 }))
+        .filter((candidate) => candidate.load < activeLeaseCap)
+        .toSorted(
+          (left, right) =>
+            left.load - right.load ||
+            Number(left.environmentId === fleetId) - Number(right.environmentId === fleetId) ||
+            left.environmentId.localeCompare(right.environmentId),
+        );
+      return candidates[0]?.environmentId;
+    };
+    const leaseUntil = DateTime.formatIso(DateTime.makeUnsafe(nowMs + 90_000));
+    const assigned: Array<RedispatchAssignment> = [];
+    const awaitingMachine: Array<FleetClaimKey> = [];
+
+    for (const row of scan.rows.toSorted((left, right) =>
+      keyOf(left).localeCompare(keyOf(right)),
+    )) {
+      if (row.parent_task_id === null) continue;
+      if (terminal(row.task_status)) continue;
+      if (leaseHeld(row, nowMs)) continue;
+      if (parentEnded(row)) continue;
+      const target = selectMachine();
+      if (target === undefined) {
+        awaitingMachine.push({ repo: row.repo, issue: row.issue, taskId: row.task_id });
+        continue;
+      }
+      const attempt = row.attempt + 1;
+      const fencing = String(attempt);
+      const won = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* fleetClaims.requireCoordinator;
+            // The guard re-verifies the exact snapshot inside the write
+            // transaction: two racing rounds cannot produce a second attempt.
+            const updated = yield* sql<{ readonly attempt: number }>`
+              UPDATE node_claims SET
+                claimed_by = ${REDISPATCH_HOLDER}, holder_environment = ${target},
+                lease_until = ${leaseUntil}, executor = 'fleet', state = 'running',
+                fencing = ${fencing}, attempt = ${attempt},
+                claim_idempotency_key = ${`redispatch\n${row.repo}\n${row.issue}\n${row.task_id}\n${row.attempt}`},
+                renew_idempotency_key = NULL, renew_lease_until = NULL,
+                release_idempotency_key = NULL, task_status = 'working'
+              WHERE repo = ${row.repo} AND issue = ${row.issue} AND task_id = ${row.task_id}
+                AND attempt = ${row.attempt} AND state IS ${row.state}
+                AND claimed_by = ${row.claimed_by}
+                AND holder_environment IS ${row.holder_environment}
+                AND lease_until = ${row.lease_until}
+                AND task_status = ${row.task_status}
+                AND parent_task_id IS ${row.parent_task_id}
+                AND NOT (state = 'running' AND lease_until > ${nowIso})
+              RETURNING attempt
+            `;
+            return updated[0]?.attempt === attempt;
+          }),
+        )
+        .pipe(Effect.mapError(asFleetClaimsError));
+      if (won) {
+        // A machine back online is a valid takeover target for a row it dropped;
+        // fencing, not machine identity, rejects the old attempt.
+        loads.set(target, (loads.get(target) ?? 0) + 1);
+        assigned.push({
+          repo: row.repo,
+          issue: row.issue,
+          taskId: row.task_id,
+          environmentId: target,
+          attempt,
+        });
+      }
+    }
+
+    yield* summary.setAwaitingMachine(awaitingMachine).pipe(Effect.mapError(asFleetClaimsError));
+    return { coordinator: true, assigned, awaitingMachine };
+  })();
+
+  return FleetRedispatch.of({ tick });
+});
+
+export const layer = Layer.effect(FleetRedispatch, make(MACHINE_ACTIVE_LEASE_CAP)).pipe(
+  Layer.provide(LedgerDb.layer),
+);
+
+export const layerForTest = (
+  filename = ":memory:",
+  fleetId = "coordinator",
+  activeLeaseCap = MACHINE_ACTIVE_LEASE_CAP,
+) =>
+  Layer.effect(FleetRedispatch, make(activeLeaseCap)).pipe(
+    Layer.provideMerge(FleetClaims.layerForTest(filename, fleetId)),
+    Layer.provideMerge(FleetSummary.layerForTest(filename)),
+    Layer.provide(
+      Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(EnvironmentId.make(fleetId)),
+      }),
+    ),
+  );

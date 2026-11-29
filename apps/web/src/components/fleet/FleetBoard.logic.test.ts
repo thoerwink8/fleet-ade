@@ -159,6 +159,9 @@ it("formats reasons, ages and machine names", () => {
     "出错了 · 这台电脑已不在处理这单",
   );
   expect(fleetStaleReason({ stale: false, staleReason: "lease lost" })).toBeNull();
+  expect(fleetStaleReason({ stale: true, staleReason: "awaiting machine" })).toBe(
+    "等机器 · 没有可用的执行机",
+  );
   const at = "2026-01-01T00:00:00Z";
   const now = Date.parse("2026-01-01T00:02:00Z");
   expect(fleetStatusAge(at, now, true)).toBe("状态截至 2 分钟前");
