@@ -14,6 +14,7 @@ import {
   FleetSummaryTombstoneKey,
   FleetSummaryWriteResult,
   phaseFromSessionRun,
+  FLEET_TASK_ATTEMPT_CAP,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -105,6 +106,7 @@ const managedStaleReasons: Record<string, true> = {
   "lease lost": true,
   "environment offline": true,
   "awaiting machine": true,
+  "redispatch cap reached": true,
 };
 const managed = (reason: string | undefined) =>
   reason === undefined || managedStaleReasons[reason] === true;
@@ -600,7 +602,11 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
         .withTransaction(
           Effect.gen(function* () {
             const rows = yield* sql<
-              RowRecord & { readonly has_lease: number; readonly offline: number }
+              RowRecord & {
+                readonly has_lease: number;
+                readonly offline: number;
+                readonly capped: number;
+              }
             >`
               SELECT summary.*, EXISTS (
                 SELECT 1 FROM node_claims AS claim
@@ -612,25 +618,37 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
                 SELECT heartbeat.last_seen <= ${heartbeatCutoff}
                 FROM fleet_environment_heartbeats AS heartbeat
                 WHERE heartbeat.environment_id = summary.environment_id
-              ), summary.updated_at <= ${heartbeatCutoff}) AS offline
+              ), summary.updated_at <= ${heartbeatCutoff}) AS offline, EXISTS (
+                SELECT 1 FROM node_claims AS claim
+                WHERE claim.repo = summary.repo AND claim.issue = summary.issue
+                  AND claim.task_id = summary.task_id
+                  AND claim.parent_task_id IS NOT NULL
+                  AND claim.task_status IN ('failed', 'interrupted')
+                  AND claim.attempt >= ${FLEET_TASK_ATTEMPT_CAP}
+              ) AS capped
               FROM fleet_summary_rows AS summary ORDER BY summary.row_id
             `;
             const changes: Array<FleetSummaryChangeEvent> = [];
             for (const record of rows) {
               const row = toRow(record);
-              if (row.phase === "done") continue;
+              // A capped task's session ended, so its row reads done: the cap
+              // is the one fact done rows still have to show, or the task would
+              // look like it finished normally and vanish in a day.
+              if (row.phase === "done" && record.capped !== 1) continue;
               if (!managed(row.staleReason)) continue;
               const staleReason =
-                row.repo !== undefined &&
-                row.issue !== undefined &&
-                row.taskId !== undefined &&
-                awaiting.has(keyOfTask(row.repo, row.issue, row.taskId))
-                  ? "awaiting machine"
-                  : record.offline === 1
-                    ? "environment offline"
-                    : record.kind === "task" && record.has_lease === 0
-                      ? "lease lost"
-                      : undefined;
+                record.capped === 1
+                  ? "redispatch cap reached"
+                  : row.repo !== undefined &&
+                      row.issue !== undefined &&
+                      row.taskId !== undefined &&
+                      awaiting.has(keyOfTask(row.repo, row.issue, row.taskId))
+                    ? "awaiting machine"
+                    : record.offline === 1
+                      ? "environment offline"
+                      : record.kind === "task" && record.has_lease === 0
+                        ? "lease lost"
+                        : undefined;
               const stale = staleReason !== undefined;
               if (row.stale === stale && row.staleReason === staleReason) continue;
               const revision = yield* nextRevision;
