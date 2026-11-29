@@ -20,6 +20,7 @@ import {
   backgroundWorkCounts,
   backgroundWorkElapsedText,
   backgroundWorkHeading,
+  backgroundWorkRepoLabel,
   backgroundWorkRepoOptions,
   filterBackgroundWorkByRepo,
   backgroundWorkRowsFromChildren,
@@ -303,7 +304,7 @@ describe("background work rows", () => {
         "等你批准",
       ],
       [{ phase: "卡住", reason: "等你批准改文件", needsYou: true }, "needs_approval", "等你批准"],
-      [{ phase: "卡住", reason: "等你确认", needsYou: true }, "needs_answer", "等你回答"],
+      [{ phase: "卡住", reason: "等你确认", needsYou: true }, "needs_approval", "等你批准"],
       [{ phase: "卡住", reason: "要重新登录", needsYou: true }, "needs_answer", "等你回答"],
       [
         { phase: "卡住", reason: "执行环境连不上", needsYou: true, stale: true },
@@ -703,5 +704,22 @@ describe("second line text", () => {
     const line = backgroundWorkSecondLineFor({ ...base, ...patch }, NOW, word);
     expect(line?.text).toBe(expected);
     expect((line?.text ?? "").split(word).length - 1).toBe(1);
+  });
+});
+
+describe("background work repo label", () => {
+  it("writes a local project as owner/name so it matches the other computers' repos", () => {
+    expect(
+      backgroundWorkRepoLabel({
+        title: "fleet-ade",
+        repositoryIdentity: { owner: "example", name: "fleet-ade" },
+      }),
+    ).toBe("example/fleet-ade");
+    // No git remote: the title stands in.
+    expect(backgroundWorkRepoLabel({ title: "scratch", repositoryIdentity: null })).toBe("scratch");
+    expect(backgroundWorkRepoLabel({ title: "scratch", repositoryIdentity: { name: "x" } })).toBe(
+      "scratch",
+    );
+    expect(backgroundWorkRepoLabel(null)).toBeNull();
   });
 });

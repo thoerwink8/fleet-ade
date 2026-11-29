@@ -145,6 +145,27 @@ export function backgroundWorkHeading(counts: BackgroundWorkCounts): string {
   return `${counts.running} 运行中 · ${counts.attention} 等你处理`;
 }
 
+/**
+ * A local project's repo written as owner/name, the shape other computers report. A project with
+ * no git remote has no owner, so its title stands in.
+ */
+export function backgroundWorkRepoLabel(
+  project:
+    | {
+        readonly title: string;
+        readonly repositoryIdentity?: {
+          readonly owner?: string | undefined;
+          readonly name?: string | undefined;
+        } | null;
+      }
+    | null
+    | undefined,
+): string | null {
+  if (project === null || project === undefined) return null;
+  const identity = project.repositoryIdentity;
+  return identity?.owner && identity.name ? `${identity.owner}/${identity.name}` : project.title;
+}
+
 /** Repos present across the rows, sorted. The filter only appears when there are two or more. */
 export function backgroundWorkRepoOptions(
   rows: ReadonlyArray<Pick<BackgroundWorkRowInput, "repo">>,
@@ -446,7 +467,8 @@ export function backgroundWorkChildStatus(child: {
   if (child.phase === "做完") return child.conclusion === "已取消" ? "cancelled" : "completed";
   if (reason === SILENT_REASON || reason === "超时") return "running";
   if (child.stale === true) return "running";
-  if (reason.startsWith("等你批准")) return "needs_approval";
+  // 等你确认 is the server's blocking approval for an MCP question, so it reads as an approval.
+  if (reason.startsWith("等你批准") || reason.startsWith("等你确认")) return "needs_approval";
   if (
     reason === "在等你回答" ||
     reason.startsWith("等你") ||

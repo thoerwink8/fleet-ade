@@ -31,6 +31,7 @@ import {
   backgroundWorkCounts,
   backgroundWorkElapsedText,
   backgroundWorkHeading,
+  backgroundWorkRepoLabel,
   backgroundWorkRepoOptions,
   backgroundWorkRowStatusWord,
   backgroundWorkSecondLineFor,
@@ -261,13 +262,14 @@ export function ThreadDetailsTasks(props: {
 
   // The same roster the composer banner reads, so the count here and there agree.
   const pendingTasks = deriveThreadPendingBackgroundTasks(projection);
+  // Pushed by the server: the whole list once, then only the rows that change.
   const childrenQuery = useEnvironmentQuery(
-    orchestrationEnvironment.commandChildren({
+    orchestrationEnvironment.v2.commandChildrenLive({
       environmentId: props.environmentId,
       input: { threadId: props.threadId },
     }),
   );
-  const children = childrenQuery.data?.children ?? [];
+  const children = childrenQuery.data ?? [];
 
   const sessionDriver =
     projection?.providerThreads.find(
@@ -301,25 +303,27 @@ export function ThreadDetailsTasks(props: {
     sessionAgentName,
   );
   const childRows = backgroundWorkRowsFromChildren(childSessions, folded.used);
-  // A row that names no repo of its own (a local one) takes the project of its child thread, or
-  // else the project of this session, so the repo filter counts local repos too.
-  const projectTitleOf = (projectId: string | undefined) =>
-    projects.find((entry) => entry.environmentId === props.environmentId && entry.id === projectId)
-      ?.title ?? null;
+  // A local row names no repo of its own, so it takes its child thread's project, else this
+  // session's, written as owner/name like the other computers' repos. A subagent that runs on
+  // another computer keeps no repo until its summary arrives.
+  const projectOf = (projectId: string | undefined) =>
+    projects.find((entry) => entry.environmentId === props.environmentId && entry.id === projectId);
   const shellProjectId = (threadId: string | null) =>
     threadId === null
       ? undefined
       : shells.find((entry) => entry.environmentId === props.environmentId && entry.id === threadId)
           ?.projectId;
-  const sessionRepo = projectTitleOf(shellProjectId(props.threadId));
-  const allRows = [...folded.rows, ...commandRows, ...childRows].map((row) =>
-    row.repo !== null || row.machine !== null
-      ? row
-      : {
-          ...row,
-          repo: projectTitleOf(shellProjectId(row.summaryThreadId)) ?? sessionRepo,
-        },
-  );
+  const sessionRepo = backgroundWorkRepoLabel(projectOf(shellProjectId(props.threadId)));
+  const allRows = [...folded.rows, ...commandRows, ...childRows].map((row) => {
+    if (row.repo !== null || row.machine !== null) return row;
+    if (row.source === "subagent" && row.childThreadId === null && row.summaryThreadId !== null) {
+      return row;
+    }
+    return {
+      ...row,
+      repo: backgroundWorkRepoLabel(projectOf(shellProjectId(row.summaryThreadId))) ?? sessionRepo,
+    };
+  });
   const repoOptions = backgroundWorkRepoOptions(allRows);
   const activeRepo = repoFilter !== null && repoOptions.includes(repoFilter) ? repoFilter : null;
   const section = presentBackgroundWorkSection(
@@ -331,13 +335,15 @@ export function ThreadDetailsTasks(props: {
     children.length > 0 ? backgroundWorkHeading(backgroundWorkCounts(allRows)) : "后台任务";
   const visibleRows = [...section.active, ...section.failed];
 
-  const activeRowKey = section.active.map((row) => row.id).join("\n");
+  // Keyed on every live row, not the filtered ones: a row the repo filter hides is still stopping.
+  const liveRows = allRows.filter((row) => isActiveBackgroundWork(row.status));
+  const activeRowKey = liveRows.map((row) => row.id).join("\n");
   // Stop markers end with the row's active state; a later row reusing the id must not inherit
   // 正在停止. Pruned during render (the derived-state pattern), not in an effect.
   const [prunedActiveKey, setPrunedActiveKey] = useState(activeRowKey);
   if (prunedActiveKey !== activeRowKey) {
     setPrunedActiveKey(activeRowKey);
-    const activeIds = new Set(section.active.map((row) => row.id));
+    const activeIds = new Set(liveRows.map((row) => row.id));
     setStoppingIds((prev) => {
       const next = new Set([...prev].filter((id) => activeIds.has(id)));
       return next.size === prev.size ? prev : next;

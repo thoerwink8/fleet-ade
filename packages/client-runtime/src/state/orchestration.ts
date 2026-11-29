@@ -15,6 +15,11 @@ import type { HttpClient } from "effect/http";
 import { Atom } from "effect/reactivity";
 
 import {
+  applyCommandChildrenEvent,
+  commandChildrenList,
+  EMPTY_COMMAND_CHILDREN,
+} from "./commandChildren.ts";
+import {
   applyCommandOutputFrame,
   EMPTY_COMMAND_OUTPUT,
   type CommandOutputView,
@@ -87,8 +92,6 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       tag: ORCHESTRATION_V2_WS_METHODS.commandChildren,
       staleTimeMs: 0,
       idleTtlMs: 0,
-      // The section shows counts, minutes, and silence from these rows, so a one-time read goes stale.
-      refreshIntervalMs: 5_000,
     }),
     threadTitles: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",
@@ -175,6 +178,22 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
           frames.pipe(
             Stream.scan(() => EMPTY_COMMAND_OUTPUT, applyCommandOutputFrame),
             Stream.filter((view) => view !== EMPTY_COMMAND_OUTPUT),
+          ),
+      }),
+      // A commander session's child summaries, live: the server pushes the whole list once, then
+      // only rows that changed (or were deleted). Folded into one list, oldest first, so a session
+      // with more than one page of children is complete. Read it with `useEnvironmentQuery`; the
+      // value is `null` until the first row arrives, and stays `null` for a session with no children.
+      commandChildrenLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+        label: "environment-data:orchestration-v2:command-children",
+        tag: ORCHESTRATION_V2_WS_METHODS.subscribeCommandChildren,
+        idleTtlMs: 0,
+        // `scan` emits its seed first; skipping it keeps the list "loading" until the first row.
+        transform: (events) =>
+          events.pipe(
+            Stream.scan(() => EMPTY_COMMAND_CHILDREN, applyCommandChildrenEvent),
+            Stream.filter((state) => state !== EMPTY_COMMAND_CHILDREN),
+            Stream.map(commandChildrenList),
           ),
       }),
       // The open thread's predicted next prompt, while its composer is mounted. An older server
