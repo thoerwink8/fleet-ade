@@ -387,7 +387,8 @@ describe("Grok native questions", () => {
       const path = yield* Path.Path;
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const workspace = yield* fs.makeTempDirectoryScoped({ prefix: "grok-turn-usage-" });
-      // Usage payload copied from the recorded grok_monitor turn_completed notification.
+      // Verbatim usage object from grok_transcript.ndjson line 133, the recorded grok_monitor
+      // turn_completed notification.
       const usagePayload = {
         inputTokens: 45396,
         outputTokens: 927,
@@ -397,16 +398,18 @@ describe("Grok native questions", () => {
         reasoningTokens: 873,
         modelCalls: 2,
         apiDurationMs: 13136,
-        costUsdTicks: 1_000_000_000,
+        costUsdTicks: 311283600,
         modelUsage: {
-          "grok-build": {
+          "grok-4.7-build": {
             inputTokens: 45396,
             outputTokens: 927,
+            totalTokens: 46323,
             cachedReadTokens: 3200,
             cacheCreationTokens: 0,
             reasoningTokens: 873,
+            modelCalls: 2,
             apiDurationMs: 13136,
-            costUsdTicks: 1_000_000_000,
+            costUsdTicks: 311283600,
           },
         },
       };
@@ -588,14 +591,34 @@ describe("Grok native questions", () => {
       assert.lengthOf(rows, 1);
       const [row] = rows;
       assert.equal(row?.granularity, "turn");
-      assert.equal(row?.model, "grok-build");
+      assert.equal(row?.model, "grok-4.7-build");
       assert.equal(row?.uncachedInputTokens, 42196);
       assert.equal(row?.cachedInputTokens, 3200);
       assert.equal(row?.cacheCreationTokens, 0);
       assert.equal(row?.outputTokens, 927);
       assert.equal(row?.reasoningTokens, 873);
       assert.equal(row?.durationMs, 13136);
-      assert.equal(row?.reportedCostUsd, 0.1);
+      if (row === undefined) throw new Error("expected a usage row");
+      assert.closeTo(row.reportedCostUsd ?? Number.NaN, 0.03112836, 1e-9);
+      // Grok input already counts the cached shares; the turn snapshot and the usage row split
+      // the same total the same way.
+      const turnUsage = events.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.equal(turnUsage?.type, "provider_turn.updated");
+      if (turnUsage?.type !== "provider_turn.updated") throw new Error("unreachable");
+      const snapshot = turnUsage.providerTurn.turnTokenUsage;
+      assert.equal(snapshot?.usageStatus, "complete");
+      assert.equal(snapshot?.inputTokens, 45396);
+      assert.equal(snapshot?.inputTokens, 42196 + 3200 + 0);
+      assert.equal(
+        (row?.uncachedInputTokens ?? 0) +
+          (row?.cachedInputTokens ?? 0) +
+          (row?.cacheCreationTokens ?? 0),
+        snapshot?.inputTokens,
+      );
+      assert.equal(snapshot?.outputTokens, row?.outputTokens);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

@@ -8915,6 +8915,80 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("flushes an unended invocation with null duration when the turn is interrupted", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-interrupt-flush"),
+          text: "Continue.",
+          attachments: [],
+        }),
+      );
+      // Generation starts and reports usage, but message_stop never arrives before the interrupt.
+      yield* harness.offerAndWait(
+        usageStreamFrame({
+          type: "message_start",
+          message: {
+            id: "msg_interrupt_flush",
+            model: "claude-sonnet-4-6",
+            usage: {
+              input_tokens: 5,
+              cache_creation_input_tokens: 100,
+              cache_read_input_tokens: 200,
+              output_tokens: 7,
+            },
+          },
+        }),
+      );
+      yield* harness.offerAndWait(
+        usageStreamFrame({
+          type: "message_delta",
+          delta: { stop_reason: null, stop_sequence: null },
+          usage: {
+            input_tokens: 5,
+            cache_creation_input_tokens: 100,
+            cache_read_input_tokens: 200,
+            output_tokens: 42,
+          },
+        }),
+      );
+      // The CLI answers an interrupt with its own aborted result before message_stop.
+      yield* harness.offerAndWait(
+        makeResultFrame({
+          uuid: "interrupt-flush-result",
+          result: "",
+          terminalReason: "aborted_streaming",
+        }),
+      );
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+      const rows = harness.events.flatMap((event) =>
+        event.type === "turn_usage.recorded" ? [event.usage] : [],
+      );
+      assert.lengthOf(rows, 1);
+      const [row] = rows;
+      assert.equal(row?.granularity, "invocation");
+      assert.equal(row?.nativeInvocationId, "msg_interrupt_flush");
+      assert.equal(row?.uncachedInputTokens, 5);
+      assert.equal(row?.cachedInputTokens, 200);
+      assert.equal(row?.cacheCreationTokens, 100);
+      assert.equal(row?.outputTokens, 42);
+      assert.isNull(row?.durationMs);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect.each(["root", "mcp", "subagent", "remote"] as const)(
     "asks Claude for suggestions only on threads a person drives (%s)",
     (lineage) =>
