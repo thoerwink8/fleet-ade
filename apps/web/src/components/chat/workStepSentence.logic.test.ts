@@ -186,6 +186,33 @@ describe("agent-given descriptions come from the server's description field", ()
     });
     expect(describe_(tool)).toBe("无法完成：查一下构建配置");
   });
+
+  it.each(["Task", "Agent", "Monitor"])("takes the description of Claude's built-in %s", (name) => {
+    const tool = entry({
+      itemType: "dynamic_tool",
+      structuredPayload: {
+        type: "dynamic_tool",
+        toolName: name,
+        title: null,
+        input: { description: "查一下构建配置" },
+      } as never,
+    });
+    expect(agentGivenDescription(tool)).toBe("查一下构建配置");
+  });
+
+  it("ignores a description parameter on an MCP tool", () => {
+    const tool = entry({
+      itemType: "dynamic_tool",
+      structuredPayload: {
+        type: "dynamic_tool",
+        toolName: "mcp__tracker__create_issue",
+        title: null,
+        input: { description: "Steps to reproduce the crash on login" },
+      } as never,
+    });
+    expect(agentGivenDescription(tool)).toBeNull();
+    expect(describe_(tool)).toBe("兜底");
+  });
 });
 
 describe("code search wording", () => {
@@ -235,7 +262,9 @@ describe("summarizeTurnWork counts background work from the same sources as the 
     expect(summarizeTurnWork(entries, index({ toolu_bg: "completed" }))).toBe(
       "运行了 2 条命令、完成 1 个后台任务",
     );
-    expect(summarizeTurnWork(entries, index({ toolu_bg: "ended" }))).toBe("运行了 2 条命令");
+    expect(summarizeTurnWork(entries, index({ toolu_bg: "ended" }))).toBe(
+      "运行了 2 条命令、1 个后台任务无法完成",
+    );
   });
 
   it("counts an ACP or Grok monitor with an empty roster, from its own flag", () => {
@@ -246,6 +275,20 @@ describe("summarizeTurnWork counts background work from the same sources as the 
         "1 个后台任务仍在运行",
       );
     }
+  });
+
+  it("does not treat an edit that landed after the run ended as background work", () => {
+    const edit = entry({
+      itemType: "file_change",
+      structuredPayload: {
+        type: "file_change",
+        id: "item-edit",
+        runId: "run-1",
+        completedAt: DateTime.makeUnsafe("2026-01-01T00:05:00.000Z"),
+      } as never,
+    });
+    const ended = index({}, { "run-1": "2026-01-01T00:01:00.000Z" });
+    expect(backgroundStateOf(edit, ended)).toBeNull();
   });
 
   it("counts a step that finished after its own run ended as background work", () => {

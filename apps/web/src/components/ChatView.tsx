@@ -14,7 +14,7 @@ import {
 import {
   deriveAvailableRevertTurnCounts,
   deriveBackgroundWorkIndex,
-  stableBackgroundWorkIndex,
+  backgroundWorkIndexKey,
   deriveThreadPendingBackgroundTasks,
   presentThreadShellFromProjection,
 } from "./ChatView.logic";
@@ -1594,7 +1594,17 @@ export default function ChatView(props: ChatViewProps) {
   );
   const headerCost = formatHeaderCostUsd(activeSessionUsage?.costUsd);
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(serverProjection);
-  const backgroundWork = stableBackgroundWorkIndex(deriveBackgroundWorkIndex(serverProjection));
+  const derivedBackgroundWork = deriveBackgroundWorkIndex(serverProjection);
+  const derivedBackgroundWorkKey = backgroundWorkIndexKey(derivedBackgroundWork);
+  const [keptBackgroundWork, setKeptBackgroundWork] = useState({
+    key: derivedBackgroundWorkKey,
+    value: derivedBackgroundWork,
+  });
+  let backgroundWork = keptBackgroundWork.value;
+  if (keptBackgroundWork.key !== derivedBackgroundWorkKey) {
+    backgroundWork = derivedBackgroundWork;
+    setKeptBackgroundWork({ key: derivedBackgroundWorkKey, value: derivedBackgroundWork });
+  }
   const activeWorkStartedAt =
     deriveActiveWorkStartedAt(activeActivityRun, activeRuntime, localDispatchStartedAt) ??
     runlessWorkStartedAt;

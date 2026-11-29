@@ -474,7 +474,7 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
       type="button"
       className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       aria-expanded={row.expanded === true}
-      onClick={() => ctx.onToggleWorkGroup(groupId, row.id)}
+      onClick={() => ctx.onToggleWorkGroup(groupId, row.id, row.runId)}
     >
       {line}
     </button>
@@ -609,7 +609,7 @@ export function LiveWorkEntryTimelineRow({
   const ctx = use(TimelineRowCtx);
   const { turnStartedAt } = use(TimelineRowActivityCtx);
   const threadTarget = useThreadReadTarget(row.entry, ctx.activeThreadEnvironmentId);
-  // Tense follows the step's own state: running reads 正在跑, finished reads 跑了.
+  // Tense follows the step's own state: running reads 正在运行, finished reads 运行了.
   const label = describeWorkStep(row.entry, {
     active: false,
     fallbackLabel: liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active),
@@ -629,7 +629,7 @@ export function LiveWorkEntryTimelineRow({
       className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       aria-label={failed ? `${threadLabel?.text ?? label}，工具调用失败` : undefined}
       aria-expanded={row.expanded}
-      onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
+      onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id, row.runId)}
     >
       <span className="flex min-w-0 flex-1 flex-col items-start justify-center">
         <LiveActivityRow

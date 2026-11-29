@@ -5106,12 +5106,14 @@ describe("subagent continued by a later turn", () => {
 
     const fold = rows.find((row) => row.kind === "turn-fold");
     expect(fold).toMatchObject({ kind: "turn-fold", summary: "运行了 1 条命令", expanded: false });
-    // Steps fold; the image the agent opened and the messages stay in the stream.
+    // Steps fold; the image the agent opened and the messages stay in the stream, and the steps
+    // after the image fold again where they are.
     expect(rows.map((row) => row.kind)).toEqual([
       "message",
       "turn-fold",
       "work",
       "viewed-images",
+      "turn-fold",
       "message",
     ]);
   });

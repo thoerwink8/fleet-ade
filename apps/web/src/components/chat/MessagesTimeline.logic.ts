@@ -582,6 +582,7 @@ type MessagesTimelineRowContent =
       createdAt: string;
       entry: WorkLogEntry;
       groupedEntries: WorkLogEntry[];
+      runId?: RunId | null;
       groupId: string;
       expanded: boolean;
       active: boolean;
@@ -600,6 +601,7 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string | null;
       silenceSince: string | null;
+      runId?: RunId | null;
       groupId?: string;
       expanded?: boolean;
     }
@@ -631,8 +633,10 @@ type MessagesTimelineRowContent =
       createdAt: string;
       runId: RunId;
       label: string;
-      /** The finished turn in one sentence, such as 「跑了 12 条命令、完成 2 个后台任务」. */
+      /** The finished turn in one sentence, such as 「运行了 12 条命令、完成 2 个后台任务」. */
       summary?: string;
+      /** A stretch of steps folded between two messages; its label is that stretch's sentence. */
+      inPlace?: true;
       expanded: boolean;
     }
   | {
@@ -805,6 +809,11 @@ interface TurnFold {
   summary: string | null;
   /** False while any step of the whole turn is still unloaded, since the sentence would undercount. */
   summaryComplete: boolean;
+  /**
+   * In the show-all stream, steps that sit between messages fold where they are: the first hidden
+   * entry of each later stretch maps to that stretch's own sentence.
+   */
+  inPlaceSummaries: ReadonlyMap<string, string>;
 }
 
 interface SupersededAttemptFold {
@@ -1096,6 +1105,16 @@ function itemizedFailedRunIds(
   );
 }
 
+/** A step that failed, was declined or stopped keeps its own row and never folds away. */
+function stepKeepsOwnRow(entry: WorkLogEntry): boolean {
+  return (
+    entry.toolLifecycleStatus === "failed" ||
+    entry.toolLifecycleStatus === "declined" ||
+    entry.toolLifecycleStatus === "stopped" ||
+    workEntryDisplayIndicatesToolFailure(entry)
+  );
+}
+
 function deriveTurnFolds(input: {
   timelineEntries: ReadonlyArray<TimelineEntry>;
   terminalAssistantMessageIds: ReadonlySet<string>;
@@ -1248,6 +1267,7 @@ function deriveTurnFolds(input: {
       if (input.semanticWork) {
         // Messages and the images the agent opened stay in the stream; only steps fold.
         if (entry.kind !== "work" || workEntryViewedImagePath(entry.entry) !== null) continue;
+        if (stepKeepsOwnRow(entry.entry)) continue;
       }
       hiddenEntryIds.add(entry.id);
     }
@@ -1298,6 +1318,30 @@ function deriveTurnFolds(input: {
         entries.flatMap((entry) => (entry.kind === "work" ? [entry.entry] : [])),
         input.backgroundWork,
       );
+    const inPlaceSummaries = (entries: ReadonlyArray<TimelineEntry>) => {
+      const result = new Map<string, string>();
+      if (!input.semanticWork || entries.length === 0) return result;
+      let seenVisible = false;
+      let stretch: Array<TimelineEntry> = [];
+      const flush = () => {
+        const first = stretch[0];
+        if (first !== undefined && seenVisible) {
+          const steps = stretch.flatMap((entry) => (entry.kind === "work" ? [entry.entry] : []));
+          if (steps.length > 0) result.set(first.id, summarizeToolGroup(steps).summary);
+        }
+        stretch = [];
+      };
+      for (const entry of entries) {
+        if (hiddenEntryIds.has(entry.id)) {
+          stretch.push(entry);
+        } else {
+          flush();
+          seenVisible = true;
+        }
+      }
+      flush();
+      return result;
+    };
     const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
     foldsByAnchorEntryId.set(group.anchorEntryId, {
       runId,
@@ -1310,6 +1354,7 @@ function deriveTurnFolds(input: {
       summaryComplete: !group.entries.some(
         (entry) => entry.kind === "work" && entry.entry.projectedItem?.item.deferredWork,
       ),
+      inPlaceSummaries: inPlaceSummaries(firstSegment),
     });
     for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
       const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
@@ -1331,6 +1376,7 @@ function deriveTurnFolds(input: {
         summaryComplete: !entries.some(
           (entry) => entry.kind === "work" && entry.entry.projectedItem?.item.deferredWork,
         ),
+        inPlaceSummaries: inPlaceSummaries(entries),
       });
     }
   }
@@ -1713,13 +1759,7 @@ export function deriveMessagesTimelineRows(input: {
           semanticWork: input.semanticWorkStream === true,
         });
   const foldsByAnchorEntryId = rawFoldsByAnchorEntryId;
-  // A fold opens when the user opened it, or opened the live step list that now sits under it, so
-  // a turn ending never closes what they were reading.
-  const foldIsOpen = (fold: TurnFold) =>
-    input.expandedRunIds?.has(fold.runId) === true ||
-    (input.expandedWorkGroupIds !== undefined &&
-      input.expandedWorkGroupIds.size > 0 &&
-      [...fold.entryIds].some((entryId) => input.expandedWorkGroupIds?.has(workGroupId(entryId))));
+  const foldIsOpen = (fold: TurnFold) => input.expandedRunIds?.has(fold.runId) === true;
   const collapsedEntryIds = new Set<string>();
   const collapsedFoldMemberIds = new Set<string>();
   for (const fold of foldsByAnchorEntryId.values()) {
@@ -1836,6 +1876,7 @@ export function deriveMessagesTimelineRows(input: {
             createdAt: activeWorkAnchor.createdAt,
             entry: (latestRunningToolEntry ?? latestVisibleToolEntry).entry,
             groupedEntries: visibleActiveToolEntries.map((entry) => entry.entry),
+            runId: latestVisibleToolEntry.entry.runId ?? null,
             groupId,
             expanded: input.expandedWorkGroupIds?.has(groupId) ?? false,
             active: latestToolKeepsActivityLive,
@@ -2013,6 +2054,20 @@ export function deriveMessagesTimelineRows(input: {
     }
 
     if (collapsedEntryIds.has(timelineEntry.id)) {
+      for (const fold of foldsByAnchorEntryId.values()) {
+        const sentence = fold.inPlaceSummaries.get(timelineEntry.id);
+        if (sentence !== undefined && !foldIsOpen(fold)) {
+          nextRows.push({
+            kind: "turn-fold",
+            id: `turn-fold:${fold.runId}:${timelineEntry.id}`,
+            createdAt: timelineEntry.createdAt,
+            runId: fold.runId,
+            label: sentence,
+            inPlace: true,
+            expanded: false,
+          });
+        }
+      }
       continue;
     }
 
@@ -2104,13 +2159,8 @@ export function deriveMessagesTimelineRows(input: {
       }
       const groupedEntries = [timelineEntry.entry];
       let cursor = index + 1;
-      // In the show-all stream a step that failed, was declined or stopped keeps its own row.
       const standalone = (entry: WorkLogEntry) =>
-        input.semanticWorkStream === true &&
-        (entry.toolLifecycleStatus === "failed" ||
-          entry.toolLifecycleStatus === "declined" ||
-          entry.toolLifecycleStatus === "stopped" ||
-          workEntryDisplayIndicatesToolFailure(entry));
+        input.semanticWorkStream === true && stepKeepsOwnRow(entry);
       if (!standalone(timelineEntry.entry)) {
         while (cursor < timelineEntries.length) {
           const nextEntry = timelineEntries[cursor];
@@ -2157,6 +2207,7 @@ export function deriveMessagesTimelineRows(input: {
             createdAt: timelineEntry.createdAt,
             entry: latestActiveToolEntry,
             groupedEntries: visibleGroupedEntries,
+            runId: timelineEntry.entry.runId ?? null,
             groupId,
             expanded,
             active: true,
@@ -2441,6 +2492,7 @@ export function deriveMessagesTimelineRows(input: {
         id: LIVE_ACTIVITY_ROW_ID,
         createdAt: input.activeTurnStartedAt ?? null,
         silenceSince,
+        runId: failedGroupAnchor.entry.runId ?? null,
         groupId,
         expanded,
       });
@@ -2837,6 +2889,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const bt = b as typeof a;
       return (
         a.createdAt === bt.createdAt &&
+        a.runId === bt.runId &&
         a.groupId === bt.groupId &&
         a.expanded === bt.expanded &&
         a.silenceSince === bt.silenceSince
@@ -2864,6 +2917,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.createdAt === bf.createdAt &&
         a.label === bf.label &&
+        ("inPlace" in a ? a.inPlace : undefined) === ("inPlace" in bf ? bf.inPlace : undefined) &&
         ("summary" in a ? a.summary : undefined) === ("summary" in bf ? bf.summary : undefined) &&
         a.expanded === bf.expanded &&
         anchors.length === nextAnchors.length &&
@@ -2930,6 +2984,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const bw = b as typeof a;
       return (
         a.createdAt === bw.createdAt &&
+        a.runId === bw.runId &&
         a.groupId === bw.groupId &&
         a.expanded === bw.expanded &&
         a.active === bw.active &&

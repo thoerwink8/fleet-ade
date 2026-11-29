@@ -249,16 +249,140 @@ describe("the show-all stream folds a finished turn's steps, not its messages", 
     expect(later.find((row) => row.kind === "work-toggle")).toMatchObject({ hiddenCount: 2 });
   });
 
-  it("carries a step list opened while the turn ran over to the fold when it ends", () => {
+  it("closes after the user closes it, even when a step list was opened while the turn ran", () => {
     const entries = [
       userEntry,
       commandEntry("c1", "2026-01-01T00:00:02Z", "completed"),
       commandEntry("c2", "2026-01-01T00:00:03Z", "completed"),
       assistant("final", "2026-01-01T00:01:30Z", "完成"),
     ];
-    const rows = deriveMessagesTimelineRows(
-      settled(entries, { expandedWorkGroupIds: new Set(["work-group:c1-entry"]) }),
+    const openedLive = { expandedWorkGroupIds: new Set(["work-group:c1-entry"]) };
+    const open = deriveMessagesTimelineRows(
+      settled(entries, { ...openedLive, expandedRunIds: new Set(["turn-1" as never]) }),
     );
-    expect(rows.find((row) => row.kind === "turn-fold")).toMatchObject({ expanded: true });
+    expect(open.find((row) => row.kind === "turn-fold")).toMatchObject({ expanded: true });
+    const closed = deriveMessagesTimelineRows(
+      settled(entries, { ...openedLive, expandedRunIds: new Set() }),
+    );
+    expect(closed.find((row) => row.kind === "turn-fold")).toMatchObject({ expanded: false });
+    const reopened = deriveMessagesTimelineRows(
+      settled(entries, { ...openedLive, expandedRunIds: new Set(["turn-1" as never]) }),
+    );
+    expect(reopened.find((row) => row.kind === "turn-fold")).toMatchObject({ expanded: true });
+  });
+
+  it("tags the live step-list rows with their run so opening them can carry to the fold", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [userEntry, commandEntry("c1", "2026-01-01T00:00:05Z", "inProgress")],
+      latestRun: run,
+      isWorking: true,
+      activeTurnStartedAt: "2026-01-01T00:00:00Z",
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(rows.find((row) => row.kind === "work-live")).toMatchObject({ runId: "turn-1" });
+  });
+
+  it.each(["failed", "declined", "stopped"] as const)(
+    "keeps a %s step on its own row after the turn ends while the others fold",
+    (status) => {
+      const rows = deriveMessagesTimelineRows(
+        settled([
+          userEntry,
+          commandEntry("c1", "2026-01-01T00:00:02Z", "completed"),
+          commandEntry("bad", "2026-01-01T00:00:03Z", status),
+          commandEntry("c2", "2026-01-01T00:00:04Z", "completed"),
+          assistant("final", "2026-01-01T00:01:30Z", "完成"),
+        ]),
+      );
+      const stepRows = rows.flatMap((row) =>
+        row.kind === "work" ? row.groupedEntries.map((entry) => entry.id) : [],
+      );
+      expect(stepRows).toEqual(["bad"]);
+      expect(rows.find((row) => row.kind === "turn-fold")).toMatchObject({ expanded: false });
+    },
+  );
+
+  it("folds the steps between messages where they are, each with its own sentence", () => {
+    const rows = deriveMessagesTimelineRows(
+      settled([
+        userEntry,
+        commandEntry("c1", "2026-01-01T00:00:02Z", "completed"),
+        assistant("note", "2026-01-01T00:00:10Z", "Now the second part."),
+        commandEntry("c2", "2026-01-01T00:00:20Z", "completed"),
+        commandEntry("c3", "2026-01-01T00:00:21Z", "completed"),
+        assistant("final", "2026-01-01T00:01:30Z", "完成"),
+      ]),
+    );
+    const shape = rows.flatMap((row) =>
+      row.kind === "message"
+        ? [row.message.id as string]
+        : row.kind === "turn-fold"
+          ? [`fold:${row.inPlace === true ? "in-place" : "top"}:${row.summary ?? row.label}`]
+          : [],
+    );
+    expect(shape).toEqual([
+      "user-1",
+      "fold:top:运行了 3 条命令",
+      "note",
+      "fold:in-place:运行了 2 条命令",
+      "final",
+    ]);
+  });
+
+  it("shows the steps instead of the in-place rows once the fold is open", () => {
+    const rows = deriveMessagesTimelineRows(
+      settled(
+        [
+          userEntry,
+          commandEntry("c1", "2026-01-01T00:00:02Z", "completed"),
+          assistant("note", "2026-01-01T00:00:10Z", "Now the second part."),
+          commandEntry("c2", "2026-01-01T00:00:20Z", "completed"),
+          assistant("final", "2026-01-01T00:01:30Z", "完成"),
+        ],
+        { expandedRunIds: new Set(["turn-1" as never]) },
+      ),
+    );
+    expect(rows.some((row) => row.kind === "turn-fold" && row.inPlace === true)).toBe(false);
+    expect(rows.filter((row) => row.kind === "work")).toHaveLength(2);
+  });
+
+  it("names reads and commands of a stretch in its in-place row", () => {
+    const readEntry = (id: string, at: string, path: string) => ({
+      id: `${id}-entry`,
+      kind: "work" as const,
+      createdAt: at,
+      entry: {
+        id,
+        createdAt: at,
+        runId: "turn-1" as never,
+        label: "Read",
+        requestKind: "file-read",
+        itemType: "dynamic_tool" as const,
+        tone: "tool" as const,
+        toolLifecycleStatus: "completed" as const,
+        structuredPayload: {
+          type: "dynamic_tool",
+          id,
+          toolName: "Read",
+          title: "Read",
+          input: { file_path: path },
+        } as never,
+      },
+    });
+    const rows = deriveMessagesTimelineRows(
+      settled([
+        userEntry,
+        commandEntry("c1", "2026-01-01T00:00:02Z", "completed"),
+        assistant("note", "2026-01-01T00:00:10Z", "Now the second part."),
+        readEntry("r1", "2026-01-01T00:00:12Z", "/repo/a.ts"),
+        readEntry("r2", "2026-01-01T00:00:13Z", "/repo/b.ts"),
+        commandEntry("c2", "2026-01-01T00:00:20Z", "completed"),
+        commandEntry("c3", "2026-01-01T00:00:21Z", "completed"),
+        assistant("final", "2026-01-01T00:01:30Z", "完成"),
+      ]),
+    );
+    const inPlace = rows.find((row) => row.kind === "turn-fold" && row.inPlace === true);
+    expect(inPlace).toMatchObject({ label: "读了 2 个文件，运行了 2 条命令" });
   });
 });

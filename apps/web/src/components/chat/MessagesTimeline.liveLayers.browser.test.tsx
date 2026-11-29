@@ -124,7 +124,7 @@ describe("the live turn's three layers", () => {
 
     // Folded: none of the 400 step rows exist, and the timer row draws nothing of its own.
     expect(document.querySelectorAll("[data-work-entry-id]").length).toBe(0);
-    expect(document.body.textContent).not.toContain("跑了 pnpm run step-1");
+    expect(document.body.textContent).not.toContain("运行了 pnpm run step-1");
     expect(document.querySelector('[data-timeline-row-kind="working"]')?.textContent ?? "").toBe(
       "",
     );
@@ -177,5 +177,62 @@ describe("the live turn's three layers", () => {
     await expect
       .element(screen.getByRole("button", { name: /正在运行 pnpm run step-400/ }))
       .toBeVisible();
+  });
+
+  it("lets the user close the fold of a finished turn after opening the list while it ran", async () => {
+    const live = liveTurn();
+    const finishedAt = "2026-03-17T19:14:00.000Z";
+    const steps = [0, 1, 2].map((index) => command(index, "completed", null));
+    const container = document.createElement("div");
+    container.style.cssText =
+      "height: min(600px, 100vh); width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(
+      <MessagesTimeline
+        {...live}
+        timelineEntries={[userPrompt(), ...steps, command(3, "inProgress", null)]}
+      />,
+      { container },
+    );
+    const status = await vi.waitFor(() => {
+      const element = document.querySelector('[data-timeline-row-kind="work-live"] button');
+      expect(element).not.toBeNull();
+      return element as HTMLElement;
+    });
+    status.click();
+    await vi.waitFor(() => expect(status.getAttribute("aria-expanded")).toBe("true"));
+
+    const answer = {
+      id: "entry-final",
+      kind: "message",
+      createdAt: finishedAt,
+      message: {
+        id: MessageId.make("assistant-final"),
+        role: "assistant",
+        text: "完成",
+        runId,
+        createdAt: finishedAt,
+        updatedAt: finishedAt,
+        streaming: false,
+      },
+    } as unknown as Entry;
+    await screen.rerender(
+      <MessagesTimeline
+        {...live}
+        isWorking={false}
+        latestRun={{ runId, status: "completed", startedAt: CREATED_AT, completedAt: finishedAt }}
+        activeTurnStartedAt={null}
+        timelineEntries={[userPrompt(), ...steps, command(3, "completed", null), answer]}
+      />,
+    );
+    const fold = () =>
+      Array.from(document.querySelectorAll("button")).find((button) =>
+        button.textContent?.startsWith("工作了"),
+      );
+    await vi.waitFor(() => expect(fold()?.getAttribute("aria-expanded")).toBe("true"));
+    fold()!.click();
+    await vi.waitFor(() => expect(fold()?.getAttribute("aria-expanded")).toBe("false"));
+    expect(document.querySelectorAll("[data-work-entry-id]").length).toBe(0);
+    fold()!.click();
+    await vi.waitFor(() => expect(fold()?.getAttribute("aria-expanded")).toBe("true"));
   });
 });

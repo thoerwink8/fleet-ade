@@ -26,7 +26,9 @@ import {
   type ChatFileAttachment,
   type CommandId,
   type EnvironmentId,
+  isOrchestrationV2WorkActive,
   isProviderDriverKind,
+  type OrchestrationV2SubagentStatus,
   ProjectId,
   type MessageId,
   type ModelSelection,
@@ -1534,13 +1536,14 @@ export function presentThreadShellFromProjection(
 // Excludes `waiting`: that is post-terminal checkpoint drain, so its agent turn is over.
 const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]);
 
-const BACKGROUND_STATE_BY_STATUS: Record<string, BackgroundState> = {
-  running: "running",
-  completed: "completed",
-  failed: "ended",
-  cancelled: "ended",
-  interrupted: "ended",
-};
+/** Null for `idle`: a roster entry that is neither working nor over says nothing either way. */
+function backgroundStateOfRosterStatus(
+  status: OrchestrationV2SubagentStatus,
+): BackgroundState | null {
+  if (isOrchestrationV2WorkActive(status)) return "running";
+  if (status === "completed") return "completed";
+  return status === "idle" ? null : "ended";
+}
 
 /**
  * What the timeline counts as background work, from the sources the background task area uses:
@@ -1554,18 +1557,19 @@ export function deriveBackgroundWorkIndex(
   const states = new Map<string, BackgroundState>();
   const note = (
     task: { taskId: string; itemId?: string | undefined; nativeItemId?: string | undefined },
-    state: BackgroundState,
+    state: BackgroundState | null,
   ) => {
+    if (state === null) return;
     for (const id of [task.taskId, task.itemId, task.nativeItemId]) {
       if (id !== undefined && !states.has(id)) states.set(id, state);
     }
   };
   for (const thread of projection.providerThreads) {
     for (const task of thread.completedBackgroundTasks ?? []) {
-      note(task, BACKGROUND_STATE_BY_STATUS[task.status ?? "completed"] ?? "ended");
+      note(task, backgroundStateOfRosterStatus(task.status ?? "completed"));
     }
     for (const task of thread.pendingBackgroundTasks ?? []) {
-      note(task, BACKGROUND_STATE_BY_STATUS[task.status ?? "running"] ?? "ended");
+      note(task, backgroundStateOfRosterStatus(task.status ?? "running"));
     }
   }
   for (const task of deriveThreadPendingBackgroundTasks(projection)) note(task, "running");
@@ -1578,23 +1582,14 @@ export function deriveBackgroundWorkIndex(
   return { states, runEndedAt };
 }
 
-let lastBackgroundWork: { key: string; value: BackgroundWorkIndex | undefined } | null = null;
-
-/** The same index object while its content holds, so the timeline's rows are not rebuilt for it. */
-export function stableBackgroundWorkIndex(
-  index: BackgroundWorkIndex | undefined,
-): BackgroundWorkIndex | undefined {
-  const key =
-    index === undefined
-      ? ""
-      : [
-          ...[...index.states].map(([id, state]) => `${id}=${state}`).sort(),
-          "|",
-          ...[...index.runEndedAt].map(([id, ms]) => `${id}@${ms}`).sort(),
-        ].join(";");
-  if (lastBackgroundWork?.key === key) return lastBackgroundWork.value;
-  lastBackgroundWork = { key, value: index };
-  return index;
+/** What the timeline reads from the index, so an equal index can keep the object it already has. */
+export function backgroundWorkIndexKey(index: BackgroundWorkIndex | undefined): string {
+  if (index === undefined) return "";
+  return [
+    ...[...index.states].map(([id, state]) => `${id}=${state}`).sort(),
+    "|",
+    ...[...index.runEndedAt].map(([id, ms]) => `${id}@${ms}`).sort(),
+  ].join(";");
 }
 
 /**

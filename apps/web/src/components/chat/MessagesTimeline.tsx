@@ -625,11 +625,23 @@ const ConversationTimeline = memo(function ConversationTimeline({
       return next;
     });
   };
-  const onToggleWorkGroup = (groupId: string, anchorKey: string) => {
+  const onToggleWorkGroup = (groupId: string, anchorKey: string, runId?: RunId | null) => {
+    const opening = !expandedWorkGroupIds.has(groupId);
     preserveDisclosurePosition(
       anchorKey,
-      expandedWorkGroupIds.has(groupId) ? undefined : { contentKey: `${groupId}:details` },
+      opening ? { contentKey: `${groupId}:details` } : undefined,
     );
+    if (runId != null) {
+      setExpandedRunIds((existing) => {
+        const next = new Set(existing);
+        if (opening) {
+          next.add(runId);
+        } else {
+          next.delete(runId);
+        }
+        return next;
+      });
+    }
     setExpandedWorkGroupIds((existing) => {
       const next = new Set(existing);
       if (next.has(groupId)) {
@@ -2151,7 +2163,13 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   );
 
   return (
-    <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
+    <div
+      className={
+        row.inPlace
+          ? "group/timeline-row pe-0.5 py-0.5"
+          : "group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1"
+      }
+    >
       <div className="relative flex items-center gap-1">
         <button
           type="button"

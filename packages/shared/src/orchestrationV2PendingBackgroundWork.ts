@@ -88,6 +88,10 @@ export function deriveBlockedOnThreadWait(input: {
   return hasWait;
 }
 
+export function isBackgroundTurnItemType(type: OrchestrationV2TurnItem["type"]): boolean {
+  return BACKGROUND_TURN_ITEM_TYPES.has(type);
+}
+
 export function backgroundWorkHoldsCompletion(
   tasks: ReadonlyArray<Pick<PendingBackgroundWorkTask, "kind" | "awaited">>,
 ): boolean {

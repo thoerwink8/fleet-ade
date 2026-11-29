@@ -7,6 +7,7 @@ import {
   toolGroupAction,
 } from "@t3tools/client-runtime/work-log/presentation";
 import { THOUGHT_PREVIEW_SOURCE_MAX_LENGTH } from "./TimelineWorkEntryRow.logic";
+import { isBackgroundTurnItemType } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { collectToolFilePaths, formatSearchToolLabel } from "@t3tools/shared/toolActivity";
 import type { WorkLogEntry } from "../../session-logic";
 
@@ -30,11 +31,13 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/** Claude's built-in tools whose input carries a `description` that labels the call. */
+const CLAUDE_DESCRIBED_TOOLS: ReadonlySet<string> = new Set(["Task", "Agent", "Monitor"]);
+
 /**
- * The description the agent attached to this call. The server carries Claude's Bash `description`
- * on the command item; no other provider sets one, and a command title (a placeholder, a terminal
- * name or the command itself for ACP and Grok) is never a description. A tool's input may carry a
- * `description` of its own.
+ * The description the agent attached to this call: the server's `description` on a command item,
+ * or the input description of a Claude Task, Agent or Monitor call. A command title is never one,
+ * and neither is a `description` parameter of some other tool such as an MCP tool.
  */
 export function agentGivenDescription(entry: WorkLogEntry): string | null {
   const payload = entry.structuredPayload;
@@ -42,7 +45,7 @@ export function agentGivenDescription(entry: WorkLogEntry): string | null {
     const description = payload.description?.trim();
     return description ? clip(description) : null;
   }
-  if (payload?.type === "dynamic_tool") {
+  if (payload?.type === "dynamic_tool" && CLAUDE_DESCRIBED_TOOLS.has(payload.toolName ?? "")) {
     const description = asRecord(payload.input)?.description;
     if (typeof description === "string" && description.trim() !== "") return clip(description);
   }
@@ -203,6 +206,8 @@ export function backgroundStateOf(
   const runEndedAt = payload?.runId == null ? undefined : index?.runEndedAt.get(payload.runId);
   const completedAt = payload?.completedAt;
   if (
+    payload !== undefined &&
+    isBackgroundTurnItemType(payload.type) &&
     runEndedAt !== undefined &&
     completedAt != null &&
     DateTime.toEpochMillis(completedAt) > runEndedAt
@@ -223,11 +228,13 @@ export function summarizeTurnWork(
   let commands = 0;
   let backgroundDone = 0;
   let backgroundRunning = 0;
+  let backgroundEnded = 0;
   for (const entry of entries) {
     const background = backgroundStateOf(entry, backgroundWork);
     if (background !== null) {
       if (background === "completed") backgroundDone += 1;
       else if (background === "running") backgroundRunning += 1;
+      else backgroundEnded += 1;
       continue;
     }
     if (entry.itemType === "command_execution") commands += 1;
@@ -236,6 +243,7 @@ export function summarizeTurnWork(
   if (commands > 0) parts.push(`运行了 ${commands} 条命令`);
   if (backgroundDone > 0) parts.push(`完成 ${backgroundDone} 个后台任务`);
   if (backgroundRunning > 0) parts.push(`${backgroundRunning} 个后台任务仍在运行`);
+  if (backgroundEnded > 0) parts.push(`${backgroundEnded} 个后台任务无法完成`);
   return parts.length > 0 ? parts.join("、") : null;
 }
 
