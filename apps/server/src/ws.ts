@@ -3280,7 +3280,7 @@ export const layerWsRpc = (
           Stream.unwrap(coordinatorSessions.subscribe),
         [WS_METHODS.fleetCoordinatorHandover]: (input) => fleetCoordinator.handover(input.target),
         [WS_METHODS.fleetCoordinatorTakeover]: (input) =>
-          fleetCoordinator.takeover({ force: input }),
+          fleetCoordinator.takeover({ force: input.force }),
         [WS_METHODS.fleetSummarySubscribe]: (input) => Stream.unwrap(fleetSummary.subscribe(input)),
       });
       const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;

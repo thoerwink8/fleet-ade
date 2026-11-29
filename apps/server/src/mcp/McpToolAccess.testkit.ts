@@ -56,6 +56,7 @@ export const liveThreadShell = (
     settledAt: null,
     lastVisitedAt: null,
     deletedAt: null,
+    sealedAt: null,
   };
 };
 
@@ -77,6 +78,7 @@ export const idleThreadProjection = (
     itemCount: _itemCount,
     visibleItemCount: _visibleItemCount,
     lastVisitedAt,
+    sealedAt: _sealedAt,
     ...thread
   } = shell;
   return {

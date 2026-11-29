@@ -91,6 +91,7 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
     visibleItemCount: 0,
     lastVisitedAt: null,
     deletedAt: null,
+    sealedAt: null,
     branch: null,
     linkedPullRequest: null,
     status: "idle",

@@ -57,7 +57,8 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribeProjectClones
   | typeof WS_METHODS.terminalAttach
   | typeof WS_METHODS.terminalObserve
-  | typeof WS_METHODS.fleetSummarySubscribe;
+  | typeof WS_METHODS.fleetSummarySubscribe
+  | typeof WS_METHODS.fleetCoordinatorSubscribe;
 
 export type EnvironmentStreamCommandRpcTag =
   | typeof WS_METHODS.chatGptHandoffSubscribe
@@ -265,6 +266,16 @@ export const subscribeFleetSummaryInSession = Effect.fn("EnvironmentRpc.subscrib
     return session.client[WS_METHODS.fleetSummarySubscribe](input);
   },
 );
+
+export const subscribeFleetCoordinatorInSession = Effect.fn(
+  "EnvironmentRpc.subscribeFleetCoordinator",
+)(function* (
+  session: RpcSession,
+  input: EnvironmentRpcInput<typeof WS_METHODS.fleetCoordinatorSubscribe>,
+) {
+  yield* authorizeGuard(WS_METHODS.fleetCoordinatorSubscribe, input);
+  return session.client[WS_METHODS.fleetCoordinatorSubscribe](input);
+});
 
 interface SubscriptionOptions<TTag extends EnvironmentSubscriptionRpcTag> {
   /** Reports defects; the subscription then waits for the next session or resubscribe. */

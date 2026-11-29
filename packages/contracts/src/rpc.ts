@@ -1690,7 +1690,7 @@ const WsFleetCoordinatorHandoverRpc = Rpc.make(WS_METHODS.fleetCoordinatorHandov
 });
 
 const WsFleetCoordinatorTakeoverRpc = Rpc.make(WS_METHODS.fleetCoordinatorTakeover, {
-  payload: Schema.Boolean,
+  payload: Schema.Struct({ force: Schema.Boolean }),
   success: FleetTermTakeoverResult,
   error: Schema.Union([FleetCoordinatorError, EnvironmentAuthorizationError]),
 });
