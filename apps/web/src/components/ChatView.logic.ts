@@ -1,4 +1,5 @@
 import { type OrchestrationV2ProviderTurn, type RunAttemptId } from "@t3tools/contracts";
+import type { BackgroundState, BackgroundWorkIndex } from "./chat/workStepSentence.logic";
 import {
   deriveLatestThreadRun,
   deriveThreadRuntime,
@@ -1533,26 +1534,67 @@ export function presentThreadShellFromProjection(
 // Excludes `waiting`: that is post-terminal checkpoint drain, so its agent turn is over.
 const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]);
 
+const BACKGROUND_STATE_BY_STATUS: Record<string, BackgroundState> = {
+  running: "running",
+  completed: "completed",
+  failed: "ended",
+  cancelled: "ended",
+  interrupted: "ended",
+};
+
 /**
- * Item, native and task ids of every background task the provider roster lists, running or
- * ended. The timeline counts a finished turn's background work from these, never from a flag on
- * the command itself.
+ * What the timeline counts as background work, from the sources the background task area uses:
+ * the provider roster with each task's own status, the tasks the area lists as running, and when
+ * each settled run ended. Claude is the only provider that writes the roster.
  */
-export function deriveBackgroundTaskIds(
-  projection: Pick<ThreadStructure, "providerThreads"> | null,
-): ReadonlySet<string> {
-  const ids = new Set<string>();
-  for (const thread of projection?.providerThreads ?? []) {
-    for (const task of [
-      ...(thread.pendingBackgroundTasks ?? []),
-      ...(thread.completedBackgroundTasks ?? []),
-    ]) {
-      ids.add(task.taskId);
-      if (task.itemId !== undefined) ids.add(task.itemId);
-      if (task.nativeItemId !== undefined) ids.add(task.nativeItemId);
+export function deriveBackgroundWorkIndex(
+  projection: ThreadStructure | null,
+): BackgroundWorkIndex | undefined {
+  if (projection === null) return undefined;
+  const states = new Map<string, BackgroundState>();
+  const note = (
+    task: { taskId: string; itemId?: string | undefined; nativeItemId?: string | undefined },
+    state: BackgroundState,
+  ) => {
+    for (const id of [task.taskId, task.itemId, task.nativeItemId]) {
+      if (id !== undefined && !states.has(id)) states.set(id, state);
+    }
+  };
+  for (const thread of projection.providerThreads) {
+    for (const task of thread.completedBackgroundTasks ?? []) {
+      note(task, BACKGROUND_STATE_BY_STATUS[task.status ?? "completed"] ?? "ended");
+    }
+    for (const task of thread.pendingBackgroundTasks ?? []) {
+      note(task, BACKGROUND_STATE_BY_STATUS[task.status ?? "running"] ?? "ended");
     }
   }
-  return ids;
+  for (const task of deriveThreadPendingBackgroundTasks(projection)) note(task, "running");
+  const runEndedAt = new Map<string, number>();
+  for (const run of projection.runs) {
+    if (run.completedAt !== null && run.completedAt !== undefined) {
+      runEndedAt.set(run.id, DateTime.toEpochMillis(run.completedAt));
+    }
+  }
+  return { states, runEndedAt };
+}
+
+let lastBackgroundWork: { key: string; value: BackgroundWorkIndex | undefined } | null = null;
+
+/** The same index object while its content holds, so the timeline's rows are not rebuilt for it. */
+export function stableBackgroundWorkIndex(
+  index: BackgroundWorkIndex | undefined,
+): BackgroundWorkIndex | undefined {
+  const key =
+    index === undefined
+      ? ""
+      : [
+          ...[...index.states].map(([id, state]) => `${id}=${state}`).sort(),
+          "|",
+          ...[...index.runEndedAt].map(([id, ms]) => `${id}@${ms}`).sort(),
+        ].join(";");
+  if (lastBackgroundWork?.key === key) return lastBackgroundWork.value;
+  lastBackgroundWork = { key, value: index };
+  return index;
 }
 
 /**

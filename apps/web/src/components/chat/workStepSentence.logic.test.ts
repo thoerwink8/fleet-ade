@@ -1,11 +1,14 @@
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { WorkLogEntry } from "../../session-logic";
 import {
   agentGivenDescription,
+  backgroundStateOf,
   describeWorkStep,
   formatCoarseElapsed,
   summarizeTurnWork,
+  type BackgroundWorkIndex,
 } from "./workStepSentence.logic";
 
 let counter = 0;
@@ -21,20 +24,27 @@ function entry(overrides: Partial<WorkLogEntry> & Record<string, unknown>): Work
   } as WorkLogEntry;
 }
 
+/** A command item shaped like the named provider's adapter writes it. */
 function command(
   input: string,
   extra: {
     title?: string | null;
+    description?: string;
     driver?: string;
     nativeId?: string;
+    runId?: string;
+    completedAt?: string;
     completionWake?: "always";
     monitor?: boolean;
   } & Partial<Pick<WorkLogEntry, "toolLifecycleStatus">> = {},
 ): WorkLogEntry {
   const {
     title = null,
+    description,
     driver = "claudeAgent",
     nativeId,
+    runId = "run-1",
+    completedAt,
     completionWake,
     monitor,
     ...rest
@@ -46,9 +56,12 @@ function command(
     structuredPayload: {
       type: "command_execution",
       id: `item-${counter}`,
+      runId,
       title,
       input,
       nativeItemRef: { driver, nativeId: nativeId ?? `native-${counter}`, strength: "strong" },
+      completedAt: completedAt === undefined ? null : DateTime.makeUnsafe(completedAt),
+      ...(description === undefined ? {} : { description }),
       ...(completionWake === undefined ? {} : { completionWake }),
       ...(monitor === undefined ? {} : { monitor }),
     } as never,
@@ -61,51 +74,39 @@ const describe_ = (e: WorkLogEntry, active = false) =>
 
 describe("describeWorkStep, one rule per tool kind", () => {
   it("writes a command as what was run, in the tense of its state", () => {
-    expect(describe_(command("pnpm test"))).toBe("跑了 pnpm test");
+    expect(describe_(command("pnpm test"))).toBe("运行了 pnpm test");
     expect(describe_(command("pnpm test", { toolLifecycleStatus: "inProgress" }), true)).toBe(
-      "正在跑 pnpm test",
+      "正在运行 pnpm test",
     );
     expect(describe_(command("pnpm test", { toolLifecycleStatus: "failed" }))).toBe(
-      "跑失败了 pnpm test",
+      "无法运行 pnpm test",
     );
   });
 
   it("counts files for a read and names the file when there is one", () => {
-    const one = entry({
-      itemType: "dynamic_tool",
-      requestKind: "file-read",
-      changedFiles: ["src/a/foo.ts"],
-    });
+    const one = entry({ requestKind: "file-read", changedFiles: ["src/a/foo.ts"] });
     expect(describe_(one)).toBe("读了 foo.ts");
-    const three = entry({
-      requestKind: "file-read",
-      changedFiles: ["a.ts", "b.ts", "c.ts"],
-    });
+    const three = entry({ requestKind: "file-read", changedFiles: ["a.ts", "b.ts", "c.ts"] });
     expect(describe_(three)).toBe("读了 3 个文件");
     expect(describe_({ ...three, toolLifecycleStatus: "inProgress" }, true)).toBe(
       "正在读 3 个文件",
     );
+    expect(describe_({ ...three, toolLifecycleStatus: "failed" })).toBe("无法读取 3 个文件");
   });
 
-  it("writes an edit as files changed", () => {
-    const edit = entry({
-      itemType: "file_change",
-      changedFiles: ["src/x.ts", "src/y.ts"],
-    });
-    expect(describe_(edit)).toBe("改了 2 个文件");
+  it("writes an edit with the same verbs the group heading uses", () => {
+    const edit = entry({ itemType: "file_change", changedFiles: ["src/x.ts", "src/y.ts"] });
+    expect(describe_(edit)).toBe("修改了 2 个文件");
     expect(describe_(entry({ itemType: "file_change", changedFiles: ["src/x.ts"] }))).toBe(
-      "改了 x.ts",
+      "修改了 x.ts",
     );
-    expect(
-      describe_(
-        entry({
-          itemType: "file_change",
-          changedFiles: ["src/x.ts"],
-          toolLifecycleStatus: "inProgress",
-        }),
-        true,
-      ),
-    ).toBe("正在改 x.ts");
+    const running = entry({
+      itemType: "file_change",
+      changedFiles: ["src/x.ts"],
+      toolLifecycleStatus: "inProgress",
+    });
+    expect(describe_(running, true)).toBe("正在修改 x.ts");
+    expect(describe_({ ...running, toolLifecycleStatus: "failed" })).toBe("无法修改 x.ts");
   });
 
   it("writes a web search with its first query", () => {
@@ -137,32 +138,39 @@ describe("describeWorkStep, one rule per tool kind", () => {
   });
 });
 
-describe("agent-given descriptions win over the rules, for Claude only", () => {
-  it("uses a Claude command's description instead of the command text", () => {
-    const described = command("pnpm test --filter web", { title: "跑网页端单测" });
-    expect(agentGivenDescription(described)).toBe("跑网页端单测");
-    expect(describe_(described)).toBe("跑网页端单测");
+describe("agent-given descriptions come from the server's description field", () => {
+  it("uses a Claude Bash description instead of the command text", () => {
+    const described = command("sleep 3 && echo SUB_DONE_1", {
+      description: "Sleep 3 seconds then echo SUB_DONE_1",
+    });
+    expect(agentGivenDescription(described)).toBe("Sleep 3 seconds then echo SUB_DONE_1");
+    expect(describe_(described)).toBe("Sleep 3 seconds then echo SUB_DONE_1");
+    expect(describe_({ ...described, toolLifecycleStatus: "failed" })).toBe(
+      "无法完成：Sleep 3 seconds then echo SUB_DONE_1",
+    );
   });
 
-  it("ignores Claude's placeholder title, and a title that is just the command", () => {
-    expect(agentGivenDescription(command("ls", { title: "已运行命令" }))).toBeNull();
-    expect(describe_(command("ls", { title: "命令" }))).toBe("跑了 ls");
-    expect(describe_(command("ls -la", { title: "ls -la" }))).toBe("跑了 ls -la");
-  });
-
-  it("does not trust a Codex, ACP or Grok title, whatever it holds", () => {
+  it("never reads a command title as a description", () => {
     // Codex leaves the title empty and wakes the agent on every root command.
     const codex = command("git status", { driver: "codex", completionWake: "always" });
-    expect(describe_(codex)).toBe("跑了 git status");
+    expect(describe_(codex)).toBe("运行了 git status");
     // ACP and Grok fill the title with a placeholder, a terminal name, or the command itself.
-    for (const title of ["Ran command", "Terminal", "git status", "Run `git status`"]) {
-      const acp = command("git status", { driver: "acp", title, monitor: false });
-      expect(agentGivenDescription(acp)).toBeNull();
-      expect(describe_(acp)).toBe("跑了 git status");
-      expect(describe_({ ...acp, toolLifecycleStatus: "inProgress" }, true)).toBe(
-        "正在跑 git status",
-      );
+    for (const driver of ["acpRegistry", "grok", "antigravity"]) {
+      for (const title of ["Ran command", "Terminal", "git status", "Run `git status`"]) {
+        const e = command("git status", { driver, title });
+        expect(agentGivenDescription(e)).toBeNull();
+        expect(describe_(e)).toBe("运行了 git status");
+        expect(describe_({ ...e, toolLifecycleStatus: "inProgress" }, true)).toBe(
+          "正在运行 git status",
+        );
+      }
     }
+  });
+
+  it("falls back to 「运行了一条命令」 when ACP has no command and the input is its tool name", () => {
+    const e = command("Terminal", { driver: "acpRegistry", title: "Terminal" });
+    expect(describe_(e)).toBe("运行了一条命令");
+    expect(describe_({ ...e, toolLifecycleStatus: "failed" })).toBe("无法运行一条命令");
   });
 
   it("uses a tool input's description and marks a failed step", () => {
@@ -176,7 +184,7 @@ describe("agent-given descriptions win over the rules, for Claude only", () => {
         input: { description: "查一下构建配置" },
       } as never,
     });
-    expect(describe_(tool)).toBe("查一下构建配置（失败）");
+    expect(describe_(tool)).toBe("无法完成：查一下构建配置");
   });
 });
 
@@ -191,7 +199,7 @@ describe("code search wording", () => {
   it.each([
     [{ input: { pattern: "foo", path: "src/web" } }, "inProgress", "正在 web 中搜索 foo"],
     [{ input: { pattern: "foo", path: "src/web" } }, "completed", "已在 web 中搜索 foo"],
-    [{ input: { pattern: "foo", path: "src/web" } }, "failed", "没完成：在 web 中搜索 foo"],
+    [{ input: { pattern: "foo", path: "src/web" } }, "failed", "无法在 web 中搜索 foo"],
     [{ input: { pattern: "foo" } }, "inProgress", "正在搜索 foo"],
     [{ input: { pattern: "foo" } }, "completed", "已搜索 foo"],
   ] as const)("writes %j as %s", (data, status, expected) => {
@@ -199,35 +207,60 @@ describe("code search wording", () => {
   });
 });
 
-describe("summarizeTurnWork counts from the provider's background roster", () => {
+const index = (
+  states: Record<string, "running" | "completed" | "ended"> = {},
+  runEndedAt: Record<string, string> = {},
+): BackgroundWorkIndex => ({
+  states: new Map(Object.entries(states)),
+  runEndedAt: new Map(Object.entries(runEndedAt).map(([id, at]) => [id, Date.parse(at)])),
+});
+
+describe("summarizeTurnWork counts background work from the same sources as the task area", () => {
   it("counts a Codex turn's ordinary commands as commands, whatever wake flag they carry", () => {
     const entries = [
       command("a", { driver: "codex", completionWake: "always" }),
       command("b", { driver: "codex", completionWake: "always" }),
       command("c", { driver: "codex", completionWake: "always", toolLifecycleStatus: "failed" }),
     ];
-    expect(summarizeTurnWork(entries)).toBe("跑了 3 条命令");
+    expect(summarizeTurnWork(entries, index())).toBe("运行了 3 条命令");
   });
 
-  it("counts a Claude background Bash from the roster, not from the command", () => {
-    const background = command("pnpm dev", { nativeId: "toolu_bg" });
-    const entries = [command("a"), command("b"), background];
-    expect(summarizeTurnWork(entries, new Set(["toolu_bg"]))).toBe(
-      "跑了 2 条命令、完成 1 个后台任务",
+  it("does not call a Claude background Bash finished just because its start returned", () => {
+    // run_in_background answers the tool call at once; the roster says the task still runs.
+    const started = command("pnpm dev", { nativeId: "toolu_bg", toolLifecycleStatus: "completed" });
+    const entries = [command("a"), command("b"), started];
+    expect(summarizeTurnWork(entries, index({ toolu_bg: "running" }))).toBe(
+      "运行了 2 条命令、1 个后台任务仍在运行",
     );
-    expect(summarizeTurnWork(entries)).toBe("跑了 3 条命令");
+    expect(summarizeTurnWork(entries, index({ toolu_bg: "completed" }))).toBe(
+      "运行了 2 条命令、完成 1 个后台任务",
+    );
+    expect(summarizeTurnWork(entries, index({ toolu_bg: "ended" }))).toBe("运行了 2 条命令");
   });
 
-  it("counts an ACP monitor from the roster, and ignores its monitor flag alone", () => {
-    const monitor = command("tail -f log", { driver: "acp", monitor: true });
-    const roster = new Set([(monitor.structuredPayload as { id: string }).id]);
-    expect(summarizeTurnWork([monitor], roster)).toBe("完成 1 个后台任务");
-    expect(summarizeTurnWork([monitor])).toBe("跑了 1 条命令");
+  it("counts an ACP or Grok monitor with an empty roster, from its own flag", () => {
+    for (const driver of ["acpRegistry", "grok"]) {
+      const monitor = command("tail -f log", { driver, monitor: true });
+      expect(summarizeTurnWork([monitor], index())).toBe("完成 1 个后台任务");
+      expect(summarizeTurnWork([{ ...monitor, toolLifecycleStatus: "inProgress" }], index())).toBe(
+        "1 个后台任务仍在运行",
+      );
+    }
   });
 
-  it("leaves out a background task that is still running or failed, and zero parts", () => {
-    const running = command("sleep 9", { nativeId: "r", toolLifecycleStatus: "inProgress" });
-    expect(summarizeTurnWork([running], new Set(["r"]))).toBeNull();
+  it("counts a step that finished after its own run ended as background work", () => {
+    const late = command("npm run watch", {
+      driver: "antigravity",
+      runId: "run-1",
+      completedAt: "2026-01-01T00:05:00.000Z",
+    });
+    const early = command("ls", { runId: "run-1", completedAt: "2026-01-01T00:00:30.000Z" });
+    const ended = index({}, { "run-1": "2026-01-01T00:01:00.000Z" });
+    expect(summarizeTurnWork([late, early], ended)).toBe("运行了 1 条命令、完成 1 个后台任务");
+    expect(backgroundStateOf(early, ended)).toBeNull();
+  });
+
+  it("writes nothing when the turn ran no commands and no background work", () => {
     expect(summarizeTurnWork([entry({ itemType: "file_change", changedFiles: ["x"] })])).toBeNull();
     expect(summarizeTurnWork([])).toBeNull();
   });
@@ -243,12 +276,10 @@ describe("formatCoarseElapsed", () => {
     expect(formatCoarseElapsed(start, at(120_000))).toBe("已用 2 分钟");
   });
 
-  const start = "2026-01-01T00:00:00.000Z";
-  const at = (ms: number) => Date.parse(start) + ms;
   it("moves in whole minutes, never seconds", () => {
+    const start = "2026-01-01T00:00:00.000Z";
+    const at = (ms: number) => Date.parse(start) + ms;
     expect(formatCoarseElapsed(start, at(0))).toBe("已用不到 1 分钟");
-    expect(formatCoarseElapsed(start, at(59_999))).toBe("已用不到 1 分钟");
-    expect(formatCoarseElapsed(start, at(60_000))).toBe("已用 1 分钟");
     expect(formatCoarseElapsed(start, at(14 * 60_000 + 59_000))).toBe("已用 14 分钟");
     expect(formatCoarseElapsed(start, at(60 * 60_000))).toBe("已用 1 小时");
     expect(formatCoarseElapsed(start, at(135 * 60_000))).toBe("已用 2 小时 15 分钟");

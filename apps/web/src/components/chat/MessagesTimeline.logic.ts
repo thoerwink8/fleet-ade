@@ -24,6 +24,7 @@ import {
   toolGroupSummaryKind,
   contextCompactionTokenCounts,
   workEntriesViewedImagePaths,
+  workEntryViewedImagePath,
   type ToolGroupSummaryKind,
   liveThoughtLine,
   workEntryHiddenByToolCallVisibility,
@@ -80,7 +81,7 @@ import { agentOutputSilenceSince } from "./TimelineWorkGroupRows.logic";
 import {
   describeWorkStep,
   summarizeTurnWork,
-  type BackgroundTaskIds,
+  type BackgroundWorkIndex,
 } from "./workStepSentence.logic";
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
@@ -584,7 +585,6 @@ type MessagesTimelineRowContent =
       groupId: string;
       expanded: boolean;
       active: boolean;
-      thought?: WorkLogEntry;
     }
   | {
       kind: "working";
@@ -803,6 +803,8 @@ interface TurnFold {
   label: string;
   /** What the turn ran, as one sentence; null when it ran no commands. */
   summary: string | null;
+  /** False while any step of the whole turn is still unloaded, since the sentence would undercount. */
+  summaryComplete: boolean;
 }
 
 interface SupersededAttemptFold {
@@ -1102,7 +1104,9 @@ function deriveTurnFolds(input: {
   runlessWorkActive: boolean;
   liveSubagentEntryIds: ReadonlySet<string>;
   retainedAssistantReplyEntryIds: ReadonlySet<string>;
-  backgroundTaskIds: BackgroundTaskIds | undefined;
+  backgroundWork: BackgroundWorkIndex | undefined;
+  /** The show-all stream keeps messages and opened images visible; a fold takes only the steps. */
+  semanticWork: boolean;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
   const promptIndexByRunId = new Map<RunId, number>();
@@ -1241,6 +1245,10 @@ function deriveTurnFolds(input: {
       }
       if (entry.kind === "work" && entry.entry.itemType === "notification") continue;
       if (entry.kind === "work" && entry.entry.questionAnswer !== undefined) continue;
+      if (input.semanticWork) {
+        // Messages and the images the agent opened stay in the stream; only steps fold.
+        if (entry.kind !== "work" || workEntryViewedImagePath(entry.entry) !== null) continue;
+      }
       hiddenEntryIds.add(entry.id);
     }
     if (hiddenEntryIds.size === 0) {
@@ -1288,7 +1296,7 @@ function deriveTurnFolds(input: {
     const summarizeEntries = (entries: ReadonlyArray<TimelineEntry>) =>
       summarizeTurnWork(
         entries.flatMap((entry) => (entry.kind === "work" ? [entry.entry] : [])),
-        input.backgroundTaskIds,
+        input.backgroundWork,
       );
     const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
     foldsByAnchorEntryId.set(group.anchorEntryId, {
@@ -1299,6 +1307,9 @@ function deriveTurnFolds(input: {
       entryIds: new Set(firstSegment.map((entry) => entry.id)),
       label,
       summary: summarizeEntries(group.entries),
+      summaryComplete: !group.entries.some(
+        (entry) => entry.kind === "work" && entry.entry.projectedItem?.item.deferredWork,
+      ),
     });
     for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
       const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
@@ -1317,6 +1328,9 @@ function deriveTurnFolds(input: {
         entryIds: new Set(entries.map((entry) => entry.id)),
         label: segmentMs !== null ? `继续工作了 ${formatDuration(segmentMs)}` : "继续工作",
         summary: summarizeEntries(entries),
+        summaryComplete: !entries.some(
+          (entry) => entry.kind === "work" && entry.entry.projectedItem?.item.deferredWork,
+        ),
       });
     }
   }
@@ -1583,7 +1597,7 @@ function deriveTimelineTurnFolds(
     | "toolCallVisibility"
     | "revealedMessageId"
     | "semanticWorkStream"
-    | "backgroundTaskIds"
+    | "backgroundWork"
   >,
 ) {
   if (input.toolCallVisibility === "zen") return new Map<string, TurnFold>();
@@ -1603,7 +1617,8 @@ function deriveTimelineTurnFolds(
     runlessWorkActive: input.isWorking && input.runlessWorkActive === true,
     liveSubagentEntryIds: liveSubagentCardEntryIds(timelineEntries),
     retainedAssistantReplyEntryIds: retainedAssistantReplyEntryIds(timelineEntries),
-    backgroundTaskIds: input.backgroundTaskIds,
+    backgroundWork: input.backgroundWork,
+    semanticWork: input.semanticWorkStream === true,
   });
   return folds;
 }
@@ -1629,7 +1644,7 @@ export function deriveMessagesTimelineRows(input: {
   revealedMessageId?: MessageId | null;
   semanticWorkStream?: boolean;
   /** Item, native and task ids the provider lists as background work; see summarizeTurnWork. */
-  backgroundTaskIds?: BackgroundTaskIds;
+  backgroundWork?: BackgroundWorkIndex;
 }): MessagesTimelineRow[] {
   const timelineEntries = timelineRowEntries(input);
   const embeddedResultRunIds = new Set<RunId>();
@@ -1694,13 +1709,21 @@ export function deriveMessagesTimelineRows(input: {
           runlessWorkActive,
           liveSubagentEntryIds,
           retainedAssistantReplyEntryIds: retainedAssistantReplyIds,
-          backgroundTaskIds: input.backgroundTaskIds,
+          backgroundWork: input.backgroundWork,
+          semanticWork: input.semanticWorkStream === true,
         });
   const foldsByAnchorEntryId = rawFoldsByAnchorEntryId;
+  // A fold opens when the user opened it, or opened the live step list that now sits under it, so
+  // a turn ending never closes what they were reading.
+  const foldIsOpen = (fold: TurnFold) =>
+    input.expandedRunIds?.has(fold.runId) === true ||
+    (input.expandedWorkGroupIds !== undefined &&
+      input.expandedWorkGroupIds.size > 0 &&
+      [...fold.entryIds].some((entryId) => input.expandedWorkGroupIds?.has(workGroupId(entryId))));
   const collapsedEntryIds = new Set<string>();
   const collapsedFoldMemberIds = new Set<string>();
   for (const fold of foldsByAnchorEntryId.values()) {
-    if (!input.expandedRunIds?.has(fold.runId)) {
+    if (!foldIsOpen(fold)) {
       for (const entryId of fold.hiddenEntryIds) {
         collapsedEntryIds.add(entryId);
       }
@@ -1800,9 +1823,6 @@ export function deriveMessagesTimelineRows(input: {
     latestVisibleToolEntry.entry.toolLifecycleStatus !== "declined" &&
     workEntryDisplayIndicatesToolFailure(latestVisibleToolEntry.entry);
 
-  const latestThoughtEntry = visibleActiveToolEntries.findLast(
-    (entry) => entry.entry.itemType === "reasoning" && (entry.entry.detail?.trim() ?? "") !== "",
-  );
   const activeWorkPlacementEntryId = latestVisibleToolEntry?.id;
   const activeWorkRow =
     activeWorkAnchor && latestVisibleToolEntry && !latestToolFailed
@@ -1819,7 +1839,6 @@ export function deriveMessagesTimelineRows(input: {
             groupId,
             expanded: input.expandedWorkGroupIds?.has(groupId) ?? false,
             active: latestToolKeepsActivityLive,
-            ...(latestThoughtEntry ? { thought: latestThoughtEntry.entry } : {}),
           };
         })()
       : null;
@@ -1986,10 +2005,10 @@ export function deriveMessagesTimelineRows(input: {
         runId: turnFold.runId,
         label: turnFold.label,
         // Work history that has not loaded yet would undercount, so the sentence waits for it.
-        ...(turnFold.summary !== null && deferredWorkItemIds.length === 0
+        ...(turnFold.summary !== null && turnFold.summaryComplete
           ? { summary: turnFold.summary }
           : {}),
-        expanded: input.expandedRunIds?.has(turnFold.runId) ?? false,
+        expanded: foldIsOpen(turnFold),
       });
     }
 
@@ -2085,12 +2104,20 @@ export function deriveMessagesTimelineRows(input: {
       }
       const groupedEntries = [timelineEntry.entry];
       let cursor = index + 1;
-      {
+      // In the show-all stream a step that failed, was declined or stopped keeps its own row.
+      const standalone = (entry: WorkLogEntry) =>
+        input.semanticWorkStream === true &&
+        (entry.toolLifecycleStatus === "failed" ||
+          entry.toolLifecycleStatus === "declined" ||
+          entry.toolLifecycleStatus === "stopped" ||
+          workEntryDisplayIndicatesToolFailure(entry));
+      if (!standalone(timelineEntry.entry)) {
         while (cursor < timelineEntries.length) {
           const nextEntry = timelineEntries[cursor];
           if (
             !nextEntry ||
             nextEntry.kind !== "work" ||
+            standalone(nextEntry.entry) ||
             nextEntry.entry.sourceActivityKind === "context-compaction" ||
             (nextEntry.entry.itemType === "error" &&
               nextEntry.entry.toolLifecycleStatus === "failed") ||
@@ -2713,7 +2740,6 @@ function replaceStreamingMessageRows(
         ...row,
         entry: patchThought(row.entry),
         groupedEntries,
-        ...(row.thought ? { thought: patchThought(row.thought) } : {}),
       };
     }
     if (row.kind === "work") {

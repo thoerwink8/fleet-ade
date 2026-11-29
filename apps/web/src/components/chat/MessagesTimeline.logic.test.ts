@@ -1919,7 +1919,7 @@ describe("deriveMessagesTimelineRows", () => {
     expect(rows.some((row) => row.kind === "thinking")).toBe(false);
   });
 
-  it("carries the latest thought on the live row while a later tool runs", () => {
+  it("keeps the running tool as the live row after a later thought", () => {
     type WorkEntry = Extract<
       Parameters<typeof deriveMessagesTimelineRows>[0]["timelineEntries"][number],
       { kind: "work" }
@@ -1969,7 +1969,6 @@ describe("deriveMessagesTimelineRows", () => {
 
     expect(rows.find((row) => row.kind === "work-live")).toMatchObject({
       entry: { id: "running-command" },
-      thought: { id: "new-thought" },
     });
   });
 
@@ -5106,9 +5105,15 @@ describe("subagent continued by a later turn", () => {
     });
 
     const fold = rows.find((row) => row.kind === "turn-fold");
-    expect(fold).toMatchObject({ kind: "turn-fold", summary: "跑了 1 条命令", expanded: false });
-    // Only the fold and the messages stay visible; the steps open under the fold.
-    expect(rows.map((row) => row.kind)).toEqual(["message", "turn-fold", "message"]);
+    expect(fold).toMatchObject({ kind: "turn-fold", summary: "运行了 1 条命令", expanded: false });
+    // Steps fold; the image the agent opened and the messages stay in the stream.
+    expect(rows.map((row) => row.kind)).toEqual([
+      "message",
+      "turn-fold",
+      "work",
+      "viewed-images",
+      "message",
+    ]);
   });
 });
 

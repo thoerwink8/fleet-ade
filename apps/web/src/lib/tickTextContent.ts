@@ -1,16 +1,11 @@
-import { secondTick, type ClockStore } from "@t3tools/client-runtime/clock";
+import { secondTick } from "@t3tools/client-runtime/clock";
 
 /**
  * Ref callback that writes `format(Date.now())` into a node and, while `live`,
- * rewrites it on the shared clock tick (per second unless a slower clock is given).
- * Running timers update through the DOM so a ticking label never re-renders the
- * timeline or composer around it.
+ * rewrites it on the shared second tick. Running timers update through the DOM
+ * so a ticking label never re-renders the timeline or composer around it.
  */
-export function tickTextContent(
-  format: (nowMs: number) => string,
-  live: boolean,
-  clock: ClockStore<unknown> = secondTick,
-) {
+export function tickTextContent(format: (nowMs: number) => string, live: boolean) {
   return (node: HTMLElement | null) => {
     if (!node) return;
     const write = () => {
@@ -18,6 +13,6 @@ export function tickTextContent(
       if (node.textContent !== text) node.textContent = text;
     };
     write();
-    return live ? clock.subscribe(write) : undefined;
+    return live ? secondTick.subscribe(write) : undefined;
   };
 }

@@ -1,3 +1,4 @@
+import type { BackgroundWorkIndex } from "./workStepSentence.logic";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomMount, useAtomSubscribe } from "@effect/atom-react";
@@ -355,8 +356,8 @@ interface MessagesTimelineProps {
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
   semanticWorkStream?: boolean;
-  /** Ids the provider lists as background work, for the finished turn's one-sentence summary. */
-  backgroundTaskIds?: ReadonlySet<string>;
+  /** What counts as background work, for the finished turn's one-sentence summary. */
+  backgroundWork?: BackgroundWorkIndex;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -452,7 +453,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   topFadeEnabled = false,
   historyControls,
   semanticWorkStream: semanticWorkStreamProp,
-  backgroundTaskIds,
+  backgroundWork,
 }: MessagesTimelineProps) {
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
   // Snapshot restore positions on identity changes; ongoing scroll writes must not move them.
@@ -815,7 +816,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     toolCallVisibility,
     revealedMessageId,
     semanticWorkStream,
-    ...(backgroundTaskIds ? { backgroundTaskIds } : {}),
+    ...(backgroundWork ? { backgroundWork } : {}),
   });
   const rows = useStableRows(rawRows, listIdentityKey);
   // Integer start index is safe across history prepends: "load earlier" lives in ListHeaderComponent

@@ -34,7 +34,11 @@ function userPrompt(): Entry {
   };
 }
 
-function command(index: number, status: "completed" | "inProgress", title: string | null): Entry {
+function command(
+  index: number,
+  status: "completed" | "inProgress",
+  description: string | null,
+): Entry {
   const input = `pnpm run step-${index}`;
   const id = `command-${index}`;
   return {
@@ -54,7 +58,8 @@ function command(index: number, status: "completed" | "inProgress", title: strin
       toolLifecycleStatus: status,
       structuredPayload: {
         type: "command_execution",
-        title,
+        title: null,
+        ...(description === null ? {} : { description }),
         input,
         output: "ok",
         nativeItemRef: { driver: "claudeAgent", nativeId: id, strength: "strong" },
@@ -108,7 +113,7 @@ describe("the live turn's three layers", () => {
     await using screen = await render(<MessagesTimeline {...liveTurn()} />, { container });
 
     // Layer 1: one line, in progressive tense, with minutes used and the expand control.
-    const statusLine = screen.getByRole("button", { name: /正在跑 pnpm run step-400/ });
+    const statusLine = screen.getByRole("button", { name: /正在运行 pnpm run step-400/ });
     await expect.element(statusLine).toBeVisible();
     const status = statusLine.element();
     // The minute figure itself is covered by the formatCoarseElapsed unit test.
@@ -170,7 +175,7 @@ describe("the live turn's three layers", () => {
     );
     await expect.element(screen.getByRole("button", { name: /后台设置仍在运行/ })).toBeVisible();
     await expect
-      .element(screen.getByRole("button", { name: /正在跑 pnpm run step-400/ }))
+      .element(screen.getByRole("button", { name: /正在运行 pnpm run step-400/ }))
       .toBeVisible();
   });
 });
