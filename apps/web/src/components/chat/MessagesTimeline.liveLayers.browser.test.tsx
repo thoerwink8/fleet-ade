@@ -52,7 +52,13 @@ function command(index: number, status: "completed" | "inProgress", title: strin
       itemType: "command_execution",
       tone: "tool",
       toolLifecycleStatus: status,
-      structuredPayload: { type: "command_execution", title, input, output: "ok" },
+      structuredPayload: {
+        type: "command_execution",
+        title,
+        input,
+        output: "ok",
+        nativeItemRef: { driver: "claudeAgent", nativeId: id, strength: "strong" },
+      },
     },
   } as unknown as Entry;
 }
@@ -134,5 +140,37 @@ describe("the live turn's three layers", () => {
     expect(list.element().textContent).not.toContain("ok");
     await list.getByText("安装依赖").click();
     await vi.waitFor(() => expect(list.element().textContent).toContain("pnpm run step-0"));
+  });
+
+  it("keeps the background-setup chip when the live status line carries the time", async () => {
+    const props = liveTurn();
+    const container = document.createElement("div");
+    container.style.cssText =
+      "height: min(600px, 100vh); width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(
+      <MessagesTimeline
+        {...props}
+        worktreeSetup={
+          {
+            threadId: "thread-setup",
+            phase: "running",
+            startedAt: CREATED_AT,
+            endedAt: null,
+            branch: "feature",
+            baseRef: "main",
+            worktreePath: null,
+            setupScript: null,
+            stages: [{ id: "agent", status: "done" }],
+            error: null,
+            sequence: 3,
+          } as never
+        }
+      />,
+      { container },
+    );
+    await expect.element(screen.getByRole("button", { name: /后台设置仍在运行/ })).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /正在跑 pnpm run step-400/ }))
+      .toBeVisible();
   });
 });

@@ -13,6 +13,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import {
   deriveAvailableRevertTurnCounts,
+  deriveBackgroundTaskIds,
   deriveThreadPendingBackgroundTasks,
   presentThreadShellFromProjection,
 } from "./ChatView.logic";
@@ -1592,6 +1593,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const headerCost = formatHeaderCostUsd(activeSessionUsage?.costUsd);
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(serverProjection);
+  const backgroundTaskIds = deriveBackgroundTaskIds(serverProjection);
   const activeWorkStartedAt =
     deriveActiveWorkStartedAt(activeActivityRun, activeRuntime, localDispatchStartedAt) ??
     runlessWorkStartedAt;
@@ -3630,6 +3632,7 @@ export default function ChatView(props: ChatViewProps) {
             >
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline
+                  backgroundTaskIds={backgroundTaskIds}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
                   respondingRequestIds={respondingRequestIds}

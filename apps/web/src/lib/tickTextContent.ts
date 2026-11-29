@@ -1,4 +1,4 @@
-import { minuteTick, secondTick, type ClockStore } from "@t3tools/client-runtime/clock";
+import { secondTick, type ClockStore } from "@t3tools/client-runtime/clock";
 
 /**
  * Ref callback that writes `format(Date.now())` into a node and, while `live`,
@@ -20,9 +20,4 @@ export function tickTextContent(
     write();
     return live ? clock.subscribe(write) : undefined;
   };
-}
-
-/** Same as `tickTextContent`, repainting once a minute: for labels that must not tick per second. */
-export function tickMinuteTextContent(format: (nowMs: number) => string, live: boolean) {
-  return tickTextContent(format, live, minuteTick);
 }

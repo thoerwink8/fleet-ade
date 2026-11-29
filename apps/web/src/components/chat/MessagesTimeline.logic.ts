@@ -77,7 +77,11 @@ import {
 } from "@t3tools/shared/toolActivity";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { agentOutputSilenceSince } from "./TimelineWorkGroupRows.logic";
-import { describeWorkStep, summarizeTurnWork } from "./workStepSentence.logic";
+import {
+  describeWorkStep,
+  summarizeTurnWork,
+  type BackgroundTaskIds,
+} from "./workStepSentence.logic";
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -1098,6 +1102,7 @@ function deriveTurnFolds(input: {
   runlessWorkActive: boolean;
   liveSubagentEntryIds: ReadonlySet<string>;
   retainedAssistantReplyEntryIds: ReadonlySet<string>;
+  backgroundTaskIds: BackgroundTaskIds | undefined;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
   const promptIndexByRunId = new Map<RunId, number>();
@@ -1281,7 +1286,10 @@ function deriveTurnFolds(input: {
     const segmentHiddenIds = (entries: ReadonlyArray<TimelineEntry>) =>
       new Set(entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])));
     const summarizeEntries = (entries: ReadonlyArray<TimelineEntry>) =>
-      summarizeTurnWork(entries.flatMap((entry) => (entry.kind === "work" ? [entry.entry] : [])));
+      summarizeTurnWork(
+        entries.flatMap((entry) => (entry.kind === "work" ? [entry.entry] : [])),
+        input.backgroundTaskIds,
+      );
     const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
     foldsByAnchorEntryId.set(group.anchorEntryId, {
       runId,
@@ -1564,31 +1572,6 @@ function timelineRowEntries(
   return withoutSubagentDelegationRows(settleSupersededReasoning(shown));
 }
 
-function keepDeferredTurnFoldsOnly(
-  folds: ReadonlyMap<string, TurnFold>,
-  entryById: ReadonlyMap<string, TimelineEntry>,
-): Map<string, TurnFold> {
-  const filtered = new Map<string, TurnFold>();
-  for (const [anchorId, fold] of folds) {
-    let hasDeferred = false;
-    for (const entryId of fold.entryIds) {
-      const entry = entryById.get(entryId);
-      if (entry?.kind === "work" && entry.entry.projectedItem?.item.deferredWork) {
-        hasDeferred = true;
-        break;
-      }
-    }
-    if (hasDeferred) filtered.set(anchorId, fold);
-  }
-  return filtered;
-}
-
-function isSemanticReadWorkEntry(entry: WorkLogEntry): boolean {
-  return (
-    entry.itemType !== "reasoning" && entry.tone !== "thinking" && toolGroupAction(entry) === "read"
-  );
-}
-
 function deriveTimelineTurnFolds(
   input: Pick<
     MessagesTimelineRowsInput,
@@ -1600,6 +1583,7 @@ function deriveTimelineTurnFolds(
     | "toolCallVisibility"
     | "revealedMessageId"
     | "semanticWorkStream"
+    | "backgroundTaskIds"
   >,
 ) {
   if (input.toolCallVisibility === "zen") return new Map<string, TurnFold>();
@@ -1619,11 +1603,8 @@ function deriveTimelineTurnFolds(
     runlessWorkActive: input.isWorking && input.runlessWorkActive === true,
     liveSubagentEntryIds: liveSubagentCardEntryIds(timelineEntries),
     retainedAssistantReplyEntryIds: retainedAssistantReplyEntryIds(timelineEntries),
+    backgroundTaskIds: input.backgroundTaskIds,
   });
-  if (input.semanticWorkStream) {
-    const entryById = new Map(timelineEntries.map((entry) => [entry.id, entry]));
-    return keepDeferredTurnFoldsOnly(folds, entryById);
-  }
   return folds;
 }
 
@@ -1647,6 +1628,8 @@ export function deriveMessagesTimelineRows(input: {
   toolCallVisibility?: ToolCallVisibility;
   revealedMessageId?: MessageId | null;
   semanticWorkStream?: boolean;
+  /** Item, native and task ids the provider lists as background work; see summarizeTurnWork. */
+  backgroundTaskIds?: BackgroundTaskIds;
 }): MessagesTimelineRow[] {
   const timelineEntries = timelineRowEntries(input);
   const embeddedResultRunIds = new Set<RunId>();
@@ -1711,10 +1694,9 @@ export function deriveMessagesTimelineRows(input: {
           runlessWorkActive,
           liveSubagentEntryIds,
           retainedAssistantReplyEntryIds: retainedAssistantReplyIds,
+          backgroundTaskIds: input.backgroundTaskIds,
         });
-  const foldsByAnchorEntryId = input.semanticWorkStream
-    ? keepDeferredTurnFoldsOnly(rawFoldsByAnchorEntryId, timelineEntryById)
-    : rawFoldsByAnchorEntryId;
+  const foldsByAnchorEntryId = rawFoldsByAnchorEntryId;
   const collapsedEntryIds = new Set<string>();
   const collapsedFoldMemberIds = new Set<string>();
   for (const fold of foldsByAnchorEntryId.values()) {
@@ -1754,14 +1736,17 @@ export function deriveMessagesTimelineRows(input: {
     ? lastResponseBoundaryIndex(timelineEntries) + 1
     : timelineEntries.length;
 
-  // The default stream shows each step as its own row. While the turn runs, the steps since the
-  // last message fold under the one live status line instead, so a long turn is one line, not
-  // hundreds. Thinking and finished steps join it; the line's list shows them one per row.
+  // While the turn runs, finished steps and thinking since the last message join the live group.
+  // A failed, declined or stopped step stays out: it keeps its own row beside one status line.
   const semanticTailEntryJoinsLiveGroup = (entry: WorkLogEntry) =>
-    entry.itemType === "reasoning" ||
-    entry.tone === "thinking" ||
-    workEntryIsInActiveRun(entry) ||
-    (workLogEntryIsToolLike(entry) && runIdIsActiveResponse(entry.runId));
+    entry.toolLifecycleStatus !== "failed" &&
+    entry.toolLifecycleStatus !== "declined" &&
+    entry.toolLifecycleStatus !== "stopped" &&
+    !workEntryDisplayIndicatesToolFailure(entry) &&
+    (entry.itemType === "reasoning" ||
+      entry.tone === "thinking" ||
+      workEntryIsInActiveRun(entry) ||
+      (workLogEntryIsToolLike(entry) && runIdIsActiveResponse(entry.runId)));
 
   const activeToolEntries: Array<Extract<TimelineEntry, { kind: "work" }>> = [];
   if (input.isWorking && (unsettledRunId !== null || runlessWorkActive)) {
@@ -2100,13 +2085,12 @@ export function deriveMessagesTimelineRows(input: {
       }
       const groupedEntries = [timelineEntry.entry];
       let cursor = index + 1;
-      if (!input.semanticWorkStream || isSemanticReadWorkEntry(timelineEntry.entry)) {
+      {
         while (cursor < timelineEntries.length) {
           const nextEntry = timelineEntries[cursor];
           if (
             !nextEntry ||
             nextEntry.kind !== "work" ||
-            (input.semanticWorkStream && !isSemanticReadWorkEntry(nextEntry.entry)) ||
             nextEntry.entry.sourceActivityKind === "context-compaction" ||
             (nextEntry.entry.itemType === "error" &&
               nextEntry.entry.toolLifecycleStatus === "failed") ||

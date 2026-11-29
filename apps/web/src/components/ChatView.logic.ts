@@ -1534,6 +1534,28 @@ export function presentThreadShellFromProjection(
 const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]);
 
 /**
+ * Item, native and task ids of every background task the provider roster lists, running or
+ * ended. The timeline counts a finished turn's background work from these, never from a flag on
+ * the command itself.
+ */
+export function deriveBackgroundTaskIds(
+  projection: Pick<ThreadStructure, "providerThreads"> | null,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const thread of projection?.providerThreads ?? []) {
+    for (const task of [
+      ...(thread.pendingBackgroundTasks ?? []),
+      ...(thread.completedBackgroundTasks ?? []),
+    ]) {
+      ids.add(task.taskId);
+      if (task.itemId !== undefined) ids.add(task.itemId);
+      if (task.nativeItemId !== undefined) ids.add(task.nativeItemId);
+    }
+  }
+  return ids;
+}
+
+/**
  * Background work the provider still runs after an earlier run ended. It
  * stays listed while a later run is live; that live run's own items are its
  * foreground work, so they never count as background. The provider roster is

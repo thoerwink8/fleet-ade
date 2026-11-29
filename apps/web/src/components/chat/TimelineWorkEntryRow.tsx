@@ -570,7 +570,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                 "min-w-0",
                 "truncate",
                 headingClass,
-                isCommandEntry && "chat-command-text font-mono",
+                isCommandEntry &&
+                  previewText === (workEntry.command ?? "").trim() &&
+                  "chat-command-text font-mono",
               )}
             >
               {isReasoning ? (

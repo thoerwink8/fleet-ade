@@ -5,6 +5,7 @@ import {
   resolveWorkEntryToolPresentation,
   toolGroupAction,
 } from "@t3tools/client-runtime/work-log/presentation";
+import { THOUGHT_PREVIEW_SOURCE_MAX_LENGTH } from "./TimelineWorkEntryRow.logic";
 import { collectToolFilePaths, formatSearchToolLabel } from "@t3tools/shared/toolActivity";
 import type { WorkLogEntry } from "../../session-logic";
 
@@ -14,6 +15,7 @@ import type { WorkLogEntry } from "../../session-logic";
  */
 
 const SENTENCE_MAX_CHARS = 72;
+const CLAUDE_DRIVER = "claudeAgent";
 const GENERIC_COMMAND_TITLES = new Set(["命令", "已运行命令"]);
 
 type StepStatus = ReturnType<typeof liveActivityToolStatus>;
@@ -30,14 +32,20 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 /**
- * The description the agent attached to this call, if any. Claude's command calls carry one
- * (kept as the item title); other tools may carry it in their input as `description`.
+ * The description the agent attached to this call, if any. Only Claude's command calls carry one
+ * (kept as the item title). Codex leaves the title empty, and ACP and Grok fill it with a
+ * placeholder, the command itself or a terminal name, so those fall back to the rules. Other tools
+ * may carry a description in their input.
  */
 export function agentGivenDescription(entry: WorkLogEntry): string | null {
   const payload = entry.structuredPayload;
   if (payload?.type === "command_execution") {
     const title = payload.title?.trim();
-    return title && !GENERIC_COMMAND_TITLES.has(title) ? clip(title) : null;
+    if (payload.nativeItemRef?.driver !== CLAUDE_DRIVER) return null;
+    if (!title || GENERIC_COMMAND_TITLES.has(title)) return null;
+    // A title that only repeats the command is not a description.
+    if (title === payload.input.trim()) return null;
+    return clip(title);
   }
   if (payload?.type === "dynamic_tool") {
     const description = asRecord(payload.input)?.description;
@@ -95,7 +103,10 @@ export function describeWorkStep(
 ): string {
   const status = liveActivityToolStatus(entry.toolLifecycleStatus, options.active);
   if (entry.itemType === "reasoning") {
-    const summary = clip(liveThoughtLine(entry.detail ?? ""), 96);
+    const summary = clip(
+      liveThoughtLine((entry.detail ?? "").slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH)),
+      96,
+    );
     return summary || (status === "inProgress" ? "正在思考" : "已思考");
   }
   const presentation = resolveWorkEntryToolPresentation({
@@ -123,8 +134,14 @@ export function describeWorkStep(
     }
     case "code-search": {
       const label = formatSearchToolLabel(asRecord(entry.toolData));
+      // The label reads 「在 X 中搜索 Y」 when it has a target, so 正在 must not repeat 在.
+      const progressive = label?.startsWith("在 ") ? label.slice(1) : label;
       return label
-        ? `${verbFor(status, { doing: "正在", done: "已", failed: "没完成：" })}${label}`
+        ? status === "inProgress"
+          ? `正在${progressive}`
+          : status === "failed"
+            ? `没完成：${label}`
+            : `已${label}`
         : verbFor(status, { doing: "正在搜索代码", done: "搜索了代码", failed: "搜索代码失败" });
     }
     case "search": {
@@ -146,12 +163,22 @@ export function describeWorkStep(
   }
 }
 
-/** A command the agent left running or armed to wake it: counted as a background task. */
-function isBackgroundTask(entry: WorkLogEntry): boolean {
+/**
+ * Ids the provider's own roster lists as background work: turn item ids, native item ids and task
+ * ids from the thread's pending and completed background tasks. This is the only background signal;
+ * a wake flag or monitor flag on a command says nothing about it, because Codex sets one on every
+ * ordinary command.
+ */
+export type BackgroundTaskIds = ReadonlySet<string>;
+
+function isBackgroundTask(entry: WorkLogEntry, ids: BackgroundTaskIds): boolean {
+  if (ids.size === 0) return false;
   const payload = entry.structuredPayload;
   return (
-    payload?.type === "command_execution" &&
-    (payload.monitor === true || payload.completionWake === "always")
+    ids.has(entry.id) ||
+    (payload !== undefined &&
+      (ids.has(payload.id) ||
+        (payload.nativeItemRef?.nativeId != null && ids.has(payload.nativeItemRef.nativeId))))
   );
 }
 
@@ -159,15 +186,18 @@ function isBackgroundTask(entry: WorkLogEntry): boolean {
  * The one sentence a finished turn collapses to, such as 「跑了 12 条命令、完成 2 个后台任务」.
  * Null when the turn ran neither, so the caller keeps its plain duration label.
  */
-export function summarizeTurnWork(entries: ReadonlyArray<WorkLogEntry>): string | null {
+export function summarizeTurnWork(
+  entries: ReadonlyArray<WorkLogEntry>,
+  backgroundTaskIds: BackgroundTaskIds = new Set(),
+): string | null {
   let commands = 0;
   let backgroundDone = 0;
   for (const entry of entries) {
-    if (entry.itemType !== "command_execution") continue;
-    if (isBackgroundTask(entry)) {
+    if (isBackgroundTask(entry, backgroundTaskIds)) {
       if (entry.toolLifecycleStatus === "completed") backgroundDone += 1;
       continue;
     }
+    if (entry.itemType !== "command_execution") continue;
     commands += 1;
   }
   const parts: string[] = [];

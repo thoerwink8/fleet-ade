@@ -355,6 +355,8 @@ interface MessagesTimelineProps {
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
   semanticWorkStream?: boolean;
+  /** Ids the provider lists as background work, for the finished turn's one-sentence summary. */
+  backgroundTaskIds?: ReadonlySet<string>;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -450,6 +452,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   topFadeEnabled = false,
   historyControls,
   semanticWorkStream: semanticWorkStreamProp,
+  backgroundTaskIds,
 }: MessagesTimelineProps) {
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
   // Snapshot restore positions on identity changes; ongoing scroll writes must not move them.
@@ -812,6 +815,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     toolCallVisibility,
     revealedMessageId,
     semanticWorkStream,
+    ...(backgroundTaskIds ? { backgroundTaskIds } : {}),
   });
   const rows = useStableRows(rawRows, listIdentityKey);
   // Integer start index is safe across history prepends: "load earlier" lives in ListHeaderComponent

@@ -4,7 +4,7 @@ import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { type ToolActivityIcon } from "@t3tools/contracts";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
 import { observeResize } from "~/lib/observeResize";
-import { tickMinuteTextContent, tickTextContent } from "~/lib/tickTextContent";
+import { tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
@@ -127,11 +127,15 @@ function WorkingTimer({ createdAt }: { createdAt: string }) {
   );
 }
 
-/** Minutes used so far. Repaints once a minute, never per second. */
+/**
+ * Time used since the turn began, in whole minutes. It reads the shared second tick but writes the
+ * DOM only when the words change, so it repaints once a minute yet turns over exactly 60 seconds
+ * after the turn began, whatever second of the clock minute that was.
+ */
 function LiveElapsed({ startIso }: { startIso: string }) {
   return (
     <span
-      ref={tickMinuteTextContent((nowMs) => formatCoarseElapsed(startIso, nowMs), true)}
+      ref={tickTextContent((nowMs) => formatCoarseElapsed(startIso, nowMs), true)}
       className="tabular-nums"
     />
   );
@@ -329,9 +333,11 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
     use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
-  if (row.statusMerged && !compacting && !isPreparingWorktree) return null;
+  // The live status line carries the time, but the background-setup chip lives only here.
+  const hideTimer = row.statusMerged === true && !compacting && !isPreparingWorktree;
+  if (hideTimer && !backgroundWorktreeSetup) return null;
   const shimmer = isPreparingWorktree || compacting;
-  const label = isPreparingWorktree ? (
+  const label = hideTimer ? null : isPreparingWorktree ? (
     "正在设置工作树…"
   ) : compacting ? (
     <CompactingLabel createdAt={row.createdAt} />
@@ -343,13 +349,15 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   return (
     <div className="border-b border-border/60 pb-2 pt-1">
       <div className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
-        <span
-          ref={shimmer ? observeVisibleAnimation : undefined}
-          className="relative shrink-0 overflow-hidden whitespace-nowrap"
-        >
-          {label}
-          {shimmer ? <ActivityShimmerOverlay>{label}</ActivityShimmerOverlay> : null}
-        </span>
+        {label ? (
+          <span
+            ref={shimmer ? observeVisibleAnimation : undefined}
+            className="relative shrink-0 overflow-hidden whitespace-nowrap"
+          >
+            {label}
+            {shimmer ? <ActivityShimmerOverlay>{label}</ActivityShimmerOverlay> : null}
+          </span>
+        ) : null}
         {backgroundWorktreeSetup ? (
           <BackgroundWorktreeSetupChip snapshot={backgroundWorktreeSetup} />
         ) : null}
@@ -452,7 +460,7 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
     <>
       <span className="min-w-0 flex-1">{activity}</span>
       <LiveStatusTrailing
-        startIso={row.createdAt ?? turnStartedAt}
+        startIso={turnStartedAt ?? row.createdAt}
         expanded={row.expanded === true}
         expandable={groupId !== undefined}
       />
@@ -650,11 +658,22 @@ export function LiveWorkEntryTimelineRow({
           active={row.active}
         />
       </span>
-      <LiveStatusTrailing
-        startIso={turnStartedAt ?? row.createdAt}
-        expanded={row.expanded}
-        expandable
-      />
+      {/* A finished-but-not-live step leaves the status line to the thinking row below it. */}
+      {row.active ? (
+        <LiveStatusTrailing
+          startIso={turnStartedAt ?? row.createdAt}
+          expanded={row.expanded}
+          expandable
+        />
+      ) : (
+        <ChevronRightIcon
+          aria-hidden
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground opacity-75",
+            row.expanded && "rotate-90",
+          )}
+        />
+      )}
     </button>
   );
 }

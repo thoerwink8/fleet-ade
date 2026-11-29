@@ -5046,7 +5046,7 @@ describe("subagent continued by a later turn", () => {
     ]);
   });
 
-  it("unfolds settled turns into semantic rows when semanticWorkStream is enabled", () => {
+  it("folds a settled turn into one sentence even in the show-all stream", () => {
     const semanticItems: OrchestrationV2TurnItem[] = [
       user("u1", run1, 1001, 0),
       reasoning("r1", run1, 1002, 1),
@@ -5105,20 +5105,10 @@ describe("subagent continued by a later turn", () => {
       semanticWorkStream: true,
     });
 
-    expect(rows.some((row) => row.kind === "turn-fold")).toBe(false);
-    expect(rows.map((row) => `${row.kind}:${row.id}`)).toEqual([
-      "message:u1",
-      "work:r1",
-      "work-toggle:work-toggle:read-1",
-      "viewed-images:work-group:read-1:viewed-images",
-      "work:write-1",
-      "work:cmd-1",
-      "message:a1",
-    ]);
-    const readGroup = rows.find((row) => row.kind === "work-toggle");
-    expect(readGroup?.kind === "work-toggle" && readGroup.summary).toBe("读了 2 个文件");
-    const viewed = rows.find((row) => row.kind === "viewed-images");
-    expect(viewed?.kind === "viewed-images" && viewed.paths).toEqual(["/repo/docs/shot-a.png"]);
+    const fold = rows.find((row) => row.kind === "turn-fold");
+    expect(fold).toMatchObject({ kind: "turn-fold", summary: "跑了 1 条命令", expanded: false });
+    // Only the fold and the messages stay visible; the steps open under the fold.
+    expect(rows.map((row) => row.kind)).toEqual(["message", "turn-fold", "message"]);
   });
 });
 
