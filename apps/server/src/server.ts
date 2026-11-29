@@ -627,11 +627,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     // Export this instance to the MCP handlers; its tracking map must be shared.
     Layer.provideMerge(layerFleetSummaryReporter),
   ),
-  Layer.effectDiscard(fleetSchedulerSources.registerFleetSources).pipe(
+  fleetSchedulerSources.layerFleetScheduler.pipe(
     Layer.provide(Scheduler.layer),
-    Layer.provide(FleetRedispatch.layer),
-    Layer.provide(FleetClaims.layerShared),
-    Layer.provide(FleetSummary.layer),
     // Redispatch is off until the executor side exists; the env switch opts in
     // for development. The config service mirrors the heartbeat config pattern.
     Layer.provide(
