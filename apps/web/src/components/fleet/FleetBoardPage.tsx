@@ -58,6 +58,7 @@ import {
   type FleetBoardStatus,
 } from "./FleetBoard.logic";
 import { FleetBoardEmbed } from "./FleetBoardEmbed";
+import { FleetCoordinatorSection } from "./FleetCoordinatorSection";
 import { FleetBoardRow } from "./FleetBoardRow";
 import { FleetRowDetail } from "./FleetRowDetail";
 
@@ -465,6 +466,12 @@ export function FleetBoardPage() {
           </WorkspaceBreadcrumb>
           <AppRouteModalClose />
         </header>
+
+        <FleetCoordinatorSection
+          sourceEnvironmentId={sourceEnvironmentId ?? fallbackSourceId}
+          candidates={fleetSourceCandidates}
+          machineName={machineName}
+        />
 
         <div className="flex shrink-0 items-center border-b px-5 py-2">
           <ToggleGroup

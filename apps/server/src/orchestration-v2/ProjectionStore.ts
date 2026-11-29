@@ -970,6 +970,7 @@ export function applyToProjection(
     case "thread.unsettled":
     case "thread.snoozed":
     case "thread.unsnoozed":
+    case "thread.sealed":
     case "thread.auto-settle-set":
     case "thread.pinned":
     case "thread.unpinned":
@@ -983,15 +984,20 @@ export function applyToProjection(
         ...base,
         thread: event.payload,
       };
-    case "thread.metadata-updated":
-      // Rotation is permanent even when a writer builds its payload from stale state.
+    case "thread.metadata-updated": {
+      // Rotation and sealing are permanent even when a writer builds its payload from stale state.
+      const merged =
+        event.payload.rotatedTo === undefined && projection.thread.rotatedTo !== undefined
+          ? { ...event.payload, rotatedTo: projection.thread.rotatedTo }
+          : event.payload;
       return {
         ...base,
         thread:
-          event.payload.rotatedTo === undefined && projection.thread.rotatedTo !== undefined
-            ? { ...event.payload, rotatedTo: projection.thread.rotatedTo }
-            : event.payload,
+          merged.sealedAt === undefined && projection.thread.sealedAt !== undefined
+            ? { ...merged, sealedAt: projection.thread.sealedAt }
+            : merged,
       };
+    }
     // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
     case "thread.active-reordered":
     case "thread.tags-updated":
@@ -1976,6 +1982,7 @@ export function threadShellFromProjection(
     titleRegeneration: projection.thread.titleRegeneration ?? null,
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
     limitRecovery: projection.thread.limitRecovery ?? null,
+    ...(projection.thread.sealedAt === undefined ? {} : { sealedAt: projection.thread.sealedAt }),
     deletedAt: projection.thread.deletedAt,
   };
 }
@@ -2285,6 +2292,7 @@ function shellFromState(input: {
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
     limitRecovery: input.state.thread.limitRecovery ?? null,
+    ...(input.state.thread.sealedAt === undefined ? {} : { sealedAt: input.state.thread.sealedAt }),
     deletedAt: input.state.thread.deletedAt,
   };
 }
@@ -2506,6 +2514,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             case "thread.unsettled":
             case "thread.snoozed":
             case "thread.unsnoozed":
+            case "thread.sealed":
             case "thread.auto-settle-set":
             case "thread.pinned":
             case "thread.unpinned":
@@ -2523,32 +2532,46 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             case "thread.model-selection-updated":
             case "thread.provider-switched":
             case "thread.guest-share-updated": {
-              // Rotation is permanent even when a writer builds its payload from stale state.
-              // The merge stays at JSON level so no schema decode enters this writer's errors.
+              // Rotation and sealing are permanent even when a writer builds its payload from
+              // stale state. The merge stays at JSON level so no schema decode enters errors.
               let payloadJson = yield* encodeThreadPayload(event.payload);
-              if (
-                event.type === "thread.metadata-updated" &&
-                event.payload.rotatedTo === undefined
-              ) {
-                const rows = yield* sql<{ readonly rotatedTo: string | null }>`
-                  SELECT json_extract(payload_json, '$.rotatedTo') AS rotatedTo
+              const staleTerminalFields =
+                event.type === "thread.metadata-updated"
+                  ? Object.entries({
+                      rotatedTo: event.payload.rotatedTo,
+                      sealedAt: event.payload.sealedAt,
+                    })
+                      .filter(([, value]) => value === undefined)
+                      .map(([key]) => key)
+                  : [];
+              if (staleTerminalFields.length > 0) {
+                const rows = yield* sql<{ readonly payload: string }>`
+                  SELECT payload_json AS payload
                   FROM orchestration_v2_projection_threads
                   WHERE thread_id = ${event.payload.id}
                 `;
-                const stored = rows[0]?.rotatedTo;
-                if (typeof stored === "string" && stored !== "") {
-                  const merged = yield* decodeJsonUnknown(stored).pipe(
-                    Effect.flatMap((rotatedTo) =>
+                const storedPayload = rows[0]?.payload;
+                if (typeof storedPayload === "string" && storedPayload !== "") {
+                  const merged = yield* decodeJsonUnknown(storedPayload).pipe(
+                    Effect.flatMap((stored) =>
                       decodeJsonRecord(payloadJson).pipe(
-                        Effect.map((payload) => ({ ...payload, rotatedTo })),
+                        Effect.map((payload) => {
+                          if (typeof stored !== "object" || stored === null) return payload;
+                          const next: Record<string, unknown> = { ...payload };
+                          for (const key of staleTerminalFields) {
+                            const value = (stored as Record<string, unknown>)[key];
+                            if (value !== undefined) next[key] = value;
+                          }
+                          return next;
+                        }),
                         Effect.flatMap(encodeJsonUnknown),
                       ),
                     ),
-                    // The merge failing quietly would drop the rotation: the thread reopens
-                    // for writes while its successor still believes it owns the bot.
+                    // The merge failing quietly would drop the rotation or the seal: the
+                    // thread reopens for writes while its successor believes it owns it.
                     Effect.tapError((cause) =>
                       Effect.logWarning(
-                        "Could not preserve a rotated thread's successor in a metadata merge",
+                        "Could not preserve a thread's rotation or seal in a metadata merge",
                         { threadId: event.payload.id, cause },
                       ),
                     ),
@@ -3470,6 +3493,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             event.type !== "thread.unsettled" &&
             event.type !== "thread.snoozed" &&
             event.type !== "thread.unsnoozed" &&
+            event.type !== "thread.sealed" &&
             event.type !== "thread.auto-settle-set" &&
             event.type !== "thread.pinned" &&
             event.type !== "thread.unpinned" &&

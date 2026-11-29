@@ -3,6 +3,8 @@ import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 type TermSnapshot = {
@@ -42,6 +44,11 @@ export class CoordinatorTermStorageError extends Schema.TaggedError<
 
 const isCoordinatorTermStorageError = Schema.is(CoordinatorTermStorageError);
 
+export interface CoordinatorTermTransition {
+  readonly before: TermSnapshot;
+  readonly after: TermSnapshot;
+}
+
 export class CoordinatorTerm extends Context.Service<
   CoordinatorTerm,
   {
@@ -58,6 +65,12 @@ export class CoordinatorTerm extends Context.Service<
       expectedTerm: number,
       expectedCoordinatorId: string | null,
     ) => Effect.Effect<HandoverResult, CoordinatorTermStorageError>;
+    /**
+     * Every committed `(term, coordinatorId)` change. Publishing can precede the commit when
+     * the write rides a caller's transaction, so consumers must re-read the stored row; a
+     * missed wake is covered by their periodic reconciliation.
+     */
+    readonly changes: Stream.Stream<CoordinatorTermTransition>;
   }
 >()("t3/ledger/coordinatorTerm") {}
 
@@ -87,6 +100,11 @@ const migrate = Effect.fn("CoordinatorTerm.migrate")(function* () {
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* migrate().pipe(Effect.mapError((cause) => new CoordinatorTermStorageError({ cause })));
+  const pubsub = yield* PubSub.sliding<CoordinatorTermTransition>(4);
+  const publish = (before: TermSnapshot, after: TermSnapshot) =>
+    before.term === after.term && before.coordinatorId === after.coordinatorId
+      ? Effect.void
+      : PubSub.publish(pubsub, { before, after }).pipe(Effect.asVoid);
 
   const load = (fleetId: string) =>
     sql<TermRow>`
@@ -114,6 +132,7 @@ const make = Effect.gen(function* () {
       ...(caller === undefined ? {} : { callerEnvironmentId: caller.environmentId }),
       term,
     };
+    const before = snapshotOf(yield* load(fleetId).pipe(Effect.mapError(guard(fleetId))));
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
@@ -165,7 +184,14 @@ const make = Effect.gen(function* () {
           return ObserveResult.stale(latest);
         }),
       )
-      .pipe(Effect.mapError(guard(fleetId)));
+      .pipe(
+        Effect.mapError(guard(fleetId)),
+        Effect.tap((result) =>
+          result._tag === "current"
+            ? publish(before, { term: result.term, coordinatorId: result.coordinatorId })
+            : Effect.void,
+        ),
+      );
   });
 
   const handover = Effect.fn("CoordinatorTerm.handover")(function* (
@@ -202,10 +228,25 @@ const make = Effect.gen(function* () {
           return HandoverResult.stale(snapshotOf(row));
         }),
       )
-      .pipe(Effect.mapError(guard(fleetId)));
+      .pipe(
+        Effect.mapError(guard(fleetId)),
+        Effect.tap((result) =>
+          result._tag === "current"
+            ? publish(
+                { term: expectedTerm, coordinatorId: expectedCoordinatorId },
+                { term: result.term, coordinatorId: result.coordinatorId },
+              )
+            : Effect.void,
+        ),
+      );
   });
 
-  return CoordinatorTerm.of({ read, observe, handover });
+  return CoordinatorTerm.of({
+    read,
+    observe,
+    handover,
+    changes: Stream.fromPubSub(pubsub),
+  });
 });
 
 export const layer = Layer.effect(CoordinatorTerm, make);

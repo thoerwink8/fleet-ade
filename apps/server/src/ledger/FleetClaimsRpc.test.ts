@@ -27,6 +27,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import { descriptorOf, linkTo, servePeer } from "../peer/PeerLinks.testkit.ts";
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as FleetCoordinator from "./FleetCoordinator.ts";
+import * as FleetCoordinatorSessions from "./FleetCoordinatorSessions.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 
 const coordinator = descriptorOf("coordinator", "Coordinator");
@@ -362,6 +363,7 @@ it.effect("协调者换成别的机器后远程调用解出拒绝码和提示，
       const deniedRelease = yield* release(aClient, lease).pipe(Effect.flip);
       expect(deniedRelease.code).toBe("orchestration_error");
       expect(deniedRelease.message).toContain("not the fleet coordinator");
+      expect(deniedRelease.message).toContain("current coordinator only");
       const deniedHeartbeat = yield* heartbeat(aClient, {
         sequence: 1,
         leases: [
@@ -406,6 +408,7 @@ const serveTerms = (descriptor: typeof nodeA, filename: string) =>
         descriptor,
         McpHttpServer.layerFleetCoordinatorToolkit.pipe(
           Layer.provide(FleetCoordinator.layerForTest(filename)),
+          Layer.provide(FleetCoordinatorSessions.layerForTest),
         ),
       ).pipe(Effect.provideContext(server)),
     ),
@@ -509,6 +512,7 @@ const machineLayer = (descriptor: typeof nodeA, filename: string) =>
     ),
     McpHttpServer.layerFleetCoordinatorToolkit.pipe(
       Layer.provide(FleetCoordinator.layerForTest(filename)),
+      Layer.provide(FleetCoordinatorSessions.layerForTest),
     ),
   );
 

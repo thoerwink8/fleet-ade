@@ -207,6 +207,8 @@ export interface EnvironmentThreadShell {
   readonly opens?: import("@t3tools/contracts").OrchestrationV2ThreadOpens | null;
   readonly titleRegeneration?: { readonly requestId: string; readonly startedAt: string } | null;
   readonly deletedAt: string | null;
+  /** Set when the thread is sealed read-only, as coordinator sessions are after a handover. */
+  readonly sealedAt: string | null;
   readonly source: OrchestrationV2ThreadShell;
 }
 
@@ -365,6 +367,7 @@ export function presentThreadShell(
             startedAt: iso(thread.titleRegeneration.startedAt),
           },
     deletedAt: nullableIso(thread.deletedAt),
+    sealedAt: nullableIso(thread.sealedAt ?? null),
     source: thread,
   };
 }
