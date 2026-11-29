@@ -43,15 +43,16 @@ test("Paste and send failures anchor to the composer instead of floating toasts"
   );
 
   // The failure is the same on base and head; only its surface differs, so wait for the text
-  // wherever it renders, capture both widths, then assert it is anchored to the composer.
+  // wherever it renders, capture both widths, then assert it is anchored to this composer.
+  // A failure unmounts with its composer, so assert it before opening the next thread.
   await expect(browser.locator("text=粘贴的文字对这条消息来说太长了").first()).toBeVisible();
   await app.screenshot("paste-failure-wide");
   await browser.setViewport({ width: 390, height: 844 });
   await app.screenshot("paste-failure-narrow");
   await browser.setViewport({ width: 1280, height: 800 });
-  const pasteBanner = browser.locator(
-    '[data-slot="composer-banner"]:has-text("粘贴的文字对这条消息来说太长了")',
-  );
+  await expect(
+    browser.locator('[data-slot="composer-banner"]:has-text("粘贴的文字对这条消息来说太长了")'),
+  ).toBeVisible();
 
   // `/side` before the first message cannot start a side chat: the send is blocked in place.
   await screen.getByRole("button", "新建会话").tap();
@@ -67,10 +68,6 @@ test("Paste and send failures anchor to the composer instead of floating toasts"
   await app.screenshot("send-blocked-narrow");
   await browser.setViewport({ width: 1280, height: 800 });
 
-  // Assertions stay after every capture so the base run reaches its floating-toast screenshots.
-  // The send banner is asserted while its draft composer is still open; the paste failure is
-  // scoped to the question thread's composer, so assert it after navigating back to that thread.
+  // Asserted while the draft composer is still open, after its captures.
   await expect(sendBanner).toBeVisible();
-  await t3.open(questionThread);
-  await expect(pasteBanner).toBeVisible();
 });
