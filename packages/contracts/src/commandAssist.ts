@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { ProjectId, ThreadId } from "./baseSchemas.ts";
@@ -69,7 +70,9 @@ function isCommandAssistStep(step: string): step is CommandAssistStep {
 /** One cell. An empty model uses `textGenerationModelSelection`. */
 export const CommandAssistRow = Schema.Struct({
   enabled: Schema.Boolean,
-  modelSelection: Schema.NullOr(ModelSelectionSchema),
+  modelSelection: Schema.NullOr(ModelSelectionSchema).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type CommandAssistRow = typeof CommandAssistRow.Type;
 

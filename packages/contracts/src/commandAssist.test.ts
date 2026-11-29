@@ -1,10 +1,15 @@
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
   COMMAND_ASSIST_TIMEOUT_MS,
+  CommandAssistRow,
   defaultCommandAssistRows,
   lookupCommandAssistRow,
 } from "./commandAssist.ts";
+
+const decodeAssistRow = Schema.decodeUnknownSync(CommandAssistRow);
+const encodeAssistRow = Schema.encodeSync(CommandAssistRow);
 
 const text = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -67,5 +72,16 @@ describe("lookupCommandAssistRow", () => {
         text,
       ),
     ).toEqual({ _tag: "skipped", reason: "unknown" });
+  });
+});
+
+describe("CommandAssistRow", () => {
+  it("reads a row saved without a model as following text generation", () => {
+    const decoded = decodeAssistRow({ enabled: true });
+    expect(decoded).toEqual({ enabled: true, modelSelection: null });
+    expect(encodeAssistRow(decoded)).toEqual({
+      enabled: true,
+      modelSelection: null,
+    });
   });
 });

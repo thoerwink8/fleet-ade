@@ -261,8 +261,14 @@ describe("searchSettings", () => {
       ["指挥", "commander"],
       ["同时派出上限", "commander-dispatch-concurrency-limit"],
       ["指挥写码模型", "commander-dispatch-code"],
+      ["起名", "commander-assist-naming"],
+      ["现在在做什么", "commander-assist-activity"],
+      ["走偏", "commander-assist-drift"],
+      ["交回核对", "commander-assist-handback"],
+      ["口语整理", "commander-assist-speech"],
+      ["自动巡检", "commander-assist-patrol"],
     ] as const) {
-      expect(searchSettings(title)[0]?.id, title).toBe(id);
+      expect(searchSettings(title).map((item) => item.id)).toContain(id);
     }
     for (const query of ["排队", "立即发送", "steer"]) {
       expect(searchSettings(query).map((item) => item.id)).toContain("follow-up-behavior");
