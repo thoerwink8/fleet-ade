@@ -205,7 +205,11 @@ import {
   ComposerRestingImagePreviews,
 } from "./ComposerAttachmentStrip";
 import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
-import { speechTidyFailureMessage, speechTidyOutcome } from "./commandSpeechTidy.logic";
+import {
+  guardSpeechTidyApply,
+  speechTidyFailureMessage,
+  speechTidyOutcome,
+} from "./commandSpeechTidy.logic";
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { EMPTY_TAKEOVER_DRAFT, takeoverDraftSnapshot } from "./questionTakeoverNotice.logic";
@@ -1372,7 +1376,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       setSpeechTidyState({ _tag: "failed", message: SPEECH_TIDY_FAILED });
       return;
     }
-    const outcome = speechTidyOutcome(result.value);
+    const outcome = guardSpeechTidyApply(speechTidyOutcome(result.value), text, promptRef.current);
     if (outcome._tag === "applied") {
       setComposerDraftPrompt(composerDraftTarget, outcome.text);
       setSpeechTidyState("idle");
