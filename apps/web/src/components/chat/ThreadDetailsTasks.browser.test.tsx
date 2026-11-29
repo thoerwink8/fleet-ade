@@ -77,7 +77,7 @@ vi.mock(import("../../state/use-atom-command"), () => ({
 
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { threadEnvironment } from "../../state/threads";
-import { render } from "../../../test/render";
+import { fakeTimers, render } from "../../../test/render";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
@@ -521,4 +521,87 @@ it("shows the 14/20 empty state when nothing runs and nothing finished", async (
   expect(style.fontSize).toBe("14px");
   expect(style.lineHeight).toBe("20px");
   expect(screen.container.querySelector("[data-thread-details-tasks]")).not.toBeNull();
+});
+
+function child(
+  id: string,
+  patch: Partial<Record<string, unknown>> & { readonly phase: string },
+): unknown {
+  return {
+    threadId: ThreadId.make(id),
+    parentThreadId: threadId,
+    revision: 1,
+    reason: "在跑",
+    conclusion: null,
+    needsYou: false,
+    activity: "在改 login.ts",
+    goalSummary: "",
+    grandchildCount: 0,
+    grandchildNote: null,
+    createdAtMs: NOW - 12 * MINUTE,
+    updatedAt: new Date(NOW).toISOString(),
+    title: id,
+    ...patch,
+  };
+}
+
+it("writes the counts in the heading and two lines per child row for a commander session", async () => {
+  using _timers = fakeTimers();
+  vi.setSystemTime(NOW);
+  setup([], {
+    children: [
+      child("c-run", { phase: "在做", title: "修登录", grandchildCount: 3 }),
+      child("c-silent", {
+        phase: "卡住",
+        reason: "没动静",
+        title: "跑测试",
+        updatedAt: new Date(NOW - 4 * MINUTE).toISOString(),
+      }),
+      child("c-ask", {
+        phase: "卡住",
+        reason: "等你批准：rm -rf dist",
+        needsYou: true,
+        title: "清缓存",
+        activity: "等你批准：rm -rf dist",
+      }),
+      child("c-done", { phase: "做完", reason: "已合并", conclusion: "已合并", title: "改文案" }),
+    ],
+  });
+  await using screen = await render(<Section />);
+
+  const heading = screen.container.querySelector("#thread-details-tasks-heading");
+  expect(heading?.textContent).toBe("2 运行中 · 1 等你处理");
+  const rows = [...screen.container.querySelectorAll("[data-background-task]")];
+  expect(rows).toHaveLength(3);
+  const byTitle = (title: string) => rows.find((row) => row.textContent?.includes(title))!;
+  expect(byTitle("修登录").querySelector(".sub")?.textContent).toContain("它还派了 3 个");
+  expect(byTitle("修登录").querySelector(".tm")?.textContent).toBe("12 分钟");
+  expect(byTitle("跑测试").querySelector(".sub")?.textContent).toContain("已 7 分钟无输出");
+  expect(byTitle("清缓存").textContent).toContain("等你批准");
+  for (const row of rows) {
+    expect(row.getBoundingClientRect().height).toBe(52);
+    expect(row.textContent).not.toMatch(/在做|卡住|做完|要你看/);
+  }
+  // Only one repo (none here): no filter.
+  expect(screen.container.querySelector("[data-background-task-repo-filter]")).toBeNull();
+});
+
+it("shows the repo filter from two repos and names repo and computer on remote rows", async () => {
+  setup([], {
+    children: [
+      child("r-web", { phase: "在做", title: "改页面", repo: "web", environmentLabel: "dev-a" }),
+      child("r-api", { phase: "在做", title: "改接口", repo: "api" }),
+    ],
+  });
+  await using screen = await render(<Section />);
+
+  const filter = screen.container.querySelector("[data-background-task-repo-filter]");
+  expect(filter).not.toBeNull();
+  expect(screen.container.querySelector("[data-background-task] .sub")?.textContent).toContain(
+    "web · dev-a",
+  );
+  await page.getByRole("button", { name: "api" }).click();
+  const rows = [...screen.container.querySelectorAll("[data-background-task]")];
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.textContent).toContain("改接口");
 });

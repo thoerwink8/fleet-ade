@@ -163,8 +163,21 @@ function BackgroundTaskRow(props: {
   const statusText = stopping ? "正在停止" : row.status === "running" ? null : status.label || null;
   const TypeIcon = SOURCE_ICONS[row.source];
   const initial = agentSlotInitial(row);
+  // The status word leads the second line, so the first line keeps title, agent, time, and stop
+  // at the 280px panel width. A running row shows no word; its dot says it.
   const secondLineNodes: ReactNode[] = [];
-  const secondLineFull = secondLine?.map((segment) => segment.text).join("") ?? "";
+  const firstText = secondLine?.[0]?.text ?? "";
+  // A sentence that already opens with the word (等你批准：…) is not given it twice.
+  const showStatus = statusText !== null && !firstText.startsWith(statusText);
+  const lead = showStatus ? `${statusText}${secondLine === null ? "" : " · "}` : "";
+  const secondLineFull = lead + (secondLine?.map((segment) => segment.text).join("") ?? "");
+  if (showStatus) {
+    secondLineNodes.push(
+      <span key="status" className={cn("st", !stopping && status.failed && "is-bad")}>
+        {lead}
+      </span>,
+    );
+  }
   if (secondLine !== null) {
     let offset = 0;
     for (const segment of secondLine) {
@@ -212,9 +225,6 @@ function BackgroundTaskRow(props: {
           ) : (
             <span className={statusDotClass(row)} aria-hidden />
           )}
-          {statusText !== null ? (
-            <span className={cn("st", !stopping && status.failed && "is-bad")}>{statusText}</span>
-          ) : null}
           {elapsed !== null ? <span className="tm">{elapsed}</span> : null}
           {active ? (
             <BackgroundTaskStopButton

@@ -161,7 +161,7 @@ export function filterBackgroundWorkByRepo<T extends Pick<BackgroundWorkRowInput
   return rows.filter((row) => row.repo === repo);
 }
 
-/** Minute-level running time: "不到 1 分钟", "N 分钟", "N 小时 M 分钟". No second ticks. */
+/** Minute-level running time: "不到 1 分钟", "N 分钟", "N 小时". Short enough for the first line; no second ticks. */
 export function backgroundWorkElapsedText(
   row: Pick<BackgroundWorkRowInput, "startedAt" | "completedAt" | "status">,
   nowMs: number,
@@ -177,9 +177,7 @@ export function backgroundWorkElapsedText(
   const minutes = Math.floor(Math.max(0, end - start) / 60_000);
   if (minutes < 1) return "不到 1 分钟";
   if (minutes < 60) return `${minutes} 分钟`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return rest === 0 ? `${hours} 小时` : `${hours} 小时 ${rest} 分钟`;
+  return `${Math.floor(minutes / 60)} 小时`;
 }
 
 /** Whole minutes since the last output, but only past the silence threshold; otherwise nothing. */

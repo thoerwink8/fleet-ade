@@ -487,7 +487,7 @@ describe("background work heading, counts, and repo filter", () => {
     expect(backgroundWorkElapsedText({ ...running, startedAt: at(59) }, NOW)).toBe("59 分钟");
     expect(
       backgroundWorkElapsedText({ ...running, status: "needs_answer", startedAt: at(125) }, NOW),
-    ).toBe("2 小时 5 分钟");
+    ).toBe("2 小时");
     expect(backgroundWorkElapsedText({ ...running, startedAt: null }, NOW)).toBeNull();
     // A finished row without an end time shows nothing rather than a running clock.
     expect(
