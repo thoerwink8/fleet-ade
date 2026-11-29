@@ -512,7 +512,11 @@ function childRowFields(child: BackgroundWorkChildSession): ChildRowFields {
   const explains = status === "failed" || child.stale === true;
   const errorReason =
     explains && reason.length > 0 && reason !== GENERIC_FAILURE_REASON ? reason : null;
-  const progress = explains ? errorReason : child.activity.trim() || null;
+  let progress = explains ? errorReason : child.activity.trim() || null;
+  // A wait the status word already names ("等你确认", "在等你回答") is not written a second time;
+  // a reason that carries detail ("等你批准：rm -rf dist") stays.
+  const waiting = status === "needs_approval" || status === "needs_answer" || status === "waiting";
+  if (waiting && !reason.includes("：") && progress === reason) progress = null;
   return {
     status,
     statusLabel: status === "unknown" ? reason || null : null,

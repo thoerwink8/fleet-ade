@@ -108,8 +108,13 @@ export const CommandChildrenPage = Schema.Struct({
   nextCursor: Schema.NullOr(Schema.String),
 });
 export type CommandChildrenPage = typeof CommandChildrenPage.Type;
-/** Stream payload: the initial snapshot replays as `upsert`s; `deleted` removes a row. */
+/**
+ * Stream payload. The first frame of every subscription, and of every reconnect, is a `snapshot`
+ * of all rows (empty when there are none): a reader replaces what it holds. After it come
+ * `upsert`s for changed rows and `deleted` for removed ones.
+ */
 export const ChildSummaryStreamEvent = Schema.Union([
+  Schema.TaggedStruct("snapshot", { rows: Schema.Array(ChildSummaryListItem) }),
   Schema.TaggedStruct("upsert", { row: ChildSummaryListItem }),
   Schema.TaggedStruct("deleted", { threadId: ThreadId, parentThreadId: ThreadId }),
 ]);

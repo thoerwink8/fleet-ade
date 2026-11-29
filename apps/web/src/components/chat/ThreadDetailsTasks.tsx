@@ -13,7 +13,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { deriveThreadPendingBackgroundTasks } from "../ChatView.logic";
-import { useProjects, useThreadProjection, useThreadShells } from "../../state/entities";
+import { useProjects, useQuietThreadShells, useThreadProjection } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -258,7 +258,8 @@ export function ThreadDetailsTasks(props: {
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
   const providersByEnvironment = useEnvironmentProviders();
   const projects = useProjects();
-  const shells = useThreadShells();
+  // Only project ids are read here, so the quiet list: it does not change on every streamed turn.
+  const shells = useQuietThreadShells();
 
   // The same roster the composer banner reads, so the count here and there agree.
   const pendingTasks = deriveThreadPendingBackgroundTasks(projection);
@@ -269,7 +270,9 @@ export function ThreadDetailsTasks(props: {
       input: { threadId: props.threadId },
     }),
   );
+  // `null` is "no first frame yet", an empty list is "no children"; both show no counts.
   const children = childrenQuery.data ?? [];
+  const childrenFailed = childrenQuery.error !== null && childrenQuery.error !== undefined;
 
   const sessionDriver =
     projection?.providerThreads.find(
@@ -333,6 +336,7 @@ export function ThreadDetailsTasks(props: {
   // in its heading; the counts cover every row, not just the filtered ones.
   const heading =
     children.length > 0 ? backgroundWorkHeading(backgroundWorkCounts(allRows)) : "后台任务";
+  const failureNote = childrenFailed ? "无法读取子会话" : null;
   const visibleRows = [...section.active, ...section.failed];
 
   // Keyed on every live row, not the filtered ones: a row the repo filter hides is still stopping.
@@ -462,6 +466,7 @@ export function ThreadDetailsTasks(props: {
           data-background-task-list
           className={cn("m-0 list-none p-0", scrollable && "is-scrollable")}
         >
+          {failureNote !== null ? <li className="note">{failureNote}</li> : null}
           {rows}
         </ul>
       </div>

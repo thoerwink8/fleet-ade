@@ -670,6 +670,31 @@ describe("child summaries folded into subagent rows", () => {
     );
   });
 
+  it("does not repeat a wait the status word already names, but keeps one with detail", () => {
+    const rows = backgroundWorkRowsFromChildren(
+      [
+        {
+          threadId: LOCAL,
+          title: "甲",
+          phase: "卡住",
+          reason: "等你确认",
+          activity: "等你确认",
+          needsYou: true,
+        },
+        {
+          threadId: REMOTE,
+          title: "乙",
+          phase: "在做",
+          reason: "在等你回答",
+          activity: "在等你回答",
+        },
+        { ...approval, threadId: ThreadId.make("c3") },
+      ],
+      new Set(),
+    );
+    expect(rows.map((entry) => entry.progress)).toEqual([null, null, "等你批准：rm -rf dist"]);
+  });
+
   it("leaves a bare 失败 to the status word instead of repeating it", () => {
     const [built] = backgroundWorkRowsFromChildren(
       [{ threadId: LOCAL, title: "迁移", phase: "卡住", reason: "失败", activity: "失败" }],

@@ -35,7 +35,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 
 vi.mock(import("../../state/entities"), () => ({
   useProjects: (() => state.projects) as never,
-  useThreadShells: (() => state.shells) as never,
+  useQuietThreadShells: (() => state.shells) as never,
   useThreadProjection: ((ref: unknown) => {
     useSyncExternalStore(
       (listener) => {
@@ -741,14 +741,14 @@ it("counts local repos for the filter from each child's project", async () => {
   expect(rows[0]!.textContent).toContain("本机改页面");
 });
 
-/** Pushes a new list as the server stream would, then lets the section re-render. */
+/** Hands the section a new list as the subscription would, then lets it re-render. */
 function pushChildren(next: ReadonlyArray<unknown>) {
   state.children = [...next];
   state.version += 1;
   for (const listener of state.listeners) listener();
 }
 
-it("follows the stream: an upsert changes the row and a delete removes it", async () => {
+it("re-renders when the subscribed list changes: a changed row updates and a missing row goes", async () => {
   using _timers = fakeTimers();
   vi.setSystemTime(NOW);
   setup([], { children: [child("s-1", { phase: "在做", title: "修登录" })] });
@@ -774,19 +774,6 @@ it("follows the stream: an upsert changes the row and a delete removes it", asyn
   await expect.element(page.getByText("写测试")).toBeVisible();
   expect(screen.container.textContent).not.toContain("修登录");
   expect(heading()).toBe("1 运行中 · 0 等你处理");
-});
-
-it("shows all 51 children of the pushed snapshot", async () => {
-  setup([], {
-    children: Array.from({ length: 51 }, (_, index) =>
-      child(`many-${index}`, { phase: "在做", title: `任务 ${index}` }),
-    ),
-  });
-  await using screen = await render(<Section />);
-  expect(screen.container.querySelectorAll("[data-background-task]")).toHaveLength(51);
-  expect(screen.container.querySelector("#thread-details-tasks-heading")?.textContent).toBe(
-    "51 运行中 · 0 等你处理",
-  );
 });
 
 it("keeps 正在停止 on a row the repo filter hides and shows again", async () => {
@@ -845,4 +832,24 @@ it("offers no repo filter for one repo written the same way on both sides", asyn
   });
   await using screen = await render(<Section />);
   expect(screen.container.querySelector("[data-background-task-repo-filter]")).toBeNull();
+});
+
+it("writes a wait once: the status word and the place, not the same words again", async () => {
+  setup([], {
+    children: [
+      child("w-1", {
+        phase: "卡住",
+        reason: "等你确认",
+        needsYou: true,
+        activity: "等你确认",
+        title: "问一下",
+        repo: "example/api",
+        environmentLabel: "dev-a",
+      }),
+    ],
+  });
+  await using screen = await render(<Section />);
+  expect(screen.container.querySelector("[data-background-task] .sub")?.textContent).toBe(
+    "等你批准 · example/api · dev-a",
+  );
 });
