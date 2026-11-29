@@ -872,3 +872,33 @@ describe("detail pane source", () => {
     });
   });
 });
+
+describe("detail pane model name", () => {
+  const subagent = {
+    id: NodeId.make("node-m"),
+    threadId: ThreadId.make("parent"),
+    runId: "run-1",
+    origin: "provider_native",
+    nativeTaskRef: { strength: "strong", nativeId: "native-m" },
+    title: "x",
+    prompt: "x",
+    model: "claude-haiku-4-5",
+    status: "running",
+    result: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: at(NOW),
+    childThreadId: null,
+    driver: ProviderDriverKind.make("claudeAgent"),
+    providerInstanceId: ProviderInstanceId.make("provider"),
+  } as unknown as OrchestrationV2Subagent;
+
+  it("takes the provider catalog's name when given one, and the slug otherwise", () => {
+    const [plain] = backgroundWorkRowsFromSubagents([subagent]);
+    expect(plain?.detail?.modelName).toBe("claude-haiku-4-5");
+    const [named] = backgroundWorkRowsFromSubagents([subagent], {
+      modelName: () => "Claude Haiku 4.5",
+    });
+    expect(named?.detail?.modelName).toBe("Claude Haiku 4.5");
+  });
+});

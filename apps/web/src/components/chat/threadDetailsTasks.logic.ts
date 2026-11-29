@@ -12,7 +12,7 @@ import {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
-import { resolveModelDisplayName } from "@t3tools/shared/modelDisplay";
+import { resolveModelDisplayName } from "@t3tools/client-runtime/model-display";
 import * as DateTime from "effect/DateTime";
 
 import { subagentHasThread } from "./backgroundTaskDetail.logic";
@@ -352,9 +352,17 @@ function isoOrNull(value: DateTime.Utc | null | undefined): string | null {
  */
 export function backgroundWorkRowsFromSubagents(
   subagents: ReadonlyArray<OrchestrationV2Subagent>,
-  options?: { readonly canOperateWorkflow?: boolean },
+  options?: {
+    readonly canOperateWorkflow?: boolean;
+    /** Resolves the model's display name from the provider's catalog; the raw slug without one. */
+    readonly modelName?: (subagent: OrchestrationV2Subagent) => string;
+  },
 ): ReadonlyArray<BackgroundWorkRowInput> {
   const canOperateWorkflow = options?.canOperateWorkflow ?? false;
+  const modelName =
+    options?.modelName ??
+    ((subagent: OrchestrationV2Subagent) =>
+      resolveModelDisplayName({ driverKind: subagent.driver, model: subagent.model }));
   return subagents.map((subagent) => {
     // A failed row reads its reason instead of the last progress, so the reason is what the
     // second line can mark.
@@ -406,8 +414,7 @@ export function backgroundWorkRowsFromSubagents(
       summaryThreadId: subagent.childThreadId ?? subagent.remoteChild?.threadId ?? null,
       detail: {
         prompt: subagent.prompt.trim() || null,
-        modelName:
-          resolveModelDisplayName({ driverKind: subagent.driver, model: subagent.model }) || null,
+        modelName: modelName(subagent) || null,
         thread: subagentHasThread({
           origin: subagent.origin,
           driver: subagent.driver,

@@ -7,6 +7,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { resolveModelDisplayName } from "@t3tools/client-runtime/model-display";
 import { providerInstanceInitials } from "@t3tools/client-runtime/state/provider-instance-display";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 
@@ -316,7 +317,8 @@ export function ThreadDetailsTasks(props: {
     projection?.providerSessions.at(-1)?.driver ??
     null;
   const providers = providersByEnvironment.get(props.environmentId) ?? [];
-  const sessionInstanceEntry = deriveProviderInstanceEntries(providers).find(
+  const instanceEntries = deriveProviderInstanceEntries(providers);
+  const sessionInstanceEntry = instanceEntries.find(
     (entry) => entry.instanceId === projection?.thread.providerInstanceId,
   );
   const sessionAgentName =
@@ -325,6 +327,13 @@ export function ThreadDetailsTasks(props: {
 
   const subagentRows = backgroundWorkRowsFromSubagents(projection?.subagents ?? [], {
     canOperateWorkflow,
+    modelName: (subagent) =>
+      resolveModelDisplayName({
+        driverKind: subagent.driver,
+        model: subagent.model,
+        models: instanceEntries.find((entry) => entry.instanceId === subagent.providerInstanceId)
+          ?.models,
+      }),
   });
   const childSessions = children.map(childSessionOf);
   const folded = applyChildSummaries(subagentRows, childSessions);
