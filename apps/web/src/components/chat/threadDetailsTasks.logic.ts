@@ -139,6 +139,17 @@ export function backgroundWorkRowStatusWord(
   return row.statusLabel !== null ? { ...word, label: row.statusLabel } : word;
 }
 
+/**
+ * Below this section width a task row no longer fits title, agent, time and stop on its first
+ * line, so it sets itself in three lines: the title; the agent, the time, the status word and the
+ * stop control; then the rest of the progress line. The 280px card and wider keep two lines.
+ */
+export const NARROW_TASK_SECTION_WIDTH = 240;
+
+export function isNarrowTaskSection(width: number): boolean {
+  return width > 0 && width < NARROW_TASK_SECTION_WIDTH;
+}
+
 export function isActiveBackgroundWork(status: string): boolean {
   return ACTIVE_STATUSES[status] === true;
 }

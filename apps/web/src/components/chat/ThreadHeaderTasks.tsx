@@ -1,0 +1,66 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import { type ReactNode } from "react";
+
+import { cn } from "~/lib/utils";
+import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
+import type { ThreadPanelPresentation } from "../../rightPanelLayout";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { Button } from "../ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { useBackgroundTaskDetailStore } from "./backgroundTaskDetailStore";
+import { useBackgroundWork } from "./useBackgroundWork";
+
+/**
+ * A commander session's header count, "N 运行中 · M 等你处理". It reads the same rows as the
+ * 后台任务 heading (one derivation, the live child-summary subscription), and opens the overview
+ * at that section: the inline card gets it scrolled into view and focused; in a narrow window
+ * the drawer opens first.
+ */
+export function ThreadHeaderTasks(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly presentation: ThreadPanelPresentation;
+}): ReactNode {
+  const { threadRef, presentation } = props;
+  const { counts } = useBackgroundWork(threadRef.environmentId, threadRef.threadId);
+  const idle = counts.running === 0 && counts.attention === 0;
+  const text = `${counts.running} 运行中 · ${counts.attention} 等你处理`;
+  const open = () => {
+    useBackgroundTaskDetailStore.getState().requestReveal(scopedThreadKey(threadRef));
+    const panel = useRightPanelStore.getState();
+    // The inline card takes its focus through the request; the drawer is a dialog and opens the
+    // same way the header button opens it.
+    if (presentation === "inline") requestWorkspaceFocus({ area: "details" });
+    panel.setThreadPanelOpen(threadRef, presentation, true);
+  };
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="flex shrink-0" />}>
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          data-thread-header-tasks
+          data-idle={idle ? "" : undefined}
+          aria-label={`${text}，打开后台任务`}
+          className="[-webkit-app-region:no-drag]"
+          onClick={open}
+        >
+          <span className="tabular-nums">{counts.running} 运行中</span>
+          <span
+            className={cn(
+              "tabular-nums",
+              counts.attention > 0 && "text-warning-foreground",
+              // A phone header keeps the running count; the waiting count shows once it is not 0.
+              counts.attention === 0 && "max-sm:hidden",
+            )}
+          >
+            {" · "}
+            {counts.attention} 等你处理
+          </span>
+        </Button>
+      </TooltipTrigger>
+      <TooltipPopup side="bottom">{text}，点开看后台任务</TooltipPopup>
+    </Tooltip>
+  );
+}

@@ -1,5 +1,6 @@
-/* The 后台任务 detail pane: a column beside the overview card, or the same content opened in the
- * row when the canvas has no room. Type is 12 / 14 / 15px (the instruction text is 15px/24px);
+/* The 后台任务 detail pane: a column beside the overview card, laid over the card when the canvas
+ * has no room for a second column, or laid over the right drawer's whole width in a narrow window.
+ * All three are the same component. Type is 12 / 14 / 15px (the instruction text is 15px/24px);
  * weight 400, with 500 only on the title. Nothing animates.
  */
 
@@ -30,10 +31,90 @@
   color: var(--fa-fg);
 }
 
-.ade-task-detail[data-placement="inline"] {
-  margin: 2px 0 4px;
-  border: 1px solid var(--fa-border);
-  border-radius: 8px;
+/* A detail that covers the overview has its back control first, so the header starts closer to the edge. */
+.ade-task-detail:not([data-placement="column"]) > .ade-task-detail__head {
+  padding-left: 8px;
+}
+
+/* The overview and the layer a covering detail is drawn on. The overview stays mounted below the
+   layer, so its scroll position is still there when the detail closes. */
+.ade-overview-frame {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.ade-overview-frame__content {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.ade-overview-frame__overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--popover);
+}
+
+.ade-overview-frame__overlay:empty {
+  display: none;
+}
+
+.ade-task-detail-cover {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.ade-task-detail-cover > .ade-task-detail {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+}
+
+/* The narrow window's overview: the right sheet, wide enough for two-line task rows, and the
+   whole window while a detail covers it. */
+.fa-drawer.ade-sheet-popup[data-thread-details-panel="drawer"][data-side="right"] {
+  width: min(416px, calc(100% - 12px));
+  max-width: 100%;
+}
+
+.fa-drawer.ade-sheet-popup[data-thread-details-panel="drawer"][data-detail-open] {
+  width: 100%;
+  border-inline-start-width: 0;
+}
+
+.ade-overview-drawer__head {
+  display: flex;
+  min-height: 48px;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 4px 20px;
+  border-bottom: 1px solid var(--fa-border);
+}
+
+.ade-overview-drawer__head [data-slot="sheet-title"] {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.ade-overview-drawer__body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
 }
 
 .ade-task-detail__head {
@@ -205,7 +286,8 @@
 }
 
 /* The send row stays at the bottom of a scrolling column, so it is always in reach. */
-.ade-task-detail-column .ade-task-detail__say {
+.ade-task-detail-column .ade-task-detail__say,
+.ade-task-detail-cover .ade-task-detail__say {
   position: sticky;
   bottom: 0;
   border-top: 1px solid var(--fa-border);

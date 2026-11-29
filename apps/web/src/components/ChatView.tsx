@@ -377,6 +377,7 @@ import { observeResize } from "~/lib/observeResize";
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
+import { ThreadHeaderTasks } from "./chat/ThreadHeaderTasks";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import {
   branchMismatchBannerItem,
@@ -3515,6 +3516,8 @@ export default function ChatView(props: ChatViewProps) {
   );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
   const headerContextPercent = formatHeaderContextPercent(activeContextWindow);
+  // Only a commander session counts its background work in the header.
+  const headerTasksVisible = isServerThread && activeThreadShell?.commander === true;
   const panelLayoutControls = (
     <WorkspaceTitlebarControls
       showMaximizeControl={!shouldUsePlanSidebarSheet}
@@ -3586,16 +3589,26 @@ export default function ChatView(props: ChatViewProps) {
               branch={activeThread.branch ?? null}
               pullRequest={linkedThreadPullRequest ?? null}
               trailing={
-                headerContextPercent !== null || headerCost !== null ? (
-                  <ThreadHeaderContext
-                    percent={headerContextPercent}
-                    cost={headerCost}
-                    open={threadPanelOpen}
-                    presentation={threadPanelPresentation}
-                    popoverHandle={threadPanelPopoverHandle}
-                    shortcutLabel={panelToggleControlProps.threadPanelShortcutLabel}
-                    onToggle={toggleThreadPanelStable}
-                  />
+                headerContextPercent !== null || headerCost !== null || headerTasksVisible ? (
+                  <div className="flex items-center gap-1">
+                    {headerTasksVisible && activeThreadRef ? (
+                      <ThreadHeaderTasks
+                        threadRef={activeThreadRef}
+                        presentation={threadPanelPresentation}
+                      />
+                    ) : null}
+                    {headerContextPercent !== null || headerCost !== null ? (
+                      <ThreadHeaderContext
+                        percent={headerContextPercent}
+                        cost={headerCost}
+                        open={threadPanelOpen}
+                        presentation={threadPanelPresentation}
+                        popoverHandle={threadPanelPopoverHandle}
+                        shortcutLabel={panelToggleControlProps.threadPanelShortcutLabel}
+                        onToggle={toggleThreadPanelStable}
+                      />
+                    ) : null}
+                  </div>
                 ) : null
               }
             />
