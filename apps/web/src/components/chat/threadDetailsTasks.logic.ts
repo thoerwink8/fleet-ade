@@ -33,7 +33,7 @@ const ACTIVE_STATUSES: Readonly<Record<string, true>> = {
   needs_answer: true,
 };
 
-export type BackgroundWorkSource = "subagent" | "command" | "child";
+export type BackgroundWorkSource = "subagent" | "command";
 
 export type BackgroundWorkStopTarget =
   | { readonly kind: "subagent"; readonly threadId: ThreadId; readonly subagentId: NodeId }
@@ -256,66 +256,6 @@ export function backgroundWorkRowsFromCommands(
     });
   }
   return rows;
-}
-
-export interface BackgroundWorkChildSession {
-  readonly threadId: ThreadId;
-  readonly title: string | null;
-  readonly phase: string;
-  readonly activity: string;
-  readonly needsYou?: boolean;
-  readonly reason?: string;
-}
-
-function childPhaseStatus(child: BackgroundWorkChildSession): {
-  readonly status: string;
-  readonly statusLabel: string | null;
-} {
-  if (child.phase === "在做") return { status: "running", statusLabel: null };
-  if (child.phase === "做完") return { status: "completed", statusLabel: null };
-  if (child.phase === "卡住") {
-    if (child.needsYou) {
-      return {
-        status: child.reason?.startsWith("等你批准") ? "needs_approval" : "needs_answer",
-        statusLabel: null,
-      };
-    }
-    if (child.reason === "失败") return { status: "failed", statusLabel: null };
-    // 超时、没动静 and other stuck reasons stay active and show the server's reason verbatim;
-    // the section does not turn them into a queue or failure conclusion.
-    return { status: "waiting", statusLabel: child.reason?.trim() || null };
-  }
-  return { status: "unknown", statusLabel: child.reason?.trim() || null };
-}
-
-/**
- * Child sessions the two rosters above do not already show. A child that is itself a subagent is
- * one row, not two. The summary keeps no per-row output stamp, so the silence line stays off.
- */
-export function backgroundWorkRowsFromChildren(
-  children: ReadonlyArray<BackgroundWorkChildSession>,
-  alreadyShownThreadIds: ReadonlySet<string>,
-): ReadonlyArray<BackgroundWorkRowInput> {
-  return children
-    .filter((child) => !alreadyShownThreadIds.has(child.threadId))
-    .map((child) => {
-      const phase = childPhaseStatus(child);
-      return {
-        id: `child:${child.threadId}`,
-        source: "child" as const,
-        title: rowTitle("child", child.title ?? undefined),
-        agentName: null,
-        status: phase.status,
-        statusLabel: phase.statusLabel,
-        startedAt: null,
-        completedAt: null,
-        progress: child.activity.trim() || null,
-        lastOutputAtMs: null,
-        errorReason: null,
-        stop: null,
-        childThreadId: child.threadId,
-      };
-    });
 }
 
 export interface BackgroundWorkSectionModel {

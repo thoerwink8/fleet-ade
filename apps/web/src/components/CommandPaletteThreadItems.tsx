@@ -34,8 +34,13 @@ import { primaryServerProvidersAtom } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { openChildActivity } from "./chat/childActivityStore";
 import { formatRelativeTimeLabel } from "../timestampFormat";
-import { buildThreadActionItems, ITEM_ICON_CLASS } from "./CommandPalette.logic";
+import {
+  buildThreadActionItems,
+  ITEM_ICON_CLASS,
+  type CommandPaletteActionItem,
+} from "./CommandPalette.logic";
 import { useEnvironmentLookups, useProjectLookups } from "./CommandPaletteLookups";
 import { ThreadCommandSubtitle } from "./ThreadCommandSubtitle";
 import {
@@ -242,8 +247,18 @@ export function useCommandPaletteThreadItems(input: {
     .slice(0, order.shown)
     .flatMap((value) => messageItemByValue.get(value) ?? []);
 
+  const childActivityItem: CommandPaletteActionItem = {
+    kind: "action",
+    value: "child-activity",
+    title: "子会话动态",
+    description: "查看当前会话派出的子会话",
+    searchTerms: ["子会话动态"],
+    icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
+    run: async () => openChildActivity(),
+    secondary: true,
+  };
   return {
-    threadItems,
+    threadItems: activeThread === null ? threadItems : [childActivityItem, ...threadItems],
     threadMessageItems,
     now,
     isSearchPending: messageSearch.isPending,

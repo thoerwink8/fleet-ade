@@ -6,6 +6,7 @@ import {
   type OrchestrationGetTurnDiffResult,
   type OrchestrationV2CheckCheckpointRestoreInput,
   type OrchestrationV2GetTurnItemInput,
+  type ChildSummaryListItem,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -85,6 +86,12 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     commandChildren: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:command-children",
       tag: ORCHESTRATION_V2_WS_METHODS.commandChildren,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+    }),
+    commandChildDetail: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:command-child-detail",
+      tag: ORCHESTRATION_V2_WS_METHODS.commandChildDetail,
       staleTimeMs: 0,
       idleTtlMs: 0,
     }),
@@ -182,6 +189,31 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
         tag: ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion,
         idleTtlMs: 0,
         quietOnRpcDefect: true,
+      }),
+      // Live one-line child rows for the activity bar; detail (full text) stays a hover-only query.
+      commandChildren: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+        label: "environment-data:orchestration-v2:command-children",
+        tag: ORCHESTRATION_V2_WS_METHODS.subscribeCommandChildren,
+        idleTtlMs: 0,
+        transform: (events) =>
+          events.pipe(
+            Stream.scan(
+              () => new Map<string, ChildSummaryListItem>(),
+              (rows, event) => {
+                const next = new Map(rows);
+                if (event._tag === "upsert") {
+                  next.set(event.row.threadId, event.row);
+                } else {
+                  next.delete(event.threadId);
+                }
+                return next;
+              },
+            ),
+            // The scan seed would read as a real empty answer before the first server event; the
+            // one-shot query owns the first paint instead, this stream only carries updates.
+            Stream.drop(1),
+            Stream.map((rows) => [...rows.values()]),
+          ),
       }),
     },
     turnDiff: createEnvironmentRpcQueryAtomFamily(runtime, {

@@ -1,9 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ChildSummaryListItem, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
 import { deriveCompletedBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { useNavigate } from "@tanstack/react-router";
-import { BotIcon, MessagesSquareIcon, SquareIcon, TerminalIcon } from "lucide-react";
+import { BotIcon, SquareIcon, TerminalIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -16,7 +16,6 @@ import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { deriveThreadPendingBackgroundTasks } from "../ChatView.logic";
 import { useThreadProjection } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
-import { useEnvironmentQuery } from "../../state/query";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -26,7 +25,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import { AgentElapsed } from "./AgentElapsed";
 import {
-  backgroundWorkRowsFromChildren,
   backgroundWorkRowsFromCommands,
   backgroundWorkRowsFromSubagents,
   backgroundWorkRowStatusWord,
@@ -37,22 +35,9 @@ import {
   type BackgroundWorkRowInput,
 } from "./threadDetailsTasks.logic";
 
-/** Reads a child summary row into the shape the section model wants. */
-function childSessionOf(item: ChildSummaryListItem) {
-  return {
-    threadId: item.threadId,
-    title: item.title ?? null,
-    phase: item.phase,
-    activity: item.activity,
-    needsYou: item.needsYou,
-    reason: item.reason,
-  };
-}
-
 const SOURCE_ICONS = {
   subagent: BotIcon,
   command: TerminalIcon,
-  child: MessagesSquareIcon,
 } as const;
 
 function agentSlotInitial(row: BackgroundWorkRowInput): string | null {
@@ -256,16 +241,7 @@ export function ThreadDetailsTasks(props: {
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [completedOpen, setCompletedOpen] = useState(false);
   const providersByEnvironment = useEnvironmentProviders();
-
-  // The same roster the composer banner reads, so the count here and there agree.
   const pendingTasks = deriveThreadPendingBackgroundTasks(projection);
-  const childrenQuery = useEnvironmentQuery(
-    orchestrationEnvironment.commandChildren({
-      environmentId: props.environmentId,
-      input: { threadId: props.threadId },
-    }),
-  );
-  const children = childrenQuery.data?.children ?? [];
 
   const sessionDriver =
     projection?.providerThreads.find(
@@ -285,12 +261,6 @@ export function ThreadDetailsTasks(props: {
   const subagentRows = backgroundWorkRowsFromSubagents(projection?.subagents ?? [], {
     canOperateWorkflow,
   });
-  const shownChildThreadIds = new Set(
-    subagentRows
-      .map((row) => row.childThreadId)
-      .filter((id): id is NonNullable<typeof id> => id !== null)
-      .map(String),
-  );
   const finishedCommandTasks =
     projection === null
       ? []
@@ -302,11 +272,7 @@ export function ThreadDetailsTasks(props: {
     [...pendingTasks, ...finishedCommandTasks],
     sessionAgentName,
   );
-  const childRows = backgroundWorkRowsFromChildren(
-    children.map(childSessionOf),
-    shownChildThreadIds,
-  );
-  const section = presentBackgroundWorkSection([...subagentRows, ...commandRows, ...childRows]);
+  const section = presentBackgroundWorkSection([...subagentRows, ...commandRows]);
   const visibleRows = [...section.active, ...section.failed];
 
   const activeRowKey = section.active.map((row) => row.id).join("\n");

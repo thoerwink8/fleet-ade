@@ -24,6 +24,7 @@ import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
+import { ChildActivitySection } from "./ChildActivityPanel";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import {
@@ -181,6 +182,12 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         return (
           <>
             <div className="group/details-items">
+              {props.draftId ? null : (
+                <ChildActivitySection
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                />
+              )}
               {visible.tasks && !props.draftId ? (
                 <ThreadDetailsTasks environmentId={props.environmentId} threadId={props.threadId} />
               ) : null}

@@ -301,6 +301,7 @@ import {
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
+import { ChildActivityLauncher } from "./chat/ChildActivityPanel";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
@@ -3537,17 +3538,25 @@ export default function ChatView(props: ChatViewProps) {
               branch={activeThread.branch ?? null}
               pullRequest={linkedThreadPullRequest ?? null}
               trailing={
-                headerContextPercent !== null || headerCost !== null ? (
-                  <ThreadHeaderContext
-                    percent={headerContextPercent}
-                    cost={headerCost}
-                    open={threadPanelOpen}
-                    presentation={threadPanelPresentation}
-                    popoverHandle={threadPanelPopoverHandle}
-                    shortcutLabel={panelToggleControlProps.threadPanelShortcutLabel}
-                    onToggle={toggleThreadPanelStable}
-                  />
-                ) : null
+                <>
+                  {isServerThread && activeThreadId !== null ? (
+                    <ChildActivityLauncher
+                      environmentId={activeThread.environmentId}
+                      threadId={activeThreadId}
+                    />
+                  ) : null}
+                  {headerContextPercent !== null || headerCost !== null ? (
+                    <ThreadHeaderContext
+                      percent={headerContextPercent}
+                      cost={headerCost}
+                      open={threadPanelOpen}
+                      presentation={threadPanelPresentation}
+                      popoverHandle={threadPanelPopoverHandle}
+                      shortcutLabel={panelToggleControlProps.threadPanelShortcutLabel}
+                      onToggle={toggleThreadPanelStable}
+                    />
+                  ) : null}
+                </>
               }
             />
             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}

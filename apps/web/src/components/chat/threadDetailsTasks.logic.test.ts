@@ -10,12 +10,10 @@ import {
   BACKGROUND_WORK_COMPLETED_CAP,
   BACKGROUND_WORK_SCROLL_AFTER,
   BACKGROUND_WORK_SILENCE_AFTER_MS,
-  backgroundWorkRowsFromChildren,
   backgroundWorkRowsFromCommands,
   backgroundWorkRowsFromSubagents,
   backgroundWorkSecondLine,
   backgroundWorkSilenceMinutes,
-  backgroundWorkRowStatusWord,
   backgroundWorkStatusWord,
   presentBackgroundWorkSection,
   type BackgroundWorkRowInput,
@@ -199,114 +197,6 @@ describe("background work rows", () => {
       lastOutputAtMs: null,
       stop: null,
     });
-  });
-
-  it("skips a child session that already has a subagent row and maps 卡住 needsYou states", () => {
-    const child = {
-      threadId: ThreadId.make("child-1"),
-      title: "修登录",
-      phase: "在做",
-      activity: "在改 login.ts",
-    };
-    const needsAnswer = {
-      threadId: ThreadId.make("child-2"),
-      title: "写测试",
-      phase: "卡住",
-      activity: "确认分支",
-      needsYou: true,
-      reason: "等你回答",
-    };
-    const rows = backgroundWorkRowsFromChildren([child, needsAnswer], new Set(["child-1"]));
-    expect(rows.map((entry) => entry.id)).toEqual(["child:child-2"]);
-    expect(rows[0]).toMatchObject({
-      status: "needs_answer",
-      lastOutputAtMs: null,
-      agentName: null,
-    });
-  });
-
-  it("maps unknown child phase to unknown without inventing a status word", () => {
-    const [built] = backgroundWorkRowsFromChildren(
-      [
-        {
-          threadId: ThreadId.make("child-3"),
-          title: null,
-          phase: "别的",
-          activity: "",
-        },
-      ],
-      new Set(),
-    );
-    expect(built).toMatchObject({ title: "后台任务", status: "unknown", progress: null });
-  });
-
-  it("maps a failed child to 出错了 instead of 等空位", () => {
-    const [built] = backgroundWorkRowsFromChildren(
-      [
-        {
-          threadId: ThreadId.make("child-failed"),
-          title: "跑测试",
-          phase: "卡住",
-          activity: "失败",
-          reason: "失败",
-        },
-      ],
-      new Set(),
-    );
-    expect(built?.status).toBe("failed");
-    expect(backgroundWorkRowStatusWord(built!).label).toBe("出错了");
-  });
-
-  it.each(["超时", "没动静"] as const)(
-    "shows the server's %s reason verbatim instead of 等空位",
-    (reason) => {
-      const [built] = backgroundWorkRowsFromChildren(
-        [
-          {
-            threadId: ThreadId.make("child-stuck"),
-            title: "跑测试",
-            phase: "卡住",
-            activity: reason,
-            reason,
-          },
-        ],
-        new Set(),
-      );
-      const word = backgroundWorkRowStatusWord(built!);
-      expect(word.label).toBe(reason);
-      expect(word.label).not.toBe("等空位");
-      expect(word.failed).toBe(false);
-    },
-  );
-
-  it("never invents 空闲 or 等空位 for an unknown child phase", () => {
-    const [withReason] = backgroundWorkRowsFromChildren(
-      [
-        {
-          threadId: ThreadId.make("child-unknown"),
-          title: "跑测试",
-          phase: "别的",
-          activity: "",
-          reason: "在跑",
-        },
-      ],
-      new Set(),
-    );
-    expect(backgroundWorkRowStatusWord(withReason!).label).toBe("在跑");
-    const [noReason] = backgroundWorkRowsFromChildren(
-      [
-        {
-          threadId: ThreadId.make("child-blank"),
-          title: "跑测试",
-          phase: "别的",
-          activity: "",
-        },
-      ],
-      new Set(),
-    );
-    const label = backgroundWorkRowStatusWord(noReason!).label;
-    expect(label).not.toBe("空闲");
-    expect(label).not.toBe("等空位");
   });
 });
 
