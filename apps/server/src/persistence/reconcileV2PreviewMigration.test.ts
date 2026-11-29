@@ -56,6 +56,7 @@ describe("V2 preview upgrade", () => {
         [109, "RetireOrphanBots"],
         [110, "ScheduledTaskBotId"],
         [111, "ChildSessionSummaryAgent"],
+        [112, "ProviderTurnUsage"],
       ]);
       const after = yield* sql`SELECT * FROM pipeline_runs`;
       assert.deepStrictEqual(
@@ -174,6 +175,7 @@ describe("V2 preview upgrade", () => {
         [109, "RetireOrphanBots"],
         [110, "ScheduledTaskBotId"],
         [111, "ChildSessionSummaryAgent"],
+        [112, "ProviderTurnUsage"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -211,6 +213,7 @@ describe("V2 preview upgrade", () => {
         [109, "RetireOrphanBots"],
         [110, "ScheduledTaskBotId"],
         [111, "ChildSessionSummaryAgent"],
+        [112, "ProviderTurnUsage"],
       ]);
       const after = yield* sql<{
         readonly name: string;
@@ -330,6 +333,7 @@ describe("V2 preview upgrade", () => {
         [109, "RetireOrphanBots"],
         [110, "ScheduledTaskBotId"],
         [111, "ChildSessionSummaryAgent"],
+        [112, "ProviderTurnUsage"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
