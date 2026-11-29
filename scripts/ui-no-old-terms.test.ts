@@ -169,4 +169,32 @@ describe("ui-no-old-terms", () => {
       NodeFS.rmSync(tempRoot, { recursive: true, force: true });
     }
   });
+
+  it("flags the server phase words and 要你看 when they reach the screen, not when code branches on them", () => {
+    const source = `
+      type Phase = "在做" | "卡住" | "做完";
+      function word(phase: string, row: { phase: Phase }) {
+        if (phase === "卡住" || row.phase !== "做完") return null;
+        switch (phase) {
+          case "在做":
+            return "运行中";
+        }
+        return null;
+      }
+      const sentence = "现在在做什么，尚未做完的事项";
+      const shown = (
+        <div>
+          <span>卡住</span>
+          <span>要你看</span>
+          <Badge label="在做" />
+        </div>
+      );
+    `;
+    const hits = scanSourceTextForOldTerms("Sample.tsx", source);
+    expect(hits.map((hit) => `${hit.term}:${hit.text}`)).toEqual([
+      "在做/卡住/做完:卡住",
+      "要你看:要你看",
+      "在做/卡住/做完:在做",
+    ]);
+  });
 });

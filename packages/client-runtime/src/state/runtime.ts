@@ -9,6 +9,7 @@ import {
   type EnvironmentId as EnvironmentIdType,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -1024,6 +1025,8 @@ export function createEnvironmentRpcSubscriptionAtomFamily<
      * subscription stays quiet until the next session. Forwarded to `subscribe`.
      */
     readonly quietOnRpcDefect?: boolean;
+    /** Retry after an expected failure (a typed error from the server) instead of ending the stream. */
+    readonly retryExpectedFailureAfter?: Duration.Input;
     readonly transform?: (
       stream: Stream.Stream<
         EnvironmentRpcStreamValue<TTag>,
@@ -1043,11 +1046,15 @@ export function createEnvironmentRpcSubscriptionAtomFamily<
     ...(options.completedTtlMs === undefined ? {} : { completedTtlMs: options.completedTtlMs }),
     ...(options.idleTtlMs === undefined ? {} : { idleTtlMs: options.idleTtlMs }),
     subscribe: (input: EnvironmentRpcInput<TTag>) => {
-      const stream = subscribe(
-        options.tag,
-        input,
-        options.quietOnRpcDefect === true ? { quietOnRpcDefect: true } : undefined,
-      );
+      const stream = subscribe(options.tag, input, {
+        ...(options.quietOnRpcDefect === true ? { quietOnRpcDefect: true } : {}),
+        ...(options.retryExpectedFailureAfter === undefined
+          ? {}
+          : {
+              retryExpectedFailureAfter: options.retryExpectedFailureAfter,
+              onExpectedFailure: () => Effect.void,
+            }),
+      });
       return options.transform === undefined
         ? (stream as Stream.Stream<
             B,

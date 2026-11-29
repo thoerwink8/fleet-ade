@@ -78,6 +78,13 @@ export const ChildSummaryListItem = Schema.Struct({
   stale: Schema.optional(Schema.Boolean),
   staleReason: Schema.optional(Schema.String),
   agent: Schema.optional(ChildSummaryAgent),
+  /**
+   * The pull request this child opened, from the server shell that ran it. Absent when it opened
+   * none, and always absent on a row for a child on another computer, whose pull requests this
+   * server cannot see. Older servers never send it. `state` is the stored text, "unknown" while
+   * the host has not been read.
+   */
+  pr: Schema.optional(Schema.Struct({ number: PositiveInt, state: Schema.String })),
 });
 export type ChildSummaryListItem = typeof ChildSummaryListItem.Type;
 
@@ -108,8 +115,13 @@ export const CommandChildrenPage = Schema.Struct({
   nextCursor: Schema.NullOr(Schema.String),
 });
 export type CommandChildrenPage = typeof CommandChildrenPage.Type;
-/** Stream payload: the initial snapshot replays as `upsert`s; `deleted` removes a row. */
+/**
+ * Stream payload. The first frame of every subscription, and of every reconnect, is a `snapshot`
+ * of all rows (empty when there are none): a reader replaces what it holds. After it come
+ * `upsert`s for changed rows and `deleted` for removed ones.
+ */
 export const ChildSummaryStreamEvent = Schema.Union([
+  Schema.TaggedStruct("snapshot", { rows: Schema.Array(ChildSummaryListItem) }),
   Schema.TaggedStruct("upsert", { row: ChildSummaryListItem }),
   Schema.TaggedStruct("deleted", { threadId: ThreadId, parentThreadId: ThreadId }),
 ]);

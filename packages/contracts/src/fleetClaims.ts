@@ -10,6 +10,13 @@ export const FleetTaskStatus = Schema.Literals([
 ]);
 export type FleetTaskStatus = typeof FleetTaskStatus.Type;
 
+/**
+ * Attempts a failed or interrupted subtask may go through before the fleet
+ * stops redispatching it. Counts total attempts, not failures: offline
+ * takeovers spend from the same budget.
+ */
+export const FLEET_TASK_ATTEMPT_CAP = 3;
+
 export const FleetClaimKey = Schema.Struct({
   repo: TrimmedNonEmptyString,
   issue: Schema.Int.check(Schema.isGreaterThan(0)),

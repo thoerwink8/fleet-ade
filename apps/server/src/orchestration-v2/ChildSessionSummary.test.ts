@@ -213,6 +213,24 @@ it.layer(layerTest)("child session summaries", (it) => {
     }),
   );
 
+  it.effect("carries the child's pull request on its list row, and none when it opened none", () =>
+    Effect.gen(function* () {
+      const internal = yield* ChildSessionSummaryInternal;
+      const service = yield* ChildSessionSummary;
+      const parent = ThreadId.make("thread:pr-parent");
+      const withPr = ThreadId.make("thread:pr-child");
+      const without = ThreadId.make("thread:no-pr-child");
+      yield* internal.note({
+        ...factsFor(withPr, parent, 1000),
+        pr: { number: 461, state: "open" },
+      });
+      yield* internal.note(factsFor(without, parent, 2000));
+      const page = yield* service.list({ threadId: parent });
+      assert.deepStrictEqual(page.children[0]?.pr, { number: 461, state: "open" });
+      assert.ok(!("pr" in (page.children[1] ?? {})));
+    }),
+  );
+
   it.effect("marks a quiet running child as stuck and bumps the revision", () =>
     Effect.gen(function* () {
       const internal = yield* ChildSessionSummaryInternal;
@@ -262,6 +280,19 @@ it.layer(layerTest)("child session summaries", (it) => {
     }),
   );
 
+  it.effect("sends an empty snapshot first when the parent has no children", () =>
+    Effect.gen(function* () {
+      const service = yield* ChildSessionSummary;
+      const queue = yield* Queue.unbounded<ChildSummaryStreamEvent>();
+      yield* service.subscribe(ThreadId.make("thread:no-children")).pipe(
+        Stream.runForEach((event) => Queue.offer(queue, event)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      const first = yield* Queue.take(queue);
+      assert.deepStrictEqual(first, { _tag: "snapshot", rows: [] });
+    }),
+  );
+
   it.effect("replays the snapshot then pushes a delete", () =>
     Effect.gen(function* () {
       const internal = yield* ChildSessionSummaryInternal;
@@ -275,9 +306,12 @@ it.layer(layerTest)("child session summaries", (it) => {
         Effect.forkScoped({ startImmediately: true }),
       );
       const first = yield* Queue.take(queue);
-      assert.ok(first._tag === "upsert");
-      if (first._tag === "upsert") {
-        assert.strictEqual(first.row.threadId, child);
+      assert.ok(first._tag === "snapshot");
+      if (first._tag === "snapshot") {
+        assert.deepStrictEqual(
+          first.rows.map((row) => row.threadId),
+          [child],
+        );
       }
       yield* internal.recompute(child, null);
       const second = yield* Queue.take(queue);
@@ -329,7 +363,7 @@ it.effect.each([
         Stream.runForEach((event) => Queue.offer(updates, event)),
         Effect.forkScoped({ startImmediately: true }),
       );
-      assert.strictEqual((yield* Queue.take(updates))._tag, "upsert");
+      assert.strictEqual((yield* Queue.take(updates))._tag, "snapshot");
       yield* Queue.offer(
         events,
         storedEvent(
@@ -1083,6 +1117,10 @@ const takeUpsertMatching = (
     while (true) {
       const event = yield* Queue.take(queue);
       if (event._tag === "upsert" && predicate(event)) return event.row;
+      if (event._tag === "snapshot") {
+        const hit = event.rows.find((row) => predicate({ _tag: "upsert", row }));
+        if (hit !== undefined) return hit;
+      }
     }
   });
 
