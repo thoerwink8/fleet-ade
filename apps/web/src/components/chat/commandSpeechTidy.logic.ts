@@ -5,6 +5,14 @@ export type SpeechTidyOutcome =
   | { readonly _tag: "applied"; readonly text: string }
   | { readonly _tag: "failed" };
 
+export const SPEECH_TIDY_DRAFT_CHANGED = "整理期间内容已改动，没应用";
+
+const SKIPPED_REASONS = {
+  off: "口语整理已关闭",
+  "no-model": "口语整理没配模型",
+  unknown: "没有可整理的内容",
+} as const;
+
 const SPEECH_LINES: ReadonlyArray<readonly ["goal" | "done" | "avoid" | "tests", string]> = [
   ["goal", "目标"],
   ["done", "做完"],
@@ -28,11 +36,22 @@ export function renderTidiedSpeech(
  */
 export function speechTidyOutcome(speech: CommandAssistSpeech): SpeechTidyOutcome {
   if (speech.result._tag === "skipped") {
-    return { _tag: "skipped", reason: "没有可整理的内容" };
+    return { _tag: "skipped", reason: SKIPPED_REASONS[speech.result.reason] };
   }
   if (speech.result._tag === "failed") return { _tag: "failed" };
   const text = renderTidiedSpeech(speech);
   return text.length > 0 ? { _tag: "applied", text } : { _tag: "failed" };
+}
+
+/** The reply was made from `sentText`; if the draft moved on meanwhile, applying it would overwrite newer edits. */
+export function guardSpeechTidyApply(
+  outcome: SpeechTidyOutcome,
+  sentText: string,
+  currentDraft: string,
+): SpeechTidyOutcome {
+  return outcome._tag === "applied" && currentDraft !== sentText
+    ? { _tag: "skipped", reason: SPEECH_TIDY_DRAFT_CHANGED }
+    : outcome;
 }
 
 export function speechTidyFailureMessage(speech: CommandAssistSpeech): string {

@@ -1,7 +1,11 @@
 import { SPEECH_TIDY_FAILED, type CommandAssistSpeech } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { speechTidyFailureMessage, speechTidyOutcome } from "./commandSpeechTidy.logic";
+import {
+  guardSpeechTidyApply,
+  speechTidyFailureMessage,
+  speechTidyOutcome,
+} from "./commandSpeechTidy.logic";
 
 function speech(overrides: Partial<CommandAssistSpeech> = {}): CommandAssistSpeech {
   return {
@@ -31,6 +35,14 @@ describe("speechTidyOutcome", () => {
   it("keeps the original when the reply skipped, failed, or named nothing", () => {
     expect(speechTidyOutcome(speech({ result: { _tag: "skipped", reason: "off" } }))).toEqual({
       _tag: "skipped",
+      reason: "口语整理已关闭",
+    });
+    expect(speechTidyOutcome(speech({ result: { _tag: "skipped", reason: "no-model" } }))).toEqual({
+      _tag: "skipped",
+      reason: "口语整理没配模型",
+    });
+    expect(speechTidyOutcome(speech({ result: { _tag: "skipped", reason: "unknown" } }))).toEqual({
+      _tag: "skipped",
       reason: "没有可整理的内容",
     });
     expect(speechTidyOutcome(speech({ result: { _tag: "failed", reason: "请求超时" } }))).toEqual({
@@ -47,5 +59,22 @@ describe("speechTidyOutcome", () => {
       SPEECH_TIDY_FAILED,
     );
     expect(speechTidyFailureMessage(speech())).toBe(SPEECH_TIDY_FAILED);
+  });
+});
+
+describe("guardSpeechTidyApply", () => {
+  const applied = { _tag: "applied", text: "目标：修好登录" } as const;
+
+  it("applies only while the draft still equals the text that was sent", () => {
+    expect(guardSpeechTidyApply(applied, "把登录修一下", "把登录修一下")).toBe(applied);
+    expect(guardSpeechTidyApply(applied, "把登录修一下", "把登录修一下，再改注册")).toEqual({
+      _tag: "skipped",
+      reason: "整理期间内容已改动，没应用",
+    });
+  });
+
+  it("passes non-applied outcomes through unchanged", () => {
+    const failed = { _tag: "failed" } as const;
+    expect(guardSpeechTidyApply(failed, "a", "b")).toBe(failed);
   });
 });
