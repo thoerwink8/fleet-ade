@@ -25,12 +25,17 @@ interface Harness {
 
 // The services share one file ledger exactly as production does: separate
 // connections over one database, so cross-connection visibility is real.
-const buildHarness = (filename: string, activeLeaseCap?: number) =>
+const buildHarness = (
+  filename: string,
+  activeLeaseCap?: number,
+  redispatchConfig: FleetRedispatch.FleetRedispatchConfig = { enabled: true },
+) =>
   Effect.gen(function* () {
     const redispatchContext = yield* FleetRedispatch.layerForTest(
       filename,
       "coordinator",
       activeLeaseCap,
+      redispatchConfig,
     ).pipe(Layer.build);
     // Claims and summary must be the service's own instances: summary state like
     // the awaiting-machine set lives in-memory in exactly one of them.
@@ -49,13 +54,18 @@ const buildHarness = (filename: string, activeLeaseCap?: number) =>
 const withLedger = <A, E, R>(
   body: (harness: Harness) => Effect.Effect<A, E, R>,
   activeLeaseCap?: number,
+  redispatchConfig?: FleetRedispatch.FleetRedispatchConfig,
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-redispatch-" });
-      const harness = yield* buildHarness(path.join(directory, "ledger.sqlite"), activeLeaseCap);
+      const harness = yield* buildHarness(
+        path.join(directory, "ledger.sqlite"),
+        activeLeaseCap,
+        redispatchConfig,
+      );
       return yield* body(harness);
     }),
   ).pipe(Effect.provide(NodeServices.layer));
@@ -536,31 +546,311 @@ it.effect("等机器：所有候选都满额时这轮不派、保持过期待派
   ),
 );
 
-it.effect("在途老数据：迁移前形状的行照常参与决策，根行依然不碰", () =>
+it.effect("在途老数据：#450 前形状的行没有父链、不参与重派，过期就是过期", () =>
   withLedger(({ redispatch, sql }) =>
     Effect.gen(function* () {
-      // The pre-#450 shape: no parent linkage, no status writes, legacy fencing.
-      // Rows like these are what a fleet ledger carried before subtasks existed.
+      // The true pre-#450 shape: the schema carries no parent linkage at all
+      // (NULL default) and task_status is only the column default. Rows like
+      // these predate subtasks, so there is nothing to redispatch — expiry
+      // shows as expiry, exactly the pre-merge behavior.
       yield* sql`
         INSERT INTO node_claims (
           fleet_id, repo, issue, task_id, claimed_by, holder_environment, lease_until, executor,
-          state, fencing, attempt, claim_idempotency_key, parent_task_id, task_status
+          state, fencing, attempt, claim_idempotency_key
         ) VALUES
-          ('coordinator', 'example/one', 7, 'root', 'session-a', 'machine-a', '1970-01-01T00:00:00.000Z', 'fleet', 'running', '1', 1, 'old-root', NULL, 'working'),
-          ('coordinator', 'example/one', 7, 'child-a', 'session-a', 'machine-a', '1970-01-01T00:00:00.000Z', 'fleet', 'running', '1', 1, 'old-child', 'root', 'working')
+          ('coordinator', 'example/one', 7, 'root', 'session-a', 'machine-a', '1970-01-01T00:00:00.000Z', 'fleet', 'running', '1', 1, 'old-root')
       `;
       yield* sql`
         INSERT INTO fleet_environment_heartbeats (environment_id, last_seen)
         VALUES ('machine-b', '2999-01-01T00:00:00.000Z')
       `;
       const result = yield* redispatch.tick;
-      assert.strictEqual(result.assigned.length, 1);
-      assert.strictEqual(result.assigned[0]?.taskId, "child-a");
-      assert.strictEqual(result.assigned[0]?.attempt, 2);
-      assert.strictEqual(result.assigned[0]?.environmentId, "machine-b");
+      assert.deepEqual(result.assigned, []);
       const root = yield* snapshotOf(sql, "root");
       assert.strictEqual(root.attempt, 1);
       assert.strictEqual(root.holder, "machine-a");
+      assert.strictEqual(root.status, "working");
     }),
+  ),
+);
+
+it.effect("开关关着：不写任何租约、不写心跳、不清看板标记，行为和合入前完全一样", () =>
+  withLedger(
+    ({ claims, redispatch, sql }) =>
+      Effect.gen(function* () {
+        yield* seedFamily(claims, ["child-a"]);
+        yield* TestClock.adjust("91 seconds");
+        yield* presence(claims, "machine-b", 2);
+        const result = yield* redispatch.tick;
+        assert.deepEqual(result.assigned, []);
+        assert.deepEqual(result.awaitingMachine, []);
+
+        // The expired lease is untouched: same attempt, same dead holder.
+        const row = yield* snapshotOf(sql, "child-a");
+        assert.strictEqual(row.attempt, 1);
+        assert.strictEqual(row.holder, "machine-a");
+
+        // Not even the coordinator's own presence row is written.
+        const heartbeats = yield* sql<{ readonly environment_id: string }>`
+          SELECT environment_id FROM fleet_environment_heartbeats
+        `;
+        assert.deepEqual(heartbeats.map((entry) => entry.environment_id).toSorted(), ["machine-b"]);
+      }),
+    undefined,
+    { enabled: false },
+  ),
+);
+
+it.effect("矩阵·在跑：续期与回报照收，换任期与同 tick 两次都不动这行", () =>
+  withLedger(({ claims, redispatch, sql, terms }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-a"]);
+      const renew = yield* claims.renew(caller("machine-a"), leaseInput("child-a", "renew-a", 1));
+      assert.strictEqual(renew.outcome, "renewed");
+      const report = yield* claims.reportStatus(
+        caller("machine-a"),
+        statusInput("child-a", "working", 1),
+      );
+      assert.strictEqual(report.outcome, "recorded");
+
+      yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 2, "machine-b");
+      const foreign = yield* redispatch.tick;
+      assert.strictEqual(foreign.coordinator, false);
+      assert.deepEqual(foreign.assigned, []);
+      yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 3, "coordinator");
+
+      const first = yield* redispatch.tick;
+      const second = yield* redispatch.tick;
+      assert.deepEqual(first.assigned, []);
+      assert.deepEqual(second.assigned, []);
+      const row = yield* snapshotOf(sql, "child-a");
+      assert.strictEqual(row.attempt, 1);
+      assert.strictEqual(row.holder, "machine-a");
+      assert.strictEqual(row.status, "working");
+    }),
+  ),
+);
+
+it.effect("矩阵·已完成：换任期与两次 tick 都不产生新尝试", () =>
+  withLedger(({ claims, redispatch, sql, terms }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-a"]);
+      yield* claims.reportStatus(caller("machine-a"), statusInput("child-a", "completed", 1));
+      yield* TestClock.adjust("91 seconds");
+      yield* presence(claims, "machine-b", 2);
+
+      yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 2, "machine-b");
+      const foreign = yield* redispatch.tick;
+      assert.deepEqual(foreign.assigned, []);
+      yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 3, "coordinator");
+
+      const first = yield* redispatch.tick;
+      const second = yield* redispatch.tick;
+      assert.deepEqual(first.assigned, []);
+      assert.deepEqual(second.assigned, []);
+      assert.strictEqual((yield* snapshotOf(sql, "child-a")).attempt, 1);
+    }),
+  ),
+);
+
+it.effect(
+  "矩阵·已失败：到期重派一次，迟到续期与迟到回报都拒为 stale，换任期与两次 tick 不重复",
+  () =>
+    withLedger(({ claims, redispatch, sql, terms }) =>
+      Effect.gen(function* () {
+        yield* seedFamily(claims, ["child-a"]);
+        yield* claims.reportStatus(caller("machine-a"), statusInput("child-a", "failed", 1));
+        yield* TestClock.adjust("91 seconds");
+        yield* presence(claims, "machine-b", 2);
+
+        yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 2, "machine-b");
+        const foreign = yield* redispatch.tick;
+        assert.deepEqual(foreign.assigned, []);
+        yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 3, "coordinator");
+
+        const first = yield* redispatch.tick;
+        const second = yield* redispatch.tick;
+        assert.strictEqual(first.assigned.length, 1);
+        assert.strictEqual(first.assigned[0]?.attempt, 2);
+        assert.deepEqual(second.assigned, []);
+
+        // Late renew and late report from the dead machine's first attempt both
+        // lose to fencing now that attempt 2 exists.
+        const renew = yield* claims.renew(caller("machine-a"), leaseInput("child-a", "renew-a", 1));
+        assert.strictEqual(renew.outcome, "stale");
+        const report = yield* claims.reportStatus(
+          caller("machine-a"),
+          statusInput("child-a", "failed", 1),
+        );
+        assert.strictEqual(report.outcome, "stale");
+        assert.strictEqual((yield* snapshotOf(sql, "child-a")).attempt, 2);
+      }),
+    ),
+);
+
+it.effect("矩阵·父活已结束：换任期与两次 tick 都不重派子任务", () =>
+  withLedger(({ claims, redispatch, sql, terms }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-a"]);
+      yield* claims.reportStatus(caller("machine-a"), statusInput("root", "completed", 1));
+      yield* TestClock.adjust("91 seconds");
+      yield* presence(claims, "machine-b", 2);
+
+      yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 2, "machine-b");
+      const foreign = yield* redispatch.tick;
+      assert.deepEqual(foreign.assigned, []);
+      yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 3, "coordinator");
+
+      const first = yield* redispatch.tick;
+      const second = yield* redispatch.tick;
+      assert.deepEqual(first.assigned, []);
+      assert.deepEqual(second.assigned, []);
+      assert.strictEqual((yield* snapshotOf(sql, "child-a")).attempt, 1);
+    }),
+  ),
+);
+
+it.effect("重试上限：失败到第三次尝试后过期不再重派，停在已失败", () =>
+  withLedger(({ claims, redispatch, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-a"]);
+      for (let round = 0; round < 2; round++) {
+        // The holder of the current attempt reports it failed: round 0 is
+        // machine-a's attempt 1, round 1 is machine-b's attempt 2.
+        const holder = round === 0 ? "machine-a" : "machine-b";
+        const report = yield* claims.reportStatus(
+          caller(holder),
+          statusInput("child-a", "failed", round + 1),
+        );
+        assert.strictEqual(report.outcome, "recorded");
+        yield* TestClock.adjust("91 seconds");
+        yield* claims.heartbeat("machine-b", { sequence: round + 2, leases: [] });
+        const tick = yield* redispatch.tick;
+        assert.strictEqual(tick.assigned.length, 1);
+      }
+      const third = yield* snapshotOf(sql, "child-a");
+      assert.strictEqual(third.attempt, 3);
+
+      // The third attempt fails too and expires: the cap keeps it failed and
+      // visible instead of spawning attempt 4 forever.
+      const report = yield* claims.reportStatus(
+        caller("machine-b"),
+        statusInput("child-a", "failed", 3),
+      );
+      assert.strictEqual(report.outcome, "recorded");
+      yield* TestClock.adjust("91 seconds");
+      yield* claims.heartbeat("machine-b", { sequence: 4, leases: [] });
+      const result = yield* redispatch.tick;
+      assert.deepEqual(result.assigned, []);
+      const row = yield* snapshotOf(sql, "child-a");
+      assert.strictEqual(row.attempt, 3);
+      assert.strictEqual(row.status, "failed");
+    }),
+  ),
+);
+
+it.effect("竞态：两个写入者拿同一份过期快照，只落一个新 attempt", () =>
+  withLedger(({ claims, redispatch, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-a"]);
+      yield* expireLease(sql, "child-a");
+      void redispatch;
+
+      // Both writers read the same expired snapshot and write one after the
+      // other: the guard makes the second one lose inside its own transaction.
+      const rows = yield* sql<FleetRedispatch.ClaimRow>`
+        SELECT repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
+          fencing, state, parent_task_id, task_status
+        FROM node_claims WHERE task_id = 'child-a'
+      `;
+      const snapshot = rows[0];
+      assert.notStrictEqual(snapshot, undefined);
+      if (snapshot === undefined) return;
+      const leaseUntil = "2999-01-01T00:00:00.000Z";
+      const nowIso = "1970-01-01T00:02:00.000Z";
+      const first = yield* FleetRedispatch.writeAssignmentAttempt(
+        sql,
+        snapshot,
+        "machine-b",
+        nowIso,
+        leaseUntil,
+      );
+      const second = yield* FleetRedispatch.writeAssignmentAttempt(
+        sql,
+        snapshot,
+        "machine-c",
+        nowIso,
+        leaseUntil,
+      );
+      assert.strictEqual(first, 2);
+      assert.strictEqual(second, null);
+
+      const row = yield* snapshotOf(sql, "child-a");
+      assert.strictEqual(row.attempt, 2);
+      assert.strictEqual(row.holder, "machine-b");
+    }),
+  ),
+);
+
+it.effect("看板：lease lost 的行进等机器、派出去后落回 lease lost", () =>
+  withLedger(
+    ({ claims, redispatch, summary, sql }) =>
+      Effect.gen(function* () {
+        // The coordinator itself holds the parent root, so at cap 1 it is full.
+        yield* claims.claim(caller("coordinator"), claimInput("root", "claim-root"));
+        yield* claims.claim(caller("machine-a"), claimInput("child-a", "claim-a", "root"));
+        yield* presence(claims, "machine-b");
+        yield* summary.report("machine-a", {
+          type: "upsert-task",
+          repo: "example/one",
+          issue: 7,
+          taskId: "child-a",
+          threadId: "thread-child-a",
+          title: "child a",
+          sessionRun: "running",
+          reason: "working",
+          needsYou: false,
+          lastProgress: "halfway",
+        });
+        yield* expireLease(sql, "child-a");
+
+        // The row starts from the plain lease-lost stale state.
+        yield* summary.sweepStale;
+        const before = yield* sql<{ readonly stale_reason: string | null }>`
+          SELECT stale_reason FROM fleet_summary_rows
+          WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'
+        `;
+        assert.strictEqual(before[0]?.stale_reason, "lease lost");
+
+        // machine-b is full at cap 1, so nothing dispatches: the awaiting set
+        // moves the row to 等机器.
+        yield* claims.claim(caller("machine-b"), claimInput("busy", "claim-busy"));
+        yield* presence(claims, "machine-b", 2);
+        const waiting = yield* redispatch.tick;
+        assert.deepEqual(waiting.assigned, []);
+        assert.deepEqual(
+          waiting.awaitingMachine.map((entry) => entry.taskId),
+          ["child-a"],
+        );
+        yield* summary.sweepStale;
+        const awaitingRow = yield* sql<{ readonly stale_reason: string | null }>`
+          SELECT stale_reason FROM fleet_summary_rows
+          WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'
+        `;
+        assert.strictEqual(awaitingRow[0]?.stale_reason, "awaiting machine");
+
+        // capacity comes back; the task dispatches and the row falls back to
+        // lease lost — the old machine still holds no lease for it.
+        yield* claims.release(caller("machine-b"), leaseInput("busy", "release-busy", 1));
+        const dispatched = yield* redispatch.tick;
+        assert.strictEqual(dispatched.assigned.length, 1);
+        yield* summary.sweepStale;
+        const after = yield* sql<{ readonly stale_reason: string | null }>`
+          SELECT stale_reason FROM fleet_summary_rows
+          WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'
+        `;
+        assert.strictEqual(after[0]?.stale_reason, "lease lost");
+      }),
+    1,
   ),
 );

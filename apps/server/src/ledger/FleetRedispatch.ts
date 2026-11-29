@@ -24,8 +24,20 @@ const ENVIRONMENT_ONLINE_TTL_MS = 90_000;
 const MACHINE_ACTIVE_LEASE_CAP = 4;
 /** Holder identity of a redispatched attempt. It must differ from every environment id: renewals match holder_environment, and equality would flip them to session scope. */
 const REDISPATCH_HOLDER = "redispatch";
+/** Attempts a failed or interrupted subtask may go through before it stays failed for a human. */
+const FAILED_TASK_ATTEMPT_CAP = 3;
 
-interface ClaimRow {
+export interface FleetRedispatchConfig {
+  readonly enabled: boolean;
+}
+
+/** Off until the executor side exists: enabled without it, reassigned leases spin attempt numbers while nobody works. */
+export class FleetRedispatchConfigService extends Context.Service<
+  FleetRedispatchConfigService,
+  FleetRedispatchConfig
+>()("t3/ledger/FleetRedispatch/FleetRedispatchConfigService") {}
+
+export interface ClaimRow {
   readonly repo: string;
   readonly issue: number;
   readonly task_id: string;
@@ -71,6 +83,40 @@ const leaseHeld = (row: ClaimRow, nowMs: number) =>
 /** Terminal per-attempt truth: completed and cancelled never re-enter dispatch. */
 const terminal = (status: FleetTaskStatus) => status === "completed" || status === "cancelled";
 
+// Exported so a test can drive two writers over one expired snapshot
+// deterministically: the WHERE clause re-verifies the exact snapshot inside
+// the write transaction, so a racing round cannot produce a second attempt.
+export const writeAssignmentAttempt = Effect.fn("FleetRedispatch.writeAssignmentAttempt")(
+  function* (
+    sql: SqlClient.SqlClient,
+    row: ClaimRow,
+    target: string,
+    nowIso: string,
+    leaseUntil: string,
+  ) {
+    const attempt = row.attempt + 1;
+    const updated = yield* sql<{ readonly attempt: number }>`
+      UPDATE node_claims SET
+        claimed_by = ${REDISPATCH_HOLDER}, holder_environment = ${target},
+        lease_until = ${leaseUntil}, executor = 'fleet', state = 'running',
+        fencing = ${String(attempt)}, attempt = ${attempt},
+        claim_idempotency_key = ${`redispatch\n${row.repo}\n${row.issue}\n${row.task_id}\n${row.attempt}`},
+        renew_idempotency_key = NULL, renew_lease_until = NULL,
+        release_idempotency_key = NULL, task_status = 'working'
+      WHERE repo = ${row.repo} AND issue = ${row.issue} AND task_id = ${row.task_id}
+        AND attempt = ${row.attempt} AND state IS ${row.state}
+        AND claimed_by = ${row.claimed_by}
+        AND holder_environment IS ${row.holder_environment}
+        AND lease_until = ${row.lease_until}
+        AND task_status = ${row.task_status}
+        AND parent_task_id IS ${row.parent_task_id}
+        AND NOT (state = 'running' AND lease_until > ${nowIso})
+      RETURNING attempt
+    `;
+    return updated[0]?.attempt === attempt ? attempt : null;
+  },
+);
+
 const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number) {
   const sql = yield* SqlClient.SqlClient;
   const terms = yield* CoordinatorTerm.CoordinatorTerm;
@@ -78,6 +124,7 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
   const summary = yield* FleetSummary.FleetSummary;
   const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const fleetId = yield* environment.getEnvironmentId;
+  const config = yield* FleetRedispatchConfigService;
   yield* NodeReads.migrate;
 
   const storageError = (cause: unknown) =>
@@ -93,6 +140,9 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
   // Effect.gen, not Effect.fn: the interface holds the effect itself, so there is
   // no reusable call site to name. The span keeps the trace boundary.
   const tick = Effect.gen(function* () {
+    if (!config.enabled) {
+      return { coordinator: true, assigned: [], awaitingMachine: [] };
+    }
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
     const snapshot = yield* terms
@@ -183,43 +233,29 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
       if (row.parent_task_id === null) continue;
       if (terminal(row.task_status)) continue;
       if (leaseHeld(row, nowMs)) continue;
+      // A failed or interrupted subtask that burned through its attempts stays
+      // failed where the board can see it instead of looping forever.
+      if (
+        (row.task_status === "failed" || row.task_status === "interrupted") &&
+        row.attempt >= FAILED_TASK_ATTEMPT_CAP
+      ) {
+        continue;
+      }
       if (parentEnded(row)) continue;
       const target = selectMachine();
       if (target === undefined) {
         awaitingMachine.push({ repo: row.repo, issue: row.issue, taskId: row.task_id });
         continue;
       }
-      const attempt = row.attempt + 1;
-      const fencing = String(attempt);
-      const won = yield* sql
+      const attempt = yield* sql
         .withTransaction(
           Effect.gen(function* () {
             yield* fleetClaims.requireCoordinator;
-            // The guard re-verifies the exact snapshot inside the write
-            // transaction: two racing rounds cannot produce a second attempt.
-            const updated = yield* sql<{ readonly attempt: number }>`
-              UPDATE node_claims SET
-                claimed_by = ${REDISPATCH_HOLDER}, holder_environment = ${target},
-                lease_until = ${leaseUntil}, executor = 'fleet', state = 'running',
-                fencing = ${fencing}, attempt = ${attempt},
-                claim_idempotency_key = ${`redispatch\n${row.repo}\n${row.issue}\n${row.task_id}\n${row.attempt}`},
-                renew_idempotency_key = NULL, renew_lease_until = NULL,
-                release_idempotency_key = NULL, task_status = 'working'
-              WHERE repo = ${row.repo} AND issue = ${row.issue} AND task_id = ${row.task_id}
-                AND attempt = ${row.attempt} AND state IS ${row.state}
-                AND claimed_by = ${row.claimed_by}
-                AND holder_environment IS ${row.holder_environment}
-                AND lease_until = ${row.lease_until}
-                AND task_status = ${row.task_status}
-                AND parent_task_id IS ${row.parent_task_id}
-                AND NOT (state = 'running' AND lease_until > ${nowIso})
-              RETURNING attempt
-            `;
-            return updated[0]?.attempt === attempt;
+            return yield* writeAssignmentAttempt(sql, row, target, nowIso, leaseUntil);
           }),
         )
         .pipe(Effect.mapError(asFleetClaimsError));
-      if (won) {
+      if (attempt !== null) {
         // A machine back online is a valid takeover target for a row it dropped;
         // fencing, not machine identity, rejects the old attempt.
         loads.set(target, (loads.get(target) ?? 0) + 1);
@@ -248,10 +284,12 @@ export const layerForTest = (
   filename = ":memory:",
   fleetId = "coordinator",
   activeLeaseCap = MACHINE_ACTIVE_LEASE_CAP,
+  config: FleetRedispatchConfig = { enabled: true },
 ) =>
   Layer.effect(FleetRedispatch, make(activeLeaseCap)).pipe(
     Layer.provideMerge(FleetClaims.layerForTest(filename, fleetId)),
     Layer.provideMerge(FleetSummary.layerForTest(filename)),
+    Layer.provide(Layer.succeed(FleetRedispatchConfigService, config)),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
         getEnvironmentId: Effect.succeed(EnvironmentId.make(fleetId)),

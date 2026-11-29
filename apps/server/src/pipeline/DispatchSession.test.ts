@@ -751,7 +751,7 @@ describe("DispatchSession", () => {
     ),
   );
 
-  it.effect("远端分支头读不到时拒绝派发：不建树、不推、写明读不到", () =>
+  it.effect("远端分支头读不到时拒绝派发：不建树、不推、不消耗续期，读得到就接上", () =>
     run(enabled, [issue(5)], ({ created, opened, git }) =>
       Effect.gen(function* () {
         const branch = worktreeBranch("thoerwink8/fleet-ade", 5);
@@ -760,28 +760,35 @@ describe("DispatchSession", () => {
         yield* (yield* PipelineRuns).tick;
         yield* (yield* DispatchSession.DispatchSession).tick;
 
-        // 读不到就失败：这轮既不建树也不推，续一次后下轮重试。
+        // 读不到就跳过这轮：不建树、不推、认领原样留着等下一轮。
         assert.deepStrictEqual(yield* Ref.get(created), []);
         assert.deepStrictEqual(yield* Ref.get(opened), []);
         assert.deepStrictEqual(git.creations, []);
         assert.deepStrictEqual(git.forceAdvances, []);
-        const renewed = (yield* (yield* PipelineRuns).list).runs;
-        assert.strictEqual(renewed.length, 1);
-        assert.strictEqual(renewed[0]?.status, "claimed");
-        assert.strictEqual(renewed[0]?.detail, "已续一次");
-        assert.strictEqual(renewed[0]?.renewedOnce, true);
+        const waiting = (yield* (yield* PipelineRuns).list).runs;
+        assert.strictEqual(waiting.length, 1);
+        assert.strictEqual(waiting[0]?.status, "claimed");
+        assert.strictEqual(waiting[0]?.renewedOnce, false);
+        assert.strictEqual(waiting[0]?.detail, null);
 
-        // 远端还是读不到：续过一次的认领这次卡住，原因写明读不到。
+        // 再抖一次也一样：续期次数不动，整单不会因此卡住。
         yield* (yield* DispatchSession.DispatchSession).tick;
-        assert.deepStrictEqual(yield* Ref.get(created), []);
-        const stuck = (yield* (yield* PipelineRuns).list).runs;
-        assert.strictEqual(stuck.length, 1);
-        assert.strictEqual(stuck[0]?.status, "stuck");
-        assert.strictEqual(stuck[0]?.stuckReason, "会话失败");
-        assert.strictEqual(
-          stuck[0]?.detail,
-          "remote branch head is unreadable; refusing to restart from main",
-        );
+        const stillWaiting = (yield* (yield* PipelineRuns).list).runs;
+        assert.strictEqual(stillWaiting[0]?.status, "claimed");
+        assert.strictEqual(stillWaiting[0]?.renewedOnce, false);
+
+        // 远端读得到之后照常从推送的头建树接上，不用人工解锁。
+        git.unreadable.delete(branch);
+        yield* (yield* DispatchSession.DispatchSession).tick;
+        const session = (yield* Ref.get(opened))[0];
+        assert.strictEqual(session?.branch, branch);
+        assert.deepStrictEqual(git.creations, [
+          {
+            refName: "pushed-sha",
+            newRefName: branch,
+            baseRefName: `refs/remotes/origin/${branch}`,
+          },
+        ]);
       }),
     ),
   );

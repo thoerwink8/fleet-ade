@@ -376,9 +376,14 @@ const make = Effect.gen(function* () {
         .fetchWorktreeBaseCommit({ cwd, refName: branch })
         .pipe(Effect.exit);
       // A read failure is not "never pushed": falling back to main would restart
-      // the branch from scratch, so the dispatch refuses and the run retries later.
+      // the branch from scratch. The remote flickers, so the run keeps its
+      // renewal and simply tries again on the next tick instead of going stuck.
       if (Exit.isFailure(remoteHeadExit)) {
-        return yield* failed("remote branch head is unreadable; refusing to restart from main");
+        yield* Effect.logWarning("pipeline.dispatch.remote-head-unreadable", {
+          issueNumber: run.issueNumber,
+          branch,
+        });
+        return;
       }
       const remoteHead = remoteHeadExit.value;
       if (existing.includes(branch)) {
