@@ -6,6 +6,8 @@ import {
   EnvironmentId,
   EventId,
   ExecutionEnvironmentDescriptor,
+  OrchestrationV2ThreadLaunchError,
+  type OrchestrationV2ThreadLaunchInput,
   MessageId,
   OrchestrationV2DispatchCommandError,
   ORCHESTRATION_PROTOCOL_VERSION,
@@ -368,6 +370,12 @@ let pendingDispatches: Array<{
   readonly command: OrchestrationV2Command;
   readonly reply: Deferred.Deferred<never, OrchestrationV2DispatchCommandError>;
 }> = [];
+let holdLaunch = false;
+let launched: OrchestrationV2ThreadLaunchInput[] = [];
+let pendingLaunches: Array<{
+  readonly input: OrchestrationV2ThreadLaunchInput;
+  readonly reply: Deferred.Deferred<never, OrchestrationV2ThreadLaunchError>;
+}> = [];
 let sequence = 1;
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 
@@ -394,6 +402,14 @@ const handlers: Record<string, (input: never) => unknown> = {
         return Effect.succeed({ sequence: sequence + 1 });
       const reply = Deferred.makeUnsafe<never, OrchestrationV2DispatchCommandError>();
       pendingDispatches.push({ command, reply });
+      return Deferred.await(reply);
+    }),
+  [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input: OrchestrationV2ThreadLaunchInput) =>
+    Effect.suspend(() => {
+      launched.push(input);
+      if (!holdLaunch) return Effect.never;
+      const reply = Deferred.makeUnsafe<never, OrchestrationV2ThreadLaunchError>();
+      pendingLaunches.push({ input, reply });
       return Deferred.await(reply);
     }),
   [WS_METHODS.subscribeTerminalMetadata]: () =>
@@ -511,6 +527,7 @@ export function installFakeEnvironment(
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
+    readonly holdLaunch?: boolean;
   },
 ): Disposable {
   threads = fixtures;
@@ -518,6 +535,7 @@ export function installFakeEnvironment(
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   holdCommand = options?.holdCommand ?? (() => false);
+  holdLaunch = options?.holdLaunch === true;
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);
@@ -544,6 +562,9 @@ export function installFakeEnvironment(
       acceptCommands = false;
       holdCommand = () => false;
       pendingDispatches = [];
+      holdLaunch = false;
+      launched = [];
+      pendingLaunches = [];
     },
   };
 }
@@ -562,6 +583,27 @@ export async function rejectPendingCommand(message: string): Promise<void> {
       }),
     ),
   );
+}
+
+/** Answers the oldest held thread launch with the server's rejection. */
+export async function rejectPendingLaunch(message: string): Promise<void> {
+  const pending = pendingLaunches.shift();
+  if (!pending) throw new Error("No pending launch");
+  await Effect.runPromise(
+    Deferred.fail(
+      pending.reply,
+      new OrchestrationV2ThreadLaunchError({
+        commandId: pending.input.commandId,
+        projectId: pending.input.projectId,
+        message,
+      }),
+    ),
+  );
+}
+
+/** Launch requests sent for new draft threads. */
+export function launchedThreads(): ReadonlyArray<OrchestrationV2ThreadLaunchInput> {
+  return launched;
 }
 
 /** Commands the app dispatched to the environment, oldest first. */

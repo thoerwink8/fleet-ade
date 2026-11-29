@@ -61,6 +61,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { formatAutoStashNoticeDescription } from "./composerAutoStash";
 import { fileAttachmentCapabilityBlockReason } from "./composerAttachmentFiles";
+import { reportComposerSendFailure } from "./composerSendFailureStore";
 import { prepareQueuedEditAttachments, recoverQueuedMessageEdit } from "./queuedMessageEdit";
 import type { EditQueuedRunRequest } from "./QueuedRunsControl";
 
@@ -305,14 +306,11 @@ export function useQueuedRunEdit(input: {
             )?.title;
             const where = title === undefined ? "" : `（“${title}”）`;
             if (recovery.outcome === "unsaved-attachments-only") {
-              toastManager.add(
-                stackedThreadToast({
-                  type: "error",
-                  title: "这条消息已不在排队中",
-                  description: `未保存的编辑内容${where}中的附件未能存入暂存：${recovery.unsavedFileNames.join("、")}（需重新添加）。`,
-                  data: { hideCopyButton: true },
-                }),
-              );
+              reportComposerSendFailure(routeThreadRef, {
+                title: "这条消息已不在排队中",
+                description: `未保存的编辑内容${where}中的附件未能存入暂存：${recovery.unsavedFileNames.join("、")}（需重新添加）。`,
+                actions: [],
+              });
               return;
             }
             const hasWarnings =

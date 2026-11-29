@@ -40,6 +40,7 @@ import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { autoStashDraftContent, formatAutoStashNoticeDescription } from "./composerAutoStash";
 import { downloadServerAttachment, uploadFileAttachmentForStash } from "./queuedAttachmentTransfer";
+import { reportComposerSendFailure } from "./composerSendFailureStore";
 
 export interface WithdrawQueuedRunRequest {
   readonly runId: RunId;
@@ -218,14 +219,11 @@ export async function recoverWithdrawnQueuedRun(
       prompt.trim().length > 0 || images.length > 0 || files.length > 0 || replyTo !== null;
     if (!hasAnything) {
       if (failedAttachmentNames.length > 0) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "已撤回排队消息，但附件未能取回",
-            description: `未能取回的附件：${uniqueNames(failedAttachmentNames).join("、")}（需重新添加）。`,
-            data: { hideCopyButton: true },
-          }),
-        );
+        reportComposerSendFailure(input.threadDraftTarget, {
+          title: "已撤回排队消息，但附件未能取回",
+          description: `未能取回的附件：${uniqueNames(failedAttachmentNames).join("、")}（需重新添加）。`,
+          actions: [],
+        });
       }
       return { destination: "empty", failedAttachmentNames };
     }
@@ -332,14 +330,11 @@ export async function recoverWithdrawnQueuedRun(
       ...(stashResult.status === "unsaved-attachments-only" ? stashResult.unsavedFileNames : []),
     ]);
     if (allFailed.length > 0) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: "已撤回排队消息，但附件未能存入暂存",
-          description: `未能存入暂存的附件：${allFailed.join("、")}（需重新添加）。`,
-          data: { hideCopyButton: true },
-        }),
-      );
+      reportComposerSendFailure(input.threadDraftTarget, {
+        title: "已撤回排队消息，但附件未能存入暂存",
+        description: `未能存入暂存的附件：${allFailed.join("、")}（需重新添加）。`,
+        actions: [],
+      });
     }
     return { destination: "empty", failedAttachmentNames: allFailed };
   }

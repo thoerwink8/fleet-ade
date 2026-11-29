@@ -8,6 +8,10 @@ import {
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { showThreadUndoNotice } from "../hooks/showThreadUndoNotice";
+import {
+  reportComposerSendFailure,
+  useComposerSendFailureStore,
+} from "../components/chat/composerSendFailureStore";
 import { discardComposerDraft } from "./discardComposerDraft";
 
 vi.mock("./attachmentUploadQueue", () => ({ releaseDraftAttachments: vi.fn() }));
@@ -50,9 +54,23 @@ beforeEach(() => {
     draftThreadsByThreadKey: {},
     logicalProjectDraftThreadKeyByLogicalProjectKey: {},
   });
+  useComposerSendFailureStore.setState({}, true);
 });
 
 describe("discardComposerDraft", () => {
+  it("clears the discarded draft's send failure", () => {
+    const drafts = useComposerDraftStore.getState();
+    drafts.setProjectDraftThreadId(projectRef, draftId);
+    drafts.setPrompt(draftId, "待恢复提示词");
+    reportComposerSendFailure(draftId, { title: "无法开始会话", actions: [] });
+    const otherDraftId = DraftId.make("draft-other");
+    reportComposerSendFailure(otherDraftId, { title: "保留其他草稿", actions: [] });
+
+    discardComposerDraft(draftId);
+
+    expect(useComposerSendFailureStore.getState()[draftId]).toBeUndefined();
+    expect(useComposerSendFailureStore.getState()[otherDraftId]?.[0]?.title).toBe("保留其他草稿");
+  });
   it("restores a discarded new-thread draft with its project mapping and a usable preview", async () => {
     using preview = imagePreview();
     const store = useComposerDraftStore.getState();

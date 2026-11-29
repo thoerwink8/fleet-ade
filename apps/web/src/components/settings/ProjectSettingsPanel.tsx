@@ -17,6 +17,7 @@ import { InfoIcon, Trash2Icon } from "lucide-react";
 import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
+import { dismissComposerSendFailure } from "../chat/composerSendFailureStore";
 import { releaseProjectDraftUploads } from "../../lib/composerDraftUploads";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
 import { readLocalApi } from "../../localApi";
@@ -392,6 +393,7 @@ function ProjectDetail({
       const projectDraftThread = draftStore.getDraftThreadByProjectRef(projectRef);
       if (projectDraftThread) {
         draftStore.clearDraftThread(projectDraftThread.draftId);
+        dismissComposerSendFailure(projectDraftThread.draftId);
       }
       draftStore.clearProjectDraftThreadId(projectRef);
     }

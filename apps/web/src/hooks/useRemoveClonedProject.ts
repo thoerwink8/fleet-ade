@@ -3,6 +3,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { ScopedProjectRef } from "@t3tools/contracts";
 
 import { useComposerDraftStore } from "../composerDraftStore";
+import { dismissComposerSendFailure } from "../components/chat/composerSendFailureStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
 import { waitForProjectRemoval } from "../state/entities";
@@ -43,7 +44,10 @@ export function useRemoveClonedProject() {
       viewingDraft.projectId === projectRef.projectId;
     releaseProjectDraftUploads(projectRef);
     const projectDraft = draftStore.getDraftThreadByProjectRef(projectRef);
-    if (projectDraft) draftStore.clearDraftThread(projectDraft.draftId);
+    if (projectDraft) {
+      draftStore.clearDraftThread(projectDraft.draftId);
+      dismissComposerSendFailure(projectDraft.draftId);
+    }
     draftStore.clearProjectDraftThreadId(projectRef);
     if (viewingThisProject) void router.navigate({ to: "/", replace: true });
     return true;

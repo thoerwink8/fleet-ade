@@ -114,6 +114,7 @@ import { ComposerBanner } from "./ComposerBanner";
 import { ComposerSurface } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
+import { dismissComposerSendFailure, reportComposerSendFailure } from "./composerSendFailureStore";
 import {
   attachmentsToReleaseOnUploadCapabilityLoss,
   composerOtherFilesForPresentation,
@@ -2428,21 +2429,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         followUpBehavior,
         canSteer,
       });
-      toastManager.add({
-        type: "error",
+      reportComposerSendFailure(composerDraftTarget, {
         title: pendingSendEvaluation.title,
         description: pendingSendEvaluation.description,
-        timeout: 0,
-        ...(canRetryDirect
-          ? {
-              actionProps: {
-                children: "直接发送",
-                onClick: () => {
+        actions: canRetryDirect
+          ? [
+              {
+                id: "direct-send",
+                label: "直接发送",
+                run: () => {
+                  dismissComposerSendFailure(composerDraftTarget);
                   submitComposerStable(undefined, retryMode, claimed.submissionIntent);
                 },
               },
-            }
-          : {}),
+            ]
+          : [],
       });
       return;
     }
@@ -2461,6 +2462,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     submitComposerStable(undefined, effectiveMode, claimed.submissionIntent);
   }, [
     activePendingProgress,
+    composerDraftTarget,
     canSteer,
     composerDraftTargetKey,
     composerFiles,

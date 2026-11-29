@@ -130,6 +130,7 @@ import {
   resolveMultipleModelTargets,
 } from "./chatViewSend";
 import { recoverFailedComposerSend } from "./failedSendRecovery";
+import { dismissComposerSendFailure, reportComposerSendFailure } from "./composerSendFailureStore";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -156,6 +157,22 @@ function readEnvironmentPresentation(environmentId: EnvironmentId) {
 function draftHasNonPromptContent(target: ComposerThreadTarget) {
   const draft = useComposerDraftStore.getState().getComposerDraft(target);
   return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
+}
+
+export function reportBackgroundDraftSendFailure(input: {
+  readonly composerDraftTarget: ComposerThreadTarget;
+  readonly draftId: DraftId | null;
+  readonly detached: boolean;
+  readonly title: string;
+  readonly description: string;
+  readonly openDraft: () => void;
+}): void {
+  if (!input.draftId || !input.detached) return;
+  reportComposerSendFailure(input.composerDraftTarget, {
+    title: input.title,
+    description: input.description,
+    actions: [{ id: "open-draft", label: "打开草稿", run: input.openDraft }],
+  });
 }
 
 type PendingThreadRequests = ReturnType<typeof usePendingThreadRequests>;
@@ -1311,6 +1328,7 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        dismissComposerSendFailure(composerDraftTarget, "send");
         if (checkoutPullRequestUrl) {
           linkCheckoutPullRequest(
             scopeThreadRef(environmentId, threadIdForSend),
@@ -1409,24 +1427,16 @@ export function useComposerSend(input: ComposerSendInput) {
           })();
       if (!isAtomCommandInterrupted(failure)) {
         setThreadError(threadIdForSend, failureReason);
-        if (
-          draftId &&
-          (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey)
-        ) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: submissionIntent === "background" ? "无法运行后台任务" : "无法开始会话",
-              description: failureReason,
-              actionProps: {
-                children: "打开草稿",
-                onClick: () => {
-                  void navigate({ to: "/draft/$draftId", params: { draftId } });
-                },
-              },
-            }),
-          );
-        }
+        reportBackgroundDraftSendFailure({
+          composerDraftTarget,
+          draftId,
+          detached: backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey,
+          title: submissionIntent === "background" ? "无法运行后台任务" : "无法开始会话",
+          description: failureReason,
+          openDraft: () => {
+            if (draftId) void navigate({ to: "/draft/$draftId", params: { draftId } });
+          },
+        });
       }
       recordDraftSendFailure(routeThreadKey, failureReason);
     }
