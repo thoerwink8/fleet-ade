@@ -1982,6 +1982,7 @@ export function threadShellFromProjection(
     titleRegeneration: projection.thread.titleRegeneration ?? null,
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
     limitRecovery: projection.thread.limitRecovery ?? null,
+    ...(projection.thread.sealedAt === undefined ? {} : { sealedAt: projection.thread.sealedAt }),
     deletedAt: projection.thread.deletedAt,
   };
 }
@@ -2291,6 +2292,7 @@ function shellFromState(input: {
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
     limitRecovery: input.state.thread.limitRecovery ?? null,
+    ...(input.state.thread.sealedAt === undefined ? {} : { sealedAt: input.state.thread.sealedAt }),
     deletedAt: input.state.thread.deletedAt,
   };
 }

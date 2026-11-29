@@ -117,6 +117,24 @@ it.effect("a sealed thread refuses new messages and a repeat seal is a no-op", (
       sealedEvent === undefined ? "no-event" : DateTime.toEpochMillis(sealedEvent.occurredAt),
     );
 
+    // The shell is what clients render the read-only bar from: snapshot rows, single-thread
+    // reads and the in-memory delta shell must all carry the seal.
+    const sealedAtMillis =
+      sealedEvent === undefined ? 0 : DateTime.toEpochMillis(sealedEvent.occurredAt);
+    const listed = (yield* projections.getShellSnapshot()).threads.find(
+      (row) => row.id === threadId,
+    );
+    for (const shell of [
+      yield* projections.getThreadShell(threadId),
+      listed,
+      ProjectionStore.threadShellFromProjection(afterSeal),
+    ]) {
+      assert.equal(
+        shell?.sealedAt === undefined ? "unsealed" : DateTime.toEpochMillis(shell.sealedAt),
+        sealedAtMillis,
+      );
+    }
+
     yield* TestClock.adjust("1 second");
     const resealed = yield* sealThread(orchestrator, threadId, "seal-home-2");
     assert.lengthOf(resealed.storedEvents, 0);
