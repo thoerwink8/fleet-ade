@@ -2112,13 +2112,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           {
             nativeThreadId: string;
             count: number;
-            last: {
-              readonly inputTokens: number;
-              readonly cachedInputTokens: number;
-              readonly cacheWriteInputTokens: number;
-              readonly outputTokens: number;
-              readonly reasoningOutputTokens: number;
-            } | null;
+            lastTotalTokens: number;
           }
         >();
         const beginTurnTokenUsage = (context: ActiveCodexTurnContext) => {
@@ -4986,24 +4980,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const emission = usageEmissionByNativeTurnId.get(payload.turnId) ?? {
               nativeThreadId: payload.threadId,
               count: 0,
-              last: null,
+              lastTotalTokens: 0,
             };
-            const breakdown = {
-              inputTokens: invocationUsage.inputTokens,
-              cachedInputTokens: cachedInput,
-              cacheWriteInputTokens: cacheWriteInput ?? 0,
-              outputTokens: invocationUsage.outputTokens,
-              reasoningOutputTokens: invocationUsage.reasoningOutputTokens,
-            };
-            const unchanged =
-              emission.last !== null &&
-              emission.last.inputTokens === breakdown.inputTokens &&
-              emission.last.cachedInputTokens === breakdown.cachedInputTokens &&
-              emission.last.cacheWriteInputTokens === breakdown.cacheWriteInputTokens &&
-              emission.last.outputTokens === breakdown.outputTokens &&
-              emission.last.reasoningOutputTokens === breakdown.reasoningOutputTokens;
-            if (!unchanged && invocationUsage.totalTokens > 0) {
-              emission.last = breakdown;
+            // A new invocation grows the thread-level total; comparing `last` instead would merge
+            // two identical responses into one row and would still admit the compaction frame.
+            const countsAreZero =
+              invocationUsage.inputTokens === 0 &&
+              cachedInput === 0 &&
+              (cacheWriteInput ?? 0) === 0 &&
+              invocationUsage.outputTokens === 0 &&
+              invocationUsage.reasoningOutputTokens === 0;
+            // Compaction and a full-context reset resend TokenCount with `last` zeroed out and
+            // only an estimated total: nothing new ran, so no row.
+            const isNewInvocation =
+              payload.tokenUsage.total.totalTokens > emission.lastTotalTokens && !countsAreZero;
+            if (isNewInvocation) {
+              emission.lastTotalTokens = payload.tokenUsage.total.totalTokens;
               const invocationIndex = emission.count++;
               usageEmissionByNativeTurnId.set(payload.turnId, emission);
               const endedAt = now;
@@ -5019,7 +5011,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   invocationIndex,
                   granularity: "invocation",
                   nativeInvocationId: null,
-                  model: null,
+                  // Peek without consuming: turn completion reads the same one-shot entry.
+                  model:
+                    reroutedTurnModels.get(payload.turnId) ??
+                    (reroutedThreads.has(payload.threadId)
+                      ? undefined
+                      : subagentSelections.get(payload.threadId)?.model) ??
+                    null,
                   uncachedInputTokens: Math.max(
                     0,
                     invocationUsage.inputTokens - cachedInput - (cacheWriteInput ?? 0),

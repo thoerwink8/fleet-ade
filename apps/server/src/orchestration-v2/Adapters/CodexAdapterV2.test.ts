@@ -2257,30 +2257,84 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     Effect.gen(function* () {
       const nativeThreadId = "usage-row-thread";
       const nativeTurnId = "usage-row-turn";
-      // Real `thread/tokenUsage/updated` payloads ship without cacheWriteInputTokens.
+      // Verbatim tokenUsage payloads from the multi_turn recording: the first two frames carry
+      // cacheWriteInputTokens:0 as shipped. The third drops the cache-write key; that one is a
+      // synthetic older-protocol sample, not part of the recording.
       const first = {
-        totalTokens: 25785,
-        inputTokens: 25777,
-        cachedInputTokens: 21248,
-        outputTokens: 8,
-        reasoningOutputTokens: 0,
+        total: {
+          totalTokens: 21426,
+          inputTokens: 21418,
+          cachedInputTokens: 6912,
+          cacheWriteInputTokens: 0,
+          outputTokens: 8,
+          reasoningOutputTokens: 0,
+        },
+        last: {
+          totalTokens: 21426,
+          inputTokens: 21418,
+          cachedInputTokens: 6912,
+          cacheWriteInputTokens: 0,
+          outputTokens: 8,
+          reasoningOutputTokens: 0,
+        },
+        modelContextWindow: 258400,
       };
       const second = {
-        totalTokens: 30015,
-        inputTokens: 30000,
-        cachedInputTokens: 21248,
-        cacheWriteInputTokens: 4512,
-        outputTokens: 15,
-        reasoningOutputTokens: 3,
-      };
-      const tokenUsage = (last: typeof first | typeof second) => ({
-        last,
         total: {
-          ...last,
-          cacheWriteInputTokens: "cacheWriteInputTokens" in last ? last.cacheWriteInputTokens : 0,
+          totalTokens: 47211,
+          inputTokens: 47195,
+          cachedInputTokens: 28160,
+          cacheWriteInputTokens: 0,
+          outputTokens: 16,
+          reasoningOutputTokens: 0,
         },
-        modelContextWindow: 200_000,
-      });
+        last: {
+          totalTokens: 25785,
+          inputTokens: 25777,
+          cachedInputTokens: 21248,
+          cacheWriteInputTokens: 0,
+          outputTokens: 8,
+          reasoningOutputTokens: 0,
+        },
+        modelContextWindow: 258400,
+      };
+      // Compaction resends TokenCount with `last` zeroed out and only an estimated total.
+      const compaction = {
+        total: {
+          totalTokens: 30000,
+          inputTokens: 29900,
+          cachedInputTokens: 20000,
+          cacheWriteInputTokens: 0,
+          outputTokens: 100,
+          reasoningOutputTokens: 0,
+        },
+        last: {
+          totalTokens: 30000,
+          inputTokens: 0,
+          cachedInputTokens: 0,
+          cacheWriteInputTokens: 0,
+          outputTokens: 0,
+          reasoningOutputTokens: 0,
+        },
+        modelContextWindow: 258400,
+      };
+      const third = {
+        total: {
+          totalTokens: 60015,
+          inputTokens: 60000,
+          cachedInputTokens: 21248,
+          outputTokens: 15,
+          reasoningOutputTokens: 3,
+        },
+        last: {
+          totalTokens: 30015,
+          inputTokens: 30000,
+          cachedInputTokens: 21248,
+          outputTokens: 15,
+          reasoningOutputTokens: 3,
+        },
+        modelContextWindow: 258400,
+      };
       const harness = yield* makeCodexReplayHarness(
         makeCodexReplayTranscript({
           scenario: "usage-invocation-rows",
@@ -2298,7 +2352,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 params: {
                   threadId: nativeThreadId,
                   turnId: nativeTurnId,
-                  tokenUsage: tokenUsage(first),
+                  tokenUsage: first,
                 },
               },
             },
@@ -2310,7 +2364,19 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 params: {
                   threadId: nativeThreadId,
                   turnId: nativeTurnId,
-                  tokenUsage: tokenUsage(first),
+                  tokenUsage: first,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "usage-compaction",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: compaction,
                 },
               },
             },
@@ -2322,7 +2388,19 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 params: {
                   threadId: nativeThreadId,
                   turnId: nativeTurnId,
-                  tokenUsage: tokenUsage(second),
+                  tokenUsage: second,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "usage-third",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: third,
                 },
               },
             },
@@ -2353,7 +2431,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const rows = harness.events.flatMap((event) =>
         event.type === "turn_usage.recorded" ? [event.usage] : [],
       );
-      assert.lengthOf(rows, 2);
+      assert.lengthOf(rows, 3);
       assert.deepEqual(
         rows.map((row) => ({
           invocationIndex: row.invocationIndex,
@@ -2371,9 +2449,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           {
             invocationIndex: 0,
             granularity: "invocation",
-            uncachedInputTokens: 4529,
-            cachedInputTokens: 21248,
-            cacheCreationTokens: null,
+            uncachedInputTokens: 14506,
+            cachedInputTokens: 6912,
+            cacheCreationTokens: 0,
             outputTokens: 8,
             reasoningTokens: 0,
             model: null,
@@ -2383,9 +2461,21 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           {
             invocationIndex: 1,
             granularity: "invocation",
-            uncachedInputTokens: 4240,
+            uncachedInputTokens: 4529,
             cachedInputTokens: 21248,
-            cacheCreationTokens: 4512,
+            cacheCreationTokens: 0,
+            outputTokens: 8,
+            reasoningTokens: 0,
+            model: null,
+            durationMs: null,
+            reportedCostUsd: null,
+          },
+          {
+            invocationIndex: 2,
+            granularity: "invocation",
+            uncachedInputTokens: 8752,
+            cachedInputTokens: 21248,
+            cacheCreationTokens: null,
             outputTokens: 15,
             reasoningTokens: 3,
             model: null,
