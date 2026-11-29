@@ -2,10 +2,13 @@ import { assert, describe, it } from "@effect/vitest";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
 import * as GitHubRest from "@t3tools/source-control-github/server/GitHubRest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { EnvironmentId } from "@t3tools/contracts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { PullRequestAdditions, layer as budgetLayer, layerLive as budgetLive } from "./budget.ts";
@@ -250,7 +253,7 @@ const gateLayer = (input: {
     Layer.provide(Layer.succeed(PipelineUsage, { read: () => Effect.succeed([]) })),
     Layer.provide(settings),
     Layer.provide(layerPortsDefault),
-    Layer.provide(ClaimLease.layerPort()),
+    Layer.provideMerge(ClaimLease.layerPort()),
     Layer.provideMerge(SqlitePersistence.layerMemory),
   );
   const reader = Layer.succeed(MergeGateReader, {
@@ -610,13 +613,18 @@ describe("MergeGate", () => {
         Layer.provide(Layer.succeed(PipelineUsage, { read: () => Effect.succeed([]) })),
         Layer.provide(settings),
         Layer.provide(layerPortsDefault),
-        Layer.provide(ClaimLease.layerPort()),
+        Layer.provideMerge(ClaimLease.layerPort()),
         Layer.provideMerge(SqlitePersistence.layerMemory),
       );
       const live = layerLive.pipe(
         Layer.provide(budgetLive),
         Layer.provide(rest),
         Layer.provide(settings),
+        Layer.provideMerge(
+          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("merge-test")),
+          }),
+        ),
         Layer.provideMerge(runs),
       );
       yield* Effect.gen(function* () {
@@ -746,13 +754,18 @@ describe("MergeGate", () => {
         Layer.provide(Layer.succeed(PipelineUsage, { read: () => Effect.succeed([]) })),
         Layer.provide(settings),
         Layer.provide(layerPortsDefault),
-        Layer.provide(ClaimLease.layerPort()),
+        Layer.provideMerge(ClaimLease.layerPort()),
         Layer.provideMerge(SqlitePersistence.layerMemory),
       );
       const live = layerLive.pipe(
         Layer.provide(budgetLive),
         Layer.provide(rest),
         Layer.provide(settings),
+        Layer.provideMerge(
+          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("merge-test")),
+          }),
+        ),
         Layer.provideMerge(runs),
       );
       yield* Effect.gen(function* () {
@@ -769,6 +782,118 @@ describe("MergeGate", () => {
     }),
   );
 });
+
+it.effect("租约被接管时拒绝合并并写明原因，租约行没了同样拒写", () =>
+  Effect.gen(function* () {
+    const calls = yield* Ref.make<ReadonlyArray<MergeCall>>([]);
+    yield* Effect.gen(function* () {
+      const runs = yield* PipelineRuns;
+      const gate = yield* MergeGate;
+      const sql = yield* SqlClient.SqlClient;
+      yield* runs.tick;
+      yield* runs.note(9, { status: "mergeable", prNumber: 18, headSha: HEAD });
+      // A fleet lease token: attempt and fencing travel with the run. The
+      // confirmation answers mismatch, as it would after a takeover bumped
+      // the row's attempt.
+      const runRow = (yield* runs.list).runs.find((item) => item.issueNumber === 9);
+      yield* sql`UPDATE pipeline_runs SET claim_token = ${JSON.stringify({
+        fleetId: "coordinator",
+        repo: "thoerwink8/fleet-ade",
+        issue: 9,
+        taskId: "root",
+        holder: "pipeline",
+        attempt: 1,
+        fencing: "1",
+        leaseUntil: "2999-01-01T00:00:00.000Z",
+        status: "completed",
+      })} WHERE id = ${runRow!.id}`;
+      yield* gate.tick;
+      const run = (yield* runs.list).runs.find((item) => item.issueNumber === 9);
+      assert.strictEqual((yield* Ref.get(calls)).length, 0);
+      assert.strictEqual(run?.detail, "租约被接管，拒写");
+      assert.strictEqual(run?.status, "mergeable");
+    }).pipe(
+      Effect.provide(
+        gateLayer({
+          autoMerge: true,
+          observe: () =>
+            Effect.succeed({
+              checks: [{ name: "CI", state: "success" }],
+              coldVerify: "success",
+              paths: ["apps/server/src/pipeline/mergeGate.ts"],
+              merged: false,
+            }),
+          merge: () => Effect.void,
+          calls,
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect("租约令牌读不出来时 tick 失败且不写合并", () =>
+  Effect.gen(function* () {
+    const calls = yield* Ref.make<ReadonlyArray<MergeCall>>([]);
+    yield* Effect.gen(function* () {
+      const runs = yield* PipelineRuns;
+      const gate = yield* MergeGate;
+      const sql = yield* SqlClient.SqlClient;
+      yield* runs.tick;
+      yield* runs.note(9, { status: "mergeable", prNumber: 18, headSha: HEAD });
+      // Breaking the token read must never degrade to the unconfirmed legacy write.
+      yield* sql`ALTER TABLE pipeline_runs DROP COLUMN claim_token`;
+      const outcome = yield* Effect.exit(gate.tick);
+      assert.strictEqual(Exit.isFailure(outcome), true);
+      assert.strictEqual((yield* Ref.get(calls)).length, 0);
+    }).pipe(
+      Effect.provide(
+        gateLayer({
+          autoMerge: true,
+          observe: () =>
+            Effect.succeed({
+              checks: [{ name: "CI", state: "success" }],
+              coldVerify: "success",
+              paths: ["apps/server/src/pipeline/mergeGate.ts"],
+              merged: false,
+            }),
+          merge: () => Effect.void,
+          calls,
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect("legacy 认领没有租约可确认，合并照旧不被拦", () =>
+  Effect.gen(function* () {
+    const calls = yield* Ref.make<ReadonlyArray<MergeCall>>([]);
+    yield* Effect.gen(function* () {
+      const runs = yield* PipelineRuns;
+      const gate = yield* MergeGate;
+      yield* runs.tick;
+      yield* runs.note(9, { status: "mergeable", prNumber: 18, headSha: HEAD });
+      yield* gate.tick;
+      const run = (yield* runs.list).runs.find((item) => item.issueNumber === 9);
+      assert.strictEqual(run?.status, "merged");
+      assert.strictEqual((yield* Ref.get(calls)).length, 1);
+    }).pipe(
+      Effect.provide(
+        gateLayer({
+          autoMerge: true,
+          observe: () =>
+            Effect.succeed({
+              checks: [{ name: "CI", state: "success" }],
+              coldVerify: "success",
+              paths: ["apps/server/src/pipeline/mergeGate.ts"],
+              merged: false,
+            }),
+          merge: () => Effect.void,
+          calls,
+        }),
+      ),
+    );
+  }),
+);
 
 describe("workflowChecks", () => {
   it.effect("当前头上不叫 CI 的工作流不是 success，也算一项检查", () =>

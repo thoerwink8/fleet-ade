@@ -202,7 +202,7 @@ const harness = (
     Layer.provide(usage),
     Layer.provide(settings),
     Layer.provide(layerPortsDefault),
-    Layer.provide(ClaimLease.layerPort()),
+    Layer.provideMerge(ClaimLease.layerPort()),
     Layer.provideMerge(memory),
   );
   return coldLayer.pipe(
@@ -414,6 +414,50 @@ describe("ColdVerifySession", () => {
           { sha: SHA, state: "success", repository: "thoerwink8/fleet-ade" },
         ]);
       }),
+    ),
+  );
+
+  it.effect("租约被接管时不写验收状态并写明原因", () =>
+    run(
+      {
+        author: [AUTHOR],
+        verifier: [VERIFIER],
+      },
+      (handles) =>
+        Effect.gen(function* () {
+          yield* claim;
+          const sql = yield* SqlClient.SqlClient;
+          // The run carries a fleet lease token; the confirmation answers
+          // mismatch, as it would after a takeover bumped the row's attempt.
+          const runRow = (yield* (yield* PipelineRuns).list).runs[0];
+          yield* sql`UPDATE pipeline_runs SET claim_token = ${JSON.stringify({
+            fleetId: "coordinator",
+            repo: "thoerwink8/fleet-ade",
+            issue: 8,
+            taskId: "root",
+            holder: "pipeline",
+            attempt: 1,
+            fencing: "1",
+            leaseUntil: "2999-01-01T00:00:00.000Z",
+            status: "completed",
+          })} WHERE id = ${runRow!.id}`;
+          const dispatched = yield* tick;
+          const threadId = /^已派第:\d+:次:\d+:(\S+)$/.exec(dispatched?.detail ?? "")?.[1] ?? "";
+          yield* Ref.set(handles.messages, [
+            { role: "assistant", text: JSON.stringify(passOutput) },
+          ]);
+          yield* (yield* SessionEndInbox).record({
+            threadId: ThreadId.make(threadId),
+            runId: RunId.make(`end:${threadId}`),
+            status: "completed",
+            endedAt: NOW,
+            headLookup: "found",
+            headSha: SHA,
+          });
+          const listed = yield* tick;
+          assert.strictEqual(listed?.detail, "租约被接管，不写验收状态");
+          assert.deepEqual(yield* Ref.get(handles.written), []);
+        }),
     ),
   );
 

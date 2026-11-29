@@ -10,19 +10,52 @@ export const parseRepo = parsePipelineRepo;
 
 export const isDefaultRepo = (slug: string): boolean => slug === DEFAULT_REPO;
 
-const branchFragment = (title: string): string => {
-  const fragment = title
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32)
-    .replace(/-+$/g, "");
-  return fragment.length > 0 ? fragment : "issue";
+/**
+ * The branch name derives from the repository and issue alone: the issue title can be
+ * edited after the first attempt, a machine that takes the work over must reopen the
+ * same branch without ever having seen that title, and repeating the derivation on any
+ * machine must name the same branch.
+ */
+export const worktreeBranch = (repository: string, issueNumber: number): string =>
+  `${isDefaultRepo(repository) ? "pipeline" : "local"}/${issueNumber}`;
+
+/**
+ * A branch this pipeline owns for the issue: the deterministic name or a legacy
+ * `<prefix>/<issue>-<slug>` name from before the title was dropped. `<issue>-`
+ * pins the boundary so issue 5 does not match issue 50.
+ */
+export const isWorktreeBranch = (
+  repository: string,
+  issueNumber: number,
+  branch: string,
+): boolean => {
+  const prefix = `${isDefaultRepo(repository) ? "pipeline" : "local"}/${issueNumber}`;
+  return branch === prefix || branch.startsWith(`${prefix}-`);
 };
 
-/** Default repository keeps `pipeline/<issue>-<short>`. Every other repository uses `local/`. */
-export const worktreeBranch = (repository: string, issueNumber: number, title: string): string =>
-  `${isDefaultRepo(repository) ? "pipeline" : "local"}/${issueNumber}-${branchFragment(title)}`;
+/**
+ * A checked-out or surviving legacy slug branch keeps the work so in-flight runs
+ * never lose commits to a rename; exact beats legacy when both exist. Among
+ * several legacy names a checkout wins over a local branch, a local branch over
+ * a remote-only one, since each tier closer to the machine can hold unpushed work.
+ */
+export const resolveWorktreeBranch = (
+  repository: string,
+  issueNumber: number,
+  input: {
+    readonly checkedOut: ReadonlyArray<string>;
+    readonly local: ReadonlyArray<string>;
+    readonly remote: ReadonlyArray<string>;
+  },
+): string => {
+  const exact = worktreeBranch(repository, issueNumber);
+  const byTier = [input.checkedOut, input.local, input.remote].map((branches) =>
+    branches.filter((branch) => isWorktreeBranch(repository, issueNumber, branch)),
+  );
+  if (byTier.some((tier) => tier.includes(exact))) return exact;
+  for (const tier of byTier) {
+    const legacy = tier.filter((branch) => branch !== exact).sort()[0];
+    if (legacy !== undefined) return legacy;
+  }
+  return exact;
+};

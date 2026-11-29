@@ -263,7 +263,7 @@ const layer = (
       }),
     ),
     Layer.provide(layerPortsDefault),
-    Layer.provide(ClaimLease.layerPort()),
+    Layer.provideMerge(ClaimLease.layerPort()),
     Layer.provideMerge(SqlitePersistence.layerMemory),
   );
   const git = Layer.mock(GitWorkflowService.GitWorkflowService)({
@@ -323,7 +323,7 @@ const layer = (
     ),
     Layer.provide(settings),
     Layer.provide(layerPortsDefault),
-    Layer.provide(ClaimLease.layerPort()),
+    Layer.provideMerge(ClaimLease.layerPort()),
     Layer.provideMerge(SqlitePersistence.layerMemory),
   );
   return Layer.mergeAll(supervisionLayer, mergeGateLayer).pipe(

@@ -45,7 +45,7 @@ import { layerPortsDefault } from "./intakeGates.ts";
 
 const ENDED_AT = "1970-01-01T01:00:00.000Z";
 const SHA = "abc123";
-const BRANCH = "pipeline/6-fix-tests";
+const BRANCH = "pipeline/6";
 const SUCCESS = "1111111";
 const RED = "2222222";
 const MISSING = "3333333";
@@ -70,6 +70,7 @@ const tickLayer = (input: {
   readonly additions?: PullRequestAdditions["Service"]["read"];
   readonly usage?: Effect.Effect<ReadonlyArray<UsageRecord>, PipelineUsageUnreadable>;
   readonly worktrees?: ReadonlyArray<{ readonly threadId: string; readonly worktreePath: string }>;
+  readonly checkedOutBranch?: string;
 }) => {
   const settings = ServerSettings.layerTest({
     pipelineEnabled: input.enabled ?? true,
@@ -92,7 +93,7 @@ const tickLayer = (input: {
     Layer.provide(Layer.succeed(PipelineUsage, { read: () => input.usage ?? Effect.succeed([]) })),
     Layer.provide(settings),
     Layer.provide(layerPortsDefault),
-    Layer.provide(ClaimLease.layerPort()),
+    Layer.provideMerge(ClaimLease.layerPort()),
     Layer.provideMerge(SqlitePersistence.layerMemory),
   );
   const opener = Layer.succeed(PullRequestOpener, {
@@ -118,6 +119,16 @@ const tickLayer = (input: {
         })),
       ),
   } as unknown as ProjectionStore.ProjectionStoreV2["Service"]);
+  const driver = Layer.succeed(GitVcsDriver.GitVcsDriver, {
+    execute: (entry: { readonly args: ReadonlyArray<string> }) =>
+      Effect.succeed({
+        exitCode: 0,
+        stdout: entry.args[0] === "symbolic-ref" ? `${input.checkedOutBranch ?? ""}\n` : "",
+        stderr: "",
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      }),
+  } as unknown as GitVcsDriver.GitVcsDriver["Service"]);
   return layer.pipe(
     Layer.provide(budgetLayer),
     Layer.provide(
@@ -125,6 +136,7 @@ const tickLayer = (input: {
         read: input.additions ?? (() => Effect.succeed(0)),
       }),
     ),
+    Layer.provide(driver),
     Layer.provide(opener),
     Layer.provide(reader),
     Layer.provide(projections),
@@ -167,7 +179,7 @@ describe("OpenPullRequest", () => {
           "claimed",
         );
         const drafts = yield* Ref.get(opened);
-        assert.strictEqual(drafts[0]?.branch, "local/6-fix-tests");
+        assert.strictEqual(drafts[0]?.branch, "local/6");
         assert.strictEqual(drafts[0]?.cwd, "/wt/acme");
         assert.deepStrictEqual(targets, [{ headSha: SHA, repository: "acme/widgets" }]);
       }).pipe(
@@ -182,6 +194,41 @@ describe("OpenPullRequest", () => {
               targets.push(input);
               return Effect.succeed({ kind: "success" });
             },
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("工作树在老 slug 分支上时按老分支开 PR 并复用该分支的 PR", () =>
+    Effect.gen(function* () {
+      const opened = yield* Ref.make<ReadonlyArray<PullRequestDraft>>([]);
+      const reads = yield* Ref.make<ReadonlyArray<string>>([]);
+      yield* Effect.gen(function* () {
+        const runs = yield* PipelineRuns;
+        yield* runs.tick;
+        yield* runs.note(
+          6,
+          {
+            status: "session",
+            threadId: "thread:acme",
+            sessionEndedAt: ENDED_AT,
+            headSha: SHA,
+          },
+          "acme/widgets",
+        );
+        yield* (yield* OpenPullRequest).tick;
+        const drafts = yield* Ref.get(opened);
+        assert.strictEqual(drafts[0]?.branch, "local/6-fix-tests");
+      }).pipe(
+        Effect.provide(
+          tickLayer({
+            repos: ["thoerwink8/fleet-ade", "acme/widgets"],
+            issues: [issue(6)],
+            opened,
+            reads,
+            checkedOutBranch: "local/6-fix-tests",
+            worktrees: [{ threadId: "thread:acme", worktreePath: "/wt/acme" }],
           }),
         ),
       );
@@ -557,6 +604,15 @@ describe("OpenPullRequest", () => {
   );
 });
 
+const leasePortTestLayer = (
+  confirm: () => Effect.Effect<"held" | "missing" | "mismatch"> = () =>
+    Effect.succeed("held" as const),
+) =>
+  Layer.succeed(ClaimLease.ClaimLeasePort, {
+    confirmLease: (lease: unknown) =>
+      lease === null ? Effect.succeed("legacy" as const) : confirm(),
+  } as unknown as ClaimLease.ClaimLeasePort["Service"]);
+
 const changeRequest = (number: number, headSha: string): ChangeRequest =>
   ({
     provider: "github",
@@ -572,6 +628,7 @@ const changeRequest = (number: number, headSha: string): ChangeRequest =>
 
 const claimKey = { repo: "acme/widgets", issue: 6, taskId: "root" };
 const openerLayer = (input: {
+  readonly confirm?: () => Effect.Effect<"held" | "missing" | "mismatch">;
   readonly listed: Effect.Effect<ReadonlyArray<ChangeRequest>>;
   readonly onCreate: (bodyFile: string) => Effect.Effect<void>;
   readonly actions: Ref.Ref<ReadonlyArray<string>>;
@@ -674,6 +731,7 @@ const openerLayer = (input: {
     ),
     Layer.provide(NodeFileSystem.layer),
     Layer.provide(NodePath.layer),
+    Layer.provideMerge(leasePortTestLayer(input.confirm)),
   );
 
 describe("PullRequestOpener", () => {
@@ -689,7 +747,13 @@ describe("PullRequestOpener", () => {
           title: "fix tests",
           issueBody: issue(6).body,
           headSha: SHA,
-          claimKey,
+          lease: {
+            repo: claimKey.repo,
+            issue: claimKey.issue,
+            taskId: claimKey.taskId,
+            attempt: 1,
+            fencing: "1",
+          },
         });
         assert.strictEqual(opened.number, 21);
         assert.strictEqual(opened.headSha, SHA);
@@ -730,7 +794,13 @@ describe("PullRequestOpener", () => {
           title: "fix tests",
           issueBody: issue(6).body,
           headSha: SHA,
-          claimKey,
+          lease: {
+            repo: claimKey.repo,
+            issue: claimKey.issue,
+            taskId: claimKey.taskId,
+            attempt: 1,
+            fencing: "1",
+          },
         };
         const first = yield* opener.open(draft);
         const second = yield* opener.open(draft);
@@ -750,6 +820,77 @@ describe("PullRequestOpener", () => {
     }),
   );
 
+  it.effect("a repeated open after creating returns the same pull request without recreating", () =>
+    Effect.gen(function* () {
+      const actions = yield* Ref.make<ReadonlyArray<string>>([]);
+      const created = yield* Ref.make<ReadonlyArray<string>>([]);
+      yield* Effect.gen(function* () {
+        const opener = yield* PullRequestOpener;
+        const draft = {
+          cwd: "/wt/6",
+          branch: BRANCH,
+          title: "fix tests",
+          issueBody: issue(6).body,
+          headSha: SHA,
+          lease: {
+            repo: claimKey.repo,
+            issue: claimKey.issue,
+            taskId: claimKey.taskId,
+            attempt: 1,
+            fencing: "1",
+          },
+        };
+        const first = yield* opener.open(draft);
+        const second = yield* opener.open(draft);
+        assert.strictEqual(first.number, 21);
+        assert.strictEqual(second.number, 21);
+        assert.deepStrictEqual(yield* Ref.get(created), ["main " + BRANCH]);
+      }).pipe(
+        Effect.provide(
+          openerLayer({
+            actions,
+            created,
+            listed: Ref.get(created).pipe(
+              Effect.map((items) => (items.length === 0 ? [] : [changeRequest(21, SHA)])),
+            ),
+            onCreate: () => Effect.void,
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("a legacy slug branch matches its open pull request instead of creating another", () =>
+    Effect.gen(function* () {
+      const actions = yield* Ref.make<ReadonlyArray<string>>([]);
+      const created = yield* Ref.make<ReadonlyArray<string>>([]);
+      yield* Effect.gen(function* () {
+        const opener = yield* PullRequestOpener;
+        const opened = yield* opener.open({
+          cwd: "/wt/6",
+          branch: "pipeline/6-fix-tests",
+          title: "fix tests",
+          issueBody: issue(6).body,
+          headSha: SHA,
+        });
+        assert.strictEqual(opened.number, 21);
+      }).pipe(
+        Effect.provide(
+          openerLayer({
+            actions,
+            created,
+            listed: Effect.succeed([
+              { ...changeRequest(21, SHA), headRefName: "pipeline/6-fix-tests" } as ChangeRequest,
+            ]),
+            onCreate: () => Effect.void,
+          }),
+        ),
+      );
+      assert.deepStrictEqual(yield* Ref.get(created), []);
+      assert.deepStrictEqual(yield* Ref.get(actions), ["push"]);
+    }),
+  );
+
   it.effect("refuses the push when the remote branch is not an ancestor", () =>
     Effect.gen(function* () {
       const actions = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -764,7 +905,13 @@ describe("PullRequestOpener", () => {
             title: "fix tests",
             issueBody: issue(6).body,
             headSha: SHA,
-            claimKey,
+            lease: {
+              repo: claimKey.repo,
+              issue: claimKey.issue,
+              taskId: claimKey.taskId,
+              attempt: 1,
+              fencing: "1",
+            },
           })
           .pipe(Effect.flip);
         assert.strictEqual(error._tag, "PullRequestOpenError");
@@ -794,6 +941,71 @@ describe("PullRequestOpener", () => {
     }),
   );
 
+  it.effect("refuses to push when the fleet lease was taken over", () =>
+    Effect.gen(function* () {
+      const actions = yield* Ref.make<ReadonlyArray<string>>([]);
+      const created = yield* Ref.make<ReadonlyArray<string>>([]);
+      yield* Effect.gen(function* () {
+        const opener = yield* PullRequestOpener;
+        const error = yield* opener
+          .open({
+            cwd: "/wt/6",
+            branch: BRANCH,
+            title: "fix tests",
+            issueBody: issue(6).body,
+            headSha: SHA,
+            lease: { repo: "acme/widgets", issue: 6, taskId: "root", attempt: 1, fencing: "1" },
+          })
+          .pipe(Effect.flip);
+        assert.strictEqual(error._tag, "PullRequestOpenError");
+        assert.match(error.detail, /taken over/);
+        assert.deepStrictEqual(yield* Ref.get(actions), []);
+        assert.deepStrictEqual(yield* Ref.get(created), []);
+      }).pipe(
+        Effect.provide(
+          openerLayer({
+            actions,
+            created,
+            confirm: () => Effect.succeed("mismatch" as const),
+            listed: Effect.succeed([]),
+            onCreate: () => Effect.die("should not create"),
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("legacy drafts without a lease push and open as before", () =>
+    Effect.gen(function* () {
+      const actions = yield* Ref.make<ReadonlyArray<string>>([]);
+      const created = yield* Ref.make<ReadonlyArray<string>>([]);
+      yield* Effect.gen(function* () {
+        const opener = yield* PullRequestOpener;
+        const opened = yield* opener.open({
+          cwd: "/wt/6",
+          branch: BRANCH,
+          title: "fix tests",
+          issueBody: issue(6).body,
+          headSha: SHA,
+        });
+        assert.strictEqual(opened.number, 21);
+        assert.deepStrictEqual(yield* Ref.get(actions), ["push"]);
+      }).pipe(
+        Effect.provide(
+          openerLayer({
+            actions,
+            created,
+            confirm: () => Effect.succeed("mismatch" as const),
+            listed: Ref.get(created).pipe(
+              Effect.map((items) => (items.length === 0 ? [] : [changeRequest(21, SHA)])),
+            ),
+            onCreate: () => Effect.void,
+          }),
+        ),
+      );
+    }),
+  );
+
   it.effect("checks the push target the push resolution reports, not branch config", () =>
     Effect.gen(function* () {
       const actions = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -808,7 +1020,13 @@ describe("PullRequestOpener", () => {
             title: "fix tests",
             issueBody: issue(6).body,
             headSha: SHA,
-            claimKey,
+            lease: {
+              repo: claimKey.repo,
+              issue: claimKey.issue,
+              taskId: claimKey.taskId,
+              attempt: 1,
+              fencing: "1",
+            },
           })
           .pipe(Effect.flip);
         assert.strictEqual(error._tag, "PullRequestOpenError");
@@ -843,7 +1061,13 @@ describe("PullRequestOpener", () => {
           title: "fix tests",
           issueBody: issue(6).body,
           headSha: SHA,
-          claimKey,
+          lease: {
+            repo: claimKey.repo,
+            issue: claimKey.issue,
+            taskId: claimKey.taskId,
+            attempt: 1,
+            fencing: "1",
+          },
         });
         assert.strictEqual(opened.number, 21);
         assert.deepStrictEqual(yield* Ref.get(actions), ["push"]);
@@ -875,7 +1099,13 @@ describe("PullRequestOpener", () => {
             title: "fix tests",
             issueBody: issue(6).body,
             headSha: SHA,
-            claimKey,
+            lease: {
+              repo: claimKey.repo,
+              issue: claimKey.issue,
+              taskId: claimKey.taskId,
+              attempt: 1,
+              fencing: "1",
+            },
           })
           .pipe(Effect.flip);
         assert.strictEqual(error._tag, "PullRequestOpenError");
@@ -919,7 +1149,13 @@ describe("PullRequestOpener", () => {
           title: "fix tests",
           issueBody,
           headSha: SHA,
-          claimKey,
+          lease: {
+            repo: claimKey.repo,
+            issue: claimKey.issue,
+            taskId: claimKey.taskId,
+            attempt: 1,
+            fencing: "1",
+          },
         });
       }).pipe(
         Effect.provide(

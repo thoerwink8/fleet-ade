@@ -33,6 +33,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { PipelineGitHubIssues } from "./GitHubIssues.ts";
 import { PipelineRuns } from "./PipelineRuns.ts";
 import { parseRepo } from "./repoAllowlist.ts";
+import * as ClaimLease from "./claimLease.ts";
 import { STUCK_NO_MODEL, orderedCandidates, pickRouteCandidate } from "./routeCandidates.ts";
 
 /** #10 的续一次集合。成员不在这里改。 */
@@ -165,6 +166,7 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const opener = yield* CommanderSessionOpener;
   const issues = yield* PipelineGitHubIssues;
+  const leasePort = yield* ClaimLease.ClaimLeasePort;
 
   const keepStuck = Effect.fn("ParkTriage.keepStuck")(function* (run: PipelineRun, detail: string) {
     if (run.stuckReason === null) return;
@@ -212,6 +214,28 @@ const make = Effect.gen(function* () {
   ) {
     const repo = parseRepo(run.repository);
     if (repo === undefined) return false;
+    // The label is an external write on a stuck run: a run whose lease was taken
+    // over must not rewrite it. An unreadable token means no write either.
+    const confirmation = yield* Effect.exit(
+      Effect.gen(function* () {
+        const token = yield* runs.claimTokenForRun(run.id);
+        return yield* leasePort.confirmLease(ClaimLease.leaseFromClaimToken(token) ?? null);
+      }),
+    );
+    if (Exit.isFailure(confirmation)) {
+      yield* Effect.logWarning("pipeline.park-triage.lease-unreadable", {
+        issueNumber: run.issueNumber,
+        cause: Cause.pretty(confirmation.cause),
+      });
+      return false;
+    }
+    if (confirmation.value !== "held" && confirmation.value !== "legacy") {
+      yield* Effect.logWarning("pipeline.park-triage.lease-refused", {
+        issueNumber: run.issueNumber,
+        confirmation: confirmation.value,
+      });
+      return false;
+    }
     const written = yield* issues.addLabel(run.issueNumber, LOCAL_LABEL, repo).pipe(Effect.exit);
     if (Exit.isFailure(written)) {
       yield* Effect.logWarning("pipeline.park-triage.label-failed", {

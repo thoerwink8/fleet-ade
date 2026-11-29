@@ -1,4 +1,4 @@
-import { FleetClaimKey, PipelineRunsError, ServerSettingsError } from "@t3tools/contracts";
+import { PipelineRunsError, ServerSettingsError } from "@t3tools/contracts";
 import * as GitHubRest from "@t3tools/source-control-github/server/GitHubRest";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -17,11 +17,11 @@ import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import { PipelineBudget } from "./budget.ts";
-import { sessionBranch } from "./DispatchSession.ts";
+import { isWorktreeBranch, parseRepo, worktreeBranch } from "./repoAllowlist.ts";
 import { PIPELINE_HOST, PipelineGitHubIssues, layer as issuesLayer } from "./GitHubIssues.ts";
+import * as ClaimLease from "./claimLease.ts";
 import { PipelineRuns, type PipelineRunNote } from "./PipelineRuns.ts";
 import { shouldAdvancePipelineRun } from "./pipelineAdvance.ts";
-import { parseRepo } from "./repoAllowlist.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 
 const BASE_BRANCH = "main";
@@ -135,7 +135,18 @@ export interface PullRequestDraft {
   /** 任务单原文。改动一节只从这里的「怎么算做完」取。 */
   readonly issueBody: string;
   readonly headSha: string;
-  readonly claimKey: FleetClaimKey;
+  /**
+   * The lease the writing run holds; the opener confirms it before pushing.
+   * Absent only for claims that predate the fleet switch, which keep their
+   * pre-fleet behavior rather than stalling mid-migration.
+   */
+  readonly lease?: {
+    readonly repo: string;
+    readonly issue: number;
+    readonly taskId: string;
+    readonly attempt: number;
+    readonly fencing: string;
+  };
 }
 
 /**
@@ -186,7 +197,24 @@ const makeOpener = Effect.gen(function* () {
   const registry = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const leasePort = yield* ClaimLease.ClaimLeasePort;
   const open = Effect.fn("OpenPullRequest.open")(function* (draft: PullRequestDraft) {
+    if (draft.lease !== undefined) {
+      const confirmation = yield* leasePort
+        .confirmLease(draft.lease)
+        .pipe(
+          Effect.mapError((error) =>
+            failOpen(`the fleet lease could not be confirmed: ${error.message}`),
+          ),
+        );
+      if (confirmation !== "held") {
+        return yield* failOpen(
+          confirmation === "missing"
+            ? "the fleet lease row is gone; this run no longer owns the issue"
+            : "the fleet lease was taken over; this run no longer owns the issue",
+        );
+      }
+    }
     const logged = yield* driver
       .execute({
         operation: "OpenPullRequest.commitSubjects",
@@ -382,6 +410,7 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const opener = yield* PullRequestOpener;
   const reader = yield* CiCheckReader;
+  const driver = yield* GitVcsDriver.GitVcsDriver;
   const writeDetail = (
     issueNumber: number,
     current: string | null,
@@ -440,14 +469,43 @@ const make = Effect.gen(function* () {
           yield* writeDetail(run.issueNumber, run.detail, UNREAD, run.repository);
           continue;
         }
+        // Token read errors propagate: an unreadable lease must refuse the write,
+        // never degrade to the unconfirmed legacy path.
+        const claimToken = yield* runs.claimTokenForRun(run.id);
+        const lease = ClaimLease.leaseFromClaimToken(claimToken);
+        // The worktree carries the branch: a run claimed before the deterministic
+        // rename still sits on its `<prefix>/<issue>-<slug>` checkout, and pushing or
+        // matching pull requests by any other name strands that branch's work.
+        const checkedOut = yield* driver
+          .execute({
+            operation: "OpenPullRequest.checkedOutBranch",
+            cwd,
+            args: ["symbolic-ref", "--short", "HEAD"],
+            allowNonZeroExit: true,
+          })
+          .pipe(Effect.mapError((cause) => new PipelineRunsError({ cause })));
+        const onBranch = checkedOut.exitCode === 0 ? checkedOut.stdout.trim() : "";
+        const branch = isWorktreeBranch(run.repository, run.issueNumber, onBranch)
+          ? onBranch
+          : worktreeBranch(run.repository, run.issueNumber);
         const opened = yield* opener
           .open({
             cwd,
-            branch: sessionBranch(run.issueNumber, run.title, run.repository),
+            branch,
             title: run.title,
             issueBody: issue.value.body,
             headSha,
-            claimKey: { repo: repo.slug, issue: run.issueNumber, taskId: "root" },
+            ...(lease === undefined
+              ? {}
+              : {
+                  lease: {
+                    repo: lease.repo,
+                    issue: lease.issue,
+                    taskId: lease.taskId,
+                    attempt: lease.attempt,
+                    fencing: lease.fencing,
+                  },
+                }),
           })
           .pipe(Effect.exit);
         if (Exit.isFailure(opened)) {

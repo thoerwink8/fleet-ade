@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  FleetClaimsError,
   PipelineRunsError,
   ServerSettingsError,
   ThreadId,
@@ -42,6 +43,7 @@ import {
   STUCK_NO_MODEL,
   type StageRoutePick,
 } from "./routeCandidates.ts";
+import * as ClaimLease from "./claimLease.ts";
 import { SessionEndInbox } from "./SessionEndInbox.ts";
 import { judgeColdVerify, type ColdVerifyModelOutput } from "./coldVerifyVerdict.ts";
 
@@ -296,6 +298,7 @@ export const conclusionOf = (
 interface ColdVerifySessionShape {
   readonly tick: Effect.Effect<
     void,
+    | FleetClaimsError
     | PipelineRunsError
     | ProjectService.ProjectOperationError
     | ProjectionStore.ProjectionStoreV2Error
@@ -331,6 +334,7 @@ const make = Effect.gen(function* () {
   const opener = yield* VerifierOpener;
   const inbox = yield* SessionEndInbox;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const leasePort = yield* ClaimLease.ClaimLeasePort;
 
   const verifyRuns = Effect.fn("ColdVerifySession.verifyRuns")(function* () {
     const current = yield* settings.getSettings;
@@ -460,6 +464,25 @@ const make = Effect.gen(function* () {
                     ),
                   ),
                 );
+        // Token read errors propagate: an unreadable lease must refuse the write,
+        // never degrade to the unconfirmed legacy path.
+        const claimToken = yield* runs.claimTokenForRun(run.id);
+        const confirmation = yield* leasePort.confirmLease(
+          ClaimLease.leaseFromClaimToken(claimToken) ?? null,
+        );
+        if (confirmation !== "held" && confirmation !== "legacy") {
+          yield* runs.note(
+            run.issueNumber,
+            {
+              detail:
+                confirmation === "missing"
+                  ? "租约行没了，不写验收状态"
+                  : "租约被接管，不写验收状态",
+            },
+            run.repository,
+          );
+          continue;
+        }
         const decision = yield* decideColdVerify(
           {
             sha: run.headSha,

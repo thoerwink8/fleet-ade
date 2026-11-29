@@ -203,6 +203,7 @@ const recordingPort = (options: {
       });
       return ClaimLeasePort.of({
         apply,
+        confirmLease: (lease) => Effect.succeed(lease === null ? "legacy" : "mismatch"),
         register: (repos) => registerRepos(sql, repos),
         attempts: Ref.get(seen),
       });
@@ -482,6 +483,7 @@ it.effect("监控启动把认领回来的 404 如实报成 unknown_repo", () =>
           ClaimLeasePort,
           ClaimLeasePort.of({
             apply: () => Effect.succeed({ status: 404, code: "unknown_repo" } as const),
+            confirmLease: (lease) => Effect.succeed(lease === null ? "legacy" : "mismatch"),
             register: () => Effect.void,
             attempts: Effect.succeed([]),
           }),

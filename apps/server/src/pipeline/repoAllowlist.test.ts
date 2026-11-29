@@ -31,6 +31,7 @@ import { LOCAL_LABEL } from "./repoAllowlist.ts";
 import { layer as inboxLayer } from "./SessionEndInbox.ts";
 
 const decodeSettings = Schema.decodeUnknownSync(ServerSettingsSchema);
+
 const MODEL: ModelSelection = { instanceId: ProviderInstanceId.make("test-model"), model: "test" };
 const ACCEPTANCE = `## 怎么算做完
 - 跑通测试
@@ -171,6 +172,7 @@ const pipelineLayer = (input: {
   readonly issues: Layer.Layer<PipelineGitHubIssues>;
   readonly pipelineRepos?: ReadonlyArray<string>;
   readonly model?: boolean;
+  readonly confirmLease?: ClaimLease.ClaimLease["confirmLease"];
 }) =>
   runsLayer.pipe(
     Layer.provide(input.issues),
@@ -183,7 +185,11 @@ const pipelineLayer = (input: {
       }),
     ),
     Layer.provide(layerPortsDefault),
-    Layer.provide(ClaimLease.layerPort()),
+    Layer.provideMerge(
+      ClaimLease.layerPort(
+        input.confirmLease === undefined ? undefined : { confirmLease: input.confirmLease },
+      ),
+    ),
     Layer.provideMerge(SqlitePersistence.layerMemory),
   );
 
@@ -255,7 +261,7 @@ describe("repo allowlist", () => {
               ServerSettings.layerTest({ pipelineEnabled: true, pipelineRepos: ["acme/widgets"] }),
             ),
             Layer.provide(layerPortsDefault),
-            Layer.provide(ClaimLease.layerPort()),
+            Layer.provideMerge(ClaimLease.layerPort()),
             Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
           ),
         ),
@@ -477,10 +483,7 @@ describe("repo allowlist", () => {
       yield* dispatch.tick;
       yield* dispatch.tick;
       assert.equal(created.opened, 2);
-      assert.deepStrictEqual([first, created.branches[0]].sort(), [
-        "local/7-fix-tests",
-        "pipeline/7-fix-tests",
-      ]);
+      assert.deepStrictEqual([first, created.branches[0]].sort(), ["local/7", "pipeline/7"]);
       assert.equal(
         remote.calls.some(
           (call) => call.method === "POST" && call.path.startsWith("repos/thoerwink8/fleet-ade/"),
@@ -495,6 +498,145 @@ describe("repo allowlist", () => {
             JSON.stringify(call.body) === JSON.stringify({ labels: [LOCAL_LABEL] }),
         ),
       );
+    }).pipe(Effect.provide(session));
+  });
+
+  it.effect("已认领运行每 tick 重打标签前要确认租约，被接管就不再写", () => {
+    const remote = github({ "acme/widgets": [githubIssue(7, "fix tests")] });
+    const services = pipelineLayer({
+      issues: remote.layer,
+      pipelineRepos: ["acme/widgets"],
+    });
+    return Effect.gen(function* () {
+      const runs = yield* PipelineRuns;
+      const sql = yield* SqlClient.SqlClient;
+      yield* runs.tick;
+      assert.equal(
+        remote.calls.filter((call) => call.method === "POST" && call.path.endsWith("/labels"))
+          .length,
+        1,
+      );
+      // Still claimed and still owned: the next tick rewrites the label.
+      yield* runs.tick;
+      assert.equal(
+        remote.calls.filter((call) => call.method === "POST" && call.path.endsWith("/labels"))
+          .length,
+        2,
+      );
+      const runRow = (yield* runs.list).runs[0];
+      yield* sql`UPDATE pipeline_runs SET claim_token = ${JSON.stringify({
+        fleetId: "coordinator",
+        repo: "acme/widgets",
+        issue: 7,
+        taskId: "root",
+        holder: "pipeline",
+        attempt: 1,
+        fencing: "1",
+        leaseUntil: "2999-01-01T00:00:00.000Z",
+        status: "working",
+      })} WHERE id = ${runRow!.id}`;
+      yield* runs.tick;
+      // The legacy port cannot confirm a fleet token: mismatched means taken over,
+      // and the relabeling stops writing.
+      assert.equal(
+        remote.calls.filter((call) => call.method === "POST" && call.path.endsWith("/labels"))
+          .length,
+        2,
+      );
+    }).pipe(Effect.provide(services));
+  });
+
+  it.effect("租约被接管时拒绝给非默认仓打标签并卡住", () => {
+    const remote = github({ "acme/widgets": [githubIssue(7, "fix tests")] });
+    const created = { branches: [] as Array<string>, opened: 0 };
+    const projects = Layer.succeed(ProjectService.ProjectService, {
+      listPage: () =>
+        Effect.succeed({
+          projects: [projectFor("acme", "widgets")],
+          nextCursor: null,
+        }),
+    } as unknown as ProjectService.ProjectService["Service"]);
+    const git = Layer.succeed(GitWorkflowService.GitWorkflowService, {
+      fetchWorktreeBaseCommit: () =>
+        Effect.succeed({ commitSha: "base", remoteRefName: "origin/main" }),
+      createWorktree: (input: VcsCreateWorktreeInput) => {
+        const branch = input.newRefName ?? input.refName;
+        created.branches.push(branch);
+        return Effect.succeed({ worktree: { path: `/worktrees/${branch}`, refName: branch } });
+      },
+      listLocalBranchNames: () => Effect.succeed([]),
+    } as unknown as GitWorkflowService.GitWorkflowService["Service"]);
+    const opener = Layer.succeed(DispatchSession.SessionOpener, {
+      open: () =>
+        Effect.sync(() => {
+          created.opened += 1;
+        }),
+    });
+    const session = DispatchSession.layer.pipe(
+      Layer.provide(budgetLayer),
+      Layer.provide(reporterLayer),
+      Layer.provide(Layer.succeed(PullRequestAdditions, { read: () => Effect.succeed(0) })),
+      Layer.provide(opener),
+      Layer.provide(git),
+      Layer.provide(emptyDriver),
+      Layer.provide(projects),
+      Layer.provide(inboxLayer),
+      Layer.provide(remote.layer),
+      Layer.provide(
+        ServerSettings.layerTest({
+          pipelineEnabled: true,
+          pipelineAuthorModel: [MODEL],
+          pipelineRepos: ["acme/widgets"],
+        }),
+      ),
+      Layer.provideMerge(
+        pipelineLayer({
+          issues: remote.layer,
+          pipelineRepos: ["acme/widgets"],
+          model: true,
+        }),
+      ),
+    );
+    return Effect.gen(function* () {
+      const runs = yield* PipelineRuns;
+      const sql = yield* SqlClient.SqlClient;
+      yield* runs.tick;
+      const runRow = (yield* runs.list).runs[0];
+      // The run carries a fleet lease token; confirmation answers mismatch,
+      // as it would after a takeover bumped the row's attempt.
+      yield* sql`UPDATE pipeline_runs SET claim_token = ${JSON.stringify({
+        fleetId: "coordinator",
+        repo: "acme/widgets",
+        issue: 7,
+        taskId: "root",
+        holder: "pipeline",
+        attempt: 1,
+        fencing: "1",
+        leaseUntil: "2999-01-01T00:00:00.000Z",
+        status: "working",
+      })} WHERE id = ${runRow!.id}`;
+      // First refusal uses the pipeline's one automatic retry; the second tick
+      // refuses again and the run sticks, never dispatching.
+      yield* (yield* DispatchSession.DispatchSession).tick;
+      yield* (yield* DispatchSession.DispatchSession).tick;
+      assert.equal(created.opened, 0);
+      assert.deepStrictEqual(created.branches, []);
+      // The intake tick writes the label the moment the claim lands; the
+      // dispatch-time rewrite is the one lease confirmation guards.
+      assert.deepStrictEqual(
+        remote.calls.filter((call) => call.method === "POST"),
+        [
+          {
+            method: "POST",
+            path: "repos/acme/widgets/issues/7/labels",
+            body: { labels: [LOCAL_LABEL] },
+          },
+        ],
+      );
+      const run = (yield* runs.list).runs[0];
+      assert.equal(run?.status, "stuck");
+      assert.match(run?.detail ?? "", /租约被接管/);
+      assert.equal(run?.stuckReason, "会话失败");
     }).pipe(Effect.provide(session));
   });
 });

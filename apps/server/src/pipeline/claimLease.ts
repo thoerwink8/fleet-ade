@@ -49,10 +49,25 @@ export interface ClaimAttempt {
 
 export interface ClaimLease {
   readonly apply: (write: ClaimWrite) => Effect.Effect<ClaimResult>;
+  /**
+   * Confirm the lease a claim token decoded to. `null` names a claim from before
+   * the fleet switch: no attempt or fencing exists, nothing can be confirmed, and
+   * the run keeps its pre-fleet behavior. Fails with FleetClaimsError when the
+   * ledger cannot be read or the term gate refuses.
+   */
+  readonly confirmLease: (
+    lease: FleetClaims.FleetClaimConfirmInput | null,
+  ) => Effect.Effect<LeaseConfirmation, FleetClaimsError>;
   /** The ledger's repo registry follows the pipeline's repo whitelist. */
   readonly register: (repos: ReadonlyArray<string>) => Effect.Effect<void, SqlError.SqlError>;
   readonly attempts: Effect.Effect<ReadonlyArray<ClaimAttempt>>;
 }
+
+/**
+ * The confirmation an external write needs. `legacy` names a claim from before
+ * the fleet switch: no attempt or fencing exists to confirm against.
+ */
+export type LeaseConfirmation = "held" | "missing" | "mismatch" | "legacy";
 
 export class ClaimLeasePort extends Context.Service<ClaimLeasePort, ClaimLease>()(
   "t3/pipeline/claimLease/ClaimLeasePort",
@@ -150,6 +165,20 @@ const writer = (sql: SqlClient.SqlClient) =>
 const LeaseToken = Schema.fromJsonString(FleetClaim);
 export const decodeLeaseToken = Schema.decodeUnknownSync(LeaseToken);
 const encodeLeaseToken = Schema.encodeSync(LeaseToken);
+
+/**
+ * The lease a run's claim token carries, when it is a fleet lease at all. A
+ * claim from before the fleet switch carries a bare idempotency id instead;
+ * it has no attempt or fencing to confirm and keeps its pre-fleet behavior.
+ */
+export const leaseFromClaimToken = (token: string | null): FleetClaim | undefined => {
+  if (token === null || token.length === 0) return undefined;
+  try {
+    return decodeLeaseToken(token);
+  } catch {
+    return undefined;
+  }
+};
 
 interface PipelineCaller {
   readonly sessionId: string;
@@ -265,13 +294,26 @@ export const fleetPortLayer = Layer.effect(
     return ClaimLeasePort.of({
       apply: fleetWriter(claims, { sessionId: PIPELINE_CLAIMED_BY, environmentId }, sql),
       register: Effect.fn("ClaimLeasePort.register")((repos) => registerRepos(sql, repos)),
+      confirmLease: Effect.fn("ClaimLeasePort.confirmLease")(
+        (lease: FleetClaims.FleetClaimConfirmInput | null) =>
+          lease === null
+            ? Effect.succeed("legacy" as LeaseConfirmation)
+            : claims
+                .confirm(lease)
+                .pipe(Effect.map((confirmation): LeaseConfirmation => confirmation)),
+      ),
       attempts: Effect.succeed([]),
     });
   }),
 );
 
 /** Test double. `wired: false` is the unmounted port. */
-export const layerPort = (options?: { readonly wired?: boolean }) =>
+export const layerPort = (options?: {
+  readonly wired?: boolean;
+  readonly confirmLease?: (
+    lease: FleetClaims.FleetClaimConfirmInput | null,
+  ) => Effect.Effect<LeaseConfirmation, FleetClaimsError>;
+}) =>
   Layer.effect(
     ClaimLeasePort,
     Effect.gen(function* () {
@@ -288,6 +330,11 @@ export const layerPort = (options?: { readonly wired?: boolean }) =>
       });
       return ClaimLeasePort.of({
         apply: record,
+        // The legacy node-claims table has no attempt/fencing to confirm against.
+        // A fleet lease cannot belong to this writer, so it cannot be held.
+        confirmLease:
+          options?.confirmLease ??
+          ((lease) => Effect.succeed(lease === null ? ("legacy" as const) : ("mismatch" as const))),
         register: Effect.fn("ClaimLeasePort.register")((repos) => registerRepos(sql, repos)),
         attempts: Ref.get(seen),
       });
