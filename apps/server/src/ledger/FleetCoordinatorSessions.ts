@@ -33,6 +33,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as LedgerDb from "./LedgerDb.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
+import * as NodeReads from "./nodeReads.ts";
 
 /**
  * One coordinator session per term in the scratch project: the machine holding the term
@@ -101,6 +102,7 @@ export class FleetCoordinatorSessions extends Context.Service<
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  yield* NodeReads.migrate;
   const terms = yield* CoordinatorTerm.CoordinatorTerm;
   const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const environment = yield* ServerEnvironment.ServerEnvironment;
