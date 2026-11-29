@@ -15,6 +15,7 @@ import {
   ThreadId,
   type ChildSummaryStreamEvent,
   type OrchestrationV2DomainEvent,
+  type ServerProvider,
   type OrchestrationV2StoredEvent,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -40,10 +41,34 @@ import * as CommandAssist from "./CommandAssist.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type { SummaryFacts } from "./childSummaryDerive.ts";
+
+// Only the registry's snapshot read matters to child summaries.
+const registryServiceWith = (
+  driver: string,
+  instanceId: string,
+  models: ReadonlyArray<{ readonly slug: string; readonly name: string }>,
+) =>
+  ({
+    getProviders: Effect.succeed([
+      { instanceId, driver, models },
+    ] as unknown as ReadonlyArray<ServerProvider>),
+  }) as ProviderRegistry["Service"];
+
+const registryWith = (
+  driver: string,
+  instanceId: string,
+  models: ReadonlyArray<{ readonly slug: string; readonly name: string }>,
+) =>
+  Layer.mock(ProviderRegistry)({
+    getProviders: Effect.succeed([
+      { instanceId, driver, models },
+    ] as unknown as ReadonlyArray<ServerProvider>),
+  });
 
 const layerTest = ChildSessionSummary.layer.pipe(Layer.provide(SqlitePersistence.layerMemory));
 const isChildSummaryCursorError = Schema.is(ChildSummaryCursorError);
@@ -338,6 +363,36 @@ it.effect.each([
     );
   }),
 );
+
+it.effect("names a discovered Grok model from the provider registry's snapshot", () => {
+  const database = SqlitePersistence.layerMemory;
+  return Effect.gen(function* () {
+    const internal = yield* ChildSessionSummaryInternal;
+    const service = yield* ChildSessionSummary;
+    const parent = ThreadId.make("thread:grok-snapshot-parent");
+    const child = ThreadId.make("thread:grok-snapshot-child");
+    const instanceId = ProviderInstanceId.make("grok");
+    yield* internal.recompute(child, {
+      ...liveThreadShell(child),
+      providerInstanceId: instanceId,
+      modelSelection: { instanceId, model: "grok-5-fast" },
+      lineage: {
+        parentThreadId: parent,
+        rootThreadId: parent,
+        relationshipToParent: "subagent" as const,
+      },
+    });
+    const page = yield* service.list({ threadId: parent });
+    assert.deepStrictEqual(page.children[0]?.agent, { provider: "Grok", model: "Grok 5 Fast" });
+  }).pipe(
+    Effect.provide(Layer.merge(ChildSessionSummary.layer.pipe(Layer.provide(database)), database)),
+    // Supplied only from outside the layer: the registry must still reach the summary service.
+    Effect.provideService(
+      ProviderRegistry,
+      registryServiceWith("grok", "grok", [{ slug: "grok-5-fast", name: "Grok 5 Fast" }]),
+    ),
+  );
+});
 
 it.effect("names the provider of a custom instance id from the recorded driver", () => {
   const database = SqlitePersistence.layerMemory;
@@ -1171,7 +1226,12 @@ it.effect("fills the agent for a cross-machine task dispatched while the server 
             }),
           ),
         ),
-      ).pipe(Layer.provide(Layer.merge(database, seeded)));
+      ).pipe(
+        Layer.provide(Layer.merge(database, seeded)),
+        Layer.provide(
+          registryWith("codex", "codex", [{ slug: "gpt-6-astra", name: "GPT-6 Astra (live)" }]),
+        ),
+      );
 
       yield* Effect.gen(function* () {
         const service = yield* ChildSessionSummary;
@@ -1230,7 +1290,7 @@ it.effect("fills the agent for a cross-machine task dispatched while the server 
           updates,
           (event) => event.row.threadId === liveChild,
         );
-        assert.deepStrictEqual(live.agent, { provider: "Codex", model: "GPT-6 Astra" });
+        assert.deepStrictEqual(live.agent, { provider: "Codex", model: "GPT-6 Astra (live)" });
       }).pipe(Effect.provide(appLayer));
     }),
   ),

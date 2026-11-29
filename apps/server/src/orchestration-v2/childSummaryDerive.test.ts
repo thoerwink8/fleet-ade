@@ -169,6 +169,54 @@ it("resolves the Antigravity default slug to the catalog default model", () => {
   assert.deepStrictEqual(derived.list.agent, { provider: "Antigravity", model: defaultName });
 });
 
+it("keeps the placeholder default name on a remote row instead of this machine's default", () => {
+  const remoteFacts = (driver: string, modelSlug: string) =>
+    deriveRemoteChildSummary({
+      threadId: ThreadId.make("thread:remote-placeholder"),
+      parentThreadId: parent,
+      environmentId: EnvironmentId.make("env-remote-placeholder"),
+      environmentLabel: "Linux Box",
+      createdAtMs: 0,
+      subagentStatus: "running",
+      title: null,
+      prompt: "run it",
+      result: null,
+      fleetRow: null,
+      linkState: null,
+      previousActivity: null,
+      previousBranch: null,
+      previousCommit: null,
+      previousTitle: null,
+      previousRepo: null,
+      providerInstanceId: driver,
+      modelSlug,
+      providers: [
+        snapshot("acpRegistry", "acpRegistry", [
+          { slug: "local-pick", name: "Local Pick", isDefault: true },
+        ] as never),
+        snapshot("antigravity", "antigravity", [
+          { slug: "local-ag", name: "Local AG", isDefault: true },
+        ] as never),
+      ],
+    });
+  assert.strictEqual(
+    remoteFacts("acpRegistry", ACP_REGISTRY_UNDISCOVERED_MODEL.slug).list.agent?.model,
+    ACP_REGISTRY_UNDISCOVERED_MODEL.name,
+  );
+  const catalog = resolveProviderCatalog(
+    BUNDLED_MODEL_MANIFEST,
+    ProviderDriverKind.make("antigravity"),
+  );
+  const defaultName = catalog?.models.find(
+    (model) => model.slug === catalog.defaultChatModel,
+  )?.name;
+  assert.ok(defaultName !== undefined);
+  assert.strictEqual(
+    remoteFacts("antigravity", ANTIGRAVITY_DEFAULT_MODEL).list.agent?.model,
+    defaultName,
+  );
+});
+
 it("leaves the agent off when the provider is not one we display", () => {
   const remote = deriveChildSummary(base({ driver: "remote", modelSlug: "gpt-6-astra" }), 0);
   assert.strictEqual(remote.list.agent, undefined);

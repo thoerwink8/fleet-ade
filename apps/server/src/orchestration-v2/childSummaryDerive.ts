@@ -244,12 +244,19 @@ function childSummaryAgent(
     readonly modelSlug?: string | null;
   },
   providers: ReadonlyArray<ProviderModelSnapshot> | undefined,
+  remote: boolean,
 ): ChildSummaryAgent | undefined {
   // Recorded remote tasks use driver "remote"; the instance id names the driver there.
   const driver = knownProvider(source.providerInstanceId) ?? knownProvider(source.driver);
   const provider = driver === undefined ? undefined : PROVIDER_DISPLAY_NAMES[driver];
   const slug = source.modelSlug?.trim() ?? "";
   if (driver === undefined || provider === undefined || slug.length === 0) return undefined;
+  // A placeholder default names whatever the remote machine picks. This machine's default is
+  // not that model, so a remote row keeps the built-in placeholder name.
+  const placeholder =
+    (driver === ACP_DRIVER && slug === ACP_REGISTRY_UNDISCOVERED_MODEL.slug) ||
+    (driver === ANTIGRAVITY_DRIVER && slug === ANTIGRAVITY_DEFAULT_MODEL);
+  if (remote && placeholder) return { provider, model: modelDisplayName(driver, slug, undefined) };
   const snapshot =
     providers?.find((candidate) => candidate.instanceId === source.providerInstanceId) ??
     providers?.find((candidate) => candidate.driver === driver);
@@ -264,8 +271,9 @@ function attachAgent(
     readonly modelSlug?: string | null;
   },
   providers: ReadonlyArray<ProviderModelSnapshot> | undefined,
+  remote: boolean,
 ): Omit<ChildSummaryListItem, "revision" | "updatedAt"> {
-  const agent = childSummaryAgent(source, providers);
+  const agent = childSummaryAgent(source, providers, remote);
   if (agent === undefined) return list;
   return { ...list, agent };
 }
@@ -349,6 +357,7 @@ export function deriveChildSummary(facts: SummaryFacts, nowMs: number): DerivedC
     },
     facts,
     facts.providers,
+    false,
   );
   return {
     list,
@@ -529,6 +538,7 @@ export function deriveRemoteChildSummary(facts: RemoteSummaryFacts): DerivedChil
     },
     facts,
     facts.providers,
+    true,
   );
 
   return {

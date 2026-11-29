@@ -7,8 +7,6 @@ import * as ThreadTrashPurgeWorker from "./ThreadTrashPurgeWorker.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Layer from "effect/Layer";
-import * as Effect from "effect/Effect";
-import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -327,10 +325,6 @@ const layerProviderContinuationWorkerProvided = ProviderContinuationService.laye
     ),
   ),
 );
-const layerProviderRegistryPassthrough = Layer.effect(
-  ProviderRegistry.ProviderRegistry,
-  Effect.service(ProviderRegistry.ProviderRegistry),
-);
 const layerCommandAssist = CommandAssist.layer.pipe(
   Layer.provide(CommandAssist.layerModel),
   Layer.provide(TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer))),
@@ -452,8 +446,6 @@ export const layerProduction = Layer.mergeAll(
         ProjectionStore.layer,
         layerCommandAssist,
         layerOrchestratorProvided,
-        // Child summaries read live model names from the provider snapshots.
-        layerProviderRegistryPassthrough,
       ),
     ),
   ),
