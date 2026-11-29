@@ -54,6 +54,11 @@ const HARD_BANNED_TERMS: ReadonlyArray<HardBannedRule> = [
   { label: "待批准", pattern: /(?<!等)待批准/ },
   { label: "待输入", pattern: /待输入/ },
   { label: "forget", pattern: /\bforget\b/i },
+  // 在做/卡住/做完 are the server's internal phases; 要你看 was the old board label. Comparisons,
+  // case labels and literal types are skipped, so only text that reaches the screen is reported.
+  // The phase words count only as a standalone label, so "现在在做什么" is not hit.
+  { label: "在做/卡住/做完", pattern: /^(?:在做|卡住|做完)(?:\s*[0-9０-９]+)?$/ },
+  { label: "要你看", pattern: /要你看/ },
 ];
 
 // Cleaned directories covered by this guard (`apps/web/src`, `packages/client-runtime/src`, `packages/shared/src`).
@@ -69,6 +74,8 @@ const EXEMPT_TEXTS: Readonly<Record<string, ReadonlyArray<string>>> = {
   "packages/client-runtime/src/state/turnItemPresentation.ts": ["正在准备工作区"],
   // Server-generated background task summary asserted by server tests.
   "packages/shared/src/orchestrationV2PendingBackgroundWork.ts": ["Watching pull request #"],
+  // The 做完 line of the commander brief template names the completion criteria field, not a status.
+  "apps/web/src/components/chat/commandSpeechTidy.logic.ts": ["做完"],
 };
 
 function normalizeRel(filePath: string, rootDir?: string): string {

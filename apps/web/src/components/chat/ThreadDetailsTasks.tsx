@@ -9,7 +9,6 @@ import { useState, type ReactNode } from "react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { providerInstanceInitials } from "@t3tools/client-runtime/state/provider-instance-display";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { RuntimeSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
@@ -22,15 +21,20 @@ import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
-import { AgentElapsed } from "./AgentElapsed";
 import {
   backgroundWorkRowsFromChildren,
   backgroundWorkRowsFromCommands,
   backgroundWorkRowsFromSubagents,
+  backgroundWorkCounts,
+  backgroundWorkElapsedText,
+  backgroundWorkHeading,
+  backgroundWorkRepoOptions,
   backgroundWorkRowStatusWord,
   backgroundWorkSecondLine,
+  filterBackgroundWorkByRepo,
   isActiveBackgroundWork,
   presentBackgroundWorkSection,
   BACKGROUND_WORK_SCROLL_AFTER,
@@ -46,6 +50,12 @@ function childSessionOf(item: ChildSummaryListItem) {
     activity: item.activity,
     needsYou: item.needsYou,
     reason: item.reason,
+    conclusion: item.conclusion,
+    createdAtMs: item.createdAtMs,
+    updatedAt: item.updatedAt,
+    ...(item.repo === undefined ? {} : { repo: item.repo }),
+    ...(item.environmentLabel === undefined ? {} : { environmentLabel: item.environmentLabel }),
+    grandchildCount: item.grandchildCount,
   };
 }
 
@@ -147,6 +157,7 @@ function BackgroundTaskRow(props: {
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
   const status = backgroundWorkRowStatusWord(row);
   const secondLine = backgroundWorkSecondLine(row, nowMs);
+  const elapsed = backgroundWorkElapsedText(row, nowMs);
   const active = isActiveBackgroundWork(row.status);
   const stopping = active && props.stopping;
   const statusText = stopping ? "正在停止" : row.status === "running" ? null : status.label || null;
@@ -204,20 +215,7 @@ function BackgroundTaskRow(props: {
           {statusText !== null ? (
             <span className={cn("st", !stopping && status.failed && "is-bad")}>{statusText}</span>
           ) : null}
-          {row.startedAt !== null ? (
-            <span className="tm">
-              <AgentElapsed
-                agent={{
-                  // Only subagent and command rows carry startedAt, and both use the subagent
-                  // status vocabulary, so the runtime type holds here.
-                  status: row.status as RuntimeSubagentStatus,
-                  startedAt: row.startedAt,
-                  completedAt: row.completedAt,
-                }}
-                compact
-              />
-            </span>
-          ) : null}
+          {elapsed !== null ? <span className="tm">{elapsed}</span> : null}
           {active ? (
             <BackgroundTaskStopButton
               row={row}
@@ -255,6 +253,7 @@ export function ThreadDetailsTasks(props: {
   );
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [completedOpen, setCompletedOpen] = useState(false);
+  const [repoFilter, setRepoFilter] = useState<string | null>(null);
   const providersByEnvironment = useEnvironmentProviders();
 
   // The same roster the composer banner reads, so the count here and there agree.
@@ -306,7 +305,16 @@ export function ThreadDetailsTasks(props: {
     children.map(childSessionOf),
     shownChildThreadIds,
   );
-  const section = presentBackgroundWorkSection([...subagentRows, ...commandRows, ...childRows]);
+  const allRows = [...subagentRows, ...commandRows, ...childRows];
+  const repoOptions = backgroundWorkRepoOptions(allRows);
+  const activeRepo = repoFilter !== null && repoOptions.includes(repoFilter) ? repoFilter : null;
+  const section = presentBackgroundWorkSection(
+    filterBackgroundWorkByRepo(allRows, activeRepo, repoOptions),
+  );
+  // Only a commander session (one that has child sessions) counts running and waiting-on-you work
+  // in its heading; the counts cover every row, not just the filtered ones.
+  const heading =
+    children.length > 0 ? backgroundWorkHeading(backgroundWorkCounts(allRows)) : "后台任务";
   const visibleRows = [...section.active, ...section.failed];
 
   const activeRowKey = section.active.map((row) => row.id).join("\n");
@@ -408,9 +416,27 @@ export function ThreadDetailsTasks(props: {
       data-thread-details-tasks
     >
       <div className="fa-sec__h" id="thread-details-tasks-heading">
-        后台任务
+        {heading}
       </div>
       <div className="fa-sec__b">
+        {repoOptions.length > 0 ? (
+          <div className="px-2 pb-2">
+            <ToggleGroup
+              aria-label="按仓筛选"
+              variant="default"
+              value={activeRepo === null ? [] : [activeRepo]}
+              onValueChange={(value) => setRepoFilter(value[0] ?? null)}
+              className="flex-wrap"
+              data-background-task-repo-filter
+            >
+              {repoOptions.map((repo) => (
+                <Toggle key={repo} value={repo} size="xs" variant="outline">
+                  {repo}
+                </Toggle>
+              ))}
+            </ToggleGroup>
+          </div>
+        ) : null}
         <ul
           aria-label="后台任务"
           data-background-task-list
