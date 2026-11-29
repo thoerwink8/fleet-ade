@@ -618,3 +618,20 @@ it.effect("removes the folder when the create is cancelled before the project ex
     );
   }),
 );
+
+it.effect("creates one coordinator project, even for concurrent first requests", () =>
+  withScratch(({ baseDir }) =>
+    Effect.gen(function* () {
+      const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const racers = yield* Effect.all(
+        Array.from({ length: 8 }, () => scratch.ensureStandaloneProject),
+        { concurrency: "unbounded" },
+      );
+      assert.lengthOf(new Set(racers.map((result) => result.projectId)), 1);
+      const coordinator = `${baseDir}/coordinator`;
+      assert.isTrue(
+        (yield* git(coordinator, ["rev-parse", "--is-inside-work-tree"])).stdout.trim() === "true",
+      );
+    }),
+  ),
+);

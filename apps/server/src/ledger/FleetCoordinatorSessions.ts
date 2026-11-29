@@ -365,7 +365,9 @@ const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => null));
   });
 
-  const reconcile = Effect.fn("FleetCoordinatorSessions.reconcile")(function* (
+  // Resolves true only when this pass created a session; passes that had nothing to create
+  // (term moved away, a session already open) say nothing about whether creating works.
+  const reconcileStep = Effect.fn("FleetCoordinatorSessions.reconcile")(function* (
     hint?: CoordinatorTerm.CoordinatorTermTransition,
   ) {
     const snapshot = yield* terms
@@ -378,15 +380,18 @@ const make = Effect.gen(function* () {
     const holding = snapshot.term > 0 && snapshot.coordinatorId === environmentId;
     if (!holding) {
       yield* Effect.forEach(open, (row) => sealThread(row.threadId), { discard: true });
-      return;
+      return false;
     }
-    if (open.length > 0) return;
+    if (open.length > 0) return false;
     const predecessorId =
       hint !== undefined && hint.after.term === snapshot.term ? hint.before.coordinatorId : null;
     const digest =
       predecessorId === null ? null : yield* fetchDigest(EnvironmentId.make(predecessorId));
     yield* createSession(predecessorId === null ? null : EnvironmentId.make(predecessorId), digest);
+    return true;
   });
+  const reconcile = (hint?: CoordinatorTerm.CoordinatorTermTransition) =>
+    reconcileStep(hint).pipe(Effect.asVoid);
 
   const reportedFailure = yield* Ref.make<string | null>(null);
   const noteFailure = Effect.fn("FleetCoordinatorSessions.noteFailure")(function* (
@@ -403,8 +408,8 @@ const make = Effect.gen(function* () {
     ),
   );
   const runReconcile = (hint?: CoordinatorTerm.CoordinatorTermTransition) =>
-    reconcile(hint).pipe(
-      Effect.tap(() => noteSuccess),
+    reconcileStep(hint).pipe(
+      Effect.tap((created) => (created ? noteSuccess : Effect.void)),
       Effect.catch((error) => noteFailure(error)),
     );
 

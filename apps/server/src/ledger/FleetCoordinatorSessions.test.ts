@@ -561,3 +561,35 @@ it.effect(
     });
   },
 );
+
+it.effect("reports recovery only after a pass that actually created the session", () => {
+  const infos: string[] = [];
+  const logger = Logger.make(({ logLevel, message }) => {
+    if (logLevel === "Info") infos.push(String(message));
+  });
+  const recovered = () => infos.filter((line) => line.includes("recovered"));
+  return Effect.gen(function* () {
+    const env = yield* makeTestEnv;
+    const layer = env.testLayer.pipe(
+      Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
+    );
+    yield* Effect.gen(function* () {
+      const sessions = yield* FleetCoordinatorSessions.FleetCoordinatorSessions;
+      yield* Ref.set(env.storedSettings, decodeServerSettings({}));
+      yield* writeTerm(1, selfId);
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* sessions.currentSession).toBeNull();
+
+      // The term moves away: this pass reconciles fine but tries nothing, so it is not a recovery.
+      yield* writeTerm(2, peerId);
+      yield* TestClock.adjust("60 seconds");
+      expect(recovered()).toHaveLength(0);
+
+      yield* Ref.set(env.storedSettings, configuredSettings);
+      yield* writeTerm(3, selfId);
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* sessions.currentSession).not.toBeNull();
+      expect(recovered()).toHaveLength(1);
+    }).pipe(Effect.provide(layer));
+  });
+});
