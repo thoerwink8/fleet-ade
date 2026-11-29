@@ -3,6 +3,7 @@ import { createStore } from "zustand";
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
 import type { DetailsCardMeasurement } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout } from "./chatCanvasLayout";
+import { resolveDetailColumnLayout } from "./backgroundTaskDetail.logic";
 import { resolveThreadDetailsCardLayout } from "./threadDetailsCardLayout";
 
 interface CanvasEdges {
@@ -84,12 +85,15 @@ export function resolveChatCanvasModel({
   detailsCardMeasurement,
   threadRef,
   detailsCardInlineOpen,
+  detailColumnOpen = false,
 }: {
   measurements: ChatCanvasMeasurements;
   detailsCardMeasurement: DetailsCardMeasurement | null;
   /** The thread whose details card sits on the canvas; other threads' measurements are stale. */
   threadRef: ScopedThreadRef | null;
   detailsCardInlineOpen: boolean;
+  /** The 后台任务 detail pane is open for this thread: the chat lane makes room for its column. */
+  detailColumnOpen?: boolean;
 }) {
   const container = { width: measurements.width, height: measurements.height };
   const { findBar } = measurements;
@@ -122,16 +126,28 @@ export function resolveChatCanvasModel({
             Math.min(detailsCardMeasured.fullContentHeight, preferredDetailsCard.height),
         }
       : null;
-  const layout = resolveChatCanvasLayout({
-    container,
-    padding: measurements.padding,
-    maxChatWidth: measurements.maxChatWidth,
-    detailsCard,
-  });
   const detailsCardPlacement = resolveThreadDetailsCardLayout({
     container,
     lane,
     topInset: detailsCardTopInset,
+  });
+  const detailColumnPlacement = resolveDetailColumnLayout({
+    container,
+    lane,
+    card: detailsCardPlacement,
+  });
+  const layout = resolveChatCanvasLayout({
+    container,
+    padding: measurements.padding,
+    maxChatWidth: measurements.maxChatWidth,
+    detailsCard:
+      detailColumnOpen && detailColumnPlacement
+        ? {
+            left: detailColumnPlacement.x,
+            right: container.width - detailColumnPlacement.right,
+            bottom: detailColumnPlacement.y + detailColumnPlacement.height,
+          }
+        : detailsCard,
   });
   const detailsCardMode: ThreadPanelPresentation = detailsCardPlacement ? "inline" : "popover";
   return {
@@ -141,6 +157,7 @@ export function resolveChatCanvasModel({
     detailsCardTopInset,
     preferredDetailsCard,
     detailsCardPlacement,
+    detailColumnPlacement,
     detailsCardMode,
   };
 }

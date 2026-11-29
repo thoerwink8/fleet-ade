@@ -52,11 +52,19 @@
   user-select: none;
 }
 
-[data-thread-details-tasks] .fa-task:hover {
+[data-thread-details-tasks] .fa-task:not([data-static]):hover {
   background-image: var(--fa-hv);
 }
 
-[data-thread-details-tasks] .fa-task:active {
+[data-thread-details-tasks] .fa-task[data-static] {
+  cursor: default;
+}
+
+[data-thread-details-tasks] .fa-task[data-selected]:not([data-static]) {
+  background-image: linear-gradient(var(--fa-selected), var(--fa-selected));
+}
+
+[data-thread-details-tasks] .fa-task:not([data-static]):active {
   background-image: var(--fa-hv), var(--fa-hv);
 }
 

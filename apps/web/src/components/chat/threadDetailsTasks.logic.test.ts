@@ -773,3 +773,133 @@ describe("background work repo label", () => {
     expect(backgroundWorkRepoLabel(null)).toBeNull();
   });
 });
+
+describe("detail pane source", () => {
+  const native = {
+    id: NodeId.make("node-d"),
+    threadId: ThreadId.make("parent"),
+    runId: "run-1",
+    origin: "provider_native",
+    nativeTaskRef: { strength: "strong", nativeId: "native-d" },
+    title: "修登录",
+    prompt: "  先读 README。\n再改登录页。  ",
+    model: "claude-haiku-4-5",
+    status: "running",
+    result: null,
+    startedAt: at(NOW - 10 * MINUTE),
+    completedAt: null,
+    updatedAt: at(NOW - MINUTE),
+    childThreadId: ThreadId.make("child-d"),
+    driver: ProviderDriverKind.make("claudeAgent"),
+    providerInstanceId: ProviderInstanceId.make("provider"),
+  } as unknown as OrchestrationV2Subagent;
+
+  // One row per provider, each in the shape its adapter writes.
+  it.each([
+    ["codex native", { driver: "codex" }, "child-d"],
+    ["grok native", { driver: "grok" }, "child-d"],
+    ["claude native", { driver: "claudeAgent" }, null],
+    ["antigravity native", { driver: "antigravity" }, null],
+    ["acp registry native", { driver: "acpRegistry" }, null],
+    ["claude delegated child session", { driver: "claudeAgent", origin: "app_owned" }, "child-d"],
+  ] as const)("reads the thread of a %s subagent as %s", (_name, patch, thread) => {
+    const [built] = backgroundWorkRowsFromSubagents([
+      { ...native, ...patch, driver: ProviderDriverKind.make(patch.driver) },
+    ] as never);
+    expect(built?.detail?.thread?.threadId ?? null).toBe(thread);
+    expect(built?.detail?.prompt).toBe("先读 README。\n再改登录页。");
+  });
+
+  it("takes the other computer's thread and environment for a remote child", () => {
+    const [built] = backgroundWorkRowsFromSubagents([
+      {
+        ...native,
+        origin: "app_owned",
+        childThreadId: null,
+        remoteChild: { environmentId: "dev-a", threadId: "there", label: "dev-a" },
+      },
+    ] as never);
+    expect(built?.detail?.thread).toEqual({ threadId: "there", environmentId: "dev-a" });
+  });
+
+  it("folds the summary into a row that already exists and keeps its own instruction", () => {
+    const rows = backgroundWorkRowsFromSubagents([
+      { ...native, origin: "app_owned", childThreadId: ThreadId.make("child-d") },
+    ] as never);
+    const folded = applyChildSummaries(rows, [
+      {
+        threadId: ThreadId.make("child-d"),
+        title: "修登录",
+        phase: "在做",
+        reason: "在跑",
+        activity: "在改 login.ts",
+        goalSummary: "登录页错误提示",
+        branch: "feat/login",
+        revision: 7,
+        agent: { provider: "Claude", model: "Haiku 4.5" },
+      },
+    ]);
+    expect(folded.rows[0]?.detail).toEqual({
+      acceptsMessages: true,
+      prompt: "先读 README。\n再改登录页。",
+      modelName: "Haiku 4.5",
+      thread: { threadId: "child-d", environmentId: null },
+      hasSummary: true,
+      goalSummary: "登录页错误提示",
+      branch: "feat/login",
+      revision: 7,
+    });
+  });
+
+  it("makes a child-only row readable on the computer the summary names", () => {
+    const [built] = backgroundWorkRowsFromChildren(
+      [
+        {
+          threadId: ThreadId.make("remote-c"),
+          title: "改接口",
+          phase: "做完",
+          reason: "已合并",
+          activity: "",
+          conclusion: "已合并",
+          environmentId: "dev-a" as never,
+        },
+      ],
+      new Set(),
+    );
+    expect(built?.detail).toMatchObject({
+      prompt: null,
+      thread: { threadId: "remote-c", environmentId: "dev-a" },
+      hasSummary: true,
+    });
+  });
+});
+
+describe("detail pane model name", () => {
+  const subagent = {
+    id: NodeId.make("node-m"),
+    threadId: ThreadId.make("parent"),
+    runId: "run-1",
+    origin: "provider_native",
+    nativeTaskRef: { strength: "strong", nativeId: "native-m" },
+    title: "x",
+    prompt: "x",
+    model: "claude-haiku-4-5",
+    status: "running",
+    result: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: at(NOW),
+    childThreadId: null,
+    driver: ProviderDriverKind.make("claudeAgent"),
+    providerInstanceId: ProviderInstanceId.make("provider"),
+  } as unknown as OrchestrationV2Subagent;
+
+  it("takes the provider catalog's name when given one, and the slug otherwise", () => {
+    const [plain] = backgroundWorkRowsFromSubagents([subagent]);
+    expect(plain?.detail?.modelName).toBe("claude-haiku-4-5");
+    const [named] = backgroundWorkRowsFromSubagents([subagent], {
+      modelName: () => "Claude Haiku 4.5",
+    });
+    expect(named?.detail?.modelName).toBe("Claude Haiku 4.5");
+  });
+});

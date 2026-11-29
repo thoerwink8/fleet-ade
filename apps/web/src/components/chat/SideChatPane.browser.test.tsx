@@ -16,7 +16,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("../ChatView", () => ({ default: () => null }));
 vi.mock("../../state/entities", () => ({
-  useQuietThreadShell: () => ({ title: "侧聊", runtime: null }),
+  useQuietThreadShell: () => ({ title: "侧聊", runtime: null, lineage: { sideChat: true } }),
   useQuietThreadProjection: () => null,
 }));
 vi.mock("../../state/shell", () => ({ useEnvironmentShellHasSnapshot: () => true }));

@@ -58,6 +58,8 @@ export default function SideChatPane(props: {
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
   const [bringingBack, setBringingBack] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // A delegated child session opened here is not a side chat: nothing to bring back or delete.
+  const isSideChat = shell?.lineage.sideChat === true;
   const mergeRun = projection ? resolveLatestMergeBackRun(projection) : null;
   // A pending merge-back would fail the main thread's queued message, so the server refuses it.
   const bringBackBlockedReason = !canOperate
@@ -126,36 +128,40 @@ export default function SideChatPane(props: {
     <div data-side-chat-pane className="flex h-full min-h-0 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border pr-1 pl-3">
         <span className="min-w-0 flex-1 truncate text-meta font-medium">
-          {shell?.title ?? "侧聊"}
+          {shell?.title ?? (isSideChat ? "侧聊" : "会话")}
         </span>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="xs"
-                aria-disabled={bringBackBlockedReason !== null || bringingBack || undefined}
-                onClick={() => void bringBack()}
-              >
-                带回主会话
-              </Button>
-            }
-          />
-          <TooltipPopup side="bottom">
-            {bringBackBlockedReason ?? "把这段侧聊附加到主会话的下一条消息中。"}
-          </TooltipPopup>
-        </Tooltip>
+        {isSideChat ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-disabled={bringBackBlockedReason !== null || bringingBack || undefined}
+                  onClick={() => void bringBack()}
+                >
+                  带回主会话
+                </Button>
+              }
+            />
+            <TooltipPopup side="bottom">
+              {bringBackBlockedReason ?? "把这段侧聊附加到主会话的下一条消息中。"}
+            </TooltipPopup>
+          </Tooltip>
+        ) : null}
         <span className="ade-touch-row ade-touch-row--gap-3 flex items-center gap-1 pointer-coarse:gap-3">
-          <Button
-            variant="ghost"
-            size="xs"
-            icon
-            aria-label="删除侧聊"
-            disabled={!canOperate || shell === null || deleting}
-            onClick={() => void deleteSideChat()}
-          >
-            <Trash2Icon />
-          </Button>
+          {isSideChat ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              icon
+              aria-label="删除侧聊"
+              disabled={!canOperate || shell === null || deleting}
+              onClick={() => void deleteSideChat()}
+            >
+              <Trash2Icon />
+            </Button>
+          ) : null}
           <Button variant="ghost" size="xs" icon aria-label="关闭侧聊" onClick={props.onClose}>
             <XIcon />
           </Button>

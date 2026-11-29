@@ -1,5 +1,6 @@
 import { CHILD_SUMMARY_IDLE_MS, PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
 import type {
+  EnvironmentId,
   NodeId,
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2Subagent,
@@ -11,7 +12,10 @@ import {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
+import { resolveModelDisplayName } from "@t3tools/client-runtime/model-display";
 import * as DateTime from "effect/DateTime";
+
+import { subagentAcceptsMessages, subagentHasThread } from "./backgroundTaskDetail.logic";
 
 /**
  * Background-work section rows from subagents, provider commands, and child sessions.
@@ -38,6 +42,27 @@ export type BackgroundWorkSource = "subagent" | "command" | "child";
 export type BackgroundWorkStopTarget =
   | { readonly kind: "subagent"; readonly threadId: ThreadId; readonly subagentId: NodeId }
   | { readonly kind: "workflow"; readonly threadId: ThreadId; readonly subagentId: NodeId };
+
+/** What the detail pane reads beyond the row itself. */
+export interface BackgroundWorkDetailSource {
+  /** The instruction as the parent wrote it (a subagent's `prompt`); null when the roster keeps none. */
+  readonly prompt: string | null;
+  /** Model display name: the summary's `agent.model`, else the subagent's model slug resolved. */
+  readonly modelName: string | null;
+  /** The thread whose steps and files can be read, and the computer it runs on (null: this one). */
+  readonly thread: {
+    readonly threadId: ThreadId;
+    readonly environmentId: EnvironmentId | null;
+  } | null;
+  /** Whether the parent may message the thread: only a delegated child takes one, never a provider's own subagent. */
+  readonly acceptsMessages: boolean;
+  /** A child summary row exists, so the server can answer a detail read for this thread. */
+  readonly hasSummary: boolean;
+  readonly goalSummary: string | null;
+  readonly branch: string | null;
+  /** The summary row's revision; a change re-reads the detail. */
+  readonly revision: number | null;
+}
 
 export interface BackgroundWorkRowInput {
   readonly id: string;
@@ -80,6 +105,7 @@ export interface BackgroundWorkRowInput {
    * the other computer (`remoteChild.threadId`). Two rows with the same id are one session.
    */
   readonly summaryThreadId: string | null;
+  readonly detail?: BackgroundWorkDetailSource;
 }
 
 export interface BackgroundWorkStatusWord {
@@ -328,9 +354,17 @@ function isoOrNull(value: DateTime.Utc | null | undefined): string | null {
  */
 export function backgroundWorkRowsFromSubagents(
   subagents: ReadonlyArray<OrchestrationV2Subagent>,
-  options?: { readonly canOperateWorkflow?: boolean },
+  options?: {
+    readonly canOperateWorkflow?: boolean;
+    /** Resolves the model's display name from the provider's catalog; the raw slug without one. */
+    readonly modelName?: (subagent: OrchestrationV2Subagent) => string;
+  },
 ): ReadonlyArray<BackgroundWorkRowInput> {
   const canOperateWorkflow = options?.canOperateWorkflow ?? false;
+  const modelName =
+    options?.modelName ??
+    ((subagent: OrchestrationV2Subagent) =>
+      resolveModelDisplayName({ driverKind: subagent.driver, model: subagent.model }));
   return subagents.map((subagent) => {
     // A failed row reads its reason instead of the last progress, so the reason is what the
     // second line can mark.
@@ -380,6 +414,30 @@ export function backgroundWorkRowsFromSubagents(
       grandchildCount: 0,
       needsYou: false,
       summaryThreadId: subagent.childThreadId ?? subagent.remoteChild?.threadId ?? null,
+      detail: {
+        prompt: subagent.prompt.trim() || null,
+        modelName: modelName(subagent) || null,
+        thread: subagentHasThread({
+          origin: subagent.origin,
+          driver: subagent.driver,
+          childThreadId: subagent.childThreadId,
+          remoteThreadId: subagent.remoteChild?.threadId ?? null,
+        })
+          ? subagent.remoteChild !== undefined
+            ? {
+                threadId: subagent.remoteChild.threadId,
+                environmentId: subagent.remoteChild.environmentId,
+              }
+            : subagent.childThreadId === null
+              ? null
+              : { threadId: subagent.childThreadId, environmentId: null }
+          : null,
+        acceptsMessages: subagentAcceptsMessages({ origin: subagent.origin }),
+        hasSummary: false,
+        goalSummary: null,
+        branch: null,
+        revision: null,
+      },
     };
   });
 }
@@ -449,6 +507,30 @@ export interface BackgroundWorkChildSession {
   readonly agent?: { readonly provider: string; readonly model: string };
   /** The link to its computer is down or the lease moved; the reason is in `reason`. */
   readonly stale?: boolean;
+  /** The computer the child runs on, set only when it is not this one. */
+  readonly environmentId?: EnvironmentId;
+  readonly goalSummary?: string;
+  readonly branch?: string | null;
+  readonly revision?: number;
+}
+
+function childDetailSource(
+  child: BackgroundWorkChildSession,
+  base?: BackgroundWorkDetailSource,
+): BackgroundWorkDetailSource {
+  return {
+    prompt: base?.prompt ?? null,
+    modelName: child.agent?.model ?? base?.modelName ?? null,
+    thread: base?.thread ?? {
+      threadId: child.threadId,
+      environmentId: child.environmentId ?? null,
+    },
+    acceptsMessages: base?.acceptsMessages ?? true,
+    hasSummary: true,
+    goalSummary: child.goalSummary?.trim() || null,
+    branch: child.branch ?? null,
+    revision: child.revision ?? null,
+  };
 }
 
 /** The server's reason for a child it flagged as silent (CHILD_SUMMARY_SILENCE_REASON). */
@@ -556,11 +638,13 @@ export function applyChildSummaries(
       grandchildCount: fields.grandchildCount,
       agentName: row.agentName ?? child.agent?.provider ?? null,
     };
-    if (!isActiveBackgroundWork(row.status)) return { ...row, ...labels };
+    const detail = childDetailSource(child, row.detail);
+    if (!isActiveBackgroundWork(row.status)) return { ...row, ...labels, detail };
     return {
       ...row,
       ...fields,
       ...labels,
+      detail,
       startedAt: row.startedAt ?? createdAtIso(child),
     };
   });
@@ -593,6 +677,7 @@ export function backgroundWorkRowsFromChildren(
       stop: null,
       childThreadId: child.threadId,
       summaryThreadId: child.threadId,
+      detail: childDetailSource(child),
       ...childRowFields(child),
     }));
 }

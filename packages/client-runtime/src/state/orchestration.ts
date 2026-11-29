@@ -83,6 +83,14 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     });
   };
   return {
+    // One child's detail (goal, files with line counts, branch, PR, outlook). The detail pane
+    // reads it while open, and again when the pushed row's revision moves.
+    commandChildDetail: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:command-child-detail",
+      tag: ORCHESTRATION_V2_WS_METHODS.commandChildDetail,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+    }),
     threadTitles: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
