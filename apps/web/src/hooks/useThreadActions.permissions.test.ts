@@ -44,7 +44,11 @@ const state = vi.hoisted(() => ({
     id: ThreadId;
     lineage: { parentThreadId: ThreadId | null; sideChat?: boolean };
   }[],
-  requests: [] as { action: string; environmentId: string; input: { threadId?: string } }[],
+  requests: [] as {
+    action: string;
+    environmentId: string;
+    input: { threadId?: string; threadIds?: ThreadId[] };
+  }[],
   localEffects: [] as string[],
   confirm: vi.fn<(message: string, options: unknown) => Promise<boolean>>(),
   confirmChecked: true,
@@ -73,7 +77,10 @@ vi.mock("../state/session", () => ({
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand:
     (action: string) =>
-    async (request: { environmentId: string; input: { threadId?: string } }) => {
+    async (request: {
+      environmentId: string;
+      input: { threadId?: string; threadIds?: ThreadId[] };
+    }) => {
       state.requests.push({ action, ...request });
       const scope =
         action === "removeWorktree" ? AuthSourceControlWriteScope : AuthOrchestrationOperateScope;
@@ -81,7 +88,18 @@ vi.mock("../state/use-atom-command", () => ({
         return AsyncResult.failure(Cause.fail(new Error("Server denied the request")));
       }
       state.afterRequest?.(action);
-      return AsyncResult.success(undefined);
+      return AsyncResult.success(
+        action === "batch"
+          ? {
+              batch: {
+                items: (request.input.threadIds ?? []).map((threadId) => ({
+                  threadId,
+                  status: "deleted",
+                })),
+              },
+            }
+          : undefined,
+      );
     },
 }));
 vi.mock("../state/use-atom-query-runner", () => ({
@@ -390,6 +408,31 @@ describe("thread action permissions", () => {
     expect(failures[scopedThreadKey(target)]).toBeUndefined();
     expect(failures[scopedThreadKey(other)]?.[0]?.title).toBe("保留");
   });
+
+  it("batch delete clears deleted threads and their side chats only", async () => {
+    state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
+    const parent = state.threads[0]!;
+    const sideChat = scopeThreadRef(secondary, ThreadId.make("side-chat"));
+    const other = scopeThreadRef(secondary, ThreadId.make("other"));
+    state.threads.push({
+      ...parent,
+      id: sideChat.threadId,
+      lineage: { parentThreadId: parent.id, sideChat: true },
+    });
+    reportComposerSendFailure(target, { title: "主会话", actions: [] });
+    reportComposerSendFailure(sideChat, { title: "侧聊", actions: [] });
+    reportComposerSendFailure(other, { title: "保留", actions: [] });
+
+    const outcome = await useThreadActions().deleteThreads([
+      { environmentId: secondary, id: target.threadId },
+    ]);
+
+    expect(outcome.failures).toEqual([]);
+    const failures = useComposerSendFailureStore.getState();
+    expect(failures[scopedThreadKey(target)]).toBeUndefined();
+    expect(failures[scopedThreadKey(sideChat)]).toBeUndefined();
+    expect(failures[scopedThreadKey(other)]?.[0]?.title).toBe("保留");
+  });
   it("deletes an archived thread only with its own environment's grant", async () => {
     state.serverConfig.shellThreadFamilies = true;
     state.familyThreads = [
@@ -479,6 +522,31 @@ describe("thread action permissions", () => {
       expect.arrayContaining(["release-uploads:side-chat", "clear-draft:side-chat"]),
     );
     expect(state.localEffects).not.toContain("clear-draft:fork");
+  });
+
+  it("clears side chat send failures during cascading thread deletion", async () => {
+    state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
+    const parent = state.threads[0]!;
+    const sideChat = scopeThreadRef(secondary, ThreadId.make("side-chat"));
+    const fork = scopeThreadRef(secondary, ThreadId.make("fork"));
+    state.threads.push(
+      {
+        ...parent,
+        id: sideChat.threadId,
+        lineage: { parentThreadId: parent.id, sideChat: true },
+      },
+      { ...parent, id: fork.threadId, lineage: { parentThreadId: parent.id } },
+    );
+    reportComposerSendFailure(target, { title: "主会话", actions: [] });
+    reportComposerSendFailure(sideChat, { title: "侧聊", actions: [] });
+    reportComposerSendFailure(fork, { title: "保留", actions: [] });
+
+    expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
+
+    const failures = useComposerSendFailureStore.getState();
+    expect(failures[scopedThreadKey(target)]).toBeUndefined();
+    expect(failures[scopedThreadKey(sideChat)]).toBeUndefined();
+    expect(failures[scopedThreadKey(fork)]?.[0]?.title).toBe("保留");
   });
 
   it.each([

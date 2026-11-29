@@ -161,10 +161,13 @@ function draftHasNonPromptContent(target: ComposerThreadTarget) {
 
 export function reportBackgroundDraftSendFailure(input: {
   readonly composerDraftTarget: ComposerThreadTarget;
+  readonly draftId: DraftId | null;
+  readonly detached: boolean;
   readonly title: string;
   readonly description: string;
   readonly openDraft: () => void;
 }): void {
+  if (!input.draftId || !input.detached) return;
   reportComposerSendFailure(input.composerDraftTarget, {
     title: input.title,
     description: input.description,
@@ -1325,7 +1328,7 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
-        dismissComposerSendFailure(composerDraftTarget);
+        dismissComposerSendFailure(composerDraftTarget, "send");
         if (checkoutPullRequestUrl) {
           linkCheckoutPullRequest(
             scopeThreadRef(environmentId, threadIdForSend),
@@ -1424,19 +1427,16 @@ export function useComposerSend(input: ComposerSendInput) {
           })();
       if (!isAtomCommandInterrupted(failure)) {
         setThreadError(threadIdForSend, failureReason);
-        if (
-          draftId &&
-          (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey)
-        ) {
-          reportBackgroundDraftSendFailure({
-            composerDraftTarget,
-            title: submissionIntent === "background" ? "无法运行后台任务" : "无法开始会话",
-            description: failureReason,
-            openDraft: () => {
-              void navigate({ to: "/draft/$draftId", params: { draftId } });
-            },
-          });
-        }
+        reportBackgroundDraftSendFailure({
+          composerDraftTarget,
+          draftId,
+          detached: backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey,
+          title: submissionIntent === "background" ? "无法运行后台任务" : "无法开始会话",
+          description: failureReason,
+          openDraft: () => {
+            if (draftId) void navigate({ to: "/draft/$draftId", params: { draftId } });
+          },
+        });
       }
       recordDraftSendFailure(routeThreadKey, failureReason);
     }

@@ -99,6 +99,7 @@ export async function recoverFailedComposerSend(
 
   if (result.status === "unsaved-attachments-only") {
     reportComposerSendFailure(input.composerDraftTarget, {
+      id: "send",
       title: input.interrupted
         ? "消息可能没发出去，附件未能存入暂存"
         : "消息没发出去，附件未能存入暂存",

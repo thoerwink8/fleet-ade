@@ -8,11 +8,13 @@ beforeEach(() => {
   useComposerSendFailureStore.setState({}, true);
 });
 
-it("records a background draft failure with its working open-draft action", () => {
+it("records a detached background draft failure with its working open-draft action", () => {
   const draftId = DraftId.make("draft-background");
   const openDraft = vi.fn();
   reportBackgroundDraftSendFailure({
     composerDraftTarget: draftId,
+    draftId,
+    detached: true,
     title: "无法开始会话",
     description: "网络连接失败",
     openDraft,
@@ -26,4 +28,18 @@ it("records a background draft failure with its working open-draft action", () =
   });
   failures?.[0]?.actions[0]?.run();
   expect(openDraft).toHaveBeenCalledOnce();
+});
+
+it("does not report a background failure while its draft is still open", () => {
+  const draftId = DraftId.make("draft-open");
+  reportBackgroundDraftSendFailure({
+    composerDraftTarget: draftId,
+    draftId,
+    detached: false,
+    title: "无法开始会话",
+    description: "网络连接失败",
+    openDraft: vi.fn(),
+  });
+
+  expect(useComposerSendFailureStore.getState()[draftId]).toBeUndefined();
 });

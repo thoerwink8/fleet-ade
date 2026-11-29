@@ -1077,6 +1077,7 @@ export function useThreadActions() {
         expireThreadUndos(threadRef, [...LIST_PLACEMENT_UNDO_KINDS, "archive"]);
         releaseComposerDraftUploads(threadRef);
         clearComposerDraftForThread(threadRef);
+        dismissComposerSendFailure(threadRef);
         clearProjectDraftThreadById(scopeProjectRef(environmentId, thread.projectId), threadRef);
         clearTerminalUiState(threadRef);
         clearDeletedThreadPanelState(threadRef);
@@ -1088,6 +1089,7 @@ export function useThreadActions() {
           const sideChatRef = scopeThreadRef(environmentId, entry.id);
           releaseComposerDraftUploads(sideChatRef);
           clearComposerDraftForThread(sideChatRef);
+          dismissComposerSendFailure(sideChatRef);
         }
         if (currentRoute?.threadId === threadId && currentRoute.environmentId === environmentId) {
           fallbackEnvironmentId = environmentId;

@@ -313,7 +313,7 @@ it("clears a recorded failure after the real composer send succeeds", async () =
   });
   useComposerSendFailureStore.setState({}, true);
   const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
-  reportComposerSendFailure(threadRef, { title: "无法发送", actions: [] });
+  reportComposerSendFailure(threadRef, { id: "send", title: "无法发送", actions: [] });
   const router = getRouter(
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
   );
@@ -325,8 +325,44 @@ it("clears a recorded failure after the real composer send succeeds", async () =
   await userEvent.click(page.getByTestId("composer-editor"));
   await userEvent.keyboard("Successful retry{Enter}");
   await vi.waitFor(() =>
-    expect(dispatchedCommands().map((command) => command.type)).toContain("message.dispatch"),
+    expect(useComposerSendFailureStore.getState()[scopedThreadKey(threadRef)]).toBeUndefined(),
   );
+});
 
-  expect(useComposerSendFailureStore.getState()[scopedThreadKey(threadRef)]).toBeUndefined();
+it("keeps fanout and draft recovery failures when a normal send succeeds", async () => {
+  const thread = threadWithHistory("successful-normal-send", 1);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  useComposerSendFailureStore.setState({}, true);
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  reportComposerSendFailure(threadRef, { id: "send", title: "普通发送失败", actions: [] });
+  reportComposerSendFailure(threadRef, {
+    id: "fanout:model-a",
+    title: "模型 A 失败",
+    preserveTargetFailures: true,
+    actions: [],
+  });
+  reportComposerSendFailure(threadRef, {
+    id: "draft-recovery",
+    title: "恢复失败",
+    preserveTargetFailures: true,
+    actions: [],
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("Successful retry{Enter}");
+
+  await vi.waitFor(() => {
+    const failures = useComposerSendFailureStore.getState()[scopedThreadKey(threadRef)] ?? [];
+    expect(failures.map((failure) => failure.id)).toEqual(["fanout:model-a", "draft-recovery"]);
+  });
 });
