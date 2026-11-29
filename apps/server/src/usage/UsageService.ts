@@ -12,6 +12,12 @@ import {
   type UsageSummary,
   type UsageSummaryInput,
   UsageReadError,
+  TurnUsageReadError,
+  type ThreadTurnUsage,
+  type ThreadTurnUsageInput,
+  type ThreadId,
+  type ProviderTurnId,
+  type ProviderDriverKind,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
@@ -27,6 +33,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Semaphore from "effect/Semaphore";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
@@ -162,6 +169,9 @@ export class UsageService extends Context.Service<
     ) => Effect.Effect<SessionUsage, UsageReadError>;
     readonly readExternalQuotas: () => Effect.Effect<ExternalQuotas>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
+    readonly readThreadTurnUsage: (
+      input: ThreadTurnUsageInput,
+    ) => Effect.Effect<ThreadTurnUsage, TurnUsageReadError>;
   }
 >()("t3/usage/UsageService") {}
 
@@ -173,6 +183,7 @@ export const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const hostEnvironment = yield* HostProcess.Environment;
   const hostname = yield* HostProcess.Hostname;
+  const sql = yield* SqlClient.SqlClient;
   const readerContext = yield* Effect.context<BuiltInUsageReadersEnv>();
 
   const fileCache: ScanCache = new Map();
@@ -1336,12 +1347,75 @@ export const make = Effect.gen(function* () {
     return { agy, magpieQuotas, magpieUsage };
   });
 
+  const readThreadTurnUsage = (
+    input: ThreadTurnUsageInput,
+  ): Effect.Effect<ThreadTurnUsage, TurnUsageReadError> =>
+    sql<{
+      readonly thread_id: string;
+      readonly provider_turn_id: string;
+      readonly driver: string;
+      readonly turn_ordinal: number;
+      readonly invocation_index: number;
+      readonly granularity: string;
+      readonly native_invocation_id: string | null;
+      readonly model: string | null;
+      readonly uncached_input_tokens: number | null;
+      readonly cached_input_tokens: number | null;
+      readonly cache_creation_tokens: number | null;
+      readonly output_tokens: number | null;
+      readonly reasoning_tokens: number | null;
+      readonly started_at: string | null;
+      readonly ended_at: string;
+      readonly duration_ms: number | null;
+      readonly reported_cost_usd: number | null;
+    }>`
+      SELECT thread_id, provider_turn_id, driver, turn_ordinal, invocation_index, granularity,
+             native_invocation_id, model, uncached_input_tokens, cached_input_tokens,
+             cache_creation_tokens, output_tokens, reasoning_tokens, started_at, ended_at,
+             duration_ms, reported_cost_usd
+      FROM orchestration_v2_projection_turn_usage
+      WHERE thread_id = ${input.threadId}
+      ORDER BY turn_ordinal, invocation_index
+    `.pipe(
+      Effect.map((rows) => ({
+        threadId: input.threadId,
+        records: rows.map((row) => ({
+          threadId: row.thread_id as ThreadId,
+          providerTurnId: row.provider_turn_id as ProviderTurnId,
+          driver: row.driver as ProviderDriverKind,
+          turnOrdinal: row.turn_ordinal,
+          invocationIndex: row.invocation_index,
+          granularity: row.granularity as "invocation" | "turn",
+          nativeInvocationId: row.native_invocation_id,
+          model: row.model,
+          uncachedInputTokens: row.uncached_input_tokens,
+          cachedInputTokens: row.cached_input_tokens,
+          cacheCreationTokens: row.cache_creation_tokens,
+          outputTokens: row.output_tokens,
+          reasoningTokens: row.reasoning_tokens,
+          startedAt: row.started_at,
+          endedAt: row.ended_at,
+          durationMs: row.duration_ms,
+          reportedCostUsd: row.reported_cost_usd,
+        })),
+      })),
+      Effect.mapError(
+        () =>
+          new TurnUsageReadError({
+            threadId: input.threadId,
+            reason: "queryFailed",
+            detail: "无法读取该会话的回合用量记录",
+          }),
+      ),
+    );
+
   return {
     readSummary,
     readSessionUsage,
     readExternalQuotas,
     refreshRates,
     awaitPersisted,
+    readThreadTurnUsage,
   } as const;
 });
 

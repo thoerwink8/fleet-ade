@@ -2253,6 +2253,249 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         event.type === "message.updated" && event.message.role === "assistant",
     );
 
+  it.effect("records one usage row per changing token usage breakdown, deduped and clamped", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "usage-row-thread";
+      const nativeTurnId = "usage-row-turn";
+      // Verbatim tokenUsage payloads from the multi_turn recording: the first two frames carry
+      // cacheWriteInputTokens:0 as shipped. The third drops the cache-write key; that one is a
+      // synthetic older-protocol sample, not part of the recording.
+      const first = {
+        total: {
+          totalTokens: 21426,
+          inputTokens: 21418,
+          cachedInputTokens: 6912,
+          cacheWriteInputTokens: 0,
+          outputTokens: 8,
+          reasoningOutputTokens: 0,
+        },
+        last: {
+          totalTokens: 21426,
+          inputTokens: 21418,
+          cachedInputTokens: 6912,
+          cacheWriteInputTokens: 0,
+          outputTokens: 8,
+          reasoningOutputTokens: 0,
+        },
+        modelContextWindow: 258400,
+      };
+      const second = {
+        total: {
+          totalTokens: 47211,
+          inputTokens: 47195,
+          cachedInputTokens: 28160,
+          cacheWriteInputTokens: 0,
+          outputTokens: 16,
+          reasoningOutputTokens: 0,
+        },
+        last: {
+          totalTokens: 25785,
+          inputTokens: 25777,
+          cachedInputTokens: 21248,
+          cacheWriteInputTokens: 0,
+          outputTokens: 8,
+          reasoningOutputTokens: 0,
+        },
+        modelContextWindow: 258400,
+      };
+      // Compaction resends TokenCount with `last` zeroed out and only an estimated total.
+      const compaction = {
+        total: {
+          totalTokens: 30000,
+          inputTokens: 29900,
+          cachedInputTokens: 20000,
+          cacheWriteInputTokens: 0,
+          outputTokens: 100,
+          reasoningOutputTokens: 0,
+        },
+        last: {
+          totalTokens: 30000,
+          inputTokens: 0,
+          cachedInputTokens: 0,
+          cacheWriteInputTokens: 0,
+          outputTokens: 0,
+          reasoningOutputTokens: 0,
+        },
+        modelContextWindow: 258400,
+      };
+      const third = {
+        total: {
+          totalTokens: 60015,
+          inputTokens: 60000,
+          cachedInputTokens: 21248,
+          outputTokens: 15,
+          reasoningOutputTokens: 3,
+        },
+        last: {
+          totalTokens: 30015,
+          inputTokens: 30000,
+          cachedInputTokens: 21248,
+          outputTokens: 15,
+          reasoningOutputTokens: 3,
+        },
+        modelContextWindow: 258400,
+      };
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "usage-invocation-rows",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId,
+              prompt: "Continue.",
+            }),
+            {
+              type: "emit_inbound",
+              label: "usage-first",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: first,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "usage-repeat",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: first,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "usage-compaction",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: compaction,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "usage-second",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: second,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "usage-third",
+              frame: {
+                method: "thread/tokenUsage/updated",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  tokenUsage: third,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "complete",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+          ],
+        }),
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("usage-invocation-attempt"),
+          text: "Continue.",
+        }),
+      );
+      yield* harness.firstTerminal;
+      const rows = harness.events.flatMap((event) =>
+        event.type === "turn_usage.recorded" ? [event.usage] : [],
+      );
+      assert.lengthOf(rows, 3);
+      assert.deepEqual(
+        rows.map((row) => ({
+          invocationIndex: row.invocationIndex,
+          granularity: row.granularity,
+          uncachedInputTokens: row.uncachedInputTokens,
+          cachedInputTokens: row.cachedInputTokens,
+          cacheCreationTokens: row.cacheCreationTokens,
+          outputTokens: row.outputTokens,
+          reasoningTokens: row.reasoningTokens,
+          model: row.model,
+          durationMs: row.durationMs,
+          reportedCostUsd: row.reportedCostUsd,
+        })),
+        [
+          {
+            invocationIndex: 0,
+            granularity: "invocation",
+            uncachedInputTokens: 14506,
+            cachedInputTokens: 6912,
+            cacheCreationTokens: 0,
+            outputTokens: 8,
+            reasoningTokens: 0,
+            model: null,
+            durationMs: null,
+            reportedCostUsd: null,
+          },
+          {
+            invocationIndex: 1,
+            granularity: "invocation",
+            uncachedInputTokens: 4529,
+            cachedInputTokens: 21248,
+            cacheCreationTokens: 0,
+            outputTokens: 8,
+            reasoningTokens: 0,
+            model: null,
+            durationMs: null,
+            reportedCostUsd: null,
+          },
+          {
+            invocationIndex: 2,
+            granularity: "invocation",
+            uncachedInputTokens: 8752,
+            cachedInputTokens: 21248,
+            cacheCreationTokens: null,
+            outputTokens: 15,
+            reasoningTokens: 3,
+            model: null,
+            durationMs: null,
+            reportedCostUsd: null,
+          },
+        ],
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("keeps an asynchronous Codex question actionable after the turn completes", () =>
     Effect.gen(function* () {
       const nativeThreadId = "async-question-thread";

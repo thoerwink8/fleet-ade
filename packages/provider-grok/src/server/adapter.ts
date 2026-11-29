@@ -1,9 +1,11 @@
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
+  parseXAiTurnUsage,
   XAiPromptFailureText,
   isXAiTaskCompletedWakeNotification,
   xAiRateLimitedErrorCode,
 } from "./xaiAcpExtension.ts";
+import { grokCostTicksToUsd } from "./usage.ts";
 import { discoverGrokSkills, leadingGrokSkillMention } from "./skills.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
@@ -369,6 +371,33 @@ export function makeGrokAcpAdapterFlavor(
     // Grok accepts image blocks despite advertising promptCapabilities.image:false.
     supportsImagePrompts: true,
     supportsCompaction: true,
+    // Grok's turn_completed notification carries per-turn counters; the extension copies them
+    // onto the prompt response and the extras hook reads back the keys ACP drops.
+    reportsPerTurnPromptUsage: true,
+    turnUsageExtras: (usage) => {
+      const raw = parseXAiTurnUsage(usage._meta?.grokTurnUsage);
+      if (raw === undefined) return {};
+      return {
+        ...(raw.apiDurationMs === undefined ? {} : { durationMs: raw.apiDurationMs }),
+        ...(raw.costUsdTicks === undefined
+          ? {}
+          : { reportedCostUsd: grokCostTicksToUsd(raw.costUsdTicks) ?? undefined }),
+        ...(raw.modelUsage.length === 0
+          ? {}
+          : {
+              modelRows: raw.modelUsage.map((entry) => ({
+                model: entry.model,
+                inputTokens: entry.inputTokens,
+                outputTokens: entry.outputTokens,
+                cachedReadTokens: entry.cachedReadTokens,
+                cacheCreationTokens: entry.cacheCreationTokens,
+                reasoningTokens: entry.reasoningTokens,
+                durationMs: entry.apiDurationMs,
+                reportedCostUsd: grokCostTicksToUsd(entry.costUsdTicks ?? null) ?? undefined,
+              })),
+            }),
+      };
+    },
     // Grok expands only a leading `/name`, while the `$` picker inserts `$name` from the
     // `grok inspect` catalog. Ask that catalog again so other `$` text is left alone.
     rewriteUserText: (text, turnInput) => {

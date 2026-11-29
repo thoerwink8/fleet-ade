@@ -8802,6 +8802,193 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("records per-invocation usage rows from real message start and delta usage", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-invocation-usage-rows"),
+          text: "Continue.",
+          attachments: [],
+        }),
+      );
+      // message_start and message_delta payloads copied from the recorded
+      // claude_background_task_wake transcript.
+      const frames = [
+        usageStreamFrame({
+          type: "message_start",
+          message: {
+            id: "msg_011CfNyEdN7oFi6GZwnDtBjJ",
+            model: "claude-sonnet-4-6",
+            usage: {
+              input_tokens: 3,
+              cache_creation_input_tokens: 11897,
+              cache_read_input_tokens: 24699,
+              output_tokens: 8,
+            },
+          },
+        }),
+        usageStreamFrame({
+          type: "message_delta",
+          delta: { stop_reason: "tool_use", stop_sequence: null },
+          usage: {
+            input_tokens: 3,
+            cache_creation_input_tokens: 11897,
+            cache_read_input_tokens: 24699,
+            output_tokens: 202,
+            output_tokens_details: { thinking_tokens: 89 },
+          },
+        }),
+        usageStreamFrame({ type: "message_stop" }),
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000700", result: "Done." }),
+      ];
+      for (const frame of frames) yield* Queue.offer(harness.sdkMessages, frame);
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, "completed");
+      const rows = harness.events.flatMap((event) =>
+        event.type === "turn_usage.recorded" ? [event.usage] : [],
+      );
+      assert.lengthOf(rows, 1);
+      const [row] = rows;
+      assert.equal(row?.granularity, "invocation");
+      assert.equal(row?.nativeInvocationId, "msg_011CfNyEdN7oFi6GZwnDtBjJ");
+      assert.equal(row?.model, "claude-sonnet-4-6");
+      assert.equal(row?.uncachedInputTokens, 3);
+      assert.equal(row?.cachedInputTokens, 24699);
+      assert.equal(row?.cacheCreationTokens, 11897);
+      assert.equal(row?.outputTokens, 202);
+      assert.equal(row?.reasoningTokens, 89);
+      assert.typeOf(row?.durationMs, "number");
+      assert.isAtLeast(row?.durationMs ?? -1, 0);
+      assert.isNull(row?.reportedCostUsd);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("records one turn-granularity usage row when stream usage never reports", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-turn-usage-fallback"),
+          text: "Continue.",
+          attachments: [],
+        }),
+      );
+      // No stream frames at all: the turn row falls back to the terminal usage snapshot.
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000701", result: "Done." }),
+      );
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, "completed");
+      const rows = harness.events.flatMap((event) =>
+        event.type === "turn_usage.recorded" ? [event.usage] : [],
+      );
+      assert.lengthOf(rows, 1);
+      const [row] = rows;
+      assert.equal(row?.granularity, "turn");
+      assert.isNull(row?.nativeInvocationId);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("flushes an unended invocation with null duration when the turn is interrupted", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-interrupt-flush"),
+          text: "Continue.",
+          attachments: [],
+        }),
+      );
+      // Generation starts and reports usage, but message_stop never arrives before the interrupt.
+      yield* harness.offerAndWait(
+        usageStreamFrame({
+          type: "message_start",
+          message: {
+            id: "msg_interrupt_flush",
+            model: "claude-sonnet-4-6",
+            usage: {
+              input_tokens: 5,
+              cache_creation_input_tokens: 100,
+              cache_read_input_tokens: 200,
+              output_tokens: 7,
+            },
+          },
+        }),
+      );
+      yield* harness.offerAndWait(
+        usageStreamFrame({
+          type: "message_delta",
+          delta: { stop_reason: null, stop_sequence: null },
+          usage: {
+            input_tokens: 5,
+            cache_creation_input_tokens: 100,
+            cache_read_input_tokens: 200,
+            output_tokens: 42,
+          },
+        }),
+      );
+      // The CLI answers an interrupt with its own aborted result before message_stop.
+      yield* harness.offerAndWait(
+        makeResultFrame({
+          uuid: "interrupt-flush-result",
+          result: "",
+          terminalReason: "aborted_streaming",
+        }),
+      );
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+      const rows = harness.events.flatMap((event) =>
+        event.type === "turn_usage.recorded" ? [event.usage] : [],
+      );
+      assert.lengthOf(rows, 1);
+      const [row] = rows;
+      assert.equal(row?.granularity, "invocation");
+      assert.equal(row?.nativeInvocationId, "msg_interrupt_flush");
+      assert.equal(row?.uncachedInputTokens, 5);
+      assert.equal(row?.cachedInputTokens, 200);
+      assert.equal(row?.cacheCreationTokens, 100);
+      assert.equal(row?.outputTokens, 42);
+      assert.isNull(row?.durationMs);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect.each(["root", "mcp", "subagent", "remote"] as const)(
     "asks Claude for suggestions only on threads a person drives (%s)",
     (lineage) =>

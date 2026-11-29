@@ -292,6 +292,9 @@ import { ExternalQuotas } from "./externalQuotas.ts";
 import {
   SessionUsage,
   SessionUsageInput,
+  ThreadTurnUsage,
+  ThreadTurnUsageInput,
+  TurnUsageReadError,
   UsagePricing,
   UsageReadError,
   UsageSummary,
@@ -485,6 +488,7 @@ export const WS_METHODS = {
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
   serverGetSessionUsage: "server.getSessionUsage",
+  serverGetThreadTurnUsage: "server.getThreadTurnUsage",
   serverGetExternalQuotas: "server.getExternalQuotas",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
@@ -934,6 +938,12 @@ const WsServerGetSessionUsageRpc = Rpc.make(WS_METHODS.serverGetSessionUsage, {
   payload: SessionUsageInput,
   success: SessionUsage,
   error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+
+const WsServerGetThreadTurnUsageRpc = Rpc.make(WS_METHODS.serverGetThreadTurnUsage, {
+  payload: ThreadTurnUsageInput,
+  success: ThreadTurnUsage,
+  error: Schema.Union([EnvironmentAuthorizationError, TurnUsageReadError]),
 });
 
 const WsServerGetExternalQuotasRpc = Rpc.make(WS_METHODS.serverGetExternalQuotas, {
@@ -1933,6 +1943,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsServerGetUsageSummaryRpc,
   WsServerGetSessionUsageRpc,
+  WsServerGetThreadTurnUsageRpc,
   WsServerGetExternalQuotasRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,

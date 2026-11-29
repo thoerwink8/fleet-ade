@@ -111,6 +111,14 @@ export const layer: Layer.Layer<
           yield* sql`DELETE FROM orchestration_v2_projection_plans`;
           yield* sql`DELETE FROM orchestration_v2_projection_messages`;
           yield* sql`DELETE FROM orchestration_v2_projection_runtime_requests`;
+          // Databases migrated only partway have no turn-usage table yet.
+          const turnUsageTables = yield* sql<{ readonly name: string }>`
+            SELECT name FROM sqlite_master
+            WHERE type = 'table' AND name = 'orchestration_v2_projection_turn_usage'
+          `;
+          if (turnUsageTables.length > 0) {
+            yield* sql`DELETE FROM orchestration_v2_projection_turn_usage`;
+          }
           yield* sql`DELETE FROM orchestration_v2_projection_provider_turns`;
           yield* sql`DELETE FROM orchestration_v2_projection_provider_threads`;
           yield* sql`DELETE FROM orchestration_v2_projection_provider_session_bindings`;

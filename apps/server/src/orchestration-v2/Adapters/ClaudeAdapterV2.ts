@@ -138,6 +138,7 @@ import {
   type RunId,
   type ThreadId,
   resolveIdleCompaction,
+  type TurnTokenUsage,
   isDelegatedAppThread,
 } from "@t3tools/contracts";
 
@@ -309,6 +310,9 @@ export function claudeProviderTurnTokenUsage(
     readonly cache_read_input_tokens?: number | null | undefined;
     readonly cache_creation?: ClaudeCacheCreation | null | undefined;
     readonly output_tokens?: number | null | undefined;
+    readonly output_tokens_details?: {
+      readonly thinking_tokens?: number | null | undefined;
+    } | null;
   },
   maxTokens: number | null,
   updatedAt: string,
@@ -348,6 +352,9 @@ function mergeClaudeStreamUsage(
     readonly cache_creation_input_tokens?: number | null | undefined;
     readonly cache_read_input_tokens?: number | null | undefined;
     readonly output_tokens?: number | null | undefined;
+    readonly output_tokens_details?: {
+      readonly thinking_tokens?: number | null | undefined;
+    } | null;
   },
 ): ClaudeMessageUsage {
   return {
@@ -368,6 +375,7 @@ function mergeClaudeStreamUsage(
       optionalClaudeUsageTokenCount(delta.output_tokens) ??
       optionalClaudeUsageTokenCount(current.output_tokens) ??
       0,
+    output_tokens_details: delta.output_tokens_details ?? current.output_tokens_details ?? null,
   };
 }
 export const CLAUDE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CLAUDE_PROVIDER);
@@ -4831,6 +4839,20 @@ interface ActiveClaudeTurnContext {
     requestedAt?: DateTime.Utc;
     usage: ClaudeMessageUsage | null;
   } | null;
+  // Root messages in first-seen order: per-message usage is emitted once generation ends, and
+  // whatever is left unended flushes when the turn terminalizes. invocationIndex is the order the
+  // message first streamed, so the same message rewrites the same row on replay.
+  readonly usageInvocations: Map<
+    string,
+    {
+      readonly invocationIndex: number;
+      readonly startedAt: DateTime.Utc;
+      model: string | null;
+      usage: ClaudeMessageUsage | null;
+      emitted: boolean;
+    }
+  >;
+  nextUsageInvocationIndex: number;
   compactionTokens: number | undefined;
   readonly toolCalls: Map<string, ActiveClaudeToolCall>;
   // A successful status can precede the boundary that supplies its token counts.
@@ -6058,6 +6080,107 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         });
 
         // Usage without input is a placeholder, not a context measurement.
+        // Fields the stream does not report stay null rather than reading as a zero count.
+        const claudeUsageTokens = (usage: ClaudeMessageUsage) => {
+          const uncached = optionalClaudeUsageTokenCount(usage.input_tokens);
+          const cached = optionalClaudeUsageTokenCount(usage.cache_read_input_tokens);
+          const created = optionalClaudeUsageTokenCount(usage.cache_creation_input_tokens);
+          const output = optionalClaudeUsageTokenCount(usage.output_tokens);
+          const details = usage.output_tokens_details;
+          const thinking =
+            details == null ? undefined : optionalClaudeUsageTokenCount(details.thinking_tokens);
+          return {
+            uncachedInputTokens: uncached ?? null,
+            cachedInputTokens: cached ?? null,
+            cacheCreationTokens: created ?? null,
+            outputTokens: output ?? null,
+            reasoningTokens:
+              thinking !== undefined && output !== undefined
+                ? Math.min(output, thinking)
+                : (thinking ?? null),
+          };
+        };
+
+        // One message reports usage in full exactly once, when its stream ends.
+        const emitClaudeInvocationUsage = Effect.fnUntraced(function* (
+          context: ActiveClaudeTurnContext,
+          messageId: string,
+          endedAt: DateTime.Utc | null,
+        ) {
+          const entry = context.usageInvocations.get(messageId);
+          if (entry === undefined || entry.emitted || entry.usage === null) return;
+          entry.emitted = true;
+          const now = yield* DateTime.now;
+          const end = endedAt ?? now;
+          const durationMs = Math.max(
+            0,
+            DateTime.toEpochMillis(end) - DateTime.toEpochMillis(entry.startedAt),
+          );
+          yield* emitProviderEvent({
+            type: "turn_usage.recorded",
+            driver: CLAUDE_PROVIDER,
+            threadId: context.input.threadId,
+            usage: {
+              threadId: context.input.threadId,
+              providerTurnId: context.providerTurnId,
+              driver: CLAUDE_PROVIDER,
+              turnOrdinal: context.providerTurnOrdinal,
+              invocationIndex: entry.invocationIndex,
+              granularity: "invocation",
+              nativeInvocationId: messageId,
+              model: entry.model,
+              ...claudeUsageTokens(entry.usage),
+              startedAt: DateTime.formatIso(entry.startedAt),
+              endedAt: DateTime.formatIso(end),
+              // Ending before message_stop (a terminal flush) leaves generation time unbounded.
+              durationMs: endedAt === null ? null : durationMs,
+              reportedCostUsd: null,
+            },
+          });
+        });
+
+        // The turn row carries the same main-agent totals the UI already shows, so every turn has
+        // a queryable usage record even when per-invocation detail never streamed.
+        const emitClaudeTurnUsage = Effect.fnUntraced(function* (
+          context: ActiveClaudeTurnContext,
+          usage: TurnTokenUsage,
+          completedAt: DateTime.Utc | null,
+        ) {
+          if (usage.usageStatus === "unavailable") return;
+          if ([...context.usageInvocations.values()].some((entry) => entry.emitted)) return;
+          const endedAt = completedAt ?? (yield* DateTime.now);
+          const inputTokens = usage.inputTokens;
+          const cached = usage.cachedInputTokens ?? null;
+          const created = usage.cacheCreationTokens ?? null;
+          yield* emitProviderEvent({
+            type: "turn_usage.recorded",
+            driver: CLAUDE_PROVIDER,
+            threadId: context.input.threadId,
+            usage: {
+              threadId: context.input.threadId,
+              providerTurnId: context.providerTurnId,
+              driver: CLAUDE_PROVIDER,
+              turnOrdinal: context.providerTurnOrdinal,
+              invocationIndex: 0,
+              granularity: "turn",
+              nativeInvocationId: null,
+              model: usage.models?.[0] ?? null,
+              uncachedInputTokens:
+                inputTokens === undefined
+                  ? null
+                  : Math.max(0, inputTokens - (cached ?? 0) - (created ?? 0)),
+              cachedInputTokens: cached,
+              cacheCreationTokens: created,
+              outputTokens: usage.outputTokens ?? null,
+              reasoningTokens: usage.reasoningTokens ?? null,
+              startedAt: context.startedAt === null ? null : DateTime.formatIso(context.startedAt),
+              endedAt: DateTime.formatIso(endedAt),
+              durationMs: null,
+              reportedCostUsd: null,
+            },
+          });
+        });
+
         const emitContextUsage = Effect.fnUntraced(function* (
           context: ActiveClaudeTurnContext,
           usage: ClaudeMessageUsage | number,
@@ -8989,6 +9112,28 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           const threadDisposition = input.threadDisposition ?? "reusable";
+          const turnUsage = normalizeClaudeTurnTokenUsage(
+            input.result,
+            input.context.subagentsByTaskId.size > 0 || input.context.subagentsByToolUseId.size > 0,
+            input.status,
+            input.context.steeredSegmentUsage,
+            {
+              rootModels: input.context.rootModels,
+              ...(input.result === undefined
+                ? {}
+                : {
+                    ledger: addClaudeLedgerUsage(
+                      input.context.steeredLedgerUsage,
+                      resultLedgerUsage.get(input.result),
+                    ),
+                  }),
+            },
+          );
+          // Interrupts end generation without a message_stop; the turn flush closes those rows.
+          for (const messageId of input.context.usageInvocations.keys()) {
+            yield* emitClaudeInvocationUsage(input.context, messageId, null);
+          }
+          yield* emitClaudeTurnUsage(input.context, turnUsage, input.completedAt);
           const terminalEvent: ProviderAdapter.ProviderAdapterV2Event =
             input.status === "failed"
               ? {
@@ -9032,24 +9177,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     status: input.status,
                     completedAt: input.completedAt,
                   }),
-                  turnTokenUsage: normalizeClaudeTurnTokenUsage(
-                    input.result,
-                    input.context.subagentsByTaskId.size > 0 ||
-                      input.context.subagentsByToolUseId.size > 0,
-                    input.status,
-                    input.context.steeredSegmentUsage,
-                    {
-                      rootModels: input.context.rootModels,
-                      ...(input.result === undefined
-                        ? {}
-                        : {
-                            ledger: addClaudeLedgerUsage(
-                              input.context.steeredLedgerUsage,
-                              resultLedgerUsage.get(input.result),
-                            ),
-                          }),
-                    },
-                  ),
+                  turnTokenUsage: turnUsage,
                 },
               }),
               // Emit the roster before root settlement so writeFinalRunEvents preserves it.
@@ -10271,13 +10399,31 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               context.assistant.streamBlocks.clear();
               const usage: ClaudeMessageUsage = event.message.usage ?? {};
               context.streamUsage = { messageId: event.message.id, usage };
+              if (!context.usageInvocations.has(event.message.id)) {
+                context.usageInvocations.set(event.message.id, {
+                  invocationIndex: context.nextUsageInvocationIndex++,
+                  startedAt: yield* DateTime.now,
+                  model: typeof event.message.model === "string" ? event.message.model : null,
+                  usage: null,
+                  emitted: false,
+                });
+              }
+              const invocation = context.usageInvocations.get(event.message.id);
+              if (invocation !== undefined) invocation.usage = usage;
               yield* emitContextUsage(context, usage, true);
             } else if (event.type === "message_delta") {
               const usage: typeof event.usage | null | undefined = event.usage;
               const stream = context.streamUsage;
               if (stream?.usage && usage != null) {
                 stream.usage = mergeClaudeStreamUsage(stream.usage, usage);
+                const invocation = context.usageInvocations.get(stream.messageId);
+                if (invocation !== undefined) invocation.usage = stream.usage;
                 yield* emitContextUsage(context, stream.usage);
+              }
+            } else if (event.type === "message_stop") {
+              const stream = context.streamUsage;
+              if (stream !== null) {
+                yield* emitClaudeInvocationUsage(context, stream.messageId, yield* DateTime.now);
               }
             } else if (
               event.type === "content_block_start" &&
@@ -12780,6 +12926,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               compactionFailure: null,
               steeredSegmentUsage: [],
               steersClosed: false,
+              usageInvocations: new Map(),
+              nextUsageInvocationIndex: 0,
               steeredLedgerUsage: { inputTokens: 0, outputTokens: 0 },
               rootModels: new Set(),
               subagentsByTaskId: new Map(),

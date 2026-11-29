@@ -1,6 +1,14 @@
 import * as Schema from "effect/Schema";
 
-import { ForwardCompatibleArray, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  ForwardCompatibleArray,
+  NonNegativeInt,
+  PositiveInt,
+  ProviderTurnId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
+import { ProviderDriverKind } from "./providerInstance.ts";
 
 /** Bump for incompatible UsageSummary changes; skipped unknown array variants need no bump. */
 export const USAGE_CONTRACT_VERSION = 6 as const;
@@ -187,5 +195,66 @@ export class UsageReadError extends Schema.TaggedError<UsageReadError>()("UsageR
 }) {
   override get message(): string {
     return `Usage read failed (${this.reason}): ${this.detail}`;
+  }
+}
+
+/**
+ * One stored usage sample for a provider turn. `granularity` is `invocation` when the provider
+ * reports usage per model call, or `turn` when only a per-turn total exists. Token fields are
+ * null when the provider does not report them; they are never zero-filled. Uncached input tokens
+ * exclude cached reads and cache writes.
+ */
+export const TurnUsageRecord = Schema.Struct({
+  threadId: ThreadId,
+  providerTurnId: ProviderTurnId,
+  driver: ProviderDriverKind,
+  turnOrdinal: PositiveInt,
+  invocationIndex: NonNegativeInt,
+  /**
+   * `invocation` rows are one model call each. `turn` rows are per-turn totals; a provider that
+   * splits usage per model writes several turn rows for one turn, so neither row count nor
+   * invocationIndex counts model calls.
+   */
+  granularity: Schema.Literals(["invocation", "turn"]),
+  /** Provider-native invocation identity, such as a Claude message id, when one exists. */
+  nativeInvocationId: Schema.NullOr(TrimmedNonEmptyString),
+  model: Schema.NullOr(TrimmedNonEmptyString),
+  uncachedInputTokens: Schema.NullOr(NonNegativeInt),
+  cachedInputTokens: Schema.NullOr(NonNegativeInt),
+  cacheCreationTokens: Schema.NullOr(NonNegativeInt),
+  outputTokens: Schema.NullOr(NonNegativeInt),
+  reasoningTokens: Schema.NullOr(NonNegativeInt),
+  /** Server-observed start of the invocation or turn; null when the stream marks no start. */
+  startedAt: Schema.NullOr(Schema.String),
+  /** End of the usage observation: generation end for invocations, turn end for turn totals. */
+  endedAt: Schema.String,
+  /** Generation time in milliseconds; null when neither the provider nor its stream bounds it. */
+  durationMs: Schema.NullOr(NonNegativeInt),
+  /** Provider-reported cost in USD, unpriced when null. */
+  reportedCostUsd: Schema.NullOr(Schema.Number),
+});
+export type TurnUsageRecord = typeof TurnUsageRecord.Type;
+
+export const ThreadTurnUsageInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type ThreadTurnUsageInput = typeof ThreadTurnUsageInput.Type;
+
+export const ThreadTurnUsage = Schema.Struct({
+  threadId: ThreadId,
+  records: ForwardCompatibleArray(TurnUsageRecord),
+});
+export type ThreadTurnUsage = typeof ThreadTurnUsage.Type;
+
+export class TurnUsageReadError extends Schema.TaggedError<TurnUsageReadError>()(
+  "TurnUsageReadError",
+  {
+    threadId: ThreadId,
+    reason: Schema.Literals(["queryFailed"]),
+    detail: TrimmedNonEmptyString,
+  },
+) {
+  override get message(): string {
+    return `Turn usage read failed (${this.reason}): ${this.detail}`;
   }
 }

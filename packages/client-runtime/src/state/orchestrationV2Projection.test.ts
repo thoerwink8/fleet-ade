@@ -9,6 +9,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   NodeId,
+  ProviderDriverKind,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
@@ -106,6 +107,36 @@ const emptyProjection = {
 } as OrchestrationV2ThreadProjection;
 
 describe("applyOrchestrationV2ProjectionEvent", () => {
+  it("returns the same projection reference for usage rows the client never renders", () => {
+    const projection = { ...emptyProjection };
+    const next = applyOrchestrationV2ProjectionEvent(projection, {
+      id: "usage-recorded" as OrchestrationV2DomainEvent["id"],
+      type: "provider-turn-usage.recorded",
+      threadId,
+      occurredAt: now,
+      payload: {
+        threadId,
+        providerTurnId: ProviderTurnId.make("provider-turn-usage-ref"),
+        driver: ProviderDriverKind.make("codex"),
+        turnOrdinal: 1,
+        invocationIndex: 0,
+        granularity: "invocation",
+        nativeInvocationId: null,
+        model: null,
+        uncachedInputTokens: 10,
+        cachedInputTokens: null,
+        cacheCreationTokens: null,
+        outputTokens: 5,
+        reasoningTokens: null,
+        startedAt: null,
+        endedAt: DateTime.formatIso(now),
+        durationMs: null,
+        reportedCostUsd: null,
+      },
+    });
+    expect(next).toBe(projection);
+  });
+
   it("applies a compact PR sync without replacing other links or thread metadata", () => {
     const link = (number: number): ThreadPullRequestLink => ({
       host: "github.com",

@@ -390,6 +390,33 @@ describe("AcpRegistryAdapterV2", () => {
     assert.notInclude(rejected.message, "private-key");
     assert.notInclude(rejected.message, "token=secret");
   });
+  it.effect("records one null-carrying turn usage row when the agent reports no usage", () =>
+    Effect.gen(function* () {
+      const session = yield* openRegistryReplaySession([
+        ...acpFrames.open,
+        ...acpFrames.prompt(1),
+        acpFrames.idle("end_turn"),
+        acpFrames.closeRequest,
+        acpFrames.closed,
+      ]);
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const seen = yield* session.until((event) => event.type === "turn.terminal");
+      const rows = seen.flatMap((event) =>
+        event.type === "turn_usage.recorded" ? [event.usage] : [],
+      );
+      assert.lengthOf(rows, 1);
+      const [row] = rows;
+      assert.equal(row?.granularity, "turn");
+      assert.isNull(row?.model);
+      assert.isNull(row?.uncachedInputTokens);
+      assert.isNull(row?.cachedInputTokens);
+      assert.isNull(row?.cacheCreationTokens);
+      assert.isNull(row?.outputTokens);
+      assert.isNull(row?.reasoningTokens);
+      assert.isNull(row?.durationMs);
+      assert.isNull(row?.reportedCostUsd);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
 
   describe("the agent's own pickers", () => {
     type Frame = Record<string, unknown>;

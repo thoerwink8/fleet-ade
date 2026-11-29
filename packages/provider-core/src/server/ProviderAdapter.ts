@@ -33,6 +33,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  TurnUsageRecord,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
@@ -102,6 +103,12 @@ export const ProviderAdapterV2Event = Schema.Union([
     driver: ProviderDriverKind,
     threadId: Schema.optional(ThreadId),
     providerTurn: OrchestrationV2ProviderTurn,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("turn_usage.recorded"),
+    driver: ProviderDriverKind,
+    threadId: ThreadId,
+    usage: TurnUsageRecord,
   }),
   Schema.Struct({
     type: Schema.Literal("node.updated"),
