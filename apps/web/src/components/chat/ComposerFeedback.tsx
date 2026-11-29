@@ -6,10 +6,8 @@ import { MessageSquareIcon } from "lucide-react";
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { Button } from "../ui/button";
-import {
-  withComposerBannerActionFailure,
-  type ComposerBannerActionFailure,
-} from "./composerSendFailure.logic";
+import { withComposerBannerActionFailure } from "./composerBannerActionFailure";
+import type { ComposerBannerActionFailure } from "./composerSendFailure.logic";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 
 export function feedbackBannerItem(

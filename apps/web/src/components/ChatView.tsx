@@ -38,7 +38,9 @@ import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFind, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
 import {
-  scopedComposerBannerActionFailureId,
+  dismissComposerBannerActionFailure,
+  recordComposerBannerActionFailure,
+  visibleComposerBannerActionFailures,
   type ComposerBannerActionFailure,
 } from "./chat/composerSendFailure.logic";
 import { usageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
@@ -1161,24 +1163,18 @@ export default function ChatView(props: ChatViewProps) {
     Readonly<Record<string, ComposerBannerActionFailure>>
   >({});
   const reportBannerActionFailure = (id: string, failure: ComposerBannerActionFailure) => {
-    const scopedId = scopedComposerBannerActionFailureId(routeThreadKey, id);
-    setBannerActionFailures((current) => ({ ...current, [scopedId]: failure }));
+    setBannerActionFailures((current) =>
+      recordComposerBannerActionFailure(current, routeThreadKey, id, failure),
+    );
   };
   const dismissBannerActionFailure = (id: string) => {
-    const scopedId = scopedComposerBannerActionFailureId(routeThreadKey, id);
-    setBannerActionFailures((current) => {
-      if (!(scopedId in current)) return current;
-      const next = { ...current };
-      delete next[scopedId];
-      return next;
-    });
+    setBannerActionFailures((current) =>
+      dismissComposerBannerActionFailure(current, routeThreadKey, id),
+    );
   };
-  const visibleBannerActionFailures = Object.fromEntries(
-    Object.keys(bannerActionFailures).flatMap((id) => {
-      const scopedId = scopedComposerBannerActionFailureId(routeThreadKey, id);
-      const failure = bannerActionFailures[scopedId];
-      return failure ? [[id, failure] as const] : [];
-    }),
+  const visibleBannerActionFailures = visibleComposerBannerActionFailures(
+    bannerActionFailures,
+    routeThreadKey,
   );
   const { projectCloneBannerItem, projectCloneSendBlockReason } = useProjectCloneBanner(
     activeProjectRef,

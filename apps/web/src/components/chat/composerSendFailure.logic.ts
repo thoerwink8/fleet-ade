@@ -1,42 +1,46 @@
-import { createElement, Fragment } from "react";
-
-import type { ComposerBannerStackItem } from "./ComposerBannerStack";
-import { ErrorDetailsDisclosure } from "./ErrorDetailsDisclosure";
-
 export interface ComposerBannerActionFailure {
   readonly title: string;
   readonly description: string;
   readonly detail?: string;
 }
 
-export function withComposerBannerActionFailure(
-  item: ComposerBannerStackItem,
-  failure: ComposerBannerActionFailure | undefined,
-  onDismiss: () => void,
-): ComposerBannerStackItem {
-  if (!failure) return item;
-  return {
-    ...item,
-    variant: "error",
-    title: failure.title,
-    description: failure.description,
-    dismissLabel: "关闭操作错误",
-    onDismiss,
-    children:
-      failure.detail === undefined
-        ? null
-        : createElement(
-            Fragment,
-            null,
-            item.children,
-            createElement(ErrorDetailsDisclosure, { detail: failure.detail }),
-          ),
-  };
+export type ComposerBannerActionFailureState = Readonly<
+  Record<string, ComposerBannerActionFailure>
+>;
+
+/** Records failures under their originating thread so shared banner ids cannot leak stale copy. */
+export function recordComposerBannerActionFailure(
+  state: ComposerBannerActionFailureState,
+  threadKey: string,
+  id: string,
+  failure: ComposerBannerActionFailure,
+): ComposerBannerActionFailureState {
+  return { ...state, [`${threadKey}:${id}`]: failure };
 }
 
-/** Namespaces failures by thread so a shared banner id cannot leak stale copy across threads. */
-export function scopedComposerBannerActionFailureId(threadKey: string, id: string): string {
-  return `${threadKey}:${id}`;
+export function dismissComposerBannerActionFailure(
+  state: ComposerBannerActionFailureState,
+  threadKey: string,
+  id: string,
+): ComposerBannerActionFailureState {
+  const scopedId = `${threadKey}:${id}`;
+  if (!(scopedId in state)) return state;
+  const next = { ...state };
+  delete next[scopedId];
+  return next;
+}
+
+/** Rekeys failures by original banner id, exposing only entries from the active thread. */
+export function visibleComposerBannerActionFailures(
+  state: ComposerBannerActionFailureState,
+  threadKey: string,
+): ComposerBannerActionFailureState {
+  const prefix = `${threadKey}:`;
+  return Object.fromEntries(
+    Object.entries(state).flatMap(([scopedId, failure]) =>
+      scopedId.startsWith(prefix) ? [[scopedId.slice(prefix.length), failure] as const] : [],
+    ),
+  );
 }
 
 import { composerTargetKey } from "../../composerDraftStore";

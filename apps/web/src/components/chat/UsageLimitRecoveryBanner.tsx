@@ -17,10 +17,8 @@ import { OpenAI } from "../Icons";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { InlineButton } from "../ui/button";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
-import {
-  withComposerBannerActionFailure,
-  type ComposerBannerActionFailure,
-} from "./composerSendFailure.logic";
+import { withComposerBannerActionFailure } from "./composerBannerActionFailure";
+import type { ComposerBannerActionFailure } from "./composerSendFailure.logic";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 
 type RecoveryProps = {

@@ -2,10 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   clearComposerSendFailure,
-  scopedComposerBannerActionFailureId,
+  dismissComposerBannerActionFailure,
+  recordComposerBannerActionFailure,
   upsertComposerSendFailure,
+  visibleComposerBannerActionFailures,
   visibleComposerSendFailures,
-  withComposerBannerActionFailure,
   type ComposerSendFailure,
   type ComposerSendFailureState,
 } from "./composerSendFailure.logic";
@@ -106,42 +107,15 @@ describe("clearComposerSendFailure", () => {
   });
 });
 
-describe("withComposerBannerActionFailure", () => {
-  const item = {
-    id: "b",
-    variant: "warning" as const,
-    icon: null,
-    title: "已达到用量上限",
-    description: "17:30 重置",
-    dismissLabel: "关闭警告",
-  };
-
-  it("returns the original item when no failure is attached", () => {
-    expect(withComposerBannerActionFailure(item, undefined, () => {})).toBe(item);
-  });
-
-  it("replaces the banner in place with the failure copy and its own dismiss", () => {
-    const onDismiss = () => {};
-    const next = withComposerBannerActionFailure(
-      item,
-      { title: "无法暂缓会话", description: "重置时间已过" },
-      onDismiss,
-    );
-    expect(next.id).toBe("b");
-    expect(next.variant).toBe("error");
-    expect(next.title).toBe("无法暂缓会话");
-    expect(next.description).toBe("重置时间已过");
-    expect(next.onDismiss).toBe(onDismiss);
-  });
-});
-
-describe("scopedComposerBannerActionFailureId", () => {
-  it("prevents a shared environment banner id from reading another thread's failure", () => {
+describe("thread-scoped banner action failures", () => {
+  it("records, reads, and dismisses shared environment banner ids without cross-thread leakage", () => {
+    const failure = { title: "无法重新连接电脑", description: "旧失败" };
     const id = "environment-unavailable:local";
-    const previousThreadKey = scopedComposerBannerActionFailureId("thread-a", id);
-    const nextThreadKey = scopedComposerBannerActionFailureId("thread-b", id);
-    expect(nextThreadKey).not.toBe(previousThreadKey);
-    const failures = { [previousThreadKey]: { title: "无法重新连接电脑", description: "旧失败" } };
-    expect(failures[nextThreadKey as keyof typeof failures]).toBeUndefined();
+    const recorded = recordComposerBannerActionFailure({}, "thread-a", id, failure);
+    expect(visibleComposerBannerActionFailures(recorded, "thread-a")).toEqual({ [id]: failure });
+    expect(visibleComposerBannerActionFailures(recorded, "thread-b")).toEqual({});
+    const dismissed = dismissComposerBannerActionFailure(recorded, "thread-a", id);
+    expect(visibleComposerBannerActionFailures(dismissed, "thread-a")).toEqual({});
+    expect(dismissComposerBannerActionFailure(recorded, "thread-b", id)).toBe(recorded);
   });
 });

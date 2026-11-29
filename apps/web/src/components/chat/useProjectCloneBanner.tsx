@@ -5,10 +5,8 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { DownloadIcon } from "lucide-react";
-import {
-  withComposerBannerActionFailure,
-  type ComposerBannerActionFailure,
-} from "./composerSendFailure.logic";
+import { withComposerBannerActionFailure } from "./composerBannerActionFailure";
+import type { ComposerBannerActionFailure } from "./composerSendFailure.logic";
 import {
   presentVersionControlError,
   projectCloneFailureDescription,
