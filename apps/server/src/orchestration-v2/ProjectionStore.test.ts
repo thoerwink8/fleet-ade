@@ -2751,6 +2751,76 @@ it.effect("SQL projection keeps background thread updates out of updatedAt", () 
   backgroundThreadUpdatesKeepTimestamp.pipe(Effect.provide(layerTest)),
 );
 
+it.effect("SQL projection upserts turn usage rows idempotently on replay", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread-turn-usage-upsert");
+    const now = yield* DateTime.now;
+    const row = (outputTokens: number) => ({
+      threadId,
+      providerTurnId: ProviderTurnId.make("turn-upsert-1"),
+      driver,
+      turnOrdinal: 1,
+      invocationIndex: 0,
+      granularity: "invocation" as const,
+      nativeInvocationId: "msg_1",
+      model: "claude-fable-5",
+      uncachedInputTokens: 3,
+      cachedInputTokens: 24_000,
+      cacheCreationTokens: 11_000,
+      outputTokens,
+      reasoningTokens: 89,
+      startedAt: DateTime.formatIso(now),
+      endedAt: DateTime.formatIso(DateTime.add(now, { seconds: 4 })),
+      durationMs: 4_000,
+      reportedCostUsd: null,
+    });
+    for (const [index, usage] of [row(100), row(200), row(8)].entries()) {
+      yield* store.apply({
+        id: EventId.make(`event:turn-usage-upsert:${index}`),
+        type: "provider-turn-usage.recorded",
+        threadId,
+        occurredAt: now,
+        payload: usage,
+      });
+    }
+    yield* store.apply({
+      id: EventId.make("event:turn-usage-upsert:second-invocation"),
+      type: "provider-turn-usage.recorded",
+      threadId,
+      occurredAt: now,
+      payload: { ...row(50), invocationIndex: 1, nativeInvocationId: "msg_2" },
+    });
+    const rows = yield* sql<{
+      readonly provider_turn_id: string;
+      readonly invocation_index: number;
+      readonly output_tokens: number | null;
+      readonly native_invocation_id: string | null;
+    }>`
+      SELECT provider_turn_id, invocation_index, output_tokens, native_invocation_id
+      FROM orchestration_v2_projection_turn_usage
+      WHERE thread_id = ${threadId}
+      ORDER BY invocation_index
+    `;
+    // Invocation 0 rewrote the same row three times rather than duplicating it.
+    assert.deepEqual(rows, [
+      {
+        provider_turn_id: "turn-upsert-1",
+        invocation_index: 0,
+        output_tokens: 8,
+        native_invocation_id: "msg_1",
+      },
+      {
+        provider_turn_id: "turn-upsert-1",
+        invocation_index: 1,
+        output_tokens: 50,
+        native_invocation_id: "msg_2",
+      },
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 const runlessNativeSubagentNeedsRecovery = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const threadId = yield* addRolledBackRecoveryCandidate("runless-native-recovery");
