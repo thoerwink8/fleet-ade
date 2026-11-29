@@ -601,8 +601,9 @@ export function LiveWorkEntryTimelineRow({
   const ctx = use(TimelineRowCtx);
   const { turnStartedAt } = use(TimelineRowActivityCtx);
   const threadTarget = useThreadReadTarget(row.entry, ctx.activeThreadEnvironmentId);
+  // Tense follows the step's own state: running reads 正在跑, finished reads 跑了.
   const label = describeWorkStep(row.entry, {
-    active: row.active,
+    active: false,
     fallbackLabel: liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active),
   });
   const threadLabel = threadReadLabel(label, threadTarget);

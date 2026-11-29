@@ -77,7 +77,7 @@ import {
 } from "@t3tools/shared/toolActivity";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { agentOutputSilenceSince } from "./TimelineWorkGroupRows.logic";
-import { summarizeTurnWork } from "./workStepSentence.logic";
+import { describeWorkStep, summarizeTurnWork } from "./workStepSentence.logic";
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -146,7 +146,10 @@ function singleToolCallLabel(entry: WorkLogEntry): string {
     item?.type === "dynamic_tool" ? dynamicToolTitle(item.toolName, item.input, item.title) : null;
   if (title) return title;
   if (entry.itemType === "web_search") return entry.toolTitle ?? "网络搜索";
-  return workEntryDisplayLabel(entry, undefined);
+  return describeWorkStep(entry, {
+    active: false,
+    fallbackLabel: workEntryDisplayLabel(entry, undefined),
+  });
 }
 
 function workEntryToolDataRecord(entry: WorkLogEntry): Record<string, unknown> | undefined {
@@ -1751,6 +1754,15 @@ export function deriveMessagesTimelineRows(input: {
     ? lastResponseBoundaryIndex(timelineEntries) + 1
     : timelineEntries.length;
 
+  // The default stream shows each step as its own row. While the turn runs, the steps since the
+  // last message fold under the one live status line instead, so a long turn is one line, not
+  // hundreds. Thinking and finished steps join it; the line's list shows them one per row.
+  const semanticTailEntryJoinsLiveGroup = (entry: WorkLogEntry) =>
+    entry.itemType === "reasoning" ||
+    entry.tone === "thinking" ||
+    workEntryIsInActiveRun(entry) ||
+    (workLogEntryIsToolLike(entry) && runIdIsActiveResponse(entry.runId));
+
   const activeToolEntries: Array<Extract<TimelineEntry, { kind: "work" }>> = [];
   if (input.isWorking && (unsettledRunId !== null || runlessWorkActive)) {
     let tailAttemptId: string | null | undefined;
@@ -1771,10 +1783,7 @@ export function deriveMessagesTimelineRows(input: {
         collapsedSupersededEntryIds.has(entry.id) ||
         foldsByAnchorEntryId.has(entry.id) ||
         supersededFoldsByAnchorEntryId.has(entry.id) ||
-        (input.semanticWorkStream === true &&
-          (entry.entry.itemType === "reasoning" ||
-            entry.entry.tone === "thinking" ||
-            !workEntryIsInActiveRun(entry.entry)))
+        (input.semanticWorkStream === true && !semanticTailEntryJoinsLiveGroup(entry.entry))
       ) {
         break;
       }
