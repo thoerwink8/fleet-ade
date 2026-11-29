@@ -36,6 +36,7 @@ import {
 
 import * as FleetSummary from "../ledger/FleetSummary.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
 import {
   CHILD_SUMMARY_SILENCE_REASON,
@@ -47,6 +48,7 @@ import {
   offerPush,
   parseChildSummaryCursor,
   toSummaryItem,
+  type ProviderModelSnapshot,
   type PushLane,
   type RemoteLinkState,
   type RemoteSummaryFacts,
@@ -343,6 +345,18 @@ export class ChildSessionSummary extends Context.Service<
 
       const assist = yield* Effect.serviceOption(CommandAssist.CommandAssist);
       const orchestrator = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
+      const providerRegistry = yield* Effect.serviceOption(ProviderRegistry);
+
+      // Live snapshots name models the bundled manifest does not list (Grok, ACP, newer slugs).
+      const providerSnapshots = Effect.gen(function* () {
+        if (Option.isNone(providerRegistry)) return undefined;
+        const providers = yield* providerRegistry.value.getProviders;
+        return providers.map((provider): ProviderModelSnapshot => ({
+          instanceId: provider.instanceId,
+          driver: provider.driver,
+          models: provider.models,
+        }));
+      });
 
       const warnSql = (operation: string, threadId: ThreadId) => (error: unknown) =>
         Effect.logWarning("child-summary.assist-read-failed", { operation, threadId, error });
@@ -602,7 +616,11 @@ export class ChildSessionSummary extends Context.Service<
         writeSemaphore.withPermits(1)(
           Effect.gen(function* () {
             const nowMs = yield* Clock.currentTimeMillis;
-            const derived = deriveChildSummary(facts, nowMs);
+            const providers = yield* providerSnapshots;
+            const derived = deriveChildSummary(
+              providers === undefined ? facts : { ...facts, providers },
+              nowMs,
+            );
             const previous = yield* getRow(facts.threadId);
             if (
               previous !== null &&
@@ -685,8 +703,10 @@ export class ChildSessionSummary extends Context.Service<
           Effect.gen(function* () {
             const nowMs = yield* Clock.currentTimeMillis;
             const previous = yield* getRow(input.threadId);
+            const providers = yield* providerSnapshots;
             const derived = deriveRemoteChildSummary({
               ...input,
+              ...(providers === undefined ? {} : { providers }),
               previousActivity: previous?.activity ?? null,
               previousBranch: previous?.branch ?? null,
               previousCommit: previous?.commitSha ?? null,

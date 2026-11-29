@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   ACP_REGISTRY_UNDISCOVERED_MODEL,
+  ANTIGRAVITY_DEFAULT_MODEL,
   EnvironmentId,
   GROK_BUILT_IN_MODEL,
   PROVIDER_DISPLAY_NAMES,
@@ -10,6 +11,7 @@ import {
   type FleetSummaryRow,
 } from "@t3tools/contracts";
 
+import { BUNDLED_MODEL_MANIFEST, resolveProviderCatalog } from "../provider/ModelManifest.ts";
 import {
   deriveChildSummary,
   deriveRemoteChildSummary,
@@ -40,6 +42,12 @@ const base = (patch: Partial<SummaryFacts> = {}): SummaryFacts => ({
   grandchildCount: 0,
   ...patch,
 });
+
+const snapshot = (
+  instanceId: string,
+  driver: string,
+  models: ReadonlyArray<{ readonly slug: string; readonly name: string }>,
+) => ({ instanceId, driver, models });
 
 const row = (patch: Partial<ChildSummaryListItem> = {}): ChildSummaryListItem => ({
   threadId: child,
@@ -97,12 +105,71 @@ it("fills ACP Registry with the undiscovered-model display name", () => {
   assert.strictEqual(derived.list.agent?.model, ACP_REGISTRY_UNDISCOVERED_MODEL.name);
 });
 
-it("leaves the agent off when the model has no display name", () => {
-  const missing = deriveChildSummary(
+it("names a Grok model the manifest does not list from the provider snapshot", () => {
+  const driver = ProviderDriverKind.make("grok");
+  const derived = deriveChildSummary(
+    base({
+      driver,
+      modelSlug: "grok-5-fast",
+      providers: [snapshot("grok", "grok", [{ slug: "grok-5-fast", name: "Grok 5 Fast" }])],
+    }),
+    0,
+  );
+  assert.deepStrictEqual(derived.list.agent, { provider: "Grok", model: "Grok 5 Fast" });
+  const bare = deriveChildSummary(base({ driver, modelSlug: "grok-5-fast" }), 0);
+  assert.deepStrictEqual(bare.list.agent, { provider: "Grok", model: "grok-5-fast" });
+});
+
+it("falls back to the raw slug for a Codex model outside the manifest", () => {
+  const derived = deriveChildSummary(
     base({ driver: "codex", modelSlug: "not-a-catalog-model" }),
     0,
   );
-  assert.strictEqual(missing.list.agent, undefined);
+  assert.deepStrictEqual(derived.list.agent, { provider: "Codex", model: "not-a-catalog-model" });
+  const other = deriveChildSummary(
+    base({
+      driver: "codex",
+      modelSlug: "not-a-catalog-model",
+      providers: [snapshot("codex", "codex", [{ slug: "other", name: "Other" }])],
+    }),
+    0,
+  );
+  assert.strictEqual(other.list.agent?.model, "not-a-catalog-model");
+});
+
+it("matches a custom instance snapshot ahead of the driver's other snapshots", () => {
+  const derived = deriveChildSummary(
+    base({
+      driver: "claudeAgent",
+      providerInstanceId: "claude-work",
+      modelSlug: "claude-x",
+      providers: [
+        snapshot("claudeAgent", "claudeAgent", [{ slug: "claude-x", name: "Default X" }]),
+        snapshot("claude-work", "claudeAgent", [{ slug: "claude-x", name: "Work X" }]),
+      ],
+    }),
+    0,
+  );
+  assert.deepStrictEqual(derived.list.agent, { provider: "Claude", model: "Work X" });
+});
+
+it("resolves the Antigravity default slug to the catalog default model", () => {
+  const derived = deriveChildSummary(
+    base({ driver: "antigravity", modelSlug: ANTIGRAVITY_DEFAULT_MODEL }),
+    0,
+  );
+  const catalog = resolveProviderCatalog(
+    BUNDLED_MODEL_MANIFEST,
+    ProviderDriverKind.make("antigravity"),
+  );
+  const defaultName = catalog?.models.find(
+    (model) => model.slug === catalog.defaultChatModel,
+  )?.name;
+  assert.ok(defaultName !== undefined && defaultName !== ANTIGRAVITY_DEFAULT_MODEL);
+  assert.deepStrictEqual(derived.list.agent, { provider: "Antigravity", model: defaultName });
+});
+
+it("leaves the agent off when the provider is not one we display", () => {
   const remote = deriveChildSummary(base({ driver: "remote", modelSlug: "gpt-6-astra" }), 0);
   assert.strictEqual(remote.list.agent, undefined);
 });

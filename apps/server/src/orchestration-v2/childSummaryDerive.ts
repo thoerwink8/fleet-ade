@@ -20,6 +20,12 @@ import {
   isProviderDriverKind,
 } from "@t3tools/contracts";
 
+import {
+  formatModelDisplayName,
+  resolveCatalogModel,
+  type ModelDisplayCandidate,
+} from "@t3tools/shared/modelDisplay";
+
 import { BUNDLED_MODEL_MANIFEST, resolveProviderCatalog } from "../provider/ModelManifest.ts";
 
 export const CHILD_SUMMARY_SILENCE_REASON = "没动静";
@@ -83,6 +89,8 @@ export interface SummaryFacts {
   /** Default instances use the driver kind as the id. */
   readonly providerInstanceId?: string | null;
   readonly modelSlug?: string | null;
+  /** Live provider snapshots, when the server has them. Names models the manifest does not list. */
+  readonly providers?: ReadonlyArray<ProviderModelSnapshot>;
 }
 
 export interface DerivedChildSummary {
@@ -195,7 +203,21 @@ function knownProvider(value: string | null | undefined): ProviderDriverKind | u
   return PROVIDER_DISPLAY_NAMES[value] === undefined ? undefined : value;
 }
 
-function modelDisplayName(driver: ProviderDriverKind, slug: string): string | undefined {
+/** The slice of a provider snapshot the display name rule reads. */
+export interface ProviderModelSnapshot {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly models: ReadonlyArray<ModelDisplayCandidate>;
+}
+
+function modelDisplayName(
+  driver: ProviderDriverKind,
+  slug: string,
+  models: ReadonlyArray<ModelDisplayCandidate> | undefined,
+): string {
+  // Same rule as the UI: a snapshot entry names the model, otherwise the slug stands in.
+  const live = resolveCatalogModel({ driverKind: driver, model: slug, models });
+  if (live !== undefined) return formatModelDisplayName(live);
   if (driver === GROK_DRIVER && slug === GROK_BUILT_IN_MODEL.slug) return GROK_BUILT_IN_MODEL.name;
   if (driver === ACP_DRIVER && slug === ACP_REGISTRY_UNDISCOVERED_MODEL.slug) {
     return ACP_REGISTRY_UNDISCOVERED_MODEL.name;
@@ -212,22 +234,26 @@ function modelDisplayName(driver: ProviderDriverKind, slug: string): string | un
   const entry =
     catalog?.models.find((model) => model.slug === resolved) ??
     catalog?.models.find((model) => model.aliases?.includes(resolved));
-  return entry?.name;
+  return entry?.name ?? slug;
 }
 
-function childSummaryAgent(source: {
-  readonly driver?: string | null;
-  readonly providerInstanceId?: string | null;
-  readonly modelSlug?: string | null;
-}): ChildSummaryAgent | undefined {
+function childSummaryAgent(
+  source: {
+    readonly driver?: string | null;
+    readonly providerInstanceId?: string | null;
+    readonly modelSlug?: string | null;
+  },
+  providers: ReadonlyArray<ProviderModelSnapshot> | undefined,
+): ChildSummaryAgent | undefined {
   // Recorded remote tasks use driver "remote"; the instance id names the driver there.
   const driver = knownProvider(source.providerInstanceId) ?? knownProvider(source.driver);
   const provider = driver === undefined ? undefined : PROVIDER_DISPLAY_NAMES[driver];
   const slug = source.modelSlug?.trim() ?? "";
   if (driver === undefined || provider === undefined || slug.length === 0) return undefined;
-  const model = modelDisplayName(driver, slug);
-  if (model === undefined) return undefined;
-  return { provider, model };
+  const snapshot =
+    providers?.find((candidate) => candidate.instanceId === source.providerInstanceId) ??
+    providers?.find((candidate) => candidate.driver === driver);
+  return { provider, model: modelDisplayName(driver, slug, snapshot?.models) };
 }
 
 function attachAgent(
@@ -237,8 +263,9 @@ function attachAgent(
     readonly providerInstanceId?: string | null;
     readonly modelSlug?: string | null;
   },
+  providers: ReadonlyArray<ProviderModelSnapshot> | undefined,
 ): Omit<ChildSummaryListItem, "revision" | "updatedAt"> {
-  const agent = childSummaryAgent(source);
+  const agent = childSummaryAgent(source, providers);
   if (agent === undefined) return list;
   return { ...list, agent };
 }
@@ -321,6 +348,7 @@ export function deriveChildSummary(facts: SummaryFacts, nowMs: number): DerivedC
       ...(facts.branch === null ? {} : { branch: facts.branch }),
     },
     facts,
+    facts.providers,
   );
   return {
     list,
@@ -364,6 +392,8 @@ export interface RemoteSummaryFacts {
   readonly driver?: string | null;
   readonly providerInstanceId?: string | null;
   readonly modelSlug?: string | null;
+  /** Live provider snapshots, when the server has them. Names models the manifest does not list. */
+  readonly providers?: ReadonlyArray<ProviderModelSnapshot>;
 }
 
 function remoteReasonLabel(reason: string, phase: ChildSummaryPhase): string {
@@ -498,6 +528,7 @@ export function deriveRemoteChildSummary(facts: RemoteSummaryFacts): DerivedChil
       ...(stale ? { stale: true, ...(staleReason === undefined ? {} : { staleReason }) } : {}),
     },
     facts,
+    facts.providers,
   );
 
   return {
