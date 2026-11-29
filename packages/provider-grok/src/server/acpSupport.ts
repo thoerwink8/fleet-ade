@@ -1,6 +1,7 @@
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  GROK_BUILT_IN_MODEL,
   type ProviderApprovalOption,
   ProviderDriverKind,
   type RuntimeMode,
@@ -153,7 +154,7 @@ export const makeGrokAcpRuntime = Effect.fn("GrokAcpSupport.makeGrokAcpRuntime")
 });
 
 // This product name is not an ACP model ID; it selects the current session model.
-export const GROK_DEFAULT_MODEL_SLUG = "grok-build";
+export const GROK_DEFAULT_MODEL_SLUG = GROK_BUILT_IN_MODEL.slug;
 
 export function resolveGrokAcpBaseModelId(model: string | null | undefined): string {
   const trimmed = model?.trim();

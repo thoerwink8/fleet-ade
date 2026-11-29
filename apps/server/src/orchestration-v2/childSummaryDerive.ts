@@ -1,8 +1,13 @@
 import {
+  ACP_REGISTRY_UNDISCOVERED_MODEL,
+  ANTIGRAVITY_DEFAULT_MODEL,
   CHILD_SUMMARY_GOAL_LIMIT,
   CHILD_SUMMARY_LINE_LIMIT,
   CHILD_SUMMARY_IDLE_MS,
   CHILD_SUMMARY_PUSH_MS,
+  GROK_BUILT_IN_MODEL,
+  PROVIDER_DISPLAY_NAMES,
+  type ChildSummaryAgent,
   type ChildSummaryConclusion,
   type ChildSummaryDetail,
   type ChildSummaryFile,
@@ -10,8 +15,18 @@ import {
   type ChildSummaryPhase,
   type EnvironmentId,
   type FleetSummaryRow,
+  ProviderDriverKind,
   ThreadId,
+  isProviderDriverKind,
 } from "@t3tools/contracts";
+
+import {
+  formatModelDisplayName,
+  resolveCatalogModel,
+  type ModelDisplayCandidate,
+} from "@t3tools/shared/modelDisplay";
+
+import { BUNDLED_MODEL_MANIFEST, resolveProviderCatalog } from "../provider/ModelManifest.ts";
 
 export const CHILD_SUMMARY_SILENCE_REASON = "没动静";
 
@@ -69,6 +84,13 @@ export interface SummaryFacts {
     readonly state: "open" | "closed" | "merged" | "unknown";
   } | null;
   readonly grandchildCount: number;
+  /** Recorded driver. Remote tasks store `remote`, which is not a display provider. */
+  readonly driver?: string | null;
+  /** Default instances use the driver kind as the id. */
+  readonly providerInstanceId?: string | null;
+  readonly modelSlug?: string | null;
+  /** Live provider snapshots, when the server has them. Names models the manifest does not list. */
+  readonly providers?: ReadonlyArray<ProviderModelSnapshot>;
 }
 
 export interface DerivedChildSummary {
@@ -172,6 +194,90 @@ function unfinishedCommand(facts: SummaryFacts): boolean {
   );
 }
 
+const GROK_DRIVER = ProviderDriverKind.make("grok");
+const ACP_DRIVER = ProviderDriverKind.make("acpRegistry");
+const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
+
+function knownProvider(value: string | null | undefined): ProviderDriverKind | undefined {
+  if (value == null || !isProviderDriverKind(value)) return undefined;
+  return PROVIDER_DISPLAY_NAMES[value] === undefined ? undefined : value;
+}
+
+/** The slice of a provider snapshot the display name rule reads. */
+export interface ProviderModelSnapshot {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly models: ReadonlyArray<ModelDisplayCandidate>;
+}
+
+function modelDisplayName(
+  driver: ProviderDriverKind,
+  slug: string,
+  models: ReadonlyArray<ModelDisplayCandidate> | undefined,
+): string {
+  // Same rule as the UI: a snapshot entry names the model, otherwise the slug stands in.
+  const live = resolveCatalogModel({ driverKind: driver, model: slug, models });
+  if (live !== undefined) return formatModelDisplayName(live);
+  if (driver === GROK_DRIVER && slug === GROK_BUILT_IN_MODEL.slug) return GROK_BUILT_IN_MODEL.name;
+  if (driver === ACP_DRIVER && slug === ACP_REGISTRY_UNDISCOVERED_MODEL.slug) {
+    return ACP_REGISTRY_UNDISCOVERED_MODEL.name;
+  }
+  const catalog = resolveProviderCatalog(BUNDLED_MODEL_MANIFEST, driver);
+  let resolved = slug;
+  if (
+    driver === ANTIGRAVITY_DRIVER &&
+    slug === ANTIGRAVITY_DEFAULT_MODEL &&
+    catalog?.defaultChatModel !== undefined
+  ) {
+    resolved = catalog.defaultChatModel;
+  }
+  const entry =
+    catalog?.models.find((model) => model.slug === resolved) ??
+    catalog?.models.find((model) => model.aliases?.includes(resolved));
+  return entry?.name ?? slug;
+}
+
+function childSummaryAgent(
+  source: {
+    readonly driver?: string | null;
+    readonly providerInstanceId?: string | null;
+    readonly modelSlug?: string | null;
+  },
+  providers: ReadonlyArray<ProviderModelSnapshot> | undefined,
+  remote: boolean,
+): ChildSummaryAgent | undefined {
+  // Recorded remote tasks use driver "remote"; the instance id names the driver there.
+  const driver = knownProvider(source.providerInstanceId) ?? knownProvider(source.driver);
+  const provider = driver === undefined ? undefined : PROVIDER_DISPLAY_NAMES[driver];
+  const slug = source.modelSlug?.trim() ?? "";
+  if (driver === undefined || provider === undefined || slug.length === 0) return undefined;
+  // A placeholder default names whatever the remote machine picks. This machine's default is
+  // not that model, so a remote row keeps the built-in placeholder name.
+  const placeholder =
+    (driver === ACP_DRIVER && slug === ACP_REGISTRY_UNDISCOVERED_MODEL.slug) ||
+    (driver === ANTIGRAVITY_DRIVER && slug === ANTIGRAVITY_DEFAULT_MODEL);
+  if (remote && placeholder) return { provider, model: modelDisplayName(driver, slug, undefined) };
+  const snapshot =
+    providers?.find((candidate) => candidate.instanceId === source.providerInstanceId) ??
+    providers?.find((candidate) => candidate.driver === driver);
+  return { provider, model: modelDisplayName(driver, slug, snapshot?.models) };
+}
+
+function attachAgent(
+  list: Omit<ChildSummaryListItem, "revision" | "updatedAt" | "agent">,
+  source: {
+    readonly driver?: string | null;
+    readonly providerInstanceId?: string | null;
+    readonly modelSlug?: string | null;
+  },
+  providers: ReadonlyArray<ProviderModelSnapshot> | undefined,
+  remote: boolean,
+): Omit<ChildSummaryListItem, "revision" | "updatedAt"> {
+  const agent = childSummaryAgent(source, providers, remote);
+  if (agent === undefined) return list;
+  return { ...list, agent };
+}
+
 export function deriveChildSummary(facts: SummaryFacts, nowMs: number): DerivedChildSummary {
   const goal = goalText(facts);
   const goalSummary = Array.from(goal).slice(0, CHILD_SUMMARY_GOAL_LIMIT).join("");
@@ -234,20 +340,25 @@ export function deriveChildSummary(facts: SummaryFacts, nowMs: number): DerivedC
     reason = CHILD_SUMMARY_SILENCE_REASON;
   }
 
-  const list = {
-    threadId: facts.threadId,
-    parentThreadId: facts.parentThreadId,
-    phase,
-    reason,
-    conclusion,
-    needsYou,
-    activity,
-    goalSummary,
-    grandchildCount: facts.grandchildCount,
-    grandchildNote,
-    createdAtMs: facts.createdAtMs,
-    ...(facts.branch === null ? {} : { branch: facts.branch }),
-  };
+  const list = attachAgent(
+    {
+      threadId: facts.threadId,
+      parentThreadId: facts.parentThreadId,
+      phase,
+      reason,
+      conclusion,
+      needsYou,
+      activity,
+      goalSummary,
+      grandchildCount: facts.grandchildCount,
+      grandchildNote,
+      createdAtMs: facts.createdAtMs,
+      ...(facts.branch === null ? {} : { branch: facts.branch }),
+    },
+    facts,
+    facts.providers,
+    false,
+  );
   return {
     list,
     detail: {
@@ -287,6 +398,11 @@ export interface RemoteSummaryFacts {
   readonly previousCommit: string | null;
   readonly previousTitle: string | null;
   readonly previousRepo: string | null;
+  readonly driver?: string | null;
+  readonly providerInstanceId?: string | null;
+  readonly modelSlug?: string | null;
+  /** Live provider snapshots, when the server has them. Names models the manifest does not list. */
+  readonly providers?: ReadonlyArray<ProviderModelSnapshot>;
 }
 
 function remoteReasonLabel(reason: string, phase: ChildSummaryPhase): string {
@@ -399,26 +515,31 @@ export function deriveRemoteChildSummary(facts: RemoteSummaryFacts): DerivedChil
     needsYou = true;
   }
 
-  const list: Omit<ChildSummaryListItem, "revision" | "updatedAt"> = {
-    threadId: facts.threadId,
-    parentThreadId: facts.parentThreadId,
-    phase,
-    reason,
-    conclusion,
-    needsYou,
-    activity,
-    goalSummary,
-    grandchildCount: 0,
-    grandchildNote: null,
-    createdAtMs: facts.createdAtMs,
-    environmentId: facts.environmentId,
-    environmentLabel,
-    ...(title.length > 0 ? { title } : {}),
-    ...(repo === undefined ? {} : { repo }),
-    ...(branch === null ? {} : { branch }),
-    ...(commit === null ? {} : { commit }),
-    ...(stale ? { stale: true, ...(staleReason === undefined ? {} : { staleReason }) } : {}),
-  };
+  const list = attachAgent(
+    {
+      threadId: facts.threadId,
+      parentThreadId: facts.parentThreadId,
+      phase,
+      reason,
+      conclusion,
+      needsYou,
+      activity,
+      goalSummary,
+      grandchildCount: 0,
+      grandchildNote: null,
+      createdAtMs: facts.createdAtMs,
+      environmentId: facts.environmentId,
+      environmentLabel,
+      ...(title.length > 0 ? { title } : {}),
+      ...(repo === undefined ? {} : { repo }),
+      ...(branch === null ? {} : { branch }),
+      ...(commit === null ? {} : { commit }),
+      ...(stale ? { stale: true, ...(staleReason === undefined ? {} : { staleReason }) } : {}),
+    },
+    facts,
+    facts.providers,
+    true,
+  );
 
   return {
     list,
@@ -458,6 +579,7 @@ function sameSummary(
     | "commit"
     | "stale"
     | "staleReason"
+    | "agent"
   >,
   right: typeof left,
 ): boolean {
@@ -478,7 +600,9 @@ function sameSummary(
     left.branch === right.branch &&
     left.commit === right.commit &&
     left.stale === right.stale &&
-    left.staleReason === right.staleReason
+    left.staleReason === right.staleReason &&
+    left.agent?.provider === right.agent?.provider &&
+    left.agent?.model === right.agent?.model
   );
 }
 

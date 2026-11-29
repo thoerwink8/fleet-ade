@@ -55,6 +55,10 @@
       "types": "./src/model.ts",
       "import": "./src/model.ts"
     },
+    "./modelDisplay": {
+      "types": "./src/modelDisplay.ts",
+      "import": "./src/modelDisplay.ts"
+    },
     "./advertisedEndpoint": {
       "types": "./src/advertisedEndpoint.ts",
       "import": "./src/advertisedEndpoint.ts"

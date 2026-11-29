@@ -40,6 +40,18 @@ const ChildSummaryFile = Schema.Struct({
 });
 export type ChildSummaryFile = typeof ChildSummaryFile.Type;
 
+/**
+ * Who is running this child. `provider` and `model` are display names already
+ * used elsewhere (Codex, Claude, Grok, Antigravity, ACP Registry, and the
+ * model catalog). Absent on rows from older servers, and when this side has
+ * no display name. Clients leave the slot blank.
+ */
+export const ChildSummaryAgent = Schema.Struct({
+  provider: TrimmedNonEmptyString,
+  model: TrimmedNonEmptyString,
+});
+export type ChildSummaryAgent = typeof ChildSummaryAgent.Type;
+
 /** The row the bar, the phone, and `t3_command_children` share. No transcript and no diff. */
 export const ChildSummaryListItem = Schema.Struct({
   threadId: ThreadId,
@@ -65,6 +77,7 @@ export const ChildSummaryListItem = Schema.Struct({
   commit: Schema.optional(Schema.NullOr(Schema.String)),
   stale: Schema.optional(Schema.Boolean),
   staleReason: Schema.optional(Schema.String),
+  agent: Schema.optional(ChildSummaryAgent),
 });
 export type ChildSummaryListItem = typeof ChildSummaryListItem.Type;
 
