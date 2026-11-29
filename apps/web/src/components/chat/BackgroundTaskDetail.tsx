@@ -353,7 +353,7 @@ export function BackgroundTaskDetail(props: {
           id={`background-task-say-${row.id}`}
           value={message}
           onChange={(event) => setMessage(event.target.value)}
-          placeholder={correction.kind === "ready" ? "回车立即发送" : correction.reason}
+          placeholder={correction.kind === "ready" ? "回车立即发送" : undefined}
           disabled={correction.kind !== "ready" || sending}
           aria-describedby={`background-task-say-note-${row.id}`}
         />
