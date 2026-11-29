@@ -1,14 +1,14 @@
-import { useAtomValue } from "@effect/atom-react";
 import type {
   ChildSummaryListItem,
   EnvironmentId,
   ScopedThreadRef,
+  RepositoryIdentity,
   ThreadId,
-  ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
+import { projectChangeRequestUrl } from "@t3tools/client-runtime/change-request-links";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { Atom } from "effect/reactivity";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { FileDiffIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -24,7 +24,6 @@ import { useFilesystemReadAccess } from "~/state/filesystem";
 import { useEnvironmentQuery } from "~/state/query";
 import { reviewEnvironment } from "~/state/review";
 import { revisionedQuery } from "~/state/revisionedQuery";
-import { environmentThreadShells } from "~/state/threads";
 import { vcsEnvironment } from "~/state/vcs";
 
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
@@ -36,7 +35,7 @@ import {
   resolveChangedFilesState,
   summarizeChildPullRequests,
   type ChildPullRequestRow,
-  type ChildSessionPullRequests,
+  type ChildSessionRow,
 } from "./threadDetailsChanges.logic";
 import {
   ThreadDetailsZone,
@@ -47,92 +46,85 @@ import {
 
 function ChildPullRequestRowView({
   row,
+  url,
   threadRef,
 }: {
   row: ChildPullRequestRow;
+  /** The host's page for the pull request; null when the project's repository is not known. */
+  url: string | null;
   threadRef: ScopedThreadRef;
 }) {
   const openPrLink = useOpenPrLink(threadRef);
   const state =
-    row.state === null ? null : resolvePullRequestState({ state: row.state, isDraft: row.isDraft });
-  const label = `#${row.number}${row.title === null ? "" : ` ${row.title}`}`;
+    row.state === null ? null : resolvePullRequestState({ state: row.state, isDraft: false });
+  const label = `#${row.number}${row.childTitle === null ? "" : ` ${row.childTitle}`}`;
   return (
     <ThreadDetailsZoneRow
       icon={
         row.state === null ? (
           <PullRequestGlyph.pullRequest />
         ) : (
-          <ChangeRequestStatusIcon state={row.state} isDraft={row.isDraft} />
+          <ChangeRequestStatusIcon state={row.state} isDraft={false} />
         )
       }
       label={label}
-      value={state === null ? "未同步" : state.label}
+      value={state === null ? "状态未知" : state.label}
       tooltip={row.childTitle === null ? undefined : `${row.childTitle} 开的 PR`}
       ariaLabel={`PR ${label}`}
-      onClick={(event) => openPrLink(event, row.url)}
+      onClick={url === null ? undefined : (event) => openPrLink(event, url)}
     />
   );
 }
 
-/**
- * The pull requests of the listed children, read from one quiet shell per child. A child hidden
- * by a tag filter still has its shell here, and only these children are subscribed to, not every
- * session. null stands for a child this client has no shell for.
- */
-const childPullRequestsFamily = Atom.family((key: string) => {
-  const refs = JSON.parse(key) as ReadonlyArray<readonly [EnvironmentId, ThreadId]>;
-  return Atom.make((get): ReadonlyArray<ReadonlyArray<ThreadPullRequestLink> | null> =>
-    refs.map(([environmentId, threadId]) => {
-      const shell = get(
-        environmentThreadShells.quietThreadShellAtom(scopeThreadRef(environmentId, threadId)),
-      );
-      return shell === null ? null : (shell.pullRequests ?? []);
-    }),
-  );
-});
-
+/** The pull requests the live child rows carry, from the server's own record of each child. */
 function ChildPullRequests({
   environmentId,
   listed,
   threadRef,
+  repositoryIdentity,
 }: {
   environmentId: EnvironmentId;
   listed: ReadonlyArray<ChildSummaryListItem>;
   threadRef: ScopedThreadRef;
+  repositoryIdentity: RepositoryIdentity | null;
 }) {
-  const key = JSON.stringify(
-    listed.map((child) => [child.environmentId ?? environmentId, child.threadId]),
-  );
-  const pullRequests = useAtomValue(childPullRequestsFamily(key));
   const summary = summarizeChildPullRequests(
-    listed.map((child, index): ChildSessionPullRequests => ({
+    listed.map((child): ChildSessionRow => ({
       threadId: child.threadId,
       title: child.title ?? null,
-      pullRequests: pullRequests[index] ?? null,
+      pr: child.pr ?? null,
+      crossMachine: child.environmentId !== undefined && child.environmentId !== environmentId,
     })),
   );
+  const repository = sourceControlClients.repositorySelector(repositoryIdentity);
   return (
     <>
       <ThreadDetailsZoneSubhead>子会话开的 PR</ThreadDetailsZoneSubhead>
       {summary.kind === "none" ? (
-        <ThreadDetailsZoneNote>子会话还没有开 PR</ThreadDetailsZoneNote>
+        <ThreadDetailsZoneNote>子会话没开 PR</ThreadDetailsZoneNote>
       ) : null}
-      {summary.kind === "unsynced" ? (
-        <ThreadDetailsZoneNote>{summary.unsynced} 个子会话的 PR 未同步</ThreadDetailsZoneNote>
+      {summary.kind === "crossMachine" ? (
+        <ThreadDetailsZoneNote>另一台电脑上的 PR 这里看不到</ThreadDetailsZoneNote>
       ) : null}
       {summary.kind === "rows" ? (
         <>
           <div role="list" aria-label="子会话开的 PR" data-child-pull-requests>
             {summary.rows.map((row) => (
               <div role="listitem" key={row.key}>
-                <ChildPullRequestRowView row={row} threadRef={threadRef} />
+                <ChildPullRequestRowView
+                  row={row}
+                  url={
+                    repository === null
+                      ? null
+                      : projectChangeRequestUrl(repositoryIdentity, repository, row.number)
+                  }
+                  threadRef={threadRef}
+                />
               </div>
             ))}
           </div>
-          {summary.unsynced > 0 ? (
-            <ThreadDetailsZoneNote>
-              另有 {summary.unsynced} 个子会话的 PR 未同步
-            </ThreadDetailsZoneNote>
+          {summary.crossMachine > 0 ? (
+            <ThreadDetailsZoneNote>另一台电脑上的 PR 这里看不到</ThreadDetailsZoneNote>
           ) : null}
         </>
       ) : null}
@@ -158,6 +150,8 @@ export function ThreadDetailsChanges(props: {
   onOpenChanges?: (() => void) | undefined;
   /** True when `children` will render a row, so a session without file changes still shows. */
   hasExtras: boolean;
+  /** The project's repository, to build a pull request's page address. */
+  repositoryIdentity: RepositoryIdentity | null;
   children?: ReactNode;
 }) {
   const threadRef = scopeThreadRef(props.environmentId, props.threadId);
@@ -261,7 +255,12 @@ export function ThreadDetailsChanges(props: {
       ) : null}
       {model !== null ? (
         <>
-          <div role="list" aria-label="改动的文件" data-changed-files>
+          <div
+            role="list"
+            aria-label="改动的文件"
+            data-changed-files
+            {...(expanded ? { "data-expanded": "" } : {})}
+          >
             {model.rows.map((row) => (
               <div role="listitem" key={row.path}>
                 <ThreadDetailsZoneRow
@@ -316,6 +315,7 @@ export function ThreadDetailsChanges(props: {
           environmentId={props.environmentId}
           listed={listedChildren}
           threadRef={threadRef}
+          repositoryIdentity={props.repositoryIdentity}
         />
       ) : null}
       {childrenFailed && !isCommander ? (

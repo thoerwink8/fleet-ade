@@ -136,6 +136,9 @@ function storedRowToItem(row: SummaryRow): ChildSummaryListItem {
     ...(row.agentProvider === null || row.agentModel === null
       ? {}
       : { agent: { provider: row.agentProvider, model: row.agentModel } }),
+    ...(row.prNumber === null
+      ? {}
+      : { pr: { number: row.prNumber, state: row.prState ?? "unknown" } }),
   };
 }
 

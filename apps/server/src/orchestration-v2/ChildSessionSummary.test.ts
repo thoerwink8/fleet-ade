@@ -213,6 +213,24 @@ it.layer(layerTest)("child session summaries", (it) => {
     }),
   );
 
+  it.effect("carries the child's pull request on its list row, and none when it opened none", () =>
+    Effect.gen(function* () {
+      const internal = yield* ChildSessionSummaryInternal;
+      const service = yield* ChildSessionSummary;
+      const parent = ThreadId.make("thread:pr-parent");
+      const withPr = ThreadId.make("thread:pr-child");
+      const without = ThreadId.make("thread:no-pr-child");
+      yield* internal.note({
+        ...factsFor(withPr, parent, 1000),
+        pr: { number: 461, state: "open" },
+      });
+      yield* internal.note(factsFor(without, parent, 2000));
+      const page = yield* service.list({ threadId: parent });
+      assert.deepStrictEqual(page.children[0]?.pr, { number: 461, state: "open" });
+      assert.ok(!("pr" in (page.children[1] ?? {})));
+    }),
+  );
+
   it.effect("marks a quiet running child as stuck and bumps the revision", () =>
     Effect.gen(function* () {
       const internal = yield* ChildSessionSummaryInternal;

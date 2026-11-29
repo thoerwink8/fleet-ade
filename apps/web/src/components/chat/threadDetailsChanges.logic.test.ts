@@ -1,9 +1,7 @@
-import type { ThreadPullRequestLink } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildChangesRevision,
-  buildChildPullRequestRows,
   CHANGED_FILES_VISIBLE,
   CHANGED_FILES_MAX,
   shortDirectory,
@@ -18,35 +16,6 @@ const file = (path: string, additions: number, deletions: number) => ({
   additions,
   deletions,
 });
-
-function link(
-  number: number,
-  overrides: Partial<ThreadPullRequestLink> = {},
-  title: string | null = `PR ${number}`,
-): ThreadPullRequestLink {
-  return {
-    host: "github.com",
-    repository: "acme/repo",
-    number,
-    url: `https://github.com/acme/repo/pull/${number}`,
-    source: "agent",
-    linkedAt: "2026-11-29T00:00:00.000Z",
-    snapshot:
-      title === null
-        ? null
-        : {
-            state: "open",
-            title,
-            headBranch: "feat",
-            baseBranch: "main",
-            isDraft: false,
-            updatedAt: null,
-            syncedAt: "2026-11-29T00:00:00.000Z",
-          },
-    stack: null,
-    ...overrides,
-  } as ThreadPullRequestLink;
-}
 
 describe("changed files", () => {
   it("splits the name from the folder and totals the lines", () => {
@@ -149,47 +118,53 @@ describe("changed files", () => {
 });
 
 describe("child session pull requests", () => {
-  const child = (threadId: string, pullRequests: ThreadPullRequestLink[] | null) => ({
-    threadId,
-    title: threadId,
-    pullRequests,
+  const child = (
+    threadId: string,
+    pr: { number: number; state: string } | null,
+    crossMachine = false,
+  ) => ({ threadId, title: threadId, pr, crossMachine });
+
+  it("says none when no child opened one", () => {
+    expect(summarizeChildPullRequests([])).toEqual({ kind: "none" });
+    expect(summarizeChildPullRequests([child("c1", null)])).toEqual({ kind: "none" });
   });
 
-  it("is empty when no child opened one", () => {
-    expect(buildChildPullRequestRows([])).toEqual([]);
-    expect(summarizeChildPullRequests([child("c1", [])])).toEqual({ kind: "none" });
-  });
-
-  it("lists one pull request with its number, title and state", () => {
-    const summary = summarizeChildPullRequests([child("c1", [link(12)])]);
-    expect(summary.kind).toBe("rows");
-    expect(summary.kind === "rows" && summary.rows[0]).toMatchObject({
-      number: 12,
-      title: "PR 12",
-      state: "open",
-      childThreadId: "c1",
+  it("lists one pull request with its number and state", () => {
+    const summary = summarizeChildPullRequests([child("c1", { number: 12, state: "open" })]);
+    expect(summary).toEqual({
+      kind: "rows",
+      crossMachine: 0,
+      rows: [{ key: "#12", number: 12, state: "open", childThreadId: "c1", childTitle: "c1" }],
     });
   });
 
-  it("lists several in child order, once each, and keeps a row the host has not read yet", () => {
-    const rows = buildChildPullRequestRows([
-      child("c1", [link(3), link(4, {}, null)]),
-      child("c2", [link(3), link(9)]),
+  it("lists several in child order, once each, and keeps a state the host has not read yet", () => {
+    const summary = summarizeChildPullRequests([
+      child("c1", { number: 3, state: "merged" }),
+      child("c1b", { number: 4, state: "unknown" }),
+      child("c2", { number: 3, state: "merged" }),
+      child("c3", { number: 9, state: "closed" }),
     ]);
-    expect(rows.map((row) => [row.number, row.childThreadId])).toEqual([
-      [3, "c1"],
-      [4, "c1"],
-      [9, "c2"],
+    expect(summary.kind === "rows" && summary.rows.map((row) => [row.number, row.state])).toEqual([
+      [3, "merged"],
+      [4, null],
+      [9, "closed"],
     ]);
-    expect(rows[1]).toMatchObject({ title: null, state: null });
   });
 
-  it("calls a child with no shell here 未同步, never one with no pull request", () => {
-    expect(summarizeChildPullRequests([child("c1", []), child("r1", null)])).toEqual({
-      kind: "unsynced",
-      unsynced: 1,
+  it("never calls a child on another computer one with no pull request", () => {
+    expect(summarizeChildPullRequests([child("r1", null, true), child("r2", null, true)])).toEqual({
+      kind: "crossMachine",
+      count: 2,
     });
-    const mixed = summarizeChildPullRequests([child("c1", [link(2)]), child("r1", null)]);
-    expect(mixed).toMatchObject({ kind: "rows", unsynced: 1 });
+    expect(summarizeChildPullRequests([child("c1", null), child("r1", null, true)])).toEqual({
+      kind: "crossMachine",
+      count: 1,
+    });
+    const mixed = summarizeChildPullRequests([
+      child("c1", { number: 2, state: "open" }),
+      child("r1", null, true),
+    ]);
+    expect(mixed).toMatchObject({ kind: "rows", crossMachine: 1 });
   });
 });

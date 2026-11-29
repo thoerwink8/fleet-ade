@@ -215,7 +215,7 @@ button.ade-details-note {
 
 /* The card measures its content to pick a density and leaves these lists out of that, so a long
    list scrolls inside the zone instead of squeezing the zones below it. Nine rows fit. */
-[data-changed-files],
+[data-changed-files][data-expanded],
 [data-child-pull-requests] {
   max-height: 288px;
   overflow-y: auto;

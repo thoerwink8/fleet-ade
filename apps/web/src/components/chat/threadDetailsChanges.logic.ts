@@ -1,9 +1,4 @@
-import type {
-  PullRequestState,
-  ReviewDiffFileStat,
-  ThreadPullRequestLink,
-} from "@t3tools/contracts";
-import { visibleThreadPullRequests } from "@t3tools/client-runtime/thread-pull-requests";
+import type { PullRequestState, ReviewDiffFileStat } from "@t3tools/contracts";
 
 /** Files listed before the rest fold into one "再显示 N 个" row. */
 export const CHANGED_FILES_VISIBLE = 8;
@@ -125,73 +120,65 @@ export function buildChangesRevision(input: {
   ]);
 }
 
-export interface ChildSessionPullRequests {
+/** A child session as the server's live list names it. */
+export interface ChildSessionRow {
   readonly threadId: string;
   readonly title: string | null;
-  /** Null when this client has no shell for the child, as with a computer it is not connected to. */
-  readonly pullRequests: ReadonlyArray<ThreadPullRequestLink> | null;
+  /** The pull request on the row; absent when the child opened none or runs on another computer. */
+  readonly pr: { readonly number: number; readonly state: string } | null;
+  /** The child runs on another computer, whose pull requests this server cannot see. */
+  readonly crossMachine: boolean;
 }
 
 export interface ChildPullRequestRow {
   readonly key: string;
   readonly number: number;
-  /** The pull request title; null while the host has not been read yet. */
-  readonly title: string | null;
+  /** null while the host has not been read ("unknown" on the row). */
   readonly state: PullRequestState | null;
-  readonly isDraft: boolean;
-  readonly url: string;
   readonly childThreadId: string;
   readonly childTitle: string | null;
 }
 
-/**
- * The pull requests the commander child sessions opened: one row each, in child order. A pull
- * request linked from two children shows once, under the first.
- */
-export function buildChildPullRequestRows(
-  children: ReadonlyArray<ChildSessionPullRequests>,
-): ChildPullRequestRow[] {
-  const seen = new Set<string>();
-  const rows: ChildPullRequestRow[] = [];
-  for (const child of children) {
-    for (const link of visibleThreadPullRequests(child.pullRequests ?? [])) {
-      const key = `${link.host}/${link.repository}#${link.number}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      rows.push({
-        key,
-        number: link.number,
-        title: link.snapshot?.title ?? null,
-        state: link.snapshot?.state ?? null,
-        isDraft: link.snapshot?.isDraft ?? false,
-        url: link.url,
-        childThreadId: child.threadId,
-        childTitle: child.title,
-      });
-    }
-  }
-  return rows;
+function pullRequestStateOf(text: string): PullRequestState | null {
+  return text === "open" || text === "closed" || text === "merged" ? text : null;
 }
 
 export type ChildPullRequestsSummary =
   | {
       readonly kind: "rows";
       readonly rows: ReadonlyArray<ChildPullRequestRow>;
-      readonly unsynced: number;
+      readonly crossMachine: number;
     }
   | { readonly kind: "none" }
-  | { readonly kind: "unsynced"; readonly unsynced: number };
+  | { readonly kind: "crossMachine"; readonly count: number };
 
 /**
- * What the sub-list says. A child with no shell here (another computer this client is not
- * connected to) may have a pull request nobody here can see, so it counts as 未同步, never as
- * having none.
+ * What the sub-list says, from the rows the server pushes. A child on another computer with no
+ * pull request on its row may still have one that this server cannot see, so it never counts as
+ * having none; it also never syncs, so it is not called 未同步 either. One pull request linked
+ * from two children shows once, under the first.
  */
 export function summarizeChildPullRequests(
-  children: ReadonlyArray<ChildSessionPullRequests>,
+  children: ReadonlyArray<ChildSessionRow>,
 ): ChildPullRequestsSummary {
-  const rows = buildChildPullRequestRows(children);
-  const unsynced = children.filter((child) => child.pullRequests === null).length;
-  if (rows.length > 0) return { kind: "rows", rows, unsynced };
-  return unsynced > 0 ? { kind: "unsynced", unsynced } : { kind: "none" };
+  const seen = new Set<number>();
+  const rows: ChildPullRequestRow[] = [];
+  let crossMachine = 0;
+  for (const child of children) {
+    if (child.pr !== null) {
+      if (seen.has(child.pr.number)) continue;
+      seen.add(child.pr.number);
+      rows.push({
+        key: `#${child.pr.number}`,
+        number: child.pr.number,
+        state: pullRequestStateOf(child.pr.state),
+        childThreadId: child.threadId,
+        childTitle: child.title,
+      });
+    } else if (child.crossMachine) {
+      crossMachine += 1;
+    }
+  }
+  if (rows.length > 0) return { kind: "rows", rows, crossMachine };
+  return crossMachine > 0 ? { kind: "crossMachine", count: crossMachine } : { kind: "none" };
 }

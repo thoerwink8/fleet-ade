@@ -37,6 +37,7 @@ import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
 import { resolveThreadDetailsVisibility, THREAD_DETAILS_ITEMS } from "./threadDetailsItems";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useProject, useServerConfigs } from "../../state/entities";
+import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
 import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
 import { cn } from "../../lib/utils";
 import { SlidersHorizontalIcon } from "lucide-react";
@@ -105,6 +106,17 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
   const serverConfig = useServerConfigs().get(props.environmentId);
+  // Read straight from the session's own environment, so it is named even with no project open.
+  const sessionEnvironment = useEnvironment(props.environmentId);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const environmentOption =
+    sessionEnvironment === null
+      ? null
+      : {
+          environmentId: props.environmentId,
+          label: sessionEnvironment.label,
+          isPrimary: props.environmentId === primaryEnvironmentId,
+        };
   // A No project thread's folder sits inside the shared scratch root, so it must never get git.
   // Until the config and project load, a No project thread looks like any other folder.
   const offersGit =
@@ -169,9 +181,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         // Section flags follow the rows that will render, so no empty section steals the divider rule.
         const gitRepo = offersGit && props.isGitRepo;
         const started = props.isServerThread && !props.draftId;
-        const environmentOption =
-          props.availableEnvironments.find((env) => env.environmentId === props.environmentId) ??
-          null;
         const show = {
           // A started session shows its computer and worktree at every width; the pickers a draft
           // needs keep to the full card.
@@ -206,6 +215,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               workspaceMutationId={props.workspaceMutationId}
               onOpenChanges={props.onOpenChanges}
               hasExtras={show.gitActions}
+              repositoryIdentity={project?.repositoryIdentity ?? null}
             >
               {show.gitActions && props.gitCwd ? (
                 <GitActionsControl

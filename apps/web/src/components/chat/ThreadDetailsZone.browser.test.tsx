@@ -63,3 +63,34 @@ it("hides a zone whose body renders nothing", async () => {
   const zone = document.querySelector("[data-thread-details-zone]")!;
   expect(getComputedStyle(zone).display).toBe("none");
 });
+
+it("lets a folded file list grow past nine rows without a scrollbar, and scrolls only once expanded", async () => {
+  function List({ expanded, count }: { expanded: boolean; count: number }) {
+    return (
+      <div style={{ width: 278 }}>
+        <div data-testid="files" data-changed-files {...(expanded ? { "data-expanded": "" } : {})}>
+          {Array.from({ length: count }, (_, index) => (
+            <ThreadDetailsZoneRow
+              key={index}
+              icon={<span />}
+              label="same-name.ts"
+              className="ade-details-row--two"
+              onClick={() => undefined}
+            />
+          ))}
+        </div>
+      </div>
+    );
+  }
+  const folded = await render(<List expanded={false} count={8} />);
+  const foldedList = page.getByTestId("files").element() as HTMLElement;
+  expect(foldedList.scrollHeight).toBeGreaterThan(288);
+  expect(foldedList.clientHeight).toBe(foldedList.scrollHeight);
+  expect(getComputedStyle(foldedList).overflowY).toBe("visible");
+  await folded.unmount();
+
+  await using _expanded = await render(<List expanded count={30} />);
+  const list = page.getByTestId("files").element() as HTMLElement;
+  expect(getComputedStyle(list).maxHeight).toBe("288px");
+  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+});
