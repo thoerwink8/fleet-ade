@@ -559,12 +559,72 @@ it.effect("任务上报要求调用方持有该任务租约", () =>
   ),
 );
 
+it.effect("重试到顶的子任务就算终态行也标出来，不再自动重派", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-summary-cap-" });
+      const context = yield* FleetSummary.layerForTest(path.join(directory, "ledger.sqlite")).pipe(
+        Layer.build,
+      );
+      const summary = Context.get(context, FleetSummary.FleetSummary);
+      const sql = Context.get(context, SqlClient.SqlClient);
+      yield* sql`INSERT INTO repos (owner, name) VALUES ('example', 'one')`;
+
+      // The cap mark is redispatch-loop memory, written wholesale every round:
+      // the sweep renders exactly that set, nothing derived from SQL shape.
+      yield* summary.setRedispatchCapped([
+        { repo: "example/one", issue: 7, taskId: "capped-child" },
+      ]);
+      yield* sql`INSERT INTO node_claims (
+        repo, issue, task_id, claimed_by, holder_environment, lease_until, state, attempt,
+        parent_task_id, task_status
+      ) VALUES ('example/one', 7, 'capped-child', 'session-a', 'environment-a',
+        '1970-01-01T00:00:00.000Z', 'released', 3, 'root', 'failed'),
+        ('example/one', 7, 'retryable-child', 'session-a', 'environment-a',
+        '1970-01-01T00:00:00.000Z', 'released', 2, 'root', 'failed')`;
+      yield* sql`INSERT INTO fleet_summary_rows (
+        row_id, environment_id, kind, repo, issue, task_id, thread_id, title, phase, reason,
+        needs_you, last_progress, updated_at, revision
+      ) VALUES
+        ('task\nenvironment-a\nexample/one\n7\ncapped-child', 'environment-a', 'task',
+          'example/one', 7, 'capped-child', 'thread-capped', 'Capped', 'done', 'working',
+          0, 'failed', '2026-11-19T00:00:00.000Z', 1),
+        ('task\nenvironment-a\nexample/one\n7\nretryable-child', 'environment-a', 'task',
+          'example/one', 7, 'retryable-child', 'thread-retry', 'Retryable', 'done', 'working',
+          0, 'failed', '2026-11-19T00:00:00.000Z', 1)`;
+      yield* sql`UPDATE fleet_summary_meta SET revision = 1 WHERE id = 1`;
+
+      yield* summary.sweepStale;
+      const event = yield* first(yield* summary.subscribe({}));
+      if (event?.type !== "snapshot") throw new Error("Expected summary snapshot");
+      expect(event.rows.find((row) => row.taskId === "capped-child")).toMatchObject({
+        stale: true,
+        staleReason: "redispatch cap reached",
+      });
+      const retryable = event.rows.find((row) => row.taskId === "retryable-child");
+      expect(retryable?.stale ?? false).toBe(false);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
 it.effect("清理只删除超过保留期的终态行并推送一次 tombstone", () =>
   serviceTest(
     Effect.gen(function* () {
       const summary = yield* FleetSummary.FleetSummary;
+      const sql = yield* SqlClient.SqlClient;
       yield* summary.report("environment-a", adhoc("old", { sessionRun: "completed" }));
       yield* summary.report("environment-a", adhoc("active"));
+      // A task row carrying the durable cap mark: it reads done and ages the
+      // same, but deleting it would erase the only record the task died at the
+      // retry cap, so cleanup must pass it by no matter how old it gets.
+      yield* sql`INSERT INTO fleet_summary_rows (
+        row_id, environment_id, kind, repo, issue, task_id, thread_id, title, phase, reason,
+        needs_you, last_progress, stale, stale_reason, updated_at, revision
+      ) VALUES ('task\nenvironment-a\nexample/one\n7\ncapped-old', 'environment-a', 'task',
+        'example/one', 7, 'capped-old', 'thread-capped-old', 'Capped old', 'done', 'working',
+        0, 'failed', 1, 'redispatch cap reached', '1969-01-01T00:00:00.000Z', 1)`;
       yield* TestClock.adjust("24 hours");
       yield* summary.report("environment-a", adhoc("recent", { sessionRun: "failed" }));
       const stream = yield* summary.subscribe({});
@@ -577,7 +637,11 @@ it.effect("清理只删除超过保留期的终态行并推送一次 tombstone",
       yield* summary.cleanupDone;
       const after = yield* first(yield* summary.subscribe({}));
       if (after?.type !== "snapshot") throw new Error("Expected snapshot");
-      expect(after.rows.map((row) => row.threadId).sort()).toEqual(["active", "recent"]);
+      expect(after.rows.map((row) => row.threadId).sort()).toEqual([
+        "active",
+        "recent",
+        "thread-capped-old",
+      ]);
       expect(after.revision).toBe(snapshot.revision + 1);
     }),
   ),

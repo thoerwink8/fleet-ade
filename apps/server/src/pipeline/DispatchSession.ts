@@ -274,6 +274,10 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // Consecutive unreadable remote-head rounds per run id. In-memory only: a
+  // restart resets the budget, which errs toward more retries, never fewer.
+  const remoteHeadFailures = new Map<number, number>();
+
   const dispatchClaimed = Effect.fn("DispatchSession.dispatchClaimed")(function* (
     run: OpenRun,
     issue: PipelineIssue,
@@ -372,9 +376,37 @@ const make = Effect.gen(function* () {
       // A machine that takes the work over continues the pushed commits: fetch the
       // remote head of this branch first and fall back to main only for a branch
       // that was never pushed. Reading the remote head is what makes takeover lossless.
-      const remoteHead = yield* git
+      const remoteHeadExit = yield* git
         .fetchWorktreeBaseCommit({ cwd, refName: branch })
-        .pipe(Effect.orElseSucceed(() => null));
+        .pipe(Effect.exit);
+      // A read failure is not "never pushed": falling back to main would restart
+      // the branch from scratch. The run keeps its renewal and retries next
+      // tick, but the board must show why it is waiting, and a failure that
+      // never clears goes through the normal failed path instead of spinning.
+      if (Exit.isFailure(remoteHeadExit)) {
+        const failures = (remoteHeadFailures.get(run.id) ?? 0) + 1;
+        remoteHeadFailures.set(run.id, failures);
+        yield* Effect.logWarning("pipeline.dispatch.remote-head-unreadable", {
+          issueNumber: run.issueNumber,
+          branch,
+          failures,
+        });
+        if (failures >= REMOTE_HEAD_READ_FAILURE_CAP) {
+          remoteHeadFailures.delete(run.id);
+          return yield* failed(`连续 ${failures} 轮读不到远端分支头，无法接手`);
+        }
+        yield* runs.note(
+          run.issueNumber,
+          { detail: "读不到远端分支头，下一轮重试" },
+          run.repository,
+        );
+        return;
+      }
+      if (remoteHeadFailures.delete(run.id)) {
+        // Recovery writes once: the detail belongs to the failure rounds only.
+        yield* runs.note(run.issueNumber, { detail: null }, run.repository);
+      }
+      const remoteHead = remoteHeadExit.value;
       if (existing.includes(branch)) {
         if (remoteHead !== null) {
           // A stale local branch fast-forwards to the pushed head; a diverged one is
@@ -594,6 +626,8 @@ export const layer = Layer.effect(DispatchSession, make);
 export const layerLive = layer.pipe(Layer.provide(liveOpener));
 
 const TICK_INTERVAL = Duration.minutes(5);
+/** Consecutive unreadable remote-head rounds before the failure goes through the normal failed path. */
+const REMOTE_HEAD_READ_FAILURE_CAP = 3;
 
 export const layerWorker = Layer.effectDiscard(
   Effect.gen(function* () {

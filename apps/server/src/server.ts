@@ -150,7 +150,9 @@ import * as FleetClaims from "./ledger/FleetClaims.ts";
 import * as FleetCoordinator from "./ledger/FleetCoordinator.ts";
 import * as FleetCoordinatorSessions from "./ledger/FleetCoordinatorSessions.ts";
 import * as FleetHeartbeat from "./ledger/FleetHeartbeat.ts";
+import * as FleetRedispatch from "./ledger/FleetRedispatch.ts";
 import * as FleetSummaryReporter from "./ledger/FleetSummaryReporter.ts";
+import * as fleetSchedulerSources from "./ledger/fleetSchedulerSources.ts";
 import * as Scheduler from "./scheduling/Scheduler.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
@@ -625,14 +627,16 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     // Export this instance to the MCP handlers; its tracking map must be shared.
     Layer.provideMerge(layerFleetSummaryReporter),
   ),
-  Layer.effectDiscard(
-    Effect.gen(function* () {
-      const scheduler = yield* Scheduler.Scheduler;
-      const summary = yield* FleetSummary.FleetSummary;
-      yield* scheduler.register("fleet-summary-stale", summary.sweepStale);
-      yield* scheduler.register("fleet-summary-cleanup", summary.cleanupDone);
-    }),
-  ).pipe(Layer.provide(Scheduler.layer), Layer.provide(FleetSummary.layer)),
+  fleetSchedulerSources.layerFleetScheduler.pipe(
+    Layer.provide(Scheduler.layer),
+    // Redispatch is off until the executor side exists; the env switch opts in
+    // for development. The config service mirrors the heartbeat config pattern.
+    Layer.provide(
+      Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, {
+        enabled: process.env.T3CODE_FLEET_REDISPATCH === "1",
+      }),
+    ),
+  ),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
