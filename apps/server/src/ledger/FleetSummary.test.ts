@@ -559,6 +559,58 @@ it.effect("任务上报要求调用方持有该任务租约", () =>
   ),
 );
 
+it.effect("重试到顶的子任务就算终态行也标出来，不再自动重派", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-summary-cap-" });
+      const context = yield* FleetSummary.layerForTest(path.join(directory, "ledger.sqlite")).pipe(
+        Layer.build,
+      );
+      const summary = Context.get(context, FleetSummary.FleetSummary);
+      const sql = Context.get(context, SqlClient.SqlClient);
+      yield* sql`INSERT INTO repos (owner, name) VALUES ('example', 'one')`;
+
+      // A subtask whose sessions ended failed at the attempt cap: its summary
+      // row reads done, yet the board must still say why nothing will pick it
+      // up, instead of letting cleanup erase the story within a day.
+      yield* sql`INSERT INTO node_claims (
+        repo, issue, task_id, claimed_by, holder_environment, lease_until, state, attempt,
+        parent_task_id, task_status
+      ) VALUES ('example/one', 7, 'capped-child', 'session-a', 'environment-a',
+        '1970-01-01T00:00:00.000Z', 'released', 3, 'root', 'failed')`;
+      // Below the cap the same shape is just a failed task redispatch may still retry.
+      yield* sql`INSERT INTO node_claims (
+        repo, issue, task_id, claimed_by, holder_environment, lease_until, state, attempt,
+        parent_task_id, task_status
+      ) VALUES ('example/one', 7, 'retryable-child', 'session-a', 'environment-a',
+        '1970-01-01T00:00:00.000Z', 'released', 2, 'root', 'failed')`;
+      yield* sql`INSERT INTO fleet_summary_rows (
+        row_id, environment_id, kind, repo, issue, task_id, thread_id, title, phase, reason,
+        needs_you, last_progress, updated_at, revision
+      ) VALUES
+        ('task\nenvironment-a\nexample/one\n7\ncapped-child', 'environment-a', 'task',
+          'example/one', 7, 'capped-child', 'thread-capped', 'Capped', 'done', 'working',
+          0, 'failed', '2026-11-19T00:00:00.000Z', 1),
+        ('task\nenvironment-a\nexample/one\n7\nretryable-child', 'environment-a', 'task',
+          'example/one', 7, 'retryable-child', 'thread-retry', 'Retryable', 'done', 'working',
+          0, 'failed', '2026-11-19T00:00:00.000Z', 1)`;
+      yield* sql`UPDATE fleet_summary_meta SET revision = 1 WHERE id = 1`;
+
+      yield* summary.sweepStale;
+      const event = yield* first(yield* summary.subscribe({}));
+      if (event?.type !== "snapshot") throw new Error("Expected summary snapshot");
+      expect(event.rows.find((row) => row.taskId === "capped-child")).toMatchObject({
+        stale: true,
+        staleReason: "redispatch cap reached",
+      });
+      const retryable = event.rows.find((row) => row.taskId === "retryable-child");
+      expect(retryable?.stale ?? false).toBe(false);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
 it.effect("清理只删除超过保留期的终态行并推送一次 tombstone", () =>
   serviceTest(
     Effect.gen(function* () {
