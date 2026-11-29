@@ -21,7 +21,12 @@ import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
-import { buildContextDetailRows } from "./threadDetailsContext.logic";
+import {
+  buildContextBar,
+  buildContextDetailRows,
+  type ContextBarModel,
+  type ContextSegmentKey,
+} from "./threadDetailsContext.logic";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 
 const PACE_LABEL: Record<LimitPace, string> = {
@@ -108,6 +113,17 @@ export function ThreadDetailsContext({
       ? (threshold / maxTokens) * 100
       : null;
   const usedTokens = usage !== null ? formatContextWindowTokens(usage.usedTokens) : null;
+  const bar =
+    usage !== null
+      ? buildContextBar({
+          maxTokens,
+          usedTokens: usage.usedTokens,
+          inputTokens: usage.inputTokens,
+          cachedInputTokens: usage.cachedInputTokens,
+          outputTokens: usage.outputTokens,
+          autoCompactThreshold: threshold,
+        })
+      : null;
   const detailRows = buildContextDetailRows(
     {
       inputTokens: usage?.inputTokens,
@@ -130,9 +146,9 @@ export function ThreadDetailsContext({
         {usage !== null && usedTokens !== null ? (
           <UsageRow
             label="上下文"
-            fill={used}
+            fill={bar !== null ? null : used}
             tone={used === null ? null : used >= 90 ? "error" : used >= 80 ? "warning" : null}
-            tick={tick}
+            tick={bar !== null ? null : tick}
             muted
             value={
               maxTokens !== null
@@ -162,6 +178,7 @@ export function ThreadDetailsContext({
             }
           />
         ) : null}
+        {bar !== null ? <ContextBar bar={bar} /> : null}
         {detailRows.map((row) => (
           <UsageRow
             key={row.key}
@@ -182,6 +199,97 @@ export function ThreadDetailsContext({
         ))}
       </div>
     </ThreadDetailsSection>
+  );
+}
+
+const SEGMENT_TONE: Record<ContextSegmentKey, string> = {
+  cache: "bg-muted-foreground/45",
+  fresh: "bg-foreground/80",
+  output: "bg-info",
+  other: "bg-muted-foreground/25",
+  remaining: "bg-transparent",
+};
+
+/** Four-part bar of the window with a legend; a tick marks where the provider compacts. */
+function ContextBar({ bar }: { readonly bar: ContextBarModel }) {
+  const drawn = bar.segments.filter((segment) => segment.key !== "remaining");
+  const legend = bar.segments.filter((segment) => segment.key !== "other");
+  const summary = bar.segments
+    .map((segment) => `${segment.label} ${formatContextWindowTokens(segment.tokens)}`)
+    .join("，");
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <div
+            tabIndex={0}
+            role="img"
+            aria-label={`上下文分段：${summary}`}
+            data-testid="context-bar"
+            className="col-span-3 flex cursor-default flex-col gap-1 rounded-lg px-2.5 py-1 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]"
+          />
+        }
+      >
+        <span className="relative block h-2 rounded-full bg-muted-foreground/15">
+          <span className="absolute inset-0 flex overflow-hidden rounded-full">
+            {drawn.map((segment) =>
+              segment.percent > 0 ? (
+                <span
+                  key={segment.key}
+                  data-segment={segment.key}
+                  className={cn("h-full shrink-0", SEGMENT_TONE[segment.key])}
+                  style={{ width: `${segment.percent}%` }}
+                />
+              ) : null,
+            )}
+          </span>
+          {bar.tickPercent !== null ? (
+            <span
+              aria-hidden
+              data-testid="context-bar-tick"
+              className="absolute -top-[3px] h-[14px] w-px -translate-x-1/2 bg-foreground/70"
+              style={{ left: `${bar.tickPercent}%` }}
+            />
+          ) : null}
+        </span>
+        <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+          {legend.map((segment) => (
+            <span key={segment.key} className="flex items-center gap-1 whitespace-nowrap">
+              {segment.key === "remaining" ? null : (
+                <span
+                  aria-hidden
+                  className={cn("size-1.5 rounded-full", SEGMENT_TONE[segment.key])}
+                />
+              )}
+              <span>{segment.label}</span>
+              <span className="font-medium tabular-nums text-foreground/80">
+                {formatContextWindowTokens(segment.tokens)}
+              </span>
+            </span>
+          ))}
+        </span>
+      </TooltipTrigger>
+      <TooltipPopup side="left" sideOffset={16}>
+        <div className="flex flex-col gap-0.5">
+          {bar.segments.map((segment, index) => (
+            <span
+              key={segment.key}
+              className={index === 0 ? "text-foreground" : "text-muted-foreground"}
+            >
+              {segment.label}：{segment.tokens.toLocaleString("en-US")} 词元
+            </span>
+          ))}
+          <span className="text-muted-foreground">
+            窗口共 {bar.windowTokens.toLocaleString("en-US")} 词元
+          </span>
+          {bar.thresholdTokens !== null ? (
+            <span className="text-muted-foreground">
+              {formatContextWindowCompactionMessage(bar.thresholdTokens)}
+            </span>
+          ) : null}
+        </div>
+      </TooltipPopup>
+    </Tooltip>
   );
 }
 

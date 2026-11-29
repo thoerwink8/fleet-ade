@@ -18,6 +18,101 @@ export interface ContextDetailRow {
   readonly tooltipLines: readonly string[];
 }
 
+export type ContextSegmentKey = "cache" | "fresh" | "output" | "other" | "remaining";
+
+export interface ContextSegment {
+  readonly key: ContextSegmentKey;
+  readonly label: string;
+  readonly tokens: number;
+  /** Share of the window, 0 to 100. The shares add up to 100. */
+  readonly percent: number;
+}
+
+export interface ContextBarModel {
+  readonly windowTokens: number;
+  readonly usedTokens: number;
+  readonly segments: readonly ContextSegment[];
+  /** Auto-compaction position as a share of the window, or null when the provider gave none. */
+  readonly tickPercent: number | null;
+  readonly thresholdTokens: number | null;
+}
+
+export interface ContextBarInput {
+  readonly maxTokens?: number | null | undefined;
+  readonly usedTokens?: number | null | undefined;
+  readonly inputTokens?: number | null | undefined;
+  readonly cachedInputTokens?: number | null | undefined;
+  readonly outputTokens?: number | null | undefined;
+  readonly autoCompactThreshold?: number | null | undefined;
+}
+
+const SEGMENT_LABEL: Record<ContextSegmentKey, string> = {
+  cache: "缓存前缀",
+  fresh: "本轮新增",
+  output: "最新输出",
+  other: "其他已用",
+  remaining: "剩余",
+};
+
+/**
+ * Splits the window into cache prefix, new input, latest output, and what is left. A part the
+ * provider did not report is left out, never drawn as 0. Used tokens that no reported part
+ * explains become "other", so the parts always add up to the window. Returns null when there is
+ * no window size or no reported part; the caller then falls back to the single used bar.
+ */
+export function buildContextBar(input: ContextBarInput): ContextBarModel | null {
+  const windowTokens = finiteNonNegative(input.maxTokens);
+  if (windowTokens === null || windowTokens <= 0) return null;
+  const inputTokens = finiteNonNegative(input.inputTokens);
+  const cachedInputTokens = finiteNonNegative(input.cachedInputTokens);
+  const outputTokens = finiteNonNegative(input.outputTokens);
+
+  const known: { key: ContextSegmentKey; tokens: number }[] = [];
+  if (inputTokens !== null && cachedInputTokens !== null) {
+    const cache = Math.min(cachedInputTokens, inputTokens);
+    known.push({ key: "cache", tokens: cache }, { key: "fresh", tokens: inputTokens - cache });
+  }
+  if (outputTokens !== null) known.push({ key: "output", tokens: outputTokens });
+  if (known.length === 0) return null;
+
+  const knownSum = known.reduce((sum, part) => sum + part.tokens, 0);
+  const used = finiteNonNegative(input.usedTokens) ?? knownSum;
+  const parts = [...known];
+  if (used > knownSum) parts.push({ key: "other", tokens: used - knownSum });
+
+  // Over a full window the used parts shrink to fit; the last one takes the rounding.
+  const usedSum = Math.max(used, knownSum);
+  let shown: { key: ContextSegmentKey; tokens: number }[] = parts;
+  if (usedSum > windowTokens) {
+    let assigned = 0;
+    shown = parts.map((part, index) => {
+      const tokens =
+        index === parts.length - 1
+          ? windowTokens - assigned
+          : Math.round((part.tokens / usedSum) * windowTokens);
+      assigned += tokens;
+      return { key: part.key, tokens };
+    });
+  }
+  const remaining = Math.max(0, windowTokens - shown.reduce((sum, part) => sum + part.tokens, 0));
+  shown = [...shown, { key: "remaining", tokens: remaining }];
+
+  const threshold = finiteNonNegative(input.autoCompactThreshold);
+  const hasTick = threshold !== null && threshold > 0 && threshold < windowTokens;
+  return {
+    windowTokens,
+    usedTokens: Math.min(used, windowTokens),
+    segments: shown.map((part) => ({
+      key: part.key,
+      label: SEGMENT_LABEL[part.key],
+      tokens: part.tokens,
+      percent: (part.tokens / windowTokens) * 100,
+    })),
+    tickPercent: hasTick ? (threshold / windowTokens) * 100 : null,
+    thresholdTokens: hasTick ? threshold : null,
+  };
+}
+
 function finiteNonNegative(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
