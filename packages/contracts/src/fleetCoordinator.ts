@@ -14,6 +14,49 @@ export const FleetTermExchangeResult = Schema.Struct({
 });
 export type FleetTermExchangeResult = typeof FleetTermExchangeResult.Type;
 
+/**
+ * One machine's view of the fleet coordinator for the board and the session entry.
+ * The term itself is server-only (#99): clients read only who coordinates and where
+ * the current coordinator session lives. `sessionThreadId` is set only when the
+ * answering machine is the coordinator itself.
+ */
+export const FleetCoordinatorState = Schema.Struct({
+  coordinatorId: Schema.NullOr(EnvironmentId),
+  sessionThreadId: Schema.NullOr(Schema.String),
+});
+export type FleetCoordinatorState = typeof FleetCoordinatorState.Type;
+
+/** What a linked machine answers when asked for its current coordinator session. */
+export const FleetCoordinatorSessionDigest = Schema.Struct({
+  threadId: Schema.NullOr(Schema.String),
+  /** Machine label as this environment knows itself, for text seeds. */
+  label: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+  sessionRun: Schema.NullOr(Schema.String),
+  lastProgress: Schema.NullOr(Schema.String),
+  branch: Schema.NullOr(Schema.String),
+});
+export type FleetCoordinatorSessionDigest = typeof FleetCoordinatorSessionDigest.Type;
+
+/** Handover results as the board shows them; the term stays server-side. */
+export const FleetCoordinatorHandoverOutcome = Schema.Struct({
+  outcome: Schema.Literals(["handed-over", "handed-over-unconfirmed", "stale"]),
+});
+export type FleetCoordinatorHandoverOutcome = typeof FleetCoordinatorHandoverOutcome.Type;
+
+export const FleetCoordinatorTakeoverOutcome = Schema.Struct({
+  outcome: Schema.Literals(["taken-over", "needs-confirmation", "stale"]),
+});
+export type FleetCoordinatorTakeoverOutcome = typeof FleetCoordinatorTakeoverOutcome.Type;
+
+export class FleetCoordinatorClientError extends Schema.TaggedError<FleetCoordinatorClientError>()(
+  "FleetCoordinatorClientError",
+  {
+    reason: Schema.Literals(["storage", "unknown-target", "peer-unreachable", "not-coordinator"]),
+    message: Schema.String,
+  },
+) {}
+
 export const FleetTermHandoverInput = Schema.Struct({
   /**
    * The machine the coordinator hands over to. It must be the calling machine;

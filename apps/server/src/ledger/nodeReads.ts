@@ -119,6 +119,13 @@ export const migrate = Effect.gen(function* () {
     CREATE INDEX IF NOT EXISTS idx_fleet_summary_rows_environment
     ON fleet_summary_rows (environment_id)
   `;
+      yield* sql`
+    CREATE TABLE IF NOT EXISTS fleet_coordinator_sessions (
+      thread_id TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL,
+      sealed INTEGER NOT NULL DEFAULT 0
+    )
+  `;
       {
         const registrationColumns =
           (yield* sql`PRAGMA table_info(fleet_summary_registrations)`) as readonly {
