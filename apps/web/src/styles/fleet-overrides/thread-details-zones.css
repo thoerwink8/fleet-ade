@@ -187,3 +187,46 @@ button.ade-details-note {
   max-width: none;
   min-width: 0;
 }
+
+/* A file label is its name, then the last folders in a quieter 12px. The folders give way first. */
+.ade-details-file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ade-details-file__name {
+  flex: 0 1 auto;
+  min-width: 4ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ade-details-file__dir {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fa-fg-muted);
+  text-overflow: ellipsis;
+}
+
+/* The card measures its content to pick a density and leaves these lists out of that, so a long
+   list scrolls inside the zone instead of squeezing the zones below it. Nine rows fit. */
+[data-changed-files],
+[data-child-pull-requests] {
+  max-height: 288px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+button.ade-details-note:hover {
+  background-image: linear-gradient(var(--fa-hover), var(--fa-hover));
+}
+
+button.ade-details-note:focus-visible {
+  outline: 0;
+  box-shadow: 0 0 0 2px var(--fa-ring, var(--ring)) inset;
+}

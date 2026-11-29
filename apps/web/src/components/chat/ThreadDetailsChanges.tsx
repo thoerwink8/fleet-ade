@@ -1,6 +1,14 @@
-import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
+import type {
+  ChildSummaryListItem,
+  EnvironmentId,
+  ScopedThreadRef,
+  ThreadId,
+  ThreadPullRequestLink,
+} from "@t3tools/contracts";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { Atom } from "effect/reactivity";
 import { FileDiffIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -12,11 +20,11 @@ import {
 import { useClientSettings } from "~/hooks/useSettings";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { orchestrationEnvironment } from "~/state/orchestration";
-import { useQuietThreadShells } from "~/state/entities";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import { useEnvironmentQuery } from "~/state/query";
 import { reviewEnvironment } from "~/state/review";
 import { revisionedQuery } from "~/state/revisionedQuery";
+import { environmentThreadShells } from "~/state/threads";
 import { vcsEnvironment } from "~/state/vcs";
 
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
@@ -24,11 +32,11 @@ import { ChangeRequestStatusIcon } from "../ThreadStatusIndicators";
 import { resolvePullRequestState } from "../pullRequest/pullRequestPresentation";
 import {
   buildChangesRevision,
-  buildChildPullRequestRows,
-  mergeChildSessions,
   presentChangedFiles,
   resolveChangedFilesState,
+  summarizeChildPullRequests,
   type ChildPullRequestRow,
+  type ChildSessionPullRequests,
 } from "./threadDetailsChanges.logic";
 import {
   ThreadDetailsZone,
@@ -67,10 +75,76 @@ function ChildPullRequestRowView({
 }
 
 /**
+ * The pull requests of the listed children, read from one quiet shell per child. A child hidden
+ * by a tag filter still has its shell here, and only these children are subscribed to, not every
+ * session. null stands for a child this client has no shell for.
+ */
+const childPullRequestsFamily = Atom.family((key: string) => {
+  const refs = JSON.parse(key) as ReadonlyArray<readonly [EnvironmentId, ThreadId]>;
+  return Atom.make((get): ReadonlyArray<ReadonlyArray<ThreadPullRequestLink> | null> =>
+    refs.map(([environmentId, threadId]) => {
+      const shell = get(
+        environmentThreadShells.quietThreadShellAtom(scopeThreadRef(environmentId, threadId)),
+      );
+      return shell === null ? null : (shell.pullRequests ?? []);
+    }),
+  );
+});
+
+function ChildPullRequests({
+  environmentId,
+  listed,
+  threadRef,
+}: {
+  environmentId: EnvironmentId;
+  listed: ReadonlyArray<ChildSummaryListItem>;
+  threadRef: ScopedThreadRef;
+}) {
+  const key = JSON.stringify(
+    listed.map((child) => [child.environmentId ?? environmentId, child.threadId]),
+  );
+  const pullRequests = useAtomValue(childPullRequestsFamily(key));
+  const summary = summarizeChildPullRequests(
+    listed.map((child, index): ChildSessionPullRequests => ({
+      threadId: child.threadId,
+      title: child.title ?? null,
+      pullRequests: pullRequests[index] ?? null,
+    })),
+  );
+  return (
+    <>
+      <ThreadDetailsZoneSubhead>子会话开的 PR</ThreadDetailsZoneSubhead>
+      {summary.kind === "none" ? (
+        <ThreadDetailsZoneNote>子会话还没有开 PR</ThreadDetailsZoneNote>
+      ) : null}
+      {summary.kind === "unsynced" ? (
+        <ThreadDetailsZoneNote>{summary.unsynced} 个子会话的 PR 未同步</ThreadDetailsZoneNote>
+      ) : null}
+      {summary.kind === "rows" ? (
+        <>
+          <div role="list" aria-label="子会话开的 PR" data-child-pull-requests>
+            {summary.rows.map((row) => (
+              <div role="listitem" key={row.key}>
+                <ChildPullRequestRowView row={row} threadRef={threadRef} />
+              </div>
+            ))}
+          </div>
+          {summary.unsynced > 0 ? (
+            <ThreadDetailsZoneNote>
+              另有 {summary.unsynced} 个子会话的 PR 未同步
+            </ThreadDetailsZoneNote>
+          ) : null}
+        </>
+      ) : null}
+    </>
+  );
+}
+
+/**
  * 更改: the files this session changed with their lines, and in a commander session the pull
  * requests its child sessions opened. A file opens the existing diff panel; pull requests open
  * the way every other pull request link does. `children` carries the rows that act on the
- * changes (this session's own pull request, Git actions), which stay where they were.
+ * changes (Git actions), which stay where they were.
  */
 export function ThreadDetailsChanges(props: {
   environmentId: EnvironmentId;
@@ -100,7 +174,7 @@ export function ThreadDetailsChanges(props: {
   const ignoreWhitespaceSetting = useClientSettings((settings) => settings.diffIgnoreWhitespace);
   const ignoreWhitespace =
     useDiffPanelSessionStore((state) => state.ignoreWhitespace) ?? ignoreWhitespaceSetting;
-  const { canReadFiles } = useFilesystemReadAccess(props.environmentId);
+  const access = useFilesystemReadAccess(props.environmentId);
   const revision = gitStatus
     ? buildChangesRevision({
         workspaceMutationId: props.workspaceMutationId,
@@ -110,7 +184,7 @@ export function ThreadDetailsChanges(props: {
       })
     : null;
   const preview = useEnvironmentQuery(
-    readsChanges && canReadFiles && revision !== null && props.gitCwd !== null
+    readsChanges && access.canReadFiles && revision !== null && props.gitCwd !== null
       ? revisionedQuery(
           reviewEnvironment.diffPreview({
             environmentId: props.environmentId,
@@ -129,10 +203,12 @@ export function ThreadDetailsChanges(props: {
   const files =
     preview.data?.sources.find((source) => source.kind === "branch-range")?.files ?? null;
   const filesState = resolveChangedFilesState({
-    isRepo: readsChanges,
-    canReadFiles,
+    isRepo: readsChanges && gitStatus?.isRepo !== false,
+    access,
     files,
-    failed: preview.error !== null && preview.error !== undefined,
+    failed:
+      (preview.error !== null && preview.error !== undefined) ||
+      (gitStatusQuery.error !== null && gitStatusQuery.error !== undefined),
   });
 
   const childrenQuery = useEnvironmentQuery(
@@ -143,36 +219,12 @@ export function ThreadDetailsChanges(props: {
           input: { threadId: props.threadId },
         }),
   );
-  const childItems = childrenQuery.data?.children ?? [];
-  // Which sessions are children comes from the server list (it also names children on another
-  // computer). Their pull requests come from the live shells, so one a child opens shows without
-  // a reload. A child present in both becomes one row.
-  const shells = useQuietThreadShells();
-  const listedChildren = childItems.map((child) => ({
-    environmentId: child.environmentId ?? props.environmentId,
-    threadId: child.threadId,
-    title: child.title ?? null,
-    pullRequests: null,
-  }));
-  const mergedChildren = mergeChildSessions(
-    listedChildren,
-    shells
-      .filter((shell) =>
-        listedChildren.some(
-          (child) => child.threadId === shell.id && child.environmentId === shell.environmentId,
-        ),
-      )
-      .map((shell) => ({
-        environmentId: shell.environmentId,
-        threadId: shell.id,
-        title: shell.title,
-        pullRequests: shell.pullRequests ?? [],
-      })),
-  );
-  const childRows = buildChildPullRequestRows(mergedChildren);
-  const isCommander = mergedChildren.length > 0;
+  const listedChildren = childrenQuery.data?.children ?? [];
+  const childrenFailed = childrenQuery.error !== null && childrenQuery.error !== undefined;
+  const isCommander = listedChildren.length > 0;
 
-  if (filesState.kind === "unavailable" && !isCommander && !props.hasExtras) return null;
+  if (filesState.kind === "unavailable" && !isCommander && !childrenFailed && !props.hasExtras)
+    return null;
 
   const model =
     filesState.kind === "files" ? presentChangedFiles(filesState.files, expanded) : null;
@@ -213,7 +265,14 @@ export function ThreadDetailsChanges(props: {
               <div role="listitem" key={row.path}>
                 <ThreadDetailsZoneRow
                   icon={<FileDiffIcon />}
-                  label={row.name}
+                  label={
+                    <span className="ade-details-file">
+                      <span className="ade-details-file__name">{row.name}</span>
+                      {row.directory === "" ? null : (
+                        <span className="ade-details-file__dir">{row.directory}</span>
+                      )}
+                    </span>
+                  }
                   value={
                     <>
                       <span className="add">+{formatDiffCount(row.additions)}</span>
@@ -230,6 +289,11 @@ export function ThreadDetailsChanges(props: {
               </div>
             ))}
           </div>
+          {model.overflowCount > 0 ? (
+            <ThreadDetailsZoneNote>
+              还有 {model.overflowCount} 个文件，在差异面板里看
+            </ThreadDetailsZoneNote>
+          ) : null}
           {model.hiddenCount > 0 || expanded ? (
             <button
               type="button"
@@ -244,20 +308,14 @@ export function ThreadDetailsChanges(props: {
       ) : null}
 
       {isCommander ? (
-        <>
-          <ThreadDetailsZoneSubhead>子会话开的 PR</ThreadDetailsZoneSubhead>
-          {childRows.length === 0 ? (
-            <ThreadDetailsZoneNote>子会话还没有开 PR</ThreadDetailsZoneNote>
-          ) : (
-            <div role="list" aria-label="子会话开的 PR" data-child-pull-requests>
-              {childRows.map((row) => (
-                <div role="listitem" key={row.key}>
-                  <ChildPullRequestRowView row={row} threadRef={threadRef} />
-                </div>
-              ))}
-            </div>
-          )}
-        </>
+        <ChildPullRequests
+          environmentId={props.environmentId}
+          listed={listedChildren}
+          threadRef={threadRef}
+        />
+      ) : null}
+      {childrenFailed && !isCommander ? (
+        <ThreadDetailsZoneNote tone="error">无法读取子会话</ThreadDetailsZoneNote>
       ) : null}
       {props.children}
     </ThreadDetailsZone>

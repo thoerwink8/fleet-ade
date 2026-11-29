@@ -7,6 +7,8 @@ import { visibleThreadPullRequests } from "@t3tools/client-runtime/thread-pull-r
 
 /** Files listed before the rest fold into one "再显示 N 个" row. */
 export const CHANGED_FILES_VISIBLE = 8;
+/** Most rows drawn once expanded; a longer list is read in the diff panel. */
+export const CHANGED_FILES_MAX = 100;
 
 export interface ChangedFileRow {
   readonly path: string;
@@ -18,16 +20,25 @@ export interface ChangedFileRow {
 
 export interface ChangedFilesModel {
   readonly rows: ReadonlyArray<ChangedFileRow>;
+  /** Files behind the "再显示 N 个" row while folded. */
   readonly hiddenCount: number;
+  /** Files past the cap while expanded, which only the diff panel lists. */
+  readonly overflowCount: number;
   readonly additions: number;
   readonly deletions: number;
+}
+
+/** The last two folders, so two files with one name read apart where there is no hover. */
+export function shortDirectory(directory: string): string {
+  const parts = directory.split("/").filter((part) => part !== "");
+  return parts.length <= 2 ? parts.join("/") : "…/" + parts.slice(-2).join("/");
 }
 
 function splitPath(path: string): { name: string; directory: string } {
   const slash = path.lastIndexOf("/");
   return slash < 0
     ? { name: path, directory: "" }
-    : { name: path.slice(slash + 1), directory: path.slice(0, slash) };
+    : { name: path.slice(slash + 1), directory: shortDirectory(path.slice(0, slash)) };
 }
 
 /** Files in the order the diff lists them; `expanded` shows every one, else the first few. */
@@ -41,10 +52,11 @@ export function presentChangedFiles(
     additions: file.additions,
     deletions: file.deletions,
   }));
-  const shown = expanded ? all : all.slice(0, CHANGED_FILES_VISIBLE);
+  const shown = all.slice(0, expanded ? CHANGED_FILES_MAX : CHANGED_FILES_VISIBLE);
   return {
     rows: shown,
-    hiddenCount: all.length - shown.length,
+    hiddenCount: expanded ? 0 : all.length - shown.length,
+    overflowCount: expanded ? all.length - shown.length : 0,
     additions: all.reduce((sum, row) => sum + row.additions, 0),
     deletions: all.reduce((sum, row) => sum + row.deletions, 0),
   };
@@ -61,12 +73,20 @@ export type ChangedFilesState =
 /** Which of the zone's file-list states applies. A failed read with files already in hand keeps them. */
 export function resolveChangedFilesState(input: {
   readonly isRepo: boolean;
-  readonly canReadFiles: boolean;
+  /** What the session grant says: still reading, failed (offline, session error), or the answer. */
+  readonly access: {
+    readonly canReadFiles: boolean;
+    readonly isPending: boolean;
+    readonly error: string | null;
+  };
   readonly files: ReadonlyArray<ReviewDiffFileStat> | null;
+  /** The Git status read or the diff preview read failed. */
   readonly failed: boolean;
 }): ChangedFilesState {
   if (!input.isRepo) return { kind: "unavailable" };
-  if (!input.canReadFiles) return { kind: "noAccess" };
+  if (input.access.error !== null) return { kind: "error" };
+  if (input.access.isPending) return { kind: "loading" };
+  if (!input.access.canReadFiles) return { kind: "noAccess" };
   if (input.files !== null) {
     return input.files.length === 0 ? { kind: "empty" } : { kind: "files", files: input.files };
   }
@@ -101,7 +121,8 @@ export function buildChangesRevision(input: {
 export interface ChildSessionPullRequests {
   readonly threadId: string;
   readonly title: string | null;
-  readonly pullRequests: ReadonlyArray<ThreadPullRequestLink>;
+  /** Null when this client has no shell for the child, as with a computer it is not connected to. */
+  readonly pullRequests: ReadonlyArray<ThreadPullRequestLink> | null;
 }
 
 export interface ChildPullRequestRow {
@@ -117,7 +138,7 @@ export interface ChildPullRequestRow {
 }
 
 /**
- * The pull requests the commander's child sessions opened: one row each, in child order. A pull
+ * The pull requests the commander child sessions opened: one row each, in child order. A pull
  * request linked from two children shows once, under the first.
  */
 export function buildChildPullRequestRows(
@@ -126,7 +147,7 @@ export function buildChildPullRequestRows(
   const seen = new Set<string>();
   const rows: ChildPullRequestRow[] = [];
   for (const child of children) {
-    for (const link of visibleThreadPullRequests(child.pullRequests)) {
+    for (const link of visibleThreadPullRequests(child.pullRequests ?? [])) {
       const key = `${link.host}/${link.repository}#${link.number}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -145,42 +166,25 @@ export function buildChildPullRequestRows(
   return rows;
 }
 
-export interface ChildSessionSource {
-  readonly environmentId: string;
-  readonly threadId: string;
-  readonly title: string | null;
-  /** Null when this source does not carry pull requests (the child list query). */
-  readonly pullRequests: ReadonlyArray<ThreadPullRequestLink> | null;
-}
+export type ChildPullRequestsSummary =
+  | {
+      readonly kind: "rows";
+      readonly rows: ReadonlyArray<ChildPullRequestRow>;
+      readonly unsynced: number;
+    }
+  | { readonly kind: "none" }
+  | { readonly kind: "unsynced"; readonly unsynced: number };
 
 /**
- * One child can come from two places: the child list the server answers (it also knows children
- * on another computer) and the live thread shells (current pull requests). One row per child:
- * the shell's pull requests win because they update as the child works, the title falls back to
- * whichever source has one, and order follows the server's list first.
+ * What the sub-list says. A child with no shell here (another computer this client is not
+ * connected to) may have a pull request nobody here can see, so it counts as 未同步, never as
+ * having none.
  */
-export function mergeChildSessions(
-  listed: ReadonlyArray<ChildSessionSource>,
-  live: ReadonlyArray<ChildSessionSource>,
-): ChildSessionPullRequests[] {
-  const keyOf = (child: ChildSessionSource) => `${child.environmentId}/${child.threadId}`;
-  const liveByKey = new Map(live.map((child) => [keyOf(child), child]));
-  const order = [
-    ...listed,
-    ...live.filter((child) => !listed.some((l) => keyOf(l) === keyOf(child))),
-  ];
-  const seen = new Set<string>();
-  const merged: ChildSessionPullRequests[] = [];
-  for (const child of order) {
-    const key = keyOf(child);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const shell = liveByKey.get(key);
-    merged.push({
-      threadId: child.threadId,
-      title: child.title ?? shell?.title ?? null,
-      pullRequests: shell?.pullRequests ?? child.pullRequests ?? [],
-    });
-  }
-  return merged;
+export function summarizeChildPullRequests(
+  children: ReadonlyArray<ChildSessionPullRequests>,
+): ChildPullRequestsSummary {
+  const rows = buildChildPullRequestRows(children);
+  const unsynced = children.filter((child) => child.pullRequests === null).length;
+  if (rows.length > 0) return { kind: "rows", rows, unsynced };
+  return unsynced > 0 ? { kind: "unsynced", unsynced } : { kind: "none" };
 }

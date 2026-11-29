@@ -5,7 +5,9 @@ import {
   buildChangesRevision,
   buildChildPullRequestRows,
   CHANGED_FILES_VISIBLE,
-  mergeChildSessions,
+  CHANGED_FILES_MAX,
+  shortDirectory,
+  summarizeChildPullRequests,
   presentChangedFiles,
   resolveChangedFilesState,
 } from "./threadDetailsChanges.logic";
@@ -65,15 +67,59 @@ describe("changed files", () => {
     expect(presentChangedFiles(files, true)).toMatchObject({ hiddenCount: 0 });
   });
 
+  const granted = { canReadFiles: true, isPending: false, error: null };
   it.each([
-    [{ isRepo: false, canReadFiles: true, files: null, failed: false }, "unavailable"],
-    [{ isRepo: true, canReadFiles: false, files: null, failed: false }, "noAccess"],
-    [{ isRepo: true, canReadFiles: true, files: null, failed: false }, "loading"],
-    [{ isRepo: true, canReadFiles: true, files: null, failed: true }, "error"],
-    [{ isRepo: true, canReadFiles: true, files: [], failed: false }, "empty"],
-    [{ isRepo: true, canReadFiles: true, files: [file("a", 1, 1)], failed: true }, "files"],
+    [{ isRepo: false, access: granted, files: null, failed: false }, "unavailable"],
+    [
+      {
+        isRepo: true,
+        access: { canReadFiles: false, isPending: true, error: null },
+        files: null,
+        failed: false,
+      },
+      "loading",
+    ],
+    [
+      {
+        isRepo: true,
+        access: { canReadFiles: false, isPending: false, error: "这台电脑未连接。" },
+        files: null,
+        failed: false,
+      },
+      "error",
+    ],
+    [
+      {
+        isRepo: true,
+        access: { canReadFiles: false, isPending: false, error: null },
+        files: null,
+        failed: false,
+      },
+      "noAccess",
+    ],
+    [{ isRepo: true, access: granted, files: null, failed: false }, "loading"],
+    [{ isRepo: true, access: granted, files: null, failed: true }, "error"],
+    [{ isRepo: true, access: granted, files: [], failed: false }, "empty"],
+    [{ isRepo: true, access: granted, files: [file("a", 1, 1)], failed: true }, "files"],
   ] as const)("resolves the list state %#", (input, kind) => {
     expect(resolveChangedFilesState(input).kind).toBe(kind);
+  });
+
+  it("caps an expanded list and says how many the diff panel holds beyond it", () => {
+    const files = Array.from({ length: CHANGED_FILES_MAX + 5 }, (_, i) => file(`f${i}.ts`, 1, 0));
+    const open = presentChangedFiles(files, true);
+    expect(open.rows).toHaveLength(CHANGED_FILES_MAX);
+    expect(open).toMatchObject({ hiddenCount: 0, overflowCount: 5 });
+    expect(presentChangedFiles(files, false)).toMatchObject({ overflowCount: 0 });
+  });
+
+  it("shows the last two folders so same-named files read apart", () => {
+    expect(shortDirectory("a")).toBe("a");
+    expect(shortDirectory("a/b")).toBe("a/b");
+    expect(shortDirectory("apps/web/src/chat")).toBe("…/src/chat");
+    expect(
+      presentChangedFiles([file("apps/web/src/index.ts", 1, 0)], false).rows[0]?.directory,
+    ).toBe("…/web/src");
   });
 
   it("changes the revision when the totals move", () => {
@@ -89,19 +135,21 @@ describe("changed files", () => {
 });
 
 describe("child session pull requests", () => {
+  const child = (threadId: string, pullRequests: ThreadPullRequestLink[] | null) => ({
+    threadId,
+    title: threadId,
+    pullRequests,
+  });
+
   it("is empty when no child opened one", () => {
     expect(buildChildPullRequestRows([])).toEqual([]);
-    expect(buildChildPullRequestRows([{ threadId: "c1", title: "a", pullRequests: [] }])).toEqual(
-      [],
-    );
+    expect(summarizeChildPullRequests([child("c1", [])])).toEqual({ kind: "none" });
   });
 
   it("lists one pull request with its number, title and state", () => {
-    const rows = buildChildPullRequestRows([
-      { threadId: "c1", title: "fix", pullRequests: [link(12)] },
-    ]);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
+    const summary = summarizeChildPullRequests([child("c1", [link(12)])]);
+    expect(summary.kind).toBe("rows");
+    expect(summary.kind === "rows" && summary.rows[0]).toMatchObject({
       number: 12,
       title: "PR 12",
       state: "open",
@@ -111,8 +159,8 @@ describe("child session pull requests", () => {
 
   it("lists several in child order, once each, and keeps a row the host has not read yet", () => {
     const rows = buildChildPullRequestRows([
-      { threadId: "c1", title: "a", pullRequests: [link(3), link(4, {}, null)] },
-      { threadId: "c2", title: "b", pullRequests: [link(3), link(9)] },
+      child("c1", [link(3), link(4, {}, null)]),
+      child("c2", [link(3), link(9)]),
     ]);
     expect(rows.map((row) => [row.number, row.childThreadId])).toEqual([
       [3, "c1"],
@@ -121,30 +169,13 @@ describe("child session pull requests", () => {
     ]);
     expect(rows[1]).toMatchObject({ title: null, state: null });
   });
-});
 
-describe("merging a child from the list and from live shells", () => {
-  it("makes one row per child, with the live pull requests and the listed title", () => {
-    const merged = mergeChildSessions(
-      [{ environmentId: "e1", threadId: "c1", title: "listed", pullRequests: null }],
-      [
-        { environmentId: "e1", threadId: "c1", title: "shell", pullRequests: [link(5)] },
-        { environmentId: "e1", threadId: "c2", title: "only live", pullRequests: [] },
-      ],
-    );
-    expect(merged.map((child) => [child.threadId, child.title, child.pullRequests.length])).toEqual(
-      [
-        ["c1", "listed", 1],
-        ["c2", "only live", 0],
-      ],
-    );
-  });
-
-  it("keeps a listed child with no shell, such as one on another computer", () => {
-    const merged = mergeChildSessions(
-      [{ environmentId: "e2", threadId: "r1", title: null, pullRequests: null }],
-      [],
-    );
-    expect(merged).toEqual([{ threadId: "r1", title: null, pullRequests: [] }]);
+  it("calls a child with no shell here 未同步, never one with no pull request", () => {
+    expect(summarizeChildPullRequests([child("c1", []), child("r1", null)])).toEqual({
+      kind: "unsynced",
+      unsynced: 1,
+    });
+    const mixed = summarizeChildPullRequests([child("c1", [link(2)]), child("r1", null)]);
+    expect(mixed).toMatchObject({ kind: "rows", unsynced: 1 });
   });
 });

@@ -236,6 +236,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 started && show.environment
                   ? {
                       environment: environmentOption,
+                      isDesktop: window.desktopBridge !== undefined,
                       worktreePath: props.worktreePath,
                       envMode: props.envMode,
                     }
