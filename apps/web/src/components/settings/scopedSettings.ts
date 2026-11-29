@@ -298,6 +298,13 @@ export function planScopedSettingsPatch(
                   };
                   continue;
                 }
+                if (key === "commandAssist" && isPlainObject(value)) {
+                  next[key] = {
+                    ...(isPlainObject(current.commandAssist) ? current.commandAssist : {}),
+                    ...value,
+                  };
+                  continue;
+                }
                 // Inherit sends null; remove overrides whose keys cannot store null.
                 if (
                   value === null &&
@@ -391,6 +398,37 @@ export function planScopedSettingsClear(
       ? projectOverrideWrites(scope, environments, (_current, settings, projectId) =>
           clearProjectSettingsOverrides(settings, projectId, keys),
         )
+      : [];
+  return {
+    clientPatch: {} as ClientSettingsPatch,
+    hasClientWrite: false,
+    serverWrites,
+    unavailableReason:
+      serverWrites.length > 0
+        ? null
+        : "请连接所选项目目录，或更新它们所在的电脑，以重置此覆盖设置。",
+  };
+}
+
+export function planClearCommandAssistRowOverride(
+  scope: ResolvedSettingsScope,
+  environments: readonly ScopedSettingsEnvironment[],
+  step: string,
+) {
+  const serverWrites =
+    scope.kind === "project" || scope.kind === "checkout"
+      ? projectOverrideWrites(scope, environments, (current) => {
+          const existing = current.commandAssist;
+          if (!existing || !Object.hasOwn(existing, step)) return current;
+          const { [step]: _removed, ...remainingRows } = existing;
+          const next = { ...current };
+          if (Object.keys(remainingRows).length === 0) {
+            delete next.commandAssist;
+          } else {
+            next.commandAssist = remainingRows;
+          }
+          return Object.keys(next).length === 0 ? null : next;
+        })
       : [];
   return {
     clientPatch: {} as ClientSettingsPatch,

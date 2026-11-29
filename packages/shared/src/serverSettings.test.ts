@@ -1018,3 +1018,39 @@ describe("maxConcurrentSessions patches", () => {
     ).toBeNull();
   });
 });
+
+describe("commandAssist patches", () => {
+  it("replaces a row's modelSelection without keeping the previous model's options", () => {
+    const withOptions = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      commandAssist: {
+        naming: {
+          enabled: true,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.4",
+            options: [{ id: "effort", value: "high" }],
+          },
+        },
+      },
+    });
+    const switched = applyServerSettingsPatch(withOptions, {
+      commandAssist: {
+        naming: {
+          enabled: true,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-sonnet-4-5",
+          },
+        },
+      },
+    });
+    expect(switched.commandAssist.naming).toEqual({
+      enabled: true,
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-sonnet-4-5",
+      },
+    });
+    expect(switched.commandAssist.activity).toEqual(DEFAULT_SERVER_SETTINGS.commandAssist.activity);
+  });
+});

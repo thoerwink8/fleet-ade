@@ -17,6 +17,7 @@ import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import {
   persistScopedSettingsPatch,
   scopedSettingsFailureMessage,
+  planClearCommandAssistRowOverride,
   planProjectOverridesClear,
   planScopedSettingsClear,
   planScopedSettingsPatch,
@@ -905,5 +906,59 @@ describe("model selection patches at project scope", () => {
       optionsPlan.serverWrites[0]?.patch.projectSettingsOverrides?.[projectId]
         ?.textGenerationModelSelection,
     ).toEqual({ ...saved, options });
+  });
+});
+
+describe("commandAssist patches at project scope", () => {
+  it("writes only the changed assist row into project overrides and clears one row without disturbing others", () => {
+    const base = environment("Server", {
+      settings: {
+        projectSettingsOverrides: {
+          [projectId]: {
+            commandAssist: {
+              drift: { enabled: true, modelSelection: null },
+            },
+          },
+        },
+      },
+    });
+    const patched = planScopedSettingsPatch(checkout, [base], {
+      commandAssist: {
+        activity: {
+          enabled: true,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6" },
+        },
+      },
+    });
+    expect(patched.serverWrites[0]?.patch.projectSettingsOverrides?.[projectId]).toEqual({
+      commandAssist: {
+        drift: { enabled: true, modelSelection: null },
+        activity: {
+          enabled: true,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6" },
+        },
+      },
+    });
+
+    const withTwoRows = environment("Server", {
+      settings: {
+        projectSettingsOverrides: {
+          [projectId]: {
+            commandAssist: {
+              drift: { enabled: true, modelSelection: null },
+              activity: { enabled: true, modelSelection: null },
+            },
+          },
+        },
+      },
+    });
+    const clearedOne = planClearCommandAssistRowOverride(checkout, [withTwoRows], "activity");
+    expect(clearedOne.serverWrites[0]?.patch.projectSettingsOverrides?.[projectId]).toEqual({
+      commandAssist: {
+        drift: { enabled: true, modelSelection: null },
+      },
+    });
+    const clearedLast = planClearCommandAssistRowOverride(checkout, [base], "drift");
+    expect(clearedLast.serverWrites[0]?.patch.projectSettingsOverrides?.[projectId]).toBeNull();
   });
 });
