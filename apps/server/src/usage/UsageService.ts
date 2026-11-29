@@ -1399,7 +1399,14 @@ export const make = Effect.gen(function* () {
           reportedCostUsd: row.reported_cost_usd,
         })),
       })),
-      Effect.mapError((cause) => new TurnUsageReadError({ threadId: input.threadId, cause })),
+      Effect.mapError(
+        () =>
+          new TurnUsageReadError({
+            threadId: input.threadId,
+            reason: "queryFailed",
+            detail: "无法读取该会话的回合用量记录",
+          }),
+      ),
     );
 
   return {

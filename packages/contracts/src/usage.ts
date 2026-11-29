@@ -210,6 +210,11 @@ export const TurnUsageRecord = Schema.Struct({
   driver: ProviderDriverKind,
   turnOrdinal: PositiveInt,
   invocationIndex: NonNegativeInt,
+  /**
+   * `invocation` rows are one model call each. `turn` rows are per-turn totals; a provider that
+   * splits usage per model writes several turn rows for one turn, so neither row count nor
+   * invocationIndex counts model calls.
+   */
   granularity: Schema.Literals(["invocation", "turn"]),
   /** Provider-native invocation identity, such as a Claude message id, when one exists. */
   nativeInvocationId: Schema.NullOr(TrimmedNonEmptyString),
@@ -245,10 +250,11 @@ export class TurnUsageReadError extends Schema.TaggedError<TurnUsageReadError>()
   "TurnUsageReadError",
   {
     threadId: ThreadId,
-    cause: Schema.optional(Schema.Defect()),
+    reason: Schema.Literals(["queryFailed"]),
+    detail: TrimmedNonEmptyString,
   },
 ) {
   override get message(): string {
-    return `Failed to read stored turn usage for thread ${this.threadId}.`;
+    return `Turn usage read failed (${this.reason}): ${this.detail}`;
   }
 }

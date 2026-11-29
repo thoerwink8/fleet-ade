@@ -28,6 +28,8 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as AntigravityUsage from "../provider/Drivers/AntigravityUsage.ts";
+import * as CodexUsageHistory from "../usage/CodexUsageHistory.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as UsageService from "../usage/UsageService.ts";
@@ -206,6 +208,8 @@ it.effect("lands a usage row end to end: adapter event, ingestion, projection, q
         Effect.provide(
           Layer.mergeAll(
             layerDatabase,
+            Layer.mock(AntigravityUsage.AntigravityUsage)({}),
+            Layer.mock(CodexUsageHistory.CodexUsageHistory)({}),
             NodeServices.layer,
             Layer.effect(
               ServerConfig.ServerConfig,

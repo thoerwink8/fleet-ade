@@ -99,6 +99,18 @@ layer("112_ProviderTurnUsage", (it) => {
           },
         },
       });
+      // A turn still running has no completion to anchor the row on.
+      yield* insertProviderTurn(sql, {
+        providerTurnId: "turn-still-running",
+        ordinal: 4,
+        payload: { ...completedTurnPayload, completedAt: null },
+      });
+      // A provider turn never tied to a native turn cannot be driven back to a driver.
+      yield* insertProviderTurn(sql, {
+        providerTurnId: "turn-without-native-ref",
+        ordinal: 5,
+        payload: { ...completedTurnPayload, nativeTurnRef: null },
+      });
 
       yield* runMigrations({ toMigrationInclusive: 112 });
 
