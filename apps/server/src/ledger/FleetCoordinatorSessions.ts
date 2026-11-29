@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
@@ -36,9 +37,10 @@ import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as NodeReads from "./nodeReads.ts";
 
 /**
- * One coordinator session per term in the scratch project: the machine holding the term
- * creates one, a machine that loses the term seals its own read-only, and the previous
- * term's machine answers a digest for the opening message. The term itself stays server-side.
+ * One coordinator session per term: the machine holding the term creates one, a machine that
+ * loses the term seals its own read-only, and the previous term's machine answers a digest for
+ * the opening message. The term itself stays server-side. The session uses the scratch project,
+ * or a standalone repository when scratch is off because the T3 home sits inside a checkout.
  */
 
 const RECONCILE_INTERVAL = Duration.seconds(30);
@@ -54,6 +56,42 @@ export class FleetCoordinatorSessionError extends Schema.TaggedError<FleetCoordi
     return `Coordinator session ${this.reason} failed.`;
   }
 }
+
+class CoordinatorSessionUnconfiguredError extends Schema.TaggedError<CoordinatorSessionUnconfiguredError>()(
+  "CoordinatorSessionUnconfiguredError",
+  {},
+) {
+  override get message(): string {
+    return "No model is configured for new threads.";
+  }
+}
+
+const causeTag = (cause: unknown): string | undefined => {
+  if (typeof cause !== "object" || cause === null || !("_tag" in cause)) return undefined;
+  const tag = cause._tag;
+  return typeof tag === "string" ? tag : undefined;
+};
+
+const causeText = (cause: unknown): string | undefined => {
+  if (typeof cause !== "object" || cause === null || !("message" in cause)) return undefined;
+  const message = cause.message;
+  return typeof message === "string" && message.length > 0 ? message : undefined;
+};
+
+// Operator-facing text only. Other causes contribute a tag, not defect text.
+const sessionFailureReason = (error: FleetCoordinatorSessionError): string => {
+  const tag = causeTag(error.cause);
+  if (
+    tag === "ScratchUnavailableError" ||
+    tag === "CoordinatorSessionUnconfiguredError" ||
+    tag === "ScratchProjectError" ||
+    tag === "ScratchFolderError"
+  ) {
+    const text = causeText(error.cause);
+    if (text !== undefined) return text;
+  }
+  return tag === undefined ? error.reason : `${error.reason}:${tag}`;
+};
 
 interface SessionRow {
   readonly thread_id: string;
@@ -214,6 +252,10 @@ const make = Effect.gen(function* () {
 
   const resolveLaunch = Effect.fn("FleetCoordinatorSessions.resolveLaunch")(function* () {
     const scratch = yield* folders.ensureScratchProject.pipe(
+      Effect.catchTags({
+        ScratchUnavailableError: (error) =>
+          error.repositoryRoot === undefined ? Effect.fail(error) : folders.ensureStandaloneProject,
+      }),
       Effect.mapError((cause) => new FleetCoordinatorSessionError({ reason: "launch", cause })),
     );
     const projectSettings = yield* settings.getSettings.pipe(
@@ -269,10 +311,10 @@ const make = Effect.gen(function* () {
   ) {
     const launch = yield* resolveLaunch();
     if (launch === null) {
-      yield* Effect.logWarning(
-        "coordinator session skipped: no model is configured for new threads",
-      );
-      return;
+      return yield* new FleetCoordinatorSessionError({
+        reason: "launch",
+        cause: new CoordinatorSessionUnconfiguredError(),
+      });
     }
     const text = openingText(predecessorId, digest);
     const commandId = CommandId.make(`coordinator-session:${NodeCrypto.randomUUID()}`);
@@ -346,27 +388,35 @@ const make = Effect.gen(function* () {
     yield* createSession(predecessorId === null ? null : EnvironmentId.make(predecessorId), digest);
   });
 
+  const reportedFailure = yield* Ref.make<string | null>(null);
+  const noteFailure = Effect.fn("FleetCoordinatorSessions.noteFailure")(function* (
+    error: FleetCoordinatorSessionError,
+  ) {
+    const reason = sessionFailureReason(error);
+    const previous = yield* Ref.getAndSet(reportedFailure, reason);
+    if (previous === reason) return;
+    yield* Effect.logError(`Coordinator session reconcile failed: ${reason}`);
+  });
+  const noteSuccess = Ref.getAndSet(reportedFailure, null).pipe(
+    Effect.flatMap((previous) =>
+      previous === null ? Effect.void : Effect.logInfo("Coordinator session reconcile recovered."),
+    ),
+  );
+  const runReconcile = (hint?: CoordinatorTerm.CoordinatorTermTransition) =>
+    reconcile(hint).pipe(
+      Effect.tap(() => noteSuccess),
+      Effect.catch((error) => noteFailure(error)),
+    );
+
   yield* forkParked(
     Effect.gen(function* () {
-      yield* reconcile().pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("coordinator session reconcile failed", { error }),
-        ),
-      );
+      yield* runReconcile();
       yield* Stream.merge(
         Stream.merge(Stream.fromPubSub(wakes), Stream.tick(RECONCILE_INTERVAL)).pipe(
           Stream.as(undefined),
         ),
         terms.changes.pipe(Stream.map((transition) => transition)),
-      ).pipe(
-        Stream.runForEach((hint) =>
-          reconcile(hint).pipe(
-            Effect.catch((error) =>
-              Effect.logWarning("coordinator session reconcile failed", { error }),
-            ),
-          ),
-        ),
-      );
+      ).pipe(Stream.runForEach((hint) => runReconcile(hint)));
     }),
   );
 
