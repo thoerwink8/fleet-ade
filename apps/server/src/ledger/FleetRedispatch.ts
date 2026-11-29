@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   type FleetClaimKey,
   FleetClaimsError,
+  FLEET_TASK_ATTEMPT_CAP,
   type FleetTaskStatus,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -24,9 +25,6 @@ const ENVIRONMENT_ONLINE_TTL_MS = 90_000;
 const MACHINE_ACTIVE_LEASE_CAP = 4;
 /** Holder identity of a redispatched attempt. It must differ from every environment id: renewals match holder_environment, and equality would flip them to session scope. */
 const REDISPATCH_HOLDER = "redispatch";
-/** Attempts a failed or interrupted subtask may go through before it stays failed for a human. */
-const FAILED_TASK_ATTEMPT_CAP = 3;
-
 export interface FleetRedispatchConfig {
   readonly enabled: boolean;
 }
@@ -140,15 +138,21 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
   // Effect.gen, not Effect.fn: the interface holds the effect itself, so there is
   // no reusable call site to name. The span keeps the trace boundary.
   const tick = Effect.gen(function* () {
-    if (!config.enabled) {
-      return { coordinator: true, assigned: [], awaitingMachine: [] };
-    }
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
     const snapshot = yield* terms
       .read(CoordinatorTerm.FLEET_TERM_KEY)
       .pipe(Effect.mapError(storageError));
+    // A machine that no longer decides must not keep its stale awaiting set:
+    // its own sweep reads that memory and would keep marking rows forever.
     if (snapshot.term > 0 && snapshot.coordinatorId !== fleetId) {
+      yield* summary.setAwaitingMachine([]).pipe(Effect.mapError(asFleetClaimsError));
+      return { coordinator: false, assigned: [], awaitingMachine: [] };
+    }
+    if (!config.enabled) {
+      // Not deciding is not being the coordinator either; nothing reads this
+      // flag for authority, but a lying one invites the wrong conclusion.
+      yield* summary.setAwaitingMachine([]).pipe(Effect.mapError(asFleetClaimsError));
       return { coordinator: false, assigned: [], awaitingMachine: [] };
     }
 
@@ -237,7 +241,7 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
       // failed where the board can see it instead of looping forever.
       if (
         (row.task_status === "failed" || row.task_status === "interrupted") &&
-        row.attempt >= FAILED_TASK_ATTEMPT_CAP
+        row.attempt >= FLEET_TASK_ATTEMPT_CAP
       ) {
         continue;
       }
@@ -271,7 +275,18 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
 
     yield* summary.setAwaitingMachine(awaitingMachine).pipe(Effect.mapError(asFleetClaimsError));
     return { coordinator: true, assigned, awaitingMachine };
-  }).pipe(Effect.withSpan("FleetRedispatch.tick"));
+  }).pipe(
+    // A failed round must not strand the awaiting set either: whatever the
+    // sweep reads next reflects this round saw nothing dispatchable. A clear
+    // that itself fails must not mask the round's own error.
+    Effect.onError(() =>
+      summary.setAwaitingMachine([]).pipe(
+        Effect.mapError(asFleetClaimsError),
+        Effect.orElseSucceed(() => undefined),
+      ),
+    ),
+    Effect.withSpan("FleetRedispatch.tick"),
+  );
 
   return FleetRedispatch.of({ tick });
 });
