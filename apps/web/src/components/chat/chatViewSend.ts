@@ -167,7 +167,7 @@ export async function startFanoutThread(input: {
       }
       throw error;
     }
-    dismissComposerSendFailure(composerDraftTarget);
+    dismissComposerSendFailure(composerDraftTarget, `fanout:${retryKey}`);
     return true;
   } catch (error) {
     if (requestMayHaveStarted && !uncertainSubmissions.has(retryKey)) {
@@ -176,6 +176,7 @@ export async function startFanoutThread(input: {
     const retainedThreadId = uncertainSubmissions.get(retryKey);
     reportComposerSendFailure(composerDraftTarget, {
       id: `fanout:${retryKey}`,
+      preserveTargetFailures: true,
       title: `无法启动 ${input.model}`,
       description: error instanceof Error ? error.message : "无法发送消息。",
       actions: retainedThreadId

@@ -10,9 +10,13 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useDiffPanelStore } from "../diffPanelStore";
 import { useRightPanelStore } from "../rightPanelStore";
+import {
+  reportComposerSendFailure,
+  useComposerSendFailureStore,
+} from "../components/chat/composerSendFailureStore";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -144,6 +148,8 @@ vi.mock("../components/Sidebar.logic", () => ({
   pinOrderKeyBetween: () => "a",
 }));
 vi.mock("../composerDraftStore", () => ({
+  composerTargetKey: (ref: ScopedThreadRef | string) =>
+    typeof ref === "string" ? ref : `${ref.environmentId}:${ref.threadId}`,
   useComposerDraftStore: (select: (store: unknown) => unknown) =>
     select({
       clearDraftThread: (ref: ScopedThreadRef) =>
@@ -292,6 +298,7 @@ beforeEach(() => {
   state.sessionLookupFails = false;
   useRightPanelStore.setState(useRightPanelStore.getInitialState(), true);
   useDiffPanelStore.setState(useDiffPanelStore.getInitialState(), true);
+  useComposerSendFailureStore.setState({}, true);
 });
 
 describe("thread action permissions", () => {
@@ -370,6 +377,19 @@ describe("thread action permissions", () => {
     expect(state.requests).toEqual([]);
   });
 
+  it("clears the deleted thread's send failure without touching another thread", async () => {
+    state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
+    state.threads = [];
+    reportComposerSendFailure(target, { title: "无法发送", actions: [] });
+    const other = scopeThreadRef(secondary, ThreadId.make("other"));
+    reportComposerSendFailure(other, { title: "保留", actions: [] });
+
+    expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
+
+    const failures = useComposerSendFailureStore.getState();
+    expect(failures[scopedThreadKey(target)]).toBeUndefined();
+    expect(failures[scopedThreadKey(other)]?.[0]?.title).toBe("保留");
+  });
   it("deletes an archived thread only with its own environment's grant", async () => {
     state.serverConfig.shellThreadFamilies = true;
     state.familyThreads = [

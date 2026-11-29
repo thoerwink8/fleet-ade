@@ -18,29 +18,37 @@ export interface ComposerSendFailure {
   readonly actions: ReadonlyArray<ComposerSendFailureAction>;
 }
 
-export type ComposerSendFailureState = Readonly<Record<string, ComposerSendFailure>>;
+export type ComposerSendFailureState = Readonly<Record<string, ReadonlyArray<ComposerSendFailure>>>;
 
 export function composerSendFailureTargetKey(target: ComposerThreadTarget): string {
   return composerTargetKey(target);
 }
 
-/** A failure shows only while its own composer is open; navigating away just hides it. */
-export function visibleComposerSendFailure(
+const NO_FAILURES: ReadonlyArray<ComposerSendFailure> = [];
+
+/** Failures show only while their composer is open; navigating away just hides them. */
+export function visibleComposerSendFailures(
   state: ComposerSendFailureState,
   targetKey: string,
-): ComposerSendFailure | undefined {
-  return state[targetKey];
+): ReadonlyArray<ComposerSendFailure> {
+  return state[targetKey] ?? NO_FAILURES;
 }
 
-/** Records a failure for its composer, replacing any earlier one on the same target. */
+/**
+ * Ordinary send failures replace earlier ones. Fanout and recovery failures opt into retaining
+ * sibling entries so one model cannot erase another model's retry actions.
+ */
 export function upsertComposerSendFailure(
   state: ComposerSendFailureState,
   failure: ComposerSendFailure,
+  preserveTargetFailures = false,
 ): ComposerSendFailureState {
-  return { ...state, [failure.targetKey]: failure };
+  const current = preserveTargetFailures ? (state[failure.targetKey] ?? []) : [];
+  const withoutSameId = current.filter((entry) => entry.id !== failure.id);
+  return { ...state, [failure.targetKey]: [...withoutSameId, failure] };
 }
 
-/** Removes a specific failure. A newer failure on the same target is left untouched. */
+/** Removes one failure, or the whole target for dismissal and deletion. */
 export function clearComposerSendFailure(
   state: ComposerSendFailureState,
   targetKey: string,
@@ -48,7 +56,14 @@ export function clearComposerSendFailure(
 ): ComposerSendFailureState {
   const current = state[targetKey];
   if (!current) return state;
-  if (id !== undefined && current.id !== id) return state;
+  if (id === undefined) {
+    const next = { ...state };
+    delete next[targetKey];
+    return next;
+  }
+  const remaining = current.filter((entry) => entry.id !== id);
+  if (remaining.length === current.length) return state;
+  if (remaining.length > 0) return { ...state, [targetKey]: remaining };
   const next = { ...state };
   delete next[targetKey];
   return next;

@@ -53,7 +53,11 @@ vi.mock("./useHandleNewThread", () => ({
     router.state.location.href = "/draft/project";
   },
 }));
-vi.mock("../composerDraftStore", () => ({ useComposerDraftStore: () => vi.fn() }));
+vi.mock("../composerDraftStore", () => ({
+  composerTargetKey: (target: string | { environmentId: string; threadId: string }) =>
+    typeof target === "string" ? target : `${target.environmentId}:${target.threadId}`,
+  useComposerDraftStore: () => vi.fn(),
+}));
 vi.mock("../lib/composerDraftUploads", () => ({ releaseComposerDraftUploads: vi.fn() }));
 vi.mock("../terminalUiStateStore", () => ({ useTerminalUiStateStore: () => vi.fn() }));
 vi.mock("../uiStateStore", () => ({ useUiStateStore: () => vi.fn() }));

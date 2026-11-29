@@ -159,6 +159,19 @@ function draftHasNonPromptContent(target: ComposerThreadTarget) {
   return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
 }
 
+export function reportBackgroundDraftSendFailure(input: {
+  readonly composerDraftTarget: ComposerThreadTarget;
+  readonly title: string;
+  readonly description: string;
+  readonly openDraft: () => void;
+}): void {
+  reportComposerSendFailure(input.composerDraftTarget, {
+    title: input.title,
+    description: input.description,
+    actions: [{ id: "open-draft", label: "打开草稿", run: input.openDraft }],
+  });
+}
+
 type PendingThreadRequests = ReturnType<typeof usePendingThreadRequests>;
 type LocalDispatchState = ReturnType<typeof useLocalDispatchState>;
 type DraftEnvironmentRouting = ReturnType<typeof useDraftEnvironmentRouting>;
@@ -1415,18 +1428,13 @@ export function useComposerSend(input: ComposerSendInput) {
           draftId &&
           (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey)
         ) {
-          reportComposerSendFailure(composerDraftTarget, {
+          reportBackgroundDraftSendFailure({
+            composerDraftTarget,
             title: submissionIntent === "background" ? "无法运行后台任务" : "无法开始会话",
             description: failureReason,
-            actions: [
-              {
-                id: "open-draft",
-                label: "打开草稿",
-                run: () => {
-                  void navigate({ to: "/draft/$draftId", params: { draftId } });
-                },
-              },
-            ],
+            openDraft: () => {
+              void navigate({ to: "/draft/$draftId", params: { draftId } });
+            },
           });
         }
       }

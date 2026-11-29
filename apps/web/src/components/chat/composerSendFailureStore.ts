@@ -1,11 +1,11 @@
 import { create } from "zustand";
 
-import { useComposerDraftStore, type ComposerThreadTarget } from "../../composerDraftStore";
+import type { ComposerThreadTarget } from "../../composerDraftStore";
 import {
   clearComposerSendFailure,
   composerSendFailureTargetKey,
   upsertComposerSendFailure,
-  visibleComposerSendFailure,
+  visibleComposerSendFailures,
   type ComposerSendFailure,
   type ComposerSendFailureState,
 } from "./composerSendFailure.logic";
@@ -19,10 +19,13 @@ export function nextComposerSendFailureId(): string {
 
 export const useComposerSendFailureStore = create<ComposerSendFailureState>(() => ({}));
 
-/** Reports a failure for a composer, replacing any earlier one on that target. */
+/** Reports a failure for a composer; independent fanout entries can retain their siblings. */
 export function reportComposerSendFailure(
   target: ComposerThreadTarget,
-  failure: Omit<ComposerSendFailure, "id" | "targetKey"> & { readonly id?: string },
+  failure: Omit<ComposerSendFailure, "id" | "targetKey"> & {
+    readonly id?: string;
+    readonly preserveTargetFailures?: boolean;
+  },
 ): ComposerSendFailure {
   const targetKey = composerSendFailureTargetKey(target);
   const record: ComposerSendFailure = {
@@ -32,7 +35,10 @@ export function reportComposerSendFailure(
     ...(failure.description !== undefined ? { description: failure.description } : {}),
     actions: failure.actions,
   };
-  useComposerSendFailureStore.setState((state) => upsertComposerSendFailure(state, record), true);
+  useComposerSendFailureStore.setState(
+    (state) => upsertComposerSendFailure(state, record, failure.preserveTargetFailures),
+    true,
+  );
   return record;
 }
 
@@ -45,25 +51,10 @@ export function dismissComposerSendFailure(target: ComposerThreadTarget, id?: st
   );
 }
 
-/** The failure to show for the currently open composer, if any. */
-export function useComposerSendFailure(
+/** The failures to show for the currently open composer. */
+export function useComposerSendFailures(
   target: ComposerThreadTarget,
-): ComposerSendFailure | undefined {
+): ReadonlyArray<ComposerSendFailure> {
   const targetKey = composerSendFailureTargetKey(target);
-  return useComposerSendFailureStore((state) => visibleComposerSendFailure(state, targetKey));
+  return useComposerSendFailureStore((state) => visibleComposerSendFailures(state, targetKey));
 }
-
-// A deleted draft's failure must not linger. Draft keys are bare ids (no thread scope),
-// so prune any whose draft session is gone whenever the draft store changes.
-useComposerDraftStore.subscribe((draftState) => {
-  const failures = useComposerSendFailureStore.getState();
-  const next = Object.fromEntries(
-    Object.entries(failures).filter(([targetKey]) => {
-      if (targetKey.includes(":")) return true; // thread-scoped, not a draft
-      return draftState.getDraftSession(targetKey as never) !== null;
-    }),
-  );
-  if (Object.keys(next).length !== Object.keys(failures).length) {
-    useComposerSendFailureStore.setState(next, true);
-  }
-});

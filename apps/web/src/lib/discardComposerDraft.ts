@@ -7,6 +7,7 @@ import {
   resolveComposerDraftKey,
   useComposerDraftStore,
 } from "../composerDraftStore";
+import { dismissComposerSendFailure } from "../components/chat/composerSendFailureStore";
 import { showThreadUndoNotice } from "../hooks/showThreadUndoNotice";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { releaseDraftAttachments } from "./attachmentUploadQueue";
@@ -33,6 +34,8 @@ export function discardComposerDraft(
     null;
 
   const claim = ThreadUndo.begin("discard", key);
+
+  dismissComposerSendFailure(target);
   if (discardsSession) {
     store.clearDraftThread(target);
   } else {

@@ -114,8 +114,7 @@ import { ComposerBanner } from "./ComposerBanner";
 import { ComposerSurface } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
-import { reportComposerSendFailure } from "./composerSendFailureStore";
-import { dismissComposerSendFailure } from "./composerSendFailureStore";
+import { dismissComposerSendFailure, reportComposerSendFailure } from "./composerSendFailureStore";
 import {
   attachmentsToReleaseOnUploadCapabilityLoss,
   composerOtherFilesForPresentation,

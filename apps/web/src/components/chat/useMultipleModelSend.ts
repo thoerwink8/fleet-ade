@@ -58,6 +58,45 @@ interface MultipleModelSendInput {
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
 }
 
+export function reportFailedDraftRecovery(input: {
+  readonly composerDraftTarget: ComposerThreadTarget;
+  readonly draftId: DraftId | null;
+  readonly sendInFlight: () => boolean;
+  readonly restoreFailedDraft: () => void;
+  readonly openDraft: () => void;
+}): void {
+  const { composerDraftTarget, draftId, restoreFailedDraft } = input;
+  const restorePrompt = () => {
+    if (
+      !draftId ||
+      !useComposerDraftStore.getState().getDraftSession(draftId) ||
+      input.sendInFlight() ||
+      composerDraftHasUserContent(
+        useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+      )
+    ) {
+      reportComposerSendFailure(composerDraftTarget, {
+        id: "draft-recovery",
+        preserveTargetFailures: true,
+        title: "有一条后台提示词没能发送",
+        description: "请回到原来的草稿，先发送或清空当前提示词，再进行恢复。",
+        actions: [{ id: "restore-prompt", label: "恢复提示词", run: restorePrompt }],
+      });
+      return;
+    }
+    restoreFailedDraft();
+    dismissComposerSendFailure(composerDraftTarget, "draft-recovery");
+    input.openDraft();
+  };
+  reportComposerSendFailure(composerDraftTarget, {
+    id: "draft-recovery",
+    preserveTargetFailures: true,
+    title: "有一条后台提示词没能发送",
+    description: "你较新的草稿没有变化。等输入框为空时，可以恢复这条发送失败的提示词。",
+    actions: [{ id: "restore-prompt", label: "恢复提示词", run: restorePrompt }],
+  });
+}
+
 /**
  * Starts one background thread per selected model, each in its own worktree. Failed models
  * stay selected and the prompt comes back, either straight into this composer or, when the
@@ -256,35 +295,14 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       if (canRestoreDraft() && composerRef.current) {
         restoreFailedDraft();
       } else if (clearedDraft) {
-        reportComposerSendFailure(composerDraftTarget, {
-          title: "有一条后台提示词没能发送",
-          description: "你较新的草稿没有变化。等输入框为空时，可以恢复这条发送失败的提示词。",
-          actions: [
-            {
-              id: "restore-prompt",
-              label: "恢复提示词",
-              run: () => {
-                if (
-                  !draftId ||
-                  !useComposerDraftStore.getState().getDraftSession(draftId) ||
-                  sendInFlightRef.current ||
-                  composerDraftHasUserContent(
-                    useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
-                  )
-                ) {
-                  reportComposerSendFailure(composerDraftTarget, {
-                    title: "有一条后台提示词没能发送",
-                    description: "请回到原来的草稿，先发送或清空当前提示词，再进行恢复。",
-                    actions: [],
-                  });
-                  return;
-                }
-                restoreFailedDraft();
-                dismissComposerSendFailure(composerDraftTarget);
-                void navigate({ to: "/draft/$draftId", params: { draftId } });
-              },
-            },
-          ],
+        reportFailedDraftRecovery({
+          composerDraftTarget,
+          draftId,
+          sendInFlight: () => sendInFlightRef.current,
+          restoreFailedDraft,
+          openDraft: () => {
+            if (draftId) void navigate({ to: "/draft/$draftId", params: { draftId } });
+          },
         });
       }
     }

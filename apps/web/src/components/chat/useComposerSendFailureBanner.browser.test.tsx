@@ -1,3 +1,4 @@
+import { AsyncResult } from "effect/reactivity";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { expect, it, vi } from "vite-plus/test";
@@ -5,13 +6,14 @@ import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
 import { ComposerBannerStack } from "./ComposerBannerStack";
 import { reportComposerSendFailure, useComposerSendFailureStore } from "./composerSendFailureStore";
-import { useComposerSendFailureBanner } from "./useComposerSendFailureBanner";
+import { startFanoutThread } from "./chatViewSend";
+import { useComposerSendFailureBanners } from "./useComposerSendFailureBanner";
 
 const THREAD = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-1"));
 
 function BannerHost() {
-  const item = useComposerSendFailureBanner(THREAD);
-  return <ComposerBannerStack items={item === null ? [] : [item]} />;
+  const items = useComposerSendFailureBanners(THREAD);
+  return <ComposerBannerStack items={items} />;
 }
 
 it("shows a send failure above the composer, runs its action, and dismisses", async () => {
@@ -32,19 +34,32 @@ it("shows a send failure above the composer, runs its action, and dismisses", as
   expect(onRetry).toHaveBeenCalledOnce();
 
   await screen.getByRole("button", { name: "关闭错误" }).click();
-  await vi.waitFor(() => expect(useComposerSendFailureStore.getState()).toEqual({}));
+  expect(useComposerSendFailureStore.getState()).toEqual({});
 });
 
-it("clears the failure once a retry succeeds", async () => {
+it("clears the failure through the real fanout retry success path", async () => {
   useComposerSendFailureStore.setState({}, true);
-  reportComposerSendFailure(THREAD, {
-    title: "无法开始会话",
-    actions: [],
+  const base = {
+    retryKey: "retry-1",
+    model: "codex",
+    uncertainSubmissions: new Map<string, ThreadId>(),
+    composerDraftTarget: THREAD,
+    openThread: vi.fn(),
+  };
+  await startFanoutThread({
+    ...base,
+    start: async () => {
+      throw new Error("启动失败");
+    },
   });
   await using screen = await render(<BannerHost />);
-  await expect.element(screen.getByText("无法开始会话")).toBeVisible();
+  await expect.element(screen.getByText("无法启动 codex")).toBeVisible();
+  base.uncertainSubmissions.clear();
 
-  // A successful retry clears the recorded failure and the banner disappears.
-  await act(() => useComposerSendFailureStore.setState({}, true));
-  expect(screen.container.querySelector("[role=alert]")).toBeNull();
+  await act(() =>
+    startFanoutThread({ ...base, start: async () => AsyncResult.success(undefined) }),
+  );
+
+  expect(useComposerSendFailureStore.getState()).toEqual({});
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
 });
