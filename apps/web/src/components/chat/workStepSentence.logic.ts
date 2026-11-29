@@ -14,7 +14,7 @@ import type { WorkLogEntry } from "../../session-logic";
  */
 
 const SENTENCE_MAX_CHARS = 72;
-const GENERIC_COMMAND_TITLES = new Set(["命令", "已运行命令", "Command", "Ran command"]);
+const GENERIC_COMMAND_TITLES = new Set(["命令", "已运行命令"]);
 
 type StepStatus = ReturnType<typeof liveActivityToolStatus>;
 
