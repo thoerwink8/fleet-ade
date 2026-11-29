@@ -27,6 +27,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import { descriptorOf, linkTo, servePeer } from "../peer/PeerLinks.testkit.ts";
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as FleetCoordinator from "./FleetCoordinator.ts";
+import * as FleetCoordinatorSessions from "./FleetCoordinatorSessions.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 
 const coordinator = descriptorOf("coordinator", "Coordinator");
@@ -407,6 +408,7 @@ const serveTerms = (descriptor: typeof nodeA, filename: string) =>
         descriptor,
         McpHttpServer.layerFleetCoordinatorToolkit.pipe(
           Layer.provide(FleetCoordinator.layerForTest(filename)),
+          Layer.provide(FleetCoordinatorSessions.layerForTest),
         ),
       ).pipe(Effect.provideContext(server)),
     ),
@@ -510,6 +512,7 @@ const machineLayer = (descriptor: typeof nodeA, filename: string) =>
     ),
     McpHttpServer.layerFleetCoordinatorToolkit.pipe(
       Layer.provide(FleetCoordinator.layerForTest(filename)),
+      Layer.provide(FleetCoordinatorSessions.layerForTest),
     ),
   );
 
