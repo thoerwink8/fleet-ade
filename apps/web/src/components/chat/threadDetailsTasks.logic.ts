@@ -153,10 +153,13 @@ export function backgroundWorkRepoLabel(
   project:
     | {
         readonly title: string;
-        readonly repositoryIdentity?: {
-          readonly owner?: string | undefined;
-          readonly name?: string | undefined;
-        } | null;
+        readonly repositoryIdentity?:
+          | {
+              readonly owner?: string | undefined;
+              readonly name?: string | undefined;
+            }
+          | null
+          | undefined;
       }
     | null
     | undefined,
