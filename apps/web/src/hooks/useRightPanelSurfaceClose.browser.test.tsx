@@ -11,6 +11,8 @@ const fixture = vi.hoisted(() => ({
   allowed: new Set<string>(),
   sessions: new Map<string, string>(),
   failClose: false,
+  shell: null as unknown,
+  deletes: [] as unknown[],
 }));
 vi.mock("../lib/terminalCloseConfirm", () => ({
   confirmTerminalClose: (targets: readonly unknown[]) => fixture.confirm(targets),
@@ -22,8 +24,9 @@ vi.mock("../state/session", () => ({
 vi.mock("../state/entities", () => ({
   useQuietThreadShell: () => null,
   useProject: () => null,
-  readThreadShell: () => null,
+  readThreadShell: () => fixture.shell,
 }));
+vi.mock("../rpc/atomRegistry", () => ({ appAtomRegistry: { get: () => ({ status: "live" }) } }));
 vi.mock("../state/terminalSessions", () => ({
   useKnownTerminalSessions: () => null,
   readTerminalCloseTargets: () => [],
@@ -42,6 +45,10 @@ vi.mock("../state/use-atom-command", () => ({
       environmentId: string;
       input: { threadId: string; terminalId: string; data?: string };
     }) => {
+      if (label === "side chat delete") {
+        fixture.deletes.push(request);
+        return { _tag: "Success" };
+      }
       const key = `${request.environmentId}/${request.input.threadId}/${request.input.terminalId}`;
       if (label === "terminal close" && fixture.failClose) return { _tag: "Failure" };
       if (label === "terminal close" || label === "terminal write") fixture.sessions.delete(key);
@@ -60,6 +67,8 @@ function setup() {
   fixture.allowed = new Set(["environment-a", "environment-b"]);
   fixture.sessions = new Map();
   fixture.failClose = false;
+  fixture.shell = null;
+  fixture.deletes = [];
   useRightPanelStore.setState({ byThreadKey: {} });
   useTerminalUiStateStore.setState({ terminalUiStateByThreadKey: {} });
   const original: ScopedThreadRef = {
@@ -126,5 +135,36 @@ it.each(["cancel", "revoked"])(
     expect(
       useRightPanelStore.getState().byThreadKey[scopedThreadKey(other)]?.surfaces,
     ).toHaveLength(1);
+  },
+);
+
+it.each([
+  ["a side chat", { lineage: { sideChat: true } }, 1],
+  ["a delegated child session opened in the tab", { lineage: { sideChat: false } }, 0],
+])(
+  "on closing the tab of %s, deletes it only if unused and only if it is a side chat",
+  async (_name, shell, deletes) => {
+    const { original } = setup();
+    fixture.shell = shell;
+    useRightPanelStore.getState().openSideChat(original, ThreadId.make("opened"));
+    const surface = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      original,
+    ).surfaces.find((entry) => entry.kind === "side-chat")!;
+    function Harness() {
+      const { closeSurface } = useRightPanelSurfaceClose({
+        threadRef: original,
+        terminalLabelsById: new Map(),
+      });
+      return <button onClick={() => closeSurface(surface)}>Close tab</button>;
+    }
+    await using screen = await render(<Harness />);
+    await screen.getByRole("button").click();
+    expect(fixture.deletes).toHaveLength(deletes);
+    if (deletes === 1) {
+      expect(fixture.deletes[0]).toMatchObject({
+        input: { threadId: "opened", onlyIfUnused: true },
+      });
+    }
   },
 );

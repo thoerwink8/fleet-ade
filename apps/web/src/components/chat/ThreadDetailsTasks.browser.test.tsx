@@ -37,6 +37,10 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 vi.mock(import("../../state/entities"), () => ({
   useProjects: (() => state.projects) as never,
   useQuietThreadShells: (() => state.shells) as never,
+  // The detail pane is not open in these tests; it only needs the names to import.
+  useThreadShell: (() => null) as never,
+  useThreadStatus: (() => "empty") as never,
+  useThreadVisibleTurnItems: (() => []) as never,
   useThreadProjection: ((ref: unknown) => {
     useSyncExternalStore(
       (listener) => {

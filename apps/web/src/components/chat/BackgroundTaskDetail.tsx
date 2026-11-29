@@ -1,0 +1,366 @@
+import {
+  AuthOrchestrationOperateScope,
+  type ChildSummaryDetail,
+  type EnvironmentId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { useNavigate } from "@tanstack/react-router";
+import { ChevronRightIcon, XIcon } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+
+import { useNowMinute } from "../../hooks/useNowMinute";
+import { newMessageId } from "../../lib/utils";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { useThreadShell, useThreadStatus, useThreadVisibleTurnItems } from "../../state/entities";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
+import { threadEnvironment } from "../../state/threads";
+import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE } from "../../types";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { stackedThreadToast, toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import {
+  correctionState,
+  fileDeltaText,
+  firstInstructionText,
+  openSessionTarget,
+  processStepLines,
+  promptNeedsFold,
+  totalDeltaText,
+} from "./backgroundTaskDetail.logic";
+import {
+  backgroundWorkElapsedText,
+  backgroundWorkRowStatusWord,
+  isActiveBackgroundWork,
+  type BackgroundWorkRowInput,
+} from "./threadDetailsTasks.logic";
+
+/** A block of the pane: a 12px label over its body. */
+function Block(props: {
+  readonly label: string;
+  readonly children: ReactNode;
+  readonly trailing?: ReactNode;
+  readonly name: string;
+}) {
+  return (
+    <section className="ade-task-detail__block" data-detail-block={props.name}>
+      <div className="ade-task-detail__label">
+        <span>{props.label}</span>
+        {props.trailing}
+      </div>
+      {props.children}
+    </section>
+  );
+}
+
+function Empty(props: { readonly children: ReactNode }) {
+  return <p className="ade-task-detail__empty">{props.children}</p>;
+}
+
+/**
+ * The pane for one 后台任务 row. It mounts only while the pane is open, and the full-text
+ * subscription of the row's thread (`useThreadVisibleTurnItems`) lives in this tree, so closing
+ * the pane drops it.
+ */
+export function BackgroundTaskDetail(props: {
+  readonly row: BackgroundWorkRowInput;
+  readonly environmentId: EnvironmentId;
+  readonly parentThreadId: ThreadId;
+  readonly onClose: () => void;
+  readonly placement: "column" | "inline";
+}) {
+  const { row, environmentId, parentThreadId } = props;
+  const source = row.detail;
+  const nowMinute = useNowMinute();
+  const nowMs = Date.parse(`${nowMinute}:00.000Z`);
+  const status = backgroundWorkRowStatusWord(row);
+  const elapsed = backgroundWorkElapsedText(row, nowMs);
+  const active = isActiveBackgroundWork(row.status);
+  const thread = source?.thread ?? null;
+  const threadEnvironmentId = thread?.environmentId ?? environmentId;
+  const threadRef = thread === null ? null : scopeThreadRef(threadEnvironmentId, thread.threadId);
+
+  const detailQuery = useEnvironmentQuery(
+    source?.hasSummary === true && thread !== null
+      ? orchestrationEnvironment.commandChildDetail({
+          environmentId: threadEnvironmentId,
+          input: { threadId: thread.threadId },
+        })
+      : null,
+  );
+  const detail: ChildSummaryDetail | null = detailQuery.data;
+  const { refresh } = detailQuery;
+  const revision = source?.revision ?? null;
+  const readRevision = useRef(revision);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the one-shot detail again when the pushed summary row's revision moves
+  useEffect(() => {
+    if (readRevision.current === revision) return;
+    readRevision.current = revision;
+    refresh();
+  }, [revision, refresh]);
+
+  const items = useThreadVisibleTurnItems(threadRef);
+  const threadStatus = useThreadStatus(threadRef);
+  const shell = useThreadShell(threadRef);
+  const steps = processStepLines(items);
+  const instruction = source?.prompt ?? firstInstructionText(items);
+  const goal = detail?.goal.trim() || source?.goalSummary || null;
+  const [instructionOpen, setInstructionOpen] = useState(false);
+  const [processOpen, setProcessOpen] = useState(false);
+  const folds = instruction !== null && promptNeedsFold(instruction);
+
+  const files = detail?.files ?? [];
+  const branch = detail?.branch ?? source?.branch ?? null;
+  const prNumber = detail?.prNumber ?? null;
+  const detailFailed = detailQuery.error !== null;
+
+  const canOperate = useEnvironmentScope(threadEnvironmentId, AuthOrchestrationOperateScope);
+  const correction = correctionState({
+    hasThread: thread !== null,
+    canOperate,
+    rowStatus: row.status,
+    runtimeStatus: shell?.runtime?.status,
+  });
+  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const [message, setMessage] = useState("");
+  const [sending, setSending] = useState(false);
+  const send = async (event: FormEvent) => {
+    event.preventDefault();
+    const text = message.trim();
+    if (!text || correction.kind !== "ready" || thread === null || sending) return;
+    setSending(true);
+    const result = await startTurn({
+      environmentId: threadEnvironmentId,
+      input: {
+        threadId: thread.threadId,
+        message: {
+          messageId: newMessageId(),
+          role: "user",
+          text,
+          attachments: [],
+          senderThreadId: parentThreadId,
+        },
+        runtimeMode: shell?.runtimeMode ?? DEFAULT_RUNTIME_MODE,
+        interactionMode: shell?.interactionMode ?? DEFAULT_INTERACTION_MODE,
+        dispatchMode: "steer",
+        createdAt: new Date().toISOString(),
+      },
+    });
+    setSending(false);
+    if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: "无法发送给它",
+          description: failure instanceof Error ? failure.message : "请稍后再试。",
+        }),
+      );
+      return;
+    }
+    setMessage("");
+  };
+
+  const navigate = useNavigate();
+  const openSession = () => {
+    if (thread === null) return;
+    if (openSessionTarget({ environmentId, childEnvironmentId: thread.environmentId }) === "page") {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(scopeThreadRef(threadEnvironmentId, thread.threadId)),
+      });
+      return;
+    }
+    useRightPanelStore
+      .getState()
+      .openSideChat(scopeThreadRef(environmentId, parentThreadId), thread.threadId);
+  };
+
+  const agentLine = [row.agentName, source?.modelName].filter(Boolean).join(" · ");
+  const processTrailing =
+    steps.length > 0 ? <span className="ade-task-detail__count">{steps.length} 步</span> : null;
+
+  return (
+    <div
+      className="ade-task-detail"
+      data-background-task-detail={row.id}
+      data-placement={props.placement}
+    >
+      <header className="ade-task-detail__head">
+        <h3 className="ade-task-detail__title" id={`background-task-detail-title-${row.id}`}>
+          {row.title}
+        </h3>
+        <span className="ade-task-detail__status">{status.label}</span>
+        <Button
+          variant="ghost"
+          size="xs"
+          icon
+          aria-label="关闭详情"
+          data-background-task-detail-close
+          onClick={props.onClose}
+        >
+          <XIcon />
+        </Button>
+      </header>
+
+      <Block name="goal" label="目标">
+        {goal === null ? (
+          <Empty>还没有写目标</Empty>
+        ) : (
+          <p className="ade-task-detail__text">{goal}</p>
+        )}
+      </Block>
+
+      <Block name="instruction" label="交代原文">
+        {instruction === null ? (
+          <Empty>
+            {thread === null && source?.prompt == null
+              ? "这个智能体没有留下交代原文"
+              : threadStatus === "live"
+                ? "没有交代原文"
+                : "正在读取…"}
+          </Empty>
+        ) : (
+          <>
+            <p
+              className="ade-task-detail__text ade-task-detail__prompt"
+              data-folded={folds && !instructionOpen ? "" : undefined}
+            >
+              {instruction}
+            </p>
+            {folds ? (
+              <button
+                type="button"
+                className="ade-task-detail__link ade-touch-target"
+                aria-expanded={instructionOpen}
+                onClick={() => setInstructionOpen((open) => !open)}
+              >
+                {instructionOpen ? "收起" : "展开全文"}
+              </button>
+            ) : null}
+          </>
+        )}
+      </Block>
+
+      <Block name="agent" label="智能体">
+        <p className="ade-task-detail__line">
+          {agentLine === "" ? "没有记录" : agentLine}
+          {elapsed === null ? "" : ` · ${active ? "已运行" : "共运行"} ${elapsed}`}
+        </p>
+      </Block>
+
+      <Block
+        name="files"
+        label="改了哪些文件"
+        trailing={
+          files.length > 0 ? (
+            <span className="ade-task-detail__count">{totalDeltaText(files)}</span>
+          ) : null
+        }
+      >
+        {thread === null ? (
+          <Empty>这个智能体不提供文件更改</Empty>
+        ) : files.length > 0 ? (
+          <ul className="ade-task-detail__files">
+            {files.map((file) => (
+              <li key={file.path}>
+                <Tooltip>
+                  <TooltipTrigger render={<span className="ade-task-detail__path" />}>
+                    {file.path}
+                  </TooltipTrigger>
+                  <TooltipPopup side="top">{file.path}</TooltipPopup>
+                </Tooltip>
+                <span className="ade-task-detail__delta">{fileDeltaText(file)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : detailFailed ? (
+          <Empty>无法读取文件更改</Empty>
+        ) : detailQuery.isSuccess ? (
+          <Empty>还没有文件更改</Empty>
+        ) : source?.hasSummary === true ? (
+          <Empty>正在读取…</Empty>
+        ) : (
+          <Empty>这条没有文件更改的汇总</Empty>
+        )}
+      </Block>
+
+      <Block name="vcs" label="分支和 PR">
+        <p className="ade-task-detail__line">{branch ?? "无分支"}</p>
+        <p className="ade-task-detail__line">{prNumber === null ? "无 PR" : `PR #${prNumber}`}</p>
+      </Block>
+
+      <Block name="summary" label="摘要和走偏">
+        {detail?.outlook ? (
+          <p className="ade-task-detail__text">{detail.outlook}</p>
+        ) : (
+          <Empty>摘要：还没有。指挥设置里的摘要开着，它跑出第一步后会写</Empty>
+        )}
+        {detail?.handback ? (
+          <p className="ade-task-detail__text">交回核对：{detail.handback}</p>
+        ) : null}
+        <Empty>走偏：还没有。等后台服务把走偏判断随详情一起给出</Empty>
+      </Block>
+
+      <Block name="process" label="过程" trailing={processTrailing}>
+        {thread === null ? (
+          <Empty>这个智能体不提供过程</Empty>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="ade-task-detail__fold ade-touch-target"
+              aria-expanded={processOpen}
+              onClick={() => setProcessOpen((open) => !open)}
+            >
+              <ChevronRightIcon className="ade-task-detail__chevron" aria-hidden />
+              {processOpen ? "收起过程" : "展开过程"}
+            </button>
+            {processOpen ? (
+              steps.length === 0 ? (
+                <Empty>{threadStatus === "live" ? "还没有步骤" : "正在读取…"}</Empty>
+              ) : (
+                <ol className="ade-task-detail__steps">
+                  {steps.map((step) => (
+                    <li key={step.key}>{step.text}</li>
+                  ))}
+                </ol>
+              )
+            ) : null}
+            <Button
+              variant="secondary"
+              size="sm"
+              data-background-task-detail-open-session
+              onClick={openSession}
+            >
+              打开会话
+            </Button>
+          </>
+        )}
+      </Block>
+
+      <form className="ade-task-detail__say" onSubmit={(event) => void send(event)}>
+        <label htmlFor={`background-task-say-${row.id}`} className="ade-task-detail__label">
+          跟它说一句
+        </label>
+        <Input
+          id={`background-task-say-${row.id}`}
+          value={message}
+          onChange={(event) => setMessage(event.target.value)}
+          placeholder={correction.kind === "ready" ? "回车立即发送" : correction.reason}
+          disabled={correction.kind !== "ready" || sending}
+          aria-describedby={`background-task-say-note-${row.id}`}
+        />
+        <p className="ade-task-detail__note" id={`background-task-say-note-${row.id}`}>
+          {correction.kind === "ready" ? correction.note : correction.reason}
+        </p>
+      </form>
+    </div>
+  );
+}

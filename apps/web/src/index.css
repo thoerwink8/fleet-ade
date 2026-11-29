@@ -41,6 +41,7 @@
 @import "./styles/fleet-overrides/thread-row.css" layer(fleet);
 @import "./styles/fleet-overrides/background-tasks.css" layer(fleet);
 @import "./styles/fleet-overrides/thread-details-zones.css" layer(fleet);
+@import "./styles/fleet-overrides/background-task-detail.css" layer(fleet);
 
 @custom-variant dark (&:is(.dark, .dark *));
 @custom-variant light (&:not(.dark, .dark *));

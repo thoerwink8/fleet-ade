@@ -4,6 +4,8 @@ import { ChatCanvasContext } from "./ChatCanvasContext";
 import { resolveChatCanvasModel, type ChatCanvasStore } from "./canvasStore";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { observeResize } from "../../lib/observeResize";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { selectOpenDetailRow, useBackgroundTaskDetailStore } from "./backgroundTaskDetailStore";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 export function ChatCanvas({
@@ -68,11 +70,16 @@ export function ChatCanvas({
       ? false
       : selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, threadRef, "inline"),
   );
+  const detailColumnOpen = useBackgroundTaskDetailStore(
+    (state) =>
+      threadRef !== null && selectOpenDetailRow(scopedThreadKey(threadRef))(state) !== null,
+  );
   const model = resolveChatCanvasModel({
     measurements,
     detailsCardMeasurement,
     threadRef,
     detailsCardInlineOpen,
+    detailColumnOpen,
   });
   const context = {
     container: model.container,
@@ -83,6 +90,7 @@ export function ChatCanvas({
     detailsCardTopInset: model.detailsCardTopInset,
     preferredDetailsCard: model.preferredDetailsCard,
     detailsCardPlacement: model.detailsCardPlacement,
+    detailColumnPlacement: model.detailColumnPlacement,
   };
   const { layout } = context;
   return (

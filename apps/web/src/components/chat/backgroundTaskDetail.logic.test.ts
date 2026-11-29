@@ -1,0 +1,203 @@
+import { EnvironmentId, type OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  DETAIL_COLUMN_MIN_CHAT_WIDTH,
+  correctionState,
+  fileDeltaText,
+  firstInstructionText,
+  openSessionTarget,
+  processStepLines,
+  promptNeedsFold,
+  resolveDetailColumnLayout,
+  subagentHasThread,
+  totalDeltaText,
+} from "./backgroundTaskDetail.logic";
+import { resolveThreadDetailsCardLayout } from "./threadDetailsCardLayout";
+
+function column(width: number, padding = 48) {
+  const container = { width, height: 800 };
+  const card = resolveThreadDetailsCardLayout({
+    container,
+    lane: { padding, minChatWidth: 640 },
+  });
+  return { card, placement: resolveDetailColumnLayout({ container, lane: { padding }, card }) };
+}
+
+describe("resolveDetailColumnLayout", () => {
+  it("sits left of the inline card and leaves the chat lane at least 480px at the 1440 window", () => {
+    // 1440 window minus the 240px sidebar: a 1200px canvas.
+    const { card, placement } = column(1200);
+    expect(card).not.toBeNull();
+    expect(placement).not.toBeNull();
+    if (card === null || placement === null) return;
+    expect(placement.x + placement.width + 12).toBe(card.x);
+    expect(placement.y).toBe(card.y);
+    expect(placement.height).toBe(card.height);
+    const chatWidth = placement.x - 32 - 48;
+    expect(chatWidth).toBeGreaterThanOrEqual(DETAIL_COLUMN_MIN_CHAT_WIDTH);
+  });
+
+  it.each([
+    ["1024 window (784px canvas): the card itself is a popover", 784],
+    ["a canvas where the lane would fall under 480px", 1150],
+    ["390 phone", 390],
+  ])("has no column: %s", (_name, width) => {
+    expect(column(width).placement).toBeNull();
+  });
+
+  it("is null while the card has no inline placement", () => {
+    expect(
+      resolveDetailColumnLayout({ container: { width: 1600 }, lane: { padding: 48 }, card: null }),
+    ).toBeNull();
+  });
+});
+
+describe("promptNeedsFold", () => {
+  it.each([
+    ["short", "把登录页的错误提示改成中文。", false],
+    ["six short lines", ["一", "二", "三", "四", "五", "六"].join("\n"), false],
+    ["seven lines", ["一", "二", "三", "四", "五", "六", "七"].join("\n"), true],
+    ["one long paragraph that wraps past six lines", "字".repeat(18 * 6 + 1), true],
+    ["exactly six wrapped lines", "字".repeat(18 * 6), false],
+  ])("%s", (_name, text, expected) => {
+    expect(promptNeedsFold(text)).toBe(expected);
+  });
+});
+
+describe("subagentHasThread", () => {
+  // One row per provider: what each adapter's `exposesSubagentThreadIds` sets, and where it is set.
+  it.each([
+    [
+      "codex native (CodexAdapterV2 exposesSubagentThreadIds: true)",
+      "provider_native",
+      "codex",
+      true,
+    ],
+    ["grok native (provider-grok adapter: true)", "provider_native", "grok", true],
+    ["claude native (ClaudeAdapterV2: false)", "provider_native", "claudeAgent", false],
+    [
+      "antigravity native (spreads ACP capabilities: false)",
+      "provider_native",
+      "antigravity",
+      false,
+    ],
+    ["acp registry native (provider-acp adapter: false)", "provider_native", "acpRegistry", false],
+    ["delegated child session on claude", "app_owned", "claudeAgent", true],
+    ["delegated child session on codex", "app_owned", "codex", true],
+  ] as const)("%s", (_name, origin, driver, expected) => {
+    expect(subagentHasThread({ origin, driver, childThreadId: "child" })).toBe(expected);
+  });
+
+  it("needs a child thread id, unless the task runs on another computer", () => {
+    expect(subagentHasThread({ origin: "app_owned", driver: "codex", childThreadId: null })).toBe(
+      false,
+    );
+    expect(
+      subagentHasThread({
+        origin: "app_owned",
+        driver: "codex",
+        childThreadId: null,
+        remoteThreadId: "there",
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("correctionState", () => {
+  const base = { hasThread: true, canOperate: true, rowStatus: "running" } as const;
+  it("sends at once and says it interrupts the turn while running", () => {
+    expect(correctionState(base)).toEqual({ kind: "ready", note: "会打断它这一轮" });
+  });
+
+  it.each(["completed", "failed", "needs_answer", "needs_approval"])(
+    "still takes a message when the row is %s",
+    (rowStatus) => {
+      expect(correctionState({ ...base, rowStatus }).kind).toBe("ready");
+    },
+  );
+
+  it.each([
+    ["row cancelled", { rowStatus: "cancelled" }],
+    ["row interrupted", { rowStatus: "interrupted" }],
+    ["thread runtime cancelled", { runtimeStatus: "cancelled" }],
+    ["thread runtime interrupted", { runtimeStatus: "interrupted" }],
+  ])("writes 这条已经停了 and disables input: %s", (_name, patch) => {
+    expect(correctionState({ ...base, ...patch })).toEqual({
+      kind: "disabled",
+      reason: "这条已经停了",
+    });
+  });
+
+  it("is disabled with a reason when there is no thread or no write permission", () => {
+    expect(correctionState({ ...base, hasThread: false })).toEqual({
+      kind: "disabled",
+      reason: "这个智能体不接收消息",
+    });
+    expect(correctionState({ ...base, canOperate: false })).toEqual({
+      kind: "disabled",
+      reason: "没有这条子会话的写权限",
+    });
+  });
+});
+
+function turnItem(item: Record<string, unknown>, id: string): OrchestrationV2ProjectedTurnItem {
+  return { sourceItemId: id, item } as unknown as OrchestrationV2ProjectedTurnItem;
+}
+
+describe("processStepLines and firstInstructionText", () => {
+  const items = [
+    turnItem({ type: "user_message", text: "  先读 README，再改登录页。  " }, "u1"),
+    turnItem({ type: "reasoning", text: "想一想" }, "r1"),
+    turnItem({ type: "file_search", pattern: "login" }, "s1"),
+    turnItem({ type: "command_execution", input: "pnpm test\n--watch" }, "c1"),
+    turnItem({ type: "file_change", fileName: "src/app/login.ts" }, "f1"),
+    turnItem({ type: "web_search", patterns: ["react form"] }, "w1"),
+    turnItem({ type: "assistant_message", text: "改好了。\n测试通过。" }, "a1"),
+  ];
+
+  it("keeps one short line per work item and leaves out items with nothing to say", () => {
+    expect(processStepLines(items).map((line) => line.text)).toEqual([
+      "查了 login",
+      "跑了 pnpm test",
+      "改了 login.ts",
+      "查了 react form",
+      "改好了。",
+    ]);
+  });
+
+  it("keeps the newest 40", () => {
+    const many = Array.from({ length: 45 }, (_, index) =>
+      turnItem({ type: "file_change", fileName: `f${index}.ts` }, `i${index}`),
+    );
+    const lines = processStepLines(many);
+    expect(lines).toHaveLength(40);
+    expect(lines.at(-1)?.text).toBe("改了 f44.ts");
+  });
+
+  it("reads the instruction as the first user message", () => {
+    expect(firstInstructionText(items)).toBe("先读 README，再改登录页。");
+    expect(firstInstructionText(items.slice(1))).toBeNull();
+  });
+});
+
+describe("small formatters", () => {
+  it("writes line counts and totals", () => {
+    expect(fileDeltaText({ additions: 12, deletions: 3 })).toBe("+12 −3");
+    expect(
+      totalDeltaText([
+        { path: "a.ts", additions: 12, deletions: 3 },
+        { path: "b.ts", additions: 1, deletions: 0 },
+      ] as never),
+    ).toBe("2 个文件 +13 −3");
+  });
+
+  it("opens a session on this computer in the side chat and another computer's on its page", () => {
+    const here = EnvironmentId.make("here");
+    expect(openSessionTarget({ environmentId: here, childEnvironmentId: null })).toBe("side-chat");
+    expect(openSessionTarget({ environmentId: here, childEnvironmentId: here })).toBe("side-chat");
+    expect(
+      openSessionTarget({ environmentId: here, childEnvironmentId: EnvironmentId.make("there") }),
+    ).toBe("page");
+  });
+});

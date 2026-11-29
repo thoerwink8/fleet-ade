@@ -56,7 +56,10 @@ export function useRightPanelSurfaceClose(input: {
       !(
         appAtomRegistry.get(environmentShell.stateValueAtom(ref.environmentId)).status === "live" &&
         readThreadShell(scopeThreadRef(ref.environmentId, surface.threadId)) === null
-      )
+      ) &&
+      // A delegated child session opened in this tab is not a side chat; closing the tab keeps it.
+      readThreadShell(scopeThreadRef(ref.environmentId, surface.threadId))?.lineage.sideChat ===
+        true
     ) {
       // The server keeps a side chat with a run or message. Reopen skips one it deleted.
       void deleteThread({

@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import type { resolveChatCanvasLayout } from "./chatCanvasLayout";
 import type { resolveThreadDetailsCardLayout } from "./threadDetailsCardLayout";
+import type { DetailColumnPlacement } from "./backgroundTaskDetail.logic";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 /** The inline details card's measured full-density height at a card width. */
@@ -21,6 +22,8 @@ export const ChatCanvasContext = createContext<{
   preferredDetailsCard: ReturnType<typeof resolveThreadDetailsCardLayout>;
   /** Where the inline card sits now; null when it shows as a popover. */
   detailsCardPlacement: ReturnType<typeof resolveThreadDetailsCardLayout>;
+  /** Where the 后台任务 detail column sits beside the inline card; null when it has no room. */
+  detailColumnPlacement?: DetailColumnPlacement | null;
 } | null>(null);
 
 export const useChatCanvas = () => useContext(ChatCanvasContext);

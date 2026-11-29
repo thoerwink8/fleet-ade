@@ -2,11 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import type { ChildSummaryListItem, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
 import { deriveCompletedBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { useNavigate } from "@tanstack/react-router";
 import { BotIcon, MessagesSquareIcon, SquareIcon, TerminalIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { providerInstanceInitials } from "@t3tools/client-runtime/state/provider-instance-display";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 
@@ -19,11 +19,13 @@ import { useEnvironmentQuery } from "../../state/query";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { buildThreadRouteParams } from "../../threadRoutes";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
+import { BackgroundTaskDetail } from "./BackgroundTaskDetail";
+import { useChatCanvas } from "./ChatCanvasContext";
+import { selectOpenDetailRow, useBackgroundTaskDetailStore } from "./backgroundTaskDetailStore";
 import {
   backgroundWorkRowsFromChildren,
   backgroundWorkRowsFromCommands,
@@ -60,6 +62,10 @@ function childSessionOf(item: ChildSummaryListItem) {
     grandchildCount: item.grandchildCount,
     ...(item.agent === undefined ? {} : { agent: item.agent }),
     ...(item.stale === true ? { stale: true } : {}),
+    ...(item.environmentId === undefined ? {} : { environmentId: item.environmentId }),
+    goalSummary: item.goalSummary,
+    ...(item.branch === undefined ? {} : { branch: item.branch }),
+    revision: item.revision,
   };
 }
 
@@ -88,6 +94,14 @@ function statusDotClass(row: BackgroundWorkRowInput): string {
       return "fa-dot fa-dot--error";
     default:
       return "fa-dot";
+  }
+}
+
+/** Puts focus back on a row after its pane closes, so a keyboard user keeps their place. */
+function focusTaskRow(rowId: string | null) {
+  if (rowId === null) return;
+  for (const element of document.querySelectorAll<HTMLElement>("[data-background-task-id]")) {
+    if (element.dataset.backgroundTaskId === rowId) element.focus();
   }
 }
 
@@ -154,9 +168,12 @@ function BackgroundTaskRow(props: {
   readonly stopping: boolean;
   readonly onStoppingStart: (id: string) => void;
   readonly onStoppingClear: (id: string) => void;
-  readonly onOpen: (row: BackgroundWorkRowInput) => void;
+  readonly onOpen: (row: BackgroundWorkRowInput, host: Element | null) => void;
+  readonly selected: boolean;
+  readonly detail: ReactNode;
 }) {
   const { row } = props;
+  const opens = row.source !== "command";
   const nowMinute = useNowMinute();
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
   const status = backgroundWorkRowStatusWord(row);
@@ -185,20 +202,29 @@ function BackgroundTaskRow(props: {
   return (
     <li>
       <div
-        role="button"
-        tabIndex={0}
+        // A command has no thread or summary to open, so its row is a plain group, not a button.
+        role={opens ? "button" : "group"}
+        tabIndex={opens ? 0 : undefined}
         aria-label={row.title}
         className="fa-task"
         data-background-task
         data-background-task-status={row.status}
-        onClick={() => props.onOpen(row)}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return;
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            props.onOpen(row);
-          }
-        }}
+        data-background-task-id={row.id}
+        data-selected={props.selected ? "" : undefined}
+        data-static={opens ? undefined : ""}
+        aria-expanded={opens ? props.selected : undefined}
+        onClick={opens ? (event) => props.onOpen(row, event.currentTarget) : undefined}
+        onKeyDown={
+          opens
+            ? (event) => {
+                if (event.target !== event.currentTarget) return;
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  props.onOpen(row, event.currentTarget);
+                }
+              }
+            : undefined
+        }
       >
         <span className={cn("ty", status.failed && "is-bad")}>
           <TypeIcon className="fa-ic" aria-hidden />
@@ -236,6 +262,7 @@ function BackgroundTaskRow(props: {
           </Tooltip>
         ) : null}
       </div>
+      {props.detail}
     </li>
   );
 }
@@ -250,7 +277,13 @@ export function ThreadDetailsTasks(props: {
 }) {
   const threadProjection = useThreadProjection(scopeThreadRef(props.environmentId, props.threadId));
   const projection = threadProjection?.projection ?? null;
-  const navigate = useNavigate();
+  const canvas = useChatCanvas();
+  const detailColumn = canvas?.detailColumnPlacement ?? null;
+  const threadKey = scopedThreadKey(scopeThreadRef(props.environmentId, props.threadId));
+  const openRowId = useBackgroundTaskDetailStore(selectOpenDetailRow(threadKey));
+  const toggleDetail = useBackgroundTaskDetailStore((state) => state.toggle);
+  const closeDetail = useBackgroundTaskDetailStore((state) => state.close);
+  const [columnHost, setColumnHost] = useState<Element | null>(null);
   const canOperateWorkflow = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(props.environmentId),
   );
@@ -355,6 +388,44 @@ export function ThreadDetailsTasks(props: {
     });
   }
 
+  const openDetailRow =
+    openRowId === null ? undefined : allRows.find((row) => row.id === openRowId);
+  // The pane sits beside the card when the canvas has room for it; otherwise it opens in the row.
+  const column =
+    openDetailRow !== undefined && detailColumn !== null && columnHost !== null
+      ? { row: openDetailRow, placement: detailColumn, host: columnHost }
+      : null;
+  const rowGone = projection !== null && openRowId !== null && openDetailRow === undefined;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the pane in the detail store once its row has left the roster
+  useEffect(() => {
+    if (rowGone) closeDetail(threadKey);
+  }, [rowGone, closeDetail, threadKey]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a pane never outlives its session: leaving drops the open row from the detail store
+  useEffect(() => () => closeDetail(threadKey), [closeDetail, threadKey]);
+  const paneOpen = openRowId !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Esc closes the pane from anywhere in the page, a document-level keydown listener
+  useEffect(() => {
+    if (!paneOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const active = document.activeElement;
+      if (
+        active !== null &&
+        active !== document.body &&
+        active.closest("[data-background-task-detail], [data-thread-details-tasks]") === null
+      ) {
+        return;
+      }
+      event.preventDefault();
+      const store = useBackgroundTaskDetailStore.getState();
+      const rowId = store.open?.rowId ?? null;
+      store.close(threadKey);
+      focusTaskRow(rowId);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [paneOpen, threadKey]);
+
   if (projection === null) return null;
 
   const markStopping = (id: string) =>
@@ -373,14 +444,25 @@ export function ThreadDetailsTasks(props: {
       return next;
     });
 
-  const openRow = (row: BackgroundWorkRowInput) => {
-    // The detail pane lands with the next slice; a child session is already a place worth opening.
-    if (row.childThreadId === null) return;
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(scopeThreadRef(props.environmentId, row.childThreadId)),
-    });
+  const openRow = (row: BackgroundWorkRowInput, host: Element | null) => {
+    setColumnHost(host?.closest("[data-chat-canvas]") ?? null);
+    toggleDetail(threadKey, row.id);
   };
+  const closeAndRestoreFocus = () => {
+    const rowId = openRowId;
+    closeDetail(threadKey);
+    focusTaskRow(rowId);
+  };
+  const detailFor = (row: BackgroundWorkRowInput): ReactNode =>
+    row.id === openRowId && column === null ? (
+      <BackgroundTaskDetail
+        row={row}
+        environmentId={props.environmentId}
+        parentThreadId={props.threadId}
+        onClose={closeAndRestoreFocus}
+        placement="inline"
+      />
+    ) : null;
 
   const scrollable = visibleRows.length > BACKGROUND_WORK_SCROLL_AFTER;
   const completedCount = section.completed.length;
@@ -400,6 +482,8 @@ export function ThreadDetailsTasks(props: {
             onStoppingStart={markStopping}
             onStoppingClear={clearStopping}
             onOpen={openRow}
+            selected={row.id === openRowId}
+            detail={detailFor(row)}
           />
         ))}
         {completedCount === 0 ? null : (
@@ -414,6 +498,8 @@ export function ThreadDetailsTasks(props: {
                     onStoppingStart={markStopping}
                     onStoppingClear={clearStopping}
                     onOpen={openRow}
+                    selected={row.id === openRowId}
+                    detail={detailFor(row)}
                   />
                 ))
               : null}
@@ -440,6 +526,30 @@ export function ThreadDetailsTasks(props: {
       aria-labelledby="thread-details-tasks-heading"
       data-thread-details-tasks
     >
+      {column !== null
+        ? createPortal(
+            <aside
+              className="ade-task-detail-column"
+              aria-label="任务详情"
+              data-background-task-detail-column
+              style={{
+                right: column.placement.right,
+                top: column.placement.y,
+                width: column.placement.width,
+                maxHeight: column.placement.height,
+              }}
+            >
+              <BackgroundTaskDetail
+                row={column.row}
+                environmentId={props.environmentId}
+                parentThreadId={props.threadId}
+                onClose={closeAndRestoreFocus}
+                placement="column"
+              />
+            </aside>,
+            column.host,
+          )
+        : null}
       <div className="fa-sec__h" id="thread-details-tasks-heading">
         {heading}
       </div>
