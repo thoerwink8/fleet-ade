@@ -347,11 +347,11 @@ const make = Effect.gen(function* () {
       .split("\n")
       .map((line) => /[0-9a-f]+\trefs\/heads\/(.+)$/.exec(line)?.[1])
       .filter((name): name is string => name !== undefined);
-    const branch = resolveWorktreeBranch(run.repository, run.issueNumber, [
-      ...existing,
-      ...remoteBranches,
-      ...checkouts.keys(),
-    ]);
+    const branch = resolveWorktreeBranch(run.repository, run.issueNumber, {
+      checkedOut: [...checkouts.keys()],
+      local: existing,
+      remote: remoteBranches,
+    });
     const occupied = checkouts.get(branch);
     let worktreePath: string;
     if (occupied !== undefined && !occupied.prunable) {

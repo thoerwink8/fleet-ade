@@ -804,6 +804,25 @@ describe("DispatchSession", () => {
     ),
   );
 
+  it.effect("检出和本地各有老分支时选检出的那个", () =>
+    run(enabled, [issue(5)], ({ opened, created, git }) =>
+      Effect.gen(function* () {
+        // pipeline/5-a exists only as a local ref while the worktree sits on
+        // pipeline/5-b: reusing a means rebuilding and stranding b's checkout.
+        git.branches.add("pipeline/5-a");
+        git.branches.add("pipeline/5-b");
+        git.checkouts.set("pipeline/5-b", { path: "/old/pipeline-5b", prunable: false });
+        yield* (yield* PipelineRuns).tick;
+        yield* (yield* DispatchSession.DispatchSession).tick;
+        const session = (yield* Ref.get(opened))[0];
+        assert.strictEqual(session?.branch, "pipeline/5-b");
+        assert.strictEqual(session?.worktreePath, "/old/pipeline-5b");
+        assert.deepStrictEqual(git.creations, []);
+        assert.deepStrictEqual(yield* Ref.get(created), []);
+      }),
+    ),
+  );
+
   it.effect("工作树检出在老 slug 分支上时沿用原树不重建", () =>
     run(enabled, [issue(5)], ({ opened, created, git }) =>
       Effect.gen(function* () {

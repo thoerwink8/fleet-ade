@@ -35,16 +35,27 @@ export const isWorktreeBranch = (
 
 /**
  * A checked-out or surviving legacy slug branch keeps the work so in-flight runs
- * never lose commits to a rename; exact beats legacy when both exist.
+ * never lose commits to a rename; exact beats legacy when both exist. Among
+ * several legacy names a checkout wins over a local branch, a local branch over
+ * a remote-only one, since each tier closer to the machine can hold unpushed work.
  */
 export const resolveWorktreeBranch = (
   repository: string,
   issueNumber: number,
-  branches: ReadonlyArray<string>,
+  input: {
+    readonly checkedOut: ReadonlyArray<string>;
+    readonly local: ReadonlyArray<string>;
+    readonly remote: ReadonlyArray<string>;
+  },
 ): string => {
   const exact = worktreeBranch(repository, issueNumber);
-  const matching = branches.filter((branch) => isWorktreeBranch(repository, issueNumber, branch));
-  if (matching.includes(exact)) return exact;
-  const legacy = matching.filter((branch) => branch !== exact).sort();
-  return legacy[0] ?? exact;
+  const byTier = [input.checkedOut, input.local, input.remote].map((branches) =>
+    branches.filter((branch) => isWorktreeBranch(repository, issueNumber, branch)),
+  );
+  if (byTier.some((tier) => tier.includes(exact))) return exact;
+  for (const tier of byTier) {
+    const legacy = tier.filter((branch) => branch !== exact).sort()[0];
+    if (legacy !== undefined) return legacy;
+  }
+  return exact;
 };
