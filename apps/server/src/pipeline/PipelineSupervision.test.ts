@@ -31,6 +31,7 @@ import {
   PullRequestMerger,
   layer as mergeGateLayer,
 } from "./mergeGate.ts";
+import * as FleetClaims from "../ledger/FleetClaims.ts";
 import { PipelineSupervision, layer as supervisionLayer } from "./PipelineSupervision.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import { PipelineGitHubIssues, PipelineIssuesIncompleteError } from "./GitHubIssues.ts";
@@ -280,6 +281,11 @@ const layer = (
       Layer.provide(budgetLayer),
       Layer.provide(Layer.succeed(PullRequestAdditions, { read: () => Effect.succeed(0) })),
       Layer.provide(
+        Layer.succeed(FleetClaims.FleetClaims, {
+          confirm: () => Effect.succeed("held" as const),
+        } as unknown as FleetClaims.FleetClaims["Service"]),
+      ),
+      Layer.provide(
         Layer.succeed(MergeGateReader, {
           read: () => Effect.die("merge gate is not used by this test"),
         }),
@@ -332,6 +338,11 @@ const layer = (
     Layer.provide(projects),
     Layer.provide(budgetLayer),
     Layer.provide(Layer.succeed(PullRequestAdditions, { read: () => Effect.succeed(0) })),
+    Layer.provide(
+      Layer.succeed(FleetClaims.FleetClaims, {
+        confirm: () => Effect.succeed("held" as const),
+      } as unknown as FleetClaims.FleetClaims["Service"]),
+    ),
     Layer.provide(
       Layer.succeed(MergeGateReader, {
         read: (entry) =>

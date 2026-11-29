@@ -1,4 +1,4 @@
-import { FleetClaimKey, PipelineRunsError, ServerSettingsError } from "@t3tools/contracts";
+import { PipelineRunsError, ServerSettingsError } from "@t3tools/contracts";
 import * as GitHubRest from "@t3tools/source-control-github/server/GitHubRest";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -16,9 +16,11 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import * as FleetClaims from "../ledger/FleetClaims.ts";
 import { PipelineBudget } from "./budget.ts";
 import { parseRepo, worktreeBranch } from "./repoAllowlist.ts";
 import { PIPELINE_HOST, PipelineGitHubIssues, layer as issuesLayer } from "./GitHubIssues.ts";
+import * as ClaimLease from "./claimLease.ts";
 import { PipelineRuns, type PipelineRunNote } from "./PipelineRuns.ts";
 import { shouldAdvancePipelineRun } from "./pipelineAdvance.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -134,7 +136,18 @@ export interface PullRequestDraft {
   /** 任务单原文。改动一节只从这里的「怎么算做完」取。 */
   readonly issueBody: string;
   readonly headSha: string;
-  readonly claimKey: FleetClaimKey;
+  /**
+   * The lease the writing run holds; the opener confirms it before pushing.
+   * Absent only for claims that predate the fleet switch, which keep their
+   * pre-fleet behavior rather than stalling mid-migration.
+   */
+  readonly lease?: {
+    readonly repo: string;
+    readonly issue: number;
+    readonly taskId: string;
+    readonly attempt: number;
+    readonly fencing: string;
+  };
 }
 
 /**
@@ -185,7 +198,24 @@ const makeOpener = Effect.gen(function* () {
   const registry = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const fleetClaims = yield* FleetClaims.FleetClaims;
   const open = Effect.fn("OpenPullRequest.open")(function* (draft: PullRequestDraft) {
+    if (draft.lease !== undefined) {
+      const confirmation = yield* fleetClaims
+        .confirm(draft.lease)
+        .pipe(
+          Effect.mapError((error) =>
+            failOpen(`the fleet lease could not be confirmed: ${error.message}`),
+          ),
+        );
+      if (confirmation !== "held") {
+        return yield* failOpen(
+          confirmation === "missing"
+            ? "the fleet lease row is gone; this run no longer owns the issue"
+            : "the fleet lease was taken over; this run no longer owns the issue",
+        );
+      }
+    }
     const logged = yield* driver
       .execute({
         operation: "OpenPullRequest.commitSubjects",
@@ -439,6 +469,10 @@ const make = Effect.gen(function* () {
           yield* writeDetail(run.issueNumber, run.detail, UNREAD, run.repository);
           continue;
         }
+        const claimToken = yield* runs
+          .claimTokenForRun(run.id)
+          .pipe(Effect.orElseSucceed(() => null));
+        const lease = ClaimLease.leaseFromClaimToken(claimToken);
         const opened = yield* opener
           .open({
             cwd,
@@ -446,7 +480,17 @@ const make = Effect.gen(function* () {
             title: run.title,
             issueBody: issue.value.body,
             headSha,
-            claimKey: { repo: repo.slug, issue: run.issueNumber, taskId: "root" },
+            ...(lease === undefined
+              ? {}
+              : {
+                  lease: {
+                    repo: lease.repo,
+                    issue: lease.issue,
+                    taskId: lease.taskId,
+                    attempt: lease.attempt,
+                    fencing: lease.fencing,
+                  },
+                }),
           })
           .pipe(Effect.exit);
         if (Exit.isFailure(opened)) {
@@ -533,7 +577,7 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(OpenPullRequest, make);
 export const layerLive = layer.pipe(
-  Layer.provide(layerOpener),
+  Layer.provide(layerOpener.pipe(Layer.provideMerge(FleetClaims.layerShared))),
   Layer.provide(layerReader),
   Layer.provide(issuesLayer),
   Layer.provide(GitHubRest.layerWithDependencies),

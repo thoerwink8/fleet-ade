@@ -244,6 +244,11 @@ const sessionLayer = (
     Layer.provideMerge(memory),
   );
   const base = DispatchSession.layer.pipe(
+    Layer.provideMerge(
+      Layer.succeed(FleetClaims.FleetClaims, {
+        confirm: () => Effect.succeed("held" as const),
+      } as unknown as FleetClaims.FleetClaims["Service"]),
+    ),
     Layer.provide(budgetLayer),
     Layer.provide(
       Layer.succeed(PullRequestAdditions, {

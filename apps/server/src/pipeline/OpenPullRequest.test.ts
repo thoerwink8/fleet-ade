@@ -12,6 +12,7 @@ import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as FleetClaims from "../ledger/FleetClaims.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -557,6 +558,14 @@ describe("OpenPullRequest", () => {
   );
 });
 
+const fleetClaimsTestLayer = (
+  confirm: () => Effect.Effect<"held" | "missing" | "mismatch"> = () =>
+    Effect.succeed("held" as const),
+) =>
+  Layer.succeed(FleetClaims.FleetClaims, {
+    confirm,
+  } as unknown as FleetClaims.FleetClaims["Service"]);
+
 const changeRequest = (number: number, headSha: string): ChangeRequest =>
   ({
     provider: "github",
@@ -572,6 +581,7 @@ const changeRequest = (number: number, headSha: string): ChangeRequest =>
 
 const claimKey = { repo: "acme/widgets", issue: 6, taskId: "root" };
 const openerLayer = (input: {
+  readonly confirm?: () => Effect.Effect<"held" | "missing" | "mismatch">;
   readonly listed: Effect.Effect<ReadonlyArray<ChangeRequest>>;
   readonly onCreate: (bodyFile: string) => Effect.Effect<void>;
   readonly actions: Ref.Ref<ReadonlyArray<string>>;
@@ -674,6 +684,7 @@ const openerLayer = (input: {
     ),
     Layer.provide(NodeFileSystem.layer),
     Layer.provide(NodePath.layer),
+    Layer.provideMerge(fleetClaimsTestLayer(input.confirm)),
   );
 
 describe("PullRequestOpener", () => {
@@ -689,7 +700,13 @@ describe("PullRequestOpener", () => {
           title: "fix tests",
           issueBody: issue(6).body,
           headSha: SHA,
-          claimKey,
+          lease: {
+            repo: claimKey.repo,
+            issue: claimKey.issue,
+            taskId: claimKey.taskId,
+            attempt: 1,
+            fencing: "1",
+          },
         });
         assert.strictEqual(opened.number, 21);
         assert.strictEqual(opened.headSha, SHA);
@@ -730,7 +747,13 @@ describe("PullRequestOpener", () => {
           title: "fix tests",
           issueBody: issue(6).body,
           headSha: SHA,
-          claimKey,
+          lease: {
+            repo: claimKey.repo,
+            issue: claimKey.issue,
+            taskId: claimKey.taskId,
+            attempt: 1,
+            fencing: "1",
+          },
         };
         const first = yield* opener.open(draft);
         const second = yield* opener.open(draft);
@@ -764,7 +787,13 @@ describe("PullRequestOpener", () => {
             title: "fix tests",
             issueBody: issue(6).body,
             headSha: SHA,
-            claimKey,
+            lease: {
+              repo: claimKey.repo,
+              issue: claimKey.issue,
+              taskId: claimKey.taskId,
+              attempt: 1,
+              fencing: "1",
+            },
           })
           .pipe(Effect.flip);
         assert.strictEqual(error._tag, "PullRequestOpenError");
@@ -794,6 +823,71 @@ describe("PullRequestOpener", () => {
     }),
   );
 
+  it.effect("refuses to push when the fleet lease was taken over", () =>
+    Effect.gen(function* () {
+      const actions = yield* Ref.make<ReadonlyArray<string>>([]);
+      const created = yield* Ref.make<ReadonlyArray<string>>([]);
+      yield* Effect.gen(function* () {
+        const opener = yield* PullRequestOpener;
+        const error = yield* opener
+          .open({
+            cwd: "/wt/6",
+            branch: BRANCH,
+            title: "fix tests",
+            issueBody: issue(6).body,
+            headSha: SHA,
+            lease: { repo: "acme/widgets", issue: 6, taskId: "root", attempt: 1, fencing: "1" },
+          })
+          .pipe(Effect.flip);
+        assert.strictEqual(error._tag, "PullRequestOpenError");
+        assert.match(error.detail, /taken over/);
+        assert.deepStrictEqual(yield* Ref.get(actions), []);
+        assert.deepStrictEqual(yield* Ref.get(created), []);
+      }).pipe(
+        Effect.provide(
+          openerLayer({
+            actions,
+            created,
+            confirm: () => Effect.succeed("mismatch" as const),
+            listed: Effect.succeed([]),
+            onCreate: () => Effect.die("should not create"),
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("legacy drafts without a lease push and open as before", () =>
+    Effect.gen(function* () {
+      const actions = yield* Ref.make<ReadonlyArray<string>>([]);
+      const created = yield* Ref.make<ReadonlyArray<string>>([]);
+      yield* Effect.gen(function* () {
+        const opener = yield* PullRequestOpener;
+        const opened = yield* opener.open({
+          cwd: "/wt/6",
+          branch: BRANCH,
+          title: "fix tests",
+          issueBody: issue(6).body,
+          headSha: SHA,
+        });
+        assert.strictEqual(opened.number, 21);
+        assert.deepStrictEqual(yield* Ref.get(actions), ["push"]);
+      }).pipe(
+        Effect.provide(
+          openerLayer({
+            actions,
+            created,
+            confirm: () => Effect.succeed("mismatch" as const),
+            listed: Ref.get(created).pipe(
+              Effect.map((items) => (items.length === 0 ? [] : [changeRequest(21, SHA)])),
+            ),
+            onCreate: () => Effect.void,
+          }),
+        ),
+      );
+    }),
+  );
+
   it.effect("checks the push target the push resolution reports, not branch config", () =>
     Effect.gen(function* () {
       const actions = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -808,7 +902,13 @@ describe("PullRequestOpener", () => {
             title: "fix tests",
             issueBody: issue(6).body,
             headSha: SHA,
-            claimKey,
+            lease: {
+              repo: claimKey.repo,
+              issue: claimKey.issue,
+              taskId: claimKey.taskId,
+              attempt: 1,
+              fencing: "1",
+            },
           })
           .pipe(Effect.flip);
         assert.strictEqual(error._tag, "PullRequestOpenError");
@@ -843,7 +943,13 @@ describe("PullRequestOpener", () => {
           title: "fix tests",
           issueBody: issue(6).body,
           headSha: SHA,
-          claimKey,
+          lease: {
+            repo: claimKey.repo,
+            issue: claimKey.issue,
+            taskId: claimKey.taskId,
+            attempt: 1,
+            fencing: "1",
+          },
         });
         assert.strictEqual(opened.number, 21);
         assert.deepStrictEqual(yield* Ref.get(actions), ["push"]);
@@ -875,7 +981,13 @@ describe("PullRequestOpener", () => {
             title: "fix tests",
             issueBody: issue(6).body,
             headSha: SHA,
-            claimKey,
+            lease: {
+              repo: claimKey.repo,
+              issue: claimKey.issue,
+              taskId: claimKey.taskId,
+              attempt: 1,
+              fencing: "1",
+            },
           })
           .pipe(Effect.flip);
         assert.strictEqual(error._tag, "PullRequestOpenError");
@@ -919,7 +1031,13 @@ describe("PullRequestOpener", () => {
           title: "fix tests",
           issueBody,
           headSha: SHA,
-          claimKey,
+          lease: {
+            repo: claimKey.repo,
+            issue: claimKey.issue,
+            taskId: claimKey.taskId,
+            attempt: 1,
+            fencing: "1",
+          },
         });
       }).pipe(
         Effect.provide(

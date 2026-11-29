@@ -32,6 +32,7 @@ import { PipelineBudget } from "./budget.ts";
 import { PipelineRuns, type PipelineRunNote } from "./PipelineRuns.ts";
 import { shouldAdvancePipelineRun } from "./pipelineAdvance.ts";
 import { SessionEndInbox, type SessionEndEntry } from "./SessionEndInbox.ts";
+import * as FleetClaims from "../ledger/FleetClaims.ts";
 import * as FleetSummaryReporter from "../ledger/FleetSummaryReporter.ts";
 import * as ClaimLease from "./claimLease.ts";
 import { orderedCandidates, pickRouteCandidate } from "./routeCandidates.ts";
@@ -162,6 +163,7 @@ const make = Effect.gen(function* () {
   const driver = yield* GitVcsDriver.GitVcsDriver;
   const opener = yield* SessionOpener;
   const reporter = yield* FleetSummaryReporter.FleetSummaryReporter;
+  const claims = yield* FleetClaims.FleetClaims;
 
   const openRuns = Effect.fn("DispatchSession.openRuns")(function* () {
     const listed = yield* runs.list;
@@ -293,6 +295,31 @@ const make = Effect.gen(function* () {
     const repo = parseRepo(run.repository);
     if (repo === undefined) return yield* failed("repository is not owner/name");
     if (repo.slug !== DEFAULT_REPO) {
+      // The label tells the old engine to stay away from this issue; writing it
+      // unconfirmed could strand the issue on the wrong engine.
+      const claimToken = yield* runs
+        .claimTokenForRun(run.id)
+        .pipe(Effect.orElseSucceed(() => null));
+      const lease = ClaimLease.leaseFromClaimToken(claimToken);
+      const confirmation =
+        lease === undefined
+          ? // A claim from before the fleet switch has no attempt or fencing; it
+            // keeps its pre-fleet behavior rather than stalling mid-migration.
+            ("legacy" as const)
+          : yield* claims
+              .confirm({
+                repo: lease.repo,
+                issue: lease.issue,
+                taskId: lease.taskId,
+                attempt: lease.attempt,
+                fencing: lease.fencing,
+              })
+              .pipe(Effect.orElseSucceed(() => "missing" as const));
+      if (confirmation !== "held" && confirmation !== "legacy") {
+        return yield* failed(
+          confirmation === "missing" ? "租约行没了，拒打标签" : "租约被接管，拒打标签",
+        );
+      }
       yield* issues
         .addLabel(run.issueNumber, LOCAL_LABEL, repo)
         .pipe(Effect.mapError((cause) => new PipelineRunsError({ cause })));
@@ -555,7 +582,10 @@ const liveOpener = Layer.effect(
 
 export const layer = Layer.effect(DispatchSession, make);
 
-export const layerLive = layer.pipe(Layer.provide(liveOpener));
+export const layerLive = layer.pipe(
+  Layer.provide(liveOpener),
+  Layer.provideMerge(FleetClaims.layerShared),
+);
 
 const TICK_INTERVAL = Duration.minutes(5);
 

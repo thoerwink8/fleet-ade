@@ -16,6 +16,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as FleetClaims from "../ledger/FleetClaims.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -31,6 +32,14 @@ import { LOCAL_LABEL } from "./repoAllowlist.ts";
 import { layer as inboxLayer } from "./SessionEndInbox.ts";
 
 const decodeSettings = Schema.decodeUnknownSync(ServerSettingsSchema);
+const fleetClaimsStub = (
+  confirm: () => Effect.Effect<"held" | "missing" | "mismatch"> = () =>
+    Effect.succeed("held" as const),
+) =>
+  Layer.succeed(FleetClaims.FleetClaims, {
+    confirm,
+  } as unknown as FleetClaims.FleetClaims["Service"]);
+
 const MODEL: ModelSelection = { instanceId: ProviderInstanceId.make("test-model"), model: "test" };
 const ACCEPTANCE = `## 怎么算做完
 - 跑通测试
@@ -294,6 +303,7 @@ describe("repo allowlist", () => {
       pipelineRepos: ["acme/widgets"],
     });
     const session = DispatchSession.layer.pipe(
+      Layer.provideMerge(fleetClaimsStub()),
       Layer.provide(budgetLayer),
       Layer.provide(reporterLayer),
       Layer.provide(Layer.succeed(PullRequestAdditions, { read: () => Effect.succeed(0) })),
@@ -326,6 +336,7 @@ describe("repo allowlist", () => {
       }).pipe(
         Effect.provide(
           Layer.fresh(DispatchSession.layer).pipe(
+            Layer.provideMerge(fleetClaimsStub()),
             Layer.provide(budgetLayer),
             Layer.provide(reporterLayer),
             Layer.provide(Layer.succeed(PullRequestAdditions, { read: () => Effect.succeed(0) })),
@@ -440,6 +451,7 @@ describe("repo allowlist", () => {
         }),
     });
     const session = DispatchSession.layer.pipe(
+      Layer.provideMerge(fleetClaimsStub()),
       Layer.provide(budgetLayer),
       Layer.provide(reporterLayer),
       Layer.provide(Layer.succeed(PullRequestAdditions, { read: () => Effect.succeed(0) })),
@@ -492,6 +504,101 @@ describe("repo allowlist", () => {
             JSON.stringify(call.body) === JSON.stringify({ labels: [LOCAL_LABEL] }),
         ),
       );
+    }).pipe(Effect.provide(session));
+  });
+
+  it.effect("租约被接管时拒绝给非默认仓打标签并卡住", () => {
+    const remote = github({ "acme/widgets": [githubIssue(7, "fix tests")] });
+    const created = { branches: [] as Array<string>, opened: 0 };
+    const projects = Layer.succeed(ProjectService.ProjectService, {
+      listPage: () =>
+        Effect.succeed({
+          projects: [projectFor("acme", "widgets")],
+          nextCursor: null,
+        }),
+    } as unknown as ProjectService.ProjectService["Service"]);
+    const git = Layer.succeed(GitWorkflowService.GitWorkflowService, {
+      fetchWorktreeBaseCommit: () =>
+        Effect.succeed({ commitSha: "base", remoteRefName: "origin/main" }),
+      createWorktree: (input: VcsCreateWorktreeInput) => {
+        const branch = input.newRefName ?? input.refName;
+        created.branches.push(branch);
+        return Effect.succeed({ worktree: { path: `/worktrees/${branch}`, refName: branch } });
+      },
+      listLocalBranchNames: () => Effect.succeed([]),
+    } as unknown as GitWorkflowService.GitWorkflowService["Service"]);
+    const opener = Layer.succeed(DispatchSession.SessionOpener, {
+      open: () =>
+        Effect.sync(() => {
+          created.opened += 1;
+        }),
+    });
+    const session = DispatchSession.layer.pipe(
+      Layer.provideMerge(fleetClaimsStub(() => Effect.succeed("mismatch" as const))),
+      Layer.provide(budgetLayer),
+      Layer.provide(reporterLayer),
+      Layer.provide(Layer.succeed(PullRequestAdditions, { read: () => Effect.succeed(0) })),
+      Layer.provide(opener),
+      Layer.provide(git),
+      Layer.provide(emptyDriver),
+      Layer.provide(projects),
+      Layer.provide(inboxLayer),
+      Layer.provide(remote.layer),
+      Layer.provide(
+        ServerSettings.layerTest({
+          pipelineEnabled: true,
+          pipelineAuthorModel: [MODEL],
+          pipelineRepos: ["acme/widgets"],
+        }),
+      ),
+      Layer.provideMerge(
+        pipelineLayer({
+          issues: remote.layer,
+          pipelineRepos: ["acme/widgets"],
+          model: true,
+        }),
+      ),
+    );
+    return Effect.gen(function* () {
+      const runs = yield* PipelineRuns;
+      const sql = yield* SqlClient.SqlClient;
+      yield* runs.tick;
+      const runRow = (yield* runs.list).runs[0];
+      // The run carries a fleet lease token; confirmation answers mismatch,
+      // as it would after a takeover bumped the row's attempt.
+      yield* sql`UPDATE pipeline_runs SET claim_token = ${JSON.stringify({
+        fleetId: "coordinator",
+        repo: "acme/widgets",
+        issue: 7,
+        taskId: "root",
+        holder: "pipeline",
+        attempt: 1,
+        fencing: "1",
+        leaseUntil: "2999-01-01T00:00:00.000Z",
+        status: "working",
+      })} WHERE id = ${runRow!.id}`;
+      // First refusal uses the pipeline's one automatic retry; the second tick
+      // refuses again and the run sticks, never dispatching.
+      yield* (yield* DispatchSession.DispatchSession).tick;
+      yield* (yield* DispatchSession.DispatchSession).tick;
+      assert.equal(created.opened, 0);
+      assert.deepStrictEqual(created.branches, []);
+      // The intake tick writes the label the moment the claim lands; the
+      // dispatch-time rewrite is the one lease confirmation guards.
+      assert.deepStrictEqual(
+        remote.calls.filter((call) => call.method === "POST"),
+        [
+          {
+            method: "POST",
+            path: "repos/acme/widgets/issues/7/labels",
+            body: { labels: [LOCAL_LABEL] },
+          },
+        ],
+      );
+      const run = (yield* runs.list).runs[0];
+      assert.equal(run?.status, "stuck");
+      assert.match(run?.detail ?? "", /租约被接管/);
+      assert.equal(run?.stuckReason, "会话失败");
     }).pipe(Effect.provide(session));
   });
 });

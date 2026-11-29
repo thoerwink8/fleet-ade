@@ -27,6 +27,7 @@ import {
   layer as coldLayer,
   type ColdVerifyRequest,
 } from "./ColdVerifySession.ts";
+import * as FleetClaims from "../ledger/FleetClaims.ts";
 import { GitHubCommitStatus, type CommitStatusWrite } from "./GitHubCommitStatus.ts";
 import { PipelineGitHubIssues, type PipelineIssue } from "./GitHubIssues.ts";
 import * as ClaimLease from "./claimLease.ts";
@@ -113,6 +114,8 @@ const harness = (
   handles: Handles,
   openFails = false,
   eligible: ReadonlyArray<PipelineIssue> = [issue(8)],
+  confirm: () => Effect.Effect<"held" | "missing" | "mismatch"> = () =>
+    Effect.succeed("held" as const),
 ) => {
   const memory = SqlitePersistence.layerMemory;
   const issues = Layer.succeed(
@@ -206,6 +209,11 @@ const harness = (
     Layer.provideMerge(memory),
   );
   return coldLayer.pipe(
+    Layer.provideMerge(
+      Layer.succeed(FleetClaims.FleetClaims, {
+        confirm,
+      } as unknown as FleetClaims.FleetClaims["Service"]),
+    ),
     Layer.provide(opener),
     Layer.provide(statuses),
     Layer.provide(projects),
@@ -221,6 +229,7 @@ const run = <E, R>(
     readonly verifier: ReadonlyArray<ModelSelection>;
     readonly repos?: ReadonlyArray<string>;
     readonly enabled?: boolean;
+    readonly confirm?: () => Effect.Effect<"held" | "missing" | "mismatch">;
   },
   body: (handles: Handles) => Effect.Effect<void, E, R>,
   openFails = false,
@@ -234,7 +243,17 @@ const run = <E, R>(
       ReadonlyArray<{ readonly role: string; readonly text: string }>
     >([]);
     const handles = { opened, written, writeState, messages };
-    return yield* body(handles).pipe(Effect.provide(harness(models, handles, openFails, eligible)));
+    return yield* body(handles).pipe(
+      Effect.provide(
+        harness(
+          models,
+          handles,
+          openFails,
+          eligible,
+          models.confirm ?? (() => Effect.succeed("held" as const)),
+        ),
+      ),
+    );
   });
 
 const claim = Effect.gen(function* () {
@@ -414,6 +433,51 @@ describe("ColdVerifySession", () => {
           { sha: SHA, state: "success", repository: "thoerwink8/fleet-ade" },
         ]);
       }),
+    ),
+  );
+
+  it.effect("租约被接管时不写验收状态并写明原因", () =>
+    run(
+      {
+        author: [AUTHOR],
+        verifier: [VERIFIER],
+        confirm: () => Effect.succeed("mismatch" as const),
+      },
+      (handles) =>
+        Effect.gen(function* () {
+          yield* claim;
+          const sql = yield* SqlClient.SqlClient;
+          // The run carries a fleet lease token; the confirmation answers
+          // mismatch, as it would after a takeover bumped the row's attempt.
+          const runRow = (yield* (yield* PipelineRuns).list).runs[0];
+          yield* sql`UPDATE pipeline_runs SET claim_token = ${JSON.stringify({
+            fleetId: "coordinator",
+            repo: "thoerwink8/fleet-ade",
+            issue: 8,
+            taskId: "root",
+            holder: "pipeline",
+            attempt: 1,
+            fencing: "1",
+            leaseUntil: "2999-01-01T00:00:00.000Z",
+            status: "completed",
+          })} WHERE id = ${runRow!.id}`;
+          const dispatched = yield* tick;
+          const threadId = /^已派第:\d+:次:\d+:(\S+)$/.exec(dispatched?.detail ?? "")?.[1] ?? "";
+          yield* Ref.set(handles.messages, [
+            { role: "assistant", text: JSON.stringify(passOutput) },
+          ]);
+          yield* (yield* SessionEndInbox).record({
+            threadId: ThreadId.make(threadId),
+            runId: RunId.make(`end:${threadId}`),
+            status: "completed",
+            endedAt: NOW,
+            headLookup: "found",
+            headSha: SHA,
+          });
+          const listed = yield* tick;
+          assert.strictEqual(listed?.detail, "租约被接管，不写验收状态");
+          assert.deepEqual(yield* Ref.get(handles.written), []);
+        }),
     ),
   );
 

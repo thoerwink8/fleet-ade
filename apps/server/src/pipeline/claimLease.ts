@@ -151,6 +151,20 @@ const LeaseToken = Schema.fromJsonString(FleetClaim);
 export const decodeLeaseToken = Schema.decodeUnknownSync(LeaseToken);
 const encodeLeaseToken = Schema.encodeSync(LeaseToken);
 
+/**
+ * The lease a run's claim token carries, when it is a fleet lease at all. A
+ * claim from before the fleet switch carries a bare idempotency id instead, so
+ * the run has no attempt or fencing to confirm and its writes must stop.
+ */
+export const leaseFromClaimToken = (token: string | null): FleetClaim | undefined => {
+  if (token === null || token.length === 0) return undefined;
+  try {
+    return decodeLeaseToken(token);
+  } catch {
+    return undefined;
+  }
+};
+
 interface PipelineCaller {
   readonly sessionId: string;
   readonly environmentId: string;

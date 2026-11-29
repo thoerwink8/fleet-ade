@@ -42,6 +42,8 @@ import {
   STUCK_NO_MODEL,
   type StageRoutePick,
 } from "./routeCandidates.ts";
+import * as FleetClaims from "../ledger/FleetClaims.ts";
+import * as ClaimLease from "./claimLease.ts";
 import { SessionEndInbox } from "./SessionEndInbox.ts";
 import { judgeColdVerify, type ColdVerifyModelOutput } from "./coldVerifyVerdict.ts";
 
@@ -331,6 +333,7 @@ const make = Effect.gen(function* () {
   const opener = yield* VerifierOpener;
   const inbox = yield* SessionEndInbox;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const claims = yield* FleetClaims.FleetClaims;
 
   const verifyRuns = Effect.fn("ColdVerifySession.verifyRuns")(function* () {
     const current = yield* settings.getSettings;
@@ -460,6 +463,35 @@ const make = Effect.gen(function* () {
                     ),
                   ),
                 );
+        const claimToken = yield* runs
+          .claimTokenForRun(run.id)
+          .pipe(Effect.orElseSucceed(() => null));
+        const lease = ClaimLease.leaseFromClaimToken(claimToken);
+        const confirmation =
+          lease === undefined
+            ? ("missing" as const)
+            : yield* claims
+                .confirm({
+                  repo: lease.repo,
+                  issue: lease.issue,
+                  taskId: lease.taskId,
+                  attempt: lease.attempt,
+                  fencing: lease.fencing,
+                })
+                .pipe(Effect.orElseSucceed(() => "missing" as const));
+        if (lease !== undefined && confirmation !== "held") {
+          yield* runs.note(
+            run.issueNumber,
+            {
+              detail:
+                confirmation === "missing"
+                  ? "租约行没了，不写验收状态"
+                  : "租约被接管，不写验收状态",
+            },
+            run.repository,
+          );
+          continue;
+        }
         const decision = yield* decideColdVerify(
           {
             sha: run.headSha,
@@ -591,6 +623,7 @@ export const layerLive = layer.pipe(
   Layer.provide(liveOpener),
   Layer.provideMerge(commitStatusLayer.pipe(Layer.provide(GitHubRest.layerWithDependencies))),
   Layer.provideMerge(ProjectionStore.layer),
+  Layer.provideMerge(FleetClaims.layerShared),
 );
 
 const TICK_INTERVAL = Duration.minutes(5);
