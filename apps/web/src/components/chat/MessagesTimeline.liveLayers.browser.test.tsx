@@ -235,4 +235,79 @@ describe("the live turn's three layers", () => {
     fold()!.click();
     await vi.waitFor(() => expect(fold()?.getAttribute("aria-expanded")).toBe("true"));
   });
+
+  it("holds the explanation above a lower in-place row still when that row opens", async () => {
+    const at = (second: number) => new Date(Date.parse(CREATED_AT) + second * 1000).toISOString();
+    const assistantMessage = (id: string, second: number, text: string) =>
+      ({
+        id: `entry-${id}`,
+        kind: "message",
+        createdAt: at(second),
+        message: {
+          id: MessageId.make(id),
+          role: "assistant",
+          text,
+          runId,
+          createdAt: at(second),
+          updatedAt: at(second),
+          streaming: false,
+        },
+      }) as unknown as Entry;
+    const prompt = userPrompt();
+    const entries: Entry[] = [
+      {
+        ...prompt,
+        message: { ...(prompt as { message: object }).message, inputIntent: "turn_start" },
+      } as Entry,
+      ...Array.from({ length: 20 }, (_, index) => command(index, "completed", null)),
+      assistantMessage("note", 60, "第一段做完了，接着跑第二段。"),
+      ...Array.from({ length: 20 }, (_, index) => command(100 + index, "completed", null)),
+      assistantMessage("final", 120, Array.from({ length: 40 }, () => "完成。").join("\n\n")),
+    ];
+    const container = document.createElement("div");
+    container.style.cssText =
+      "height: min(600px, 100vh); width: 900px; display: flex; flex-direction: column;";
+    const props = liveTurn();
+    await using screen = await render(
+      <MessagesTimeline
+        {...props}
+        isWorking={false}
+        latestRun={{ runId, status: "completed", startedAt: CREATED_AT, completedAt: at(120) }}
+        activeTurnStartedAt={null}
+        timelineEntries={entries}
+      />,
+      { container },
+    );
+    const note = screen.getByText("第一段做完了，接着跑第二段。");
+    const inPlace = screen.getByRole("button", { name: /运行了 20 条命令/ });
+    await expect.element(inPlace).toBeVisible();
+    // The reader scrolled up from the end to the explanation: the top row is out of view.
+    const scroller = props.listRef.current!.getScrollableNode() as HTMLElement;
+    const scrollerTop = () => scroller.getBoundingClientRect().top;
+    scroller.scrollTop += note.element().getBoundingClientRect().top - scrollerTop() - 4;
+    await vi.waitFor(() =>
+      expect(Math.abs(note.element().getBoundingClientRect().top - scrollerTop() - 4)).toBeLessThan(
+        2,
+      ),
+    );
+    await vi.waitFor(() => expect(props.listRef.current!.getState().isFollowingEnd).toBe(false));
+    const topRow = Array.from(document.querySelectorAll("button")).find((button) =>
+      button.textContent?.startsWith("工作了"),
+    );
+    expect(topRow === undefined || topRow.getBoundingClientRect().bottom <= scrollerTop() + 4).toBe(
+      true,
+    );
+    const noteTop = note.element().getBoundingClientRect().top;
+
+    await inPlace.click();
+    // Both stretches open as step groups; the first one lands above the explanation.
+    const stepGroups = () =>
+      Array.from(document.querySelectorAll('[data-timeline-row-kind="work-toggle"]'));
+    await vi.waitFor(() => expect(stepGroups()).toHaveLength(2));
+    // The explanation the user read above the clicked row stays where it was.
+    await vi.waitFor(() =>
+      expect(Math.abs(note.element().getBoundingClientRect().top - noteTop)).toBeLessThan(2),
+    );
+    expect(stepGroups()[1]!.getBoundingClientRect().top).toBeGreaterThan(noteTop);
+  });
 });

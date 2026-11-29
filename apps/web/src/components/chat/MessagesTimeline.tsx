@@ -103,6 +103,7 @@ import {
   resolveEstimatedTimelineItemSize,
   TIMELINE_MINIMAP_TARGET_OFFSET,
   timelineTurnFoldRunIdsByEntryId,
+  withoutRunFoldKeys,
   liveAnswerPreview,
   type MessagesTimelineRow,
   type TimelineLatestRun,
@@ -613,8 +614,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
 
   // Turn and attempt folds reveal later rows rather than growing their own row.
-  const onToggleTurnFold = (runId: RunId) => {
-    preserveDisclosurePosition(`turn-fold:${runId}`);
+  const onToggleTurnFold = (runId: RunId, anchorKey: string) => {
+    preserveDisclosurePosition(anchorKey);
     setExpandedRunIds((existing) => {
       const next = new Set(existing);
       if (next.has(runId)) {
@@ -692,12 +693,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           setExpandedRunIds((existing) => new Set(existing).add(latestRun.runId));
         }
       } else {
-        setExpandedRunIds((existing) => {
-          if (!existing.has(previousRunId)) return existing;
-          const next = new Set(existing);
-          next.delete(previousRunId);
-          return next;
-        });
+        setExpandedRunIds((existing) => withoutRunFoldKeys(existing, previousRunId));
       }
     }
   }
@@ -2159,7 +2155,8 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   const ctx = use(TimelineRowCtx);
   const { loading, errorMessage, showManualRetry, retry, toggle } = useDeferredWorkLoading(
     row,
-    () => ctx.onToggleTurnFold(row.runId),
+    // An in-place row holds the row above it still: the row itself gives way to the steps.
+    () => ctx.onToggleTurnFold(row.runId, row.anchorRowId ?? row.id),
   );
 
   return (

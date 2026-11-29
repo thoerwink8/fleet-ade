@@ -637,6 +637,11 @@ type MessagesTimelineRowContent =
       summary?: string;
       /** A stretch of steps folded between two messages; its label is that stretch's sentence. */
       inPlace?: true;
+      /**
+       * The row the view holds still when this in-place row is clicked: the one just above it,
+       * which stays on screen while the steps open where this row was.
+       */
+      anchorRowId?: string;
       expanded: boolean;
     }
   | {
@@ -809,11 +814,45 @@ interface TurnFold {
   summary: string | null;
   /** False while any step of the whole turn is still unloaded, since the sentence would undercount. */
   summaryComplete: boolean;
+}
+
+interface TurnFolds {
+  readonly byAnchorEntryId: ReadonlyMap<string, TurnFold>;
   /**
    * In the show-all stream, steps that sit between messages fold where they are: the first hidden
-   * entry of each later stretch maps to that stretch's own sentence.
+   * entry of each later stretch maps to its fold and that stretch's own sentence.
    */
-  inPlaceSummaries: ReadonlyMap<string, string>;
+  readonly inPlaceByEntryId: ReadonlyMap<
+    string,
+    { readonly fold: TurnFold; readonly sentence: string }
+  >;
+  /**
+   * The key each turn entry folds under once its turn settles, known while the turn still runs:
+   * the run id, or the steer segment's key for work after a steer.
+   */
+  readonly foldKeyByEntryId: ReadonlyMap<string, RunId>;
+}
+
+const EMPTY_TURN_FOLDS: TurnFolds = {
+  byAnchorEntryId: new Map(),
+  inPlaceByEntryId: new Map(),
+  foldKeyByEntryId: new Map(),
+};
+
+function steerSegmentFoldKey(runId: RunId, steerEntryId: string): RunId {
+  return RunId.make(`${runId}:steer:${steerEntryId}`);
+}
+
+/** Drops a run's folds, its steer segments included, as a newer run starts. */
+export function withoutRunFoldKeys(
+  expandedRunIds: ReadonlySet<RunId>,
+  runId: RunId,
+): ReadonlySet<RunId> {
+  const steerPrefix = `${runId}:steer:`;
+  const next = new Set(
+    [...expandedRunIds].filter((key) => key !== runId && !key.startsWith(steerPrefix)),
+  );
+  return next.size === expandedRunIds.size ? expandedRunIds : next;
 }
 
 interface SupersededAttemptFold {
@@ -1126,7 +1165,7 @@ function deriveTurnFolds(input: {
   backgroundWork: BackgroundWorkIndex | undefined;
   /** The show-all stream keeps messages and opened images visible; a fold takes only the steps. */
   semanticWork: boolean;
-}): ReadonlyMap<string, TurnFold> {
+}): TurnFolds {
   const interruptedRunIds = new Set<RunId>();
   const promptIndexByRunId = new Map<RunId, number>();
   for (const [index, entry] of input.timelineEntries.entries()) {
@@ -1223,7 +1262,22 @@ function deriveTurnFolds(input: {
     }
   }
 
+  const foldKeyByEntryId = new Map<string, RunId>();
+  for (const [runId, group] of groupsByRunId) {
+    let key = runId;
+    let nextSegment = 0;
+    for (const [index, entry] of group.entries.entries()) {
+      const segment = group.steerSegments[nextSegment];
+      if (segment !== undefined && segment.startIndex === index) {
+        key = steerSegmentFoldKey(runId, segment.steer.id);
+        nextSegment += 1;
+      }
+      foldKeyByEntryId.set(entry.id, key);
+    }
+  }
+
   const foldsByAnchorEntryId = new Map<string, TurnFold>();
+  const inPlaceByEntryId = new Map<string, { fold: TurnFold; sentence: string }>();
   for (const [runId, group] of groupsByRunId) {
     if (
       input.unfoldedRunIds.has(runId) ||
@@ -1318,16 +1372,17 @@ function deriveTurnFolds(input: {
         entries.flatMap((entry) => (entry.kind === "work" ? [entry.entry] : [])),
         input.backgroundWork,
       );
-    const inPlaceSummaries = (entries: ReadonlyArray<TimelineEntry>) => {
-      const result = new Map<string, string>();
-      if (!input.semanticWork || entries.length === 0) return result;
+    const addInPlaceRows = (fold: TurnFold, entries: ReadonlyArray<TimelineEntry>) => {
+      if (!input.semanticWork || entries.length === 0) return;
       let seenVisible = false;
       let stretch: Array<TimelineEntry> = [];
       const flush = () => {
         const first = stretch[0];
         if (first !== undefined && seenVisible) {
           const steps = stretch.flatMap((entry) => (entry.kind === "work" ? [entry.entry] : []));
-          if (steps.length > 0) result.set(first.id, summarizeToolGroup(steps).summary);
+          if (steps.length > 0) {
+            inPlaceByEntryId.set(first.id, { fold, sentence: summarizeToolGroup(steps).summary });
+          }
         }
         stretch = [];
       };
@@ -1340,10 +1395,9 @@ function deriveTurnFolds(input: {
         }
       }
       flush();
-      return result;
     };
     const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
-    foldsByAnchorEntryId.set(group.anchorEntryId, {
+    const turnFold: TurnFold = {
       runId,
       anchorEntryId: group.anchorEntryId,
       createdAt: group.startBoundary ?? firstEntry.createdAt,
@@ -1354,8 +1408,9 @@ function deriveTurnFolds(input: {
       summaryComplete: !group.entries.some(
         (entry) => entry.kind === "work" && entry.entry.projectedItem?.item.deferredWork,
       ),
-      inPlaceSummaries: inPlaceSummaries(firstSegment),
-    });
+    };
+    foldsByAnchorEntryId.set(group.anchorEntryId, turnFold);
+    addInPlaceRows(turnFold, firstSegment);
     for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
       const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
       const anchorEntry = entries[0];
@@ -1365,8 +1420,8 @@ function deriveTurnFolds(input: {
         entries.map(timelineEntryEnd).reduce<string | null>(maxIsoTimestamp, null) ??
           steer.createdAt,
       );
-      foldsByAnchorEntryId.set(anchorEntry.id, {
-        runId: RunId.make(`${runId}:steer:${steer.id}`),
+      const segmentFold: TurnFold = {
+        runId: steerSegmentFoldKey(runId, steer.id),
         anchorEntryId: anchorEntry.id,
         createdAt: steer.createdAt,
         hiddenEntryIds: segmentHiddenIds(entries),
@@ -1376,11 +1431,12 @@ function deriveTurnFolds(input: {
         summaryComplete: !entries.some(
           (entry) => entry.kind === "work" && entry.entry.projectedItem?.item.deferredWork,
         ),
-        inPlaceSummaries: inPlaceSummaries(entries),
-      });
+      };
+      foldsByAnchorEntryId.set(anchorEntry.id, segmentFold);
+      addInPlaceRows(segmentFold, entries);
     }
   }
-  return foldsByAnchorEntryId;
+  return { byAnchorEntryId: foldsByAnchorEntryId, inPlaceByEntryId, foldKeyByEntryId };
 }
 
 function attachTrailingToolGroupsToAssistant(
@@ -1646,7 +1702,7 @@ function deriveTimelineTurnFolds(
     | "backgroundWork"
   >,
 ) {
-  if (input.toolCallVisibility === "zen") return new Map<string, TurnFold>();
+  if (input.toolCallVisibility === "zen") return EMPTY_TURN_FOLDS;
   const timelineEntries = timelineRowEntries(input);
   const unsettledRunId = deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null);
   const failedRunIds = failedTimelineRunIds(timelineEntries, input.latestRun ?? null);
@@ -1655,7 +1711,7 @@ function deriveTimelineTurnFolds(
     unsettledRunId,
     isWorking: input.isWorking,
   });
-  const folds = deriveTurnFolds({
+  return deriveTurnFolds({
     timelineEntries,
     terminalAssistantMessageIds: deriveTerminalAssistantMessageIds(timelineEntries),
     latestRun: input.latestRun ?? null,
@@ -1666,7 +1722,6 @@ function deriveTimelineTurnFolds(
     backgroundWork: input.backgroundWork,
     semanticWork: input.semanticWorkStream === true,
   });
-  return folds;
 }
 
 export function deriveMessagesTimelineRows(input: {
@@ -1744,9 +1799,9 @@ export function deriveMessagesTimelineRows(input: {
   });
   const runlessWorkActive = input.isWorking && input.runlessWorkActive === true;
   const timelineEntryById = new Map(timelineEntries.map((entry) => [entry.id, entry]));
-  const rawFoldsByAnchorEntryId =
+  const turnFolds =
     input.toolCallVisibility === "zen"
-      ? new Map<string, TurnFold>()
+      ? EMPTY_TURN_FOLDS
       : deriveTurnFolds({
           timelineEntries: timelineEntries,
           terminalAssistantMessageIds,
@@ -1758,7 +1813,10 @@ export function deriveMessagesTimelineRows(input: {
           backgroundWork: input.backgroundWork,
           semanticWork: input.semanticWorkStream === true,
         });
-  const foldsByAnchorEntryId = rawFoldsByAnchorEntryId;
+  const foldsByAnchorEntryId = turnFolds.byAnchorEntryId;
+  // A live row carries the key its steps fold under once the turn settles, so opening it carries over.
+  const foldKeyFor = (entry: { readonly id: string; readonly entry: WorkLogEntry }) =>
+    turnFolds.foldKeyByEntryId.get(entry.id) ?? entry.entry.runId ?? null;
   const foldIsOpen = (fold: TurnFold) => input.expandedRunIds?.has(fold.runId) === true;
   const collapsedEntryIds = new Set<string>();
   const collapsedFoldMemberIds = new Set<string>();
@@ -1876,7 +1934,7 @@ export function deriveMessagesTimelineRows(input: {
             createdAt: activeWorkAnchor.createdAt,
             entry: (latestRunningToolEntry ?? latestVisibleToolEntry).entry,
             groupedEntries: visibleActiveToolEntries.map((entry) => entry.entry),
-            runId: latestVisibleToolEntry.entry.runId ?? null,
+            runId: foldKeyFor(latestVisibleToolEntry),
             groupId,
             expanded: input.expandedWorkGroupIds?.has(groupId) ?? false,
             active: latestToolKeepsActivityLive,
@@ -2054,19 +2112,19 @@ export function deriveMessagesTimelineRows(input: {
     }
 
     if (collapsedEntryIds.has(timelineEntry.id)) {
-      for (const fold of foldsByAnchorEntryId.values()) {
-        const sentence = fold.inPlaceSummaries.get(timelineEntry.id);
-        if (sentence !== undefined && !foldIsOpen(fold)) {
-          nextRows.push({
-            kind: "turn-fold",
-            id: `turn-fold:${fold.runId}:${timelineEntry.id}`,
-            createdAt: timelineEntry.createdAt,
-            runId: fold.runId,
-            label: sentence,
-            inPlace: true,
-            expanded: false,
-          });
-        }
+      const inPlace = turnFolds.inPlaceByEntryId.get(timelineEntry.id);
+      if (inPlace !== undefined && !foldIsOpen(inPlace.fold)) {
+        const anchorRowId = nextRows.at(-1)?.id;
+        nextRows.push({
+          kind: "turn-fold",
+          id: `turn-fold:${inPlace.fold.runId}:${timelineEntry.id}`,
+          createdAt: timelineEntry.createdAt,
+          runId: inPlace.fold.runId,
+          label: inPlace.sentence,
+          inPlace: true,
+          ...(anchorRowId !== undefined ? { anchorRowId } : {}),
+          expanded: false,
+        });
       }
       continue;
     }
@@ -2207,7 +2265,7 @@ export function deriveMessagesTimelineRows(input: {
             createdAt: timelineEntry.createdAt,
             entry: latestActiveToolEntry,
             groupedEntries: visibleGroupedEntries,
-            runId: timelineEntry.entry.runId ?? null,
+            runId: foldKeyFor(timelineEntry),
             groupId,
             expanded,
             active: true,
@@ -2270,7 +2328,7 @@ export function deriveMessagesTimelineRows(input: {
             kind: "work-toggle",
             id: `work-toggle:${timelineEntry.id}`,
             createdAt: timelineEntry.createdAt,
-            runId: timelineEntry.entry.runId ?? null,
+            runId: foldKeyFor(timelineEntry),
             groupId,
             hiddenCount: visibleGroupedEntries.length,
             expanded,
@@ -2492,7 +2550,7 @@ export function deriveMessagesTimelineRows(input: {
         id: LIVE_ACTIVITY_ROW_ID,
         createdAt: input.activeTurnStartedAt ?? null,
         silenceSince,
-        runId: failedGroupAnchor.entry.runId ?? null,
+        runId: foldKeyFor(failedGroupAnchor),
         groupId,
         expanded,
       });
@@ -2641,7 +2699,7 @@ export function timelineTurnFoldRunIdsByEntryId(
   >,
 ): ReadonlyMap<string, RunId> {
   const byEntryId = new Map<string, RunId>();
-  for (const fold of deriveTimelineTurnFolds(input).values()) {
+  for (const fold of deriveTimelineTurnFolds(input).byAnchorEntryId.values()) {
     for (const entryId of fold.hiddenEntryIds) byEntryId.set(entryId, fold.runId);
   }
   return byEntryId;
@@ -2918,6 +2976,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.createdAt === bf.createdAt &&
         a.label === bf.label &&
         ("inPlace" in a ? a.inPlace : undefined) === ("inPlace" in bf ? bf.inPlace : undefined) &&
+        ("anchorRowId" in a ? a.anchorRowId : undefined) ===
+          ("anchorRowId" in bf ? bf.anchorRowId : undefined) &&
         ("summary" in a ? a.summary : undefined) === ("summary" in bf ? bf.summary : undefined) &&
         a.expanded === bf.expanded &&
         anchors.length === nextAnchors.length &&

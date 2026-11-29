@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { deriveMessagesTimelineRows } from "./MessagesTimeline.logic";
+import { deriveMessagesTimelineRows, withoutRunFoldKeys } from "./MessagesTimeline.logic";
 
 const userEntry = {
   id: "user-entry",
@@ -384,5 +384,80 @@ describe("the show-all stream folds a finished turn's steps, not its messages", 
     );
     const inPlace = rows.find((row) => row.kind === "turn-fold" && row.inPlace === true);
     expect(inPlace).toMatchObject({ label: "读了 2 个文件，运行了 2 条命令" });
+  });
+});
+
+describe("a step list opened after a steer carries to that steer's fold", () => {
+  const prompt = {
+    ...userEntry,
+    message: { ...userEntry.message, inputIntent: "turn_start" as const },
+  };
+  const steer = {
+    id: "steer-entry",
+    kind: "message" as const,
+    createdAt: "2026-01-01T00:00:10Z",
+    message: {
+      id: "steer" as never,
+      role: "user" as const,
+      text: "Also run b",
+      runId: "turn-1" as never,
+      inputIntent: "steer" as const,
+      createdAt: "2026-01-01T00:00:10Z",
+      updatedAt: "2026-01-01T00:00:10Z",
+      streaming: false,
+    },
+  };
+  const steerKey = "turn-1:steer:steer-entry";
+
+  it("tags the live row with the steer segment's key, and that key opens the settled fold", () => {
+    const live = deriveMessagesTimelineRows({
+      timelineEntries: [
+        prompt,
+        commandEntry("a", "2026-01-01T00:00:02Z", "completed"),
+        steer,
+        commandEntry("b", "2026-01-01T00:00:12Z", "inProgress"),
+      ] as never,
+      latestRun: run,
+      isWorking: true,
+      activeTurnStartedAt: "2026-01-01T00:00:00Z",
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      semanticWorkStream: true,
+    });
+    const liveRow = live.find((row) => row.kind === "work-live");
+    expect(liveRow).toMatchObject({ runId: steerKey });
+
+    // What the user's click on that row opened, the run's own key untouched.
+    const opened = new Set([(liveRow as { runId: never }).runId]);
+    const rows = deriveMessagesTimelineRows(
+      settled(
+        [
+          prompt,
+          commandEntry("a", "2026-01-01T00:00:02Z", "completed"),
+          steer,
+          commandEntry("b", "2026-01-01T00:00:12Z", "completed"),
+          assistant("final", "2026-01-01T00:01:30Z", "完成"),
+        ],
+        { expandedRunIds: opened },
+      ),
+    );
+    const folds = rows.filter((row) => row.kind === "turn-fold");
+    expect(folds.map((row) => [row.runId, row.expanded])).toEqual([
+      ["turn-1", false],
+      [steerKey, true],
+    ]);
+    const steps = rows.flatMap((row) =>
+      row.kind === "work" ? row.groupedEntries.map((entry) => entry.id) : [],
+    );
+    expect(steps).toEqual(["b"]);
+  });
+
+  it("closes the previous turn's steer folds when a new turn starts", () => {
+    const expanded = new Set(
+      ["turn-1", steerKey, "turn-1:steer:later", "turn-10", "turn-2"].map((key) => key as never),
+    );
+    expect([...withoutRunFoldKeys(expanded, "turn-1" as never)]).toEqual(["turn-10", "turn-2"]);
+    const untouched = new Set(["turn-2" as never]);
+    expect(withoutRunFoldKeys(untouched, "turn-1" as never)).toBe(untouched);
   });
 });
