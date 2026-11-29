@@ -1,3 +1,48 @@
+export interface ComposerBannerActionFailure {
+  readonly title: string;
+  readonly description: string;
+  readonly detail?: string;
+}
+
+export type ComposerBannerActionFailureState = Readonly<
+  Record<string, ComposerBannerActionFailure>
+>;
+
+/** Records failures under their originating thread so shared banner ids cannot leak stale copy. */
+export function recordComposerBannerActionFailure(
+  state: ComposerBannerActionFailureState,
+  threadKey: string,
+  id: string,
+  failure: ComposerBannerActionFailure,
+): ComposerBannerActionFailureState {
+  return { ...state, [`${threadKey}:${id}`]: failure };
+}
+
+export function dismissComposerBannerActionFailure(
+  state: ComposerBannerActionFailureState,
+  threadKey: string,
+  id: string,
+): ComposerBannerActionFailureState {
+  const scopedId = `${threadKey}:${id}`;
+  if (!(scopedId in state)) return state;
+  const next = { ...state };
+  delete next[scopedId];
+  return next;
+}
+
+/** Rekeys failures by original banner id, exposing only entries from the active thread. */
+export function visibleComposerBannerActionFailures(
+  state: ComposerBannerActionFailureState,
+  threadKey: string,
+): ComposerBannerActionFailureState {
+  const prefix = `${threadKey}:`;
+  return Object.fromEntries(
+    Object.entries(state).flatMap(([scopedId, failure]) =>
+      scopedId.startsWith(prefix) ? [[scopedId.slice(prefix.length), failure] as const] : [],
+    ),
+  );
+}
+
 import { composerTargetKey } from "../../composerDraftStore";
 import type { ComposerThreadTarget } from "../../composerDraftStore";
 
@@ -15,7 +60,10 @@ export interface ComposerSendFailure {
   readonly targetKey: string;
   readonly title: string;
   readonly description?: string;
+  readonly variant?: "error" | "warning" | "info";
   readonly actions: ReadonlyArray<ComposerSendFailureAction>;
+  /** Fanout/recovery entries survive ordinary failures: each model keeps its own retry action. */
+  readonly pinned?: boolean;
 }
 
 export type ComposerSendFailureState = Readonly<Record<string, ReadonlyArray<ComposerSendFailure>>>;
@@ -35,17 +83,22 @@ export function visibleComposerSendFailures(
 }
 
 /**
- * Ordinary send failures replace earlier ones. Fanout and recovery failures opt into retaining
- * sibling entries so one model cannot erase another model's retry actions.
+ * Ordinary send failures replace earlier ordinary ones. Fanout and recovery failures are pinned
+ * entries that survive them, so one paste or send failure cannot erase another model's retry
+ * actions.
  */
 export function upsertComposerSendFailure(
   state: ComposerSendFailureState,
   failure: ComposerSendFailure,
   preserveTargetFailures = false,
 ): ComposerSendFailureState {
-  const current = preserveTargetFailures ? (state[failure.targetKey] ?? []) : [];
-  const withoutSameId = current.filter((entry) => entry.id !== failure.id);
-  return { ...state, [failure.targetKey]: [...withoutSameId, failure] };
+  const current = state[failure.targetKey] ?? [];
+  const retained = preserveTargetFailures
+    ? current
+    : current.filter((entry) => entry.pinned === true);
+  const withoutSameId = retained.filter((entry) => entry.id !== failure.id);
+  const next = preserveTargetFailures ? { ...failure, pinned: true as const } : failure;
+  return { ...state, [failure.targetKey]: [...withoutSameId, next] };
 }
 
 /** Removes one failure, or the whole target for dismissal and deletion. */

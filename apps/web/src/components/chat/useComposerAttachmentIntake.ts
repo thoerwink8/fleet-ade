@@ -48,6 +48,7 @@ import {
 import { shouldHideKeyboardShortcutHints } from "~/hooks/useKeyboardShortcutHints";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { toastManager } from "../ui/toast";
+import { reportComposerSendFailure } from "./composerSendFailureStore";
 import { type RefObject, useRef } from "react";
 import {
   addPreparingComposerImages,
@@ -69,6 +70,7 @@ export function useComposerAttachmentIntake(input: {
   readonly supportsQuestionAttachments: boolean;
   readonly isLiteralPendingAnswer: boolean;
   readonly projectSelectionRequired: boolean;
+  readonly composerDraftTarget: ChatComposerProps["composerDraftTarget"];
   readonly questionAttachmentTarget: DraftId | null;
   readonly attachmentTargetKey: string;
   readonly fileStagingLimit: number | null;
@@ -97,6 +99,7 @@ export function useComposerAttachmentIntake(input: {
     pendingUserInputs,
     supportsQuestionAttachments,
     isLiteralPendingAnswer,
+    composerDraftTarget,
     projectSelectionRequired,
     questionAttachmentTarget,
     attachmentTargetKey,
@@ -136,9 +139,9 @@ export function useComposerAttachmentIntake(input: {
         activePendingProgress?.activeQuestion?.allowCustomAnswer === false ||
         activePendingIsResponding)
     ) {
-      toastManager.add({
-        type: "error",
+      reportComposerSendFailure(composerDraftTarget, {
         title: "这个问题不能附带附件。",
+        actions: [],
       });
       return false;
     }
@@ -447,11 +450,10 @@ export function useComposerAttachmentIntake(input: {
       if (!wouldExceedInputLimit) {
         return false;
       }
-      toastManager.add({
-        type: "error",
+      reportComposerSendFailure(composerDraftTarget, {
         title: "粘贴的文字对这条消息来说太长了",
         description: "请删除部分文字或附件后再粘贴。",
-        data: { hideCopyButton: true },
+        actions: [],
       });
       return true;
     }
@@ -469,11 +471,10 @@ export function useComposerAttachmentIntake(input: {
     if (foldedFile.size > fileStagingLimit) {
       reservedNames.delete(foldedFileName);
       if (!wouldExceedInputLimit) return false;
-      toastManager.add({
-        type: "error",
+      reportComposerSendFailure(composerDraftTarget, {
         title: "粘贴的文字太大，无法作为附件",
         description: "请减少剪贴板内容，或把较短的摘录另存为文件。",
-        data: { hideCopyButton: true },
+        actions: [],
       });
       return true;
     }

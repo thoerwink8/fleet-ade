@@ -76,6 +76,7 @@ it("prepares a repeated paste without a tile, and still keeps a different image"
     pendingUserInputs: [],
     supportsQuestionAttachments: false,
     isLiteralPendingAnswer: false,
+    composerDraftTarget: target,
     projectSelectionRequired: false,
     questionAttachmentTarget: null,
     attachmentTargetKey: target,

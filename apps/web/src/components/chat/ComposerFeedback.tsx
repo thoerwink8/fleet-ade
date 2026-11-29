@@ -6,17 +6,22 @@ import { MessageSquareIcon } from "lucide-react";
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { Button } from "../ui/button";
-import { toastManager } from "../ui/toast";
+import { withComposerBannerActionFailure } from "./composerBannerActionFailure";
+import type { ComposerBannerActionFailure } from "./composerSendFailure.logic";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 
 export function feedbackBannerItem(
   submission: CodexFeedbackSubmission,
   onDismiss: () => void,
+  actionFailure?: ComposerBannerActionFailure,
+  reportActionFailure?: (id: string, failure: ComposerBannerActionFailure) => void,
+  dismissActionFailure?: (id: string) => void,
 ): ComposerBannerStackItem | null {
   const notice = codexFeedbackNotice(submission);
   if (!notice) return null;
-  return {
-    id: `feedback:${submission.id}`,
+  const id = `feedback:${submission.id}`;
+  const item: ComposerBannerStackItem = {
+    id,
     variant:
       submission.status === "failed" ? "error" : submission.status === "sent" ? "success" : "info",
     icon: <MessageSquareIcon />,
@@ -27,10 +32,10 @@ export function feedbackBannerItem(
           size="sm"
           variant="ghost"
           onClick={() => {
+            dismissActionFailure?.(id);
             void writeTextToClipboard(submission.feedbackId, "Codex 反馈会话 ID").catch(
               (error: unknown) => {
-                toastManager.add({
-                  type: "error",
+                reportActionFailure?.(id, {
                   title: "无法复制会话 ID",
                   description: error instanceof Error ? error.message : "发生错误。",
                 });
@@ -43,4 +48,5 @@ export function feedbackBannerItem(
       ) : undefined,
     ...(submission.status !== "uploading" ? { dismissLabel: "关闭反馈提示", onDismiss } : {}),
   };
+  return withComposerBannerActionFailure(item, actionFailure, () => dismissActionFailure?.(id));
 }

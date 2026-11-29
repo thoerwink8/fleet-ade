@@ -60,7 +60,15 @@ export function makeState(home: string, env: NodeJS.ProcessEnv = {}) {
       ["apps/server/src/bin.ts", ...args, "--base-dir", home],
       {
         cwd: APP_DIR,
-        env: { PATH: hostEnvironment.PATH, HOME: hostEnvironment.HOME, ...env },
+        // Windows port reservation reads SystemRoot; without it the CLI dies with a bare exit 78.
+        env: {
+          PATH: hostEnvironment.PATH,
+          HOME: hostEnvironment.HOME,
+          ...(hostEnvironment.SystemRoot === undefined
+            ? {}
+            : { SystemRoot: hostEnvironment.SystemRoot }),
+          ...env,
+        },
         allowExit,
       },
     );

@@ -5,7 +5,8 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { DownloadIcon } from "lucide-react";
-import { stackedThreadToast, toastManager } from "../ui/toast";
+import { withComposerBannerActionFailure } from "./composerBannerActionFailure";
+import type { ComposerBannerActionFailure } from "./composerSendFailure.logic";
 import {
   presentVersionControlError,
   projectCloneFailureDescription,
@@ -26,7 +27,14 @@ import { Button } from "../ui/button";
  * A project still being cloned or copied into place: the composer banner with its cancel,
  * retry, and remove actions, and the reason sending waits until it is done.
  */
-export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null) {
+export function useProjectCloneBanner(
+  activeProjectRef: ScopedProjectRef | null,
+  controls: {
+    readonly actionFailures: Readonly<Record<string, ComposerBannerActionFailure>>;
+    readonly reportActionFailure: (id: string, failure: ComposerBannerActionFailure) => void;
+    readonly dismissActionFailure: (id: string) => void;
+  },
+) {
   const activeProjectClone = useProjectClone(activeProjectRef);
   const cancelProjectClone = useAtomCommand(sourceControlEnvironment.cancelProjectClone, {
     reportFailure: false,
@@ -36,20 +44,21 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
   });
   const removeClonedProject = useRemoveClonedProject();
   const runProjectCloneAction = async (
+    projectId: string,
     action: string,
     run: () => Promise<AtomCommandResult<unknown, unknown>>,
   ): Promise<void> => {
+    const id = `project-clone:${projectId}`;
+    const { dismissActionFailure, reportActionFailure } = controls;
+    dismissActionFailure(id);
     const result = await run();
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const presentation = presentVersionControlError(squashAtomCommandFailure(result), action);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: presentation.title,
-          description: presentation.description,
-          data: { copyText: presentation.detail },
-        }),
-      );
+      reportActionFailure(id, {
+        title: presentation.title,
+        description: presentation.description,
+        detail: presentation.detail,
+      });
     }
   };
   const runProjectCloneActionStable = useStableCallback(runProjectCloneAction);
@@ -90,7 +99,7 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
             size="sm"
             variant="ghost"
             onClick={() =>
-              void runProjectCloneActionStable("取消克隆", () =>
+              void runProjectCloneActionStable(projectId, "取消克隆", () =>
                 cancelProjectClone({ environmentId, input: { projectId } }),
               )
             }
@@ -122,7 +131,7 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
             size="sm"
             variant="ghost"
             onClick={() =>
-              void runProjectCloneActionStable("重试克隆", () =>
+              void runProjectCloneActionStable(projectId, "重试克隆", () =>
                 retryProjectClone({ environmentId, input: { projectId } }),
               )
             }
@@ -133,8 +142,17 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
       ),
     };
   })() as ComposerBannerStackItem | null;
+  const id = activeProjectRef ? `project-clone:${activeProjectRef.projectId}` : null;
   return {
-    projectCloneBannerItem,
+    projectCloneBannerItem: projectCloneBannerItem
+      ? withComposerBannerActionFailure(
+          projectCloneBannerItem,
+          id ? controls.actionFailures[id] : undefined,
+          () => {
+            if (id) controls.dismissActionFailure(id);
+          },
+        )
+      : null,
     projectCloneSendBlockReason,
   };
 }

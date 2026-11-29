@@ -37,6 +37,12 @@ import { useComposerResume } from "./chat/useComposerResume";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFind, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
+import {
+  dismissComposerBannerActionFailure,
+  recordComposerBannerActionFailure,
+  visibleComposerBannerActionFailures,
+  type ComposerBannerActionFailure,
+} from "./chat/composerSendFailure.logic";
 import { usageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
 import {
   isThreadEnvironmentLocked,
@@ -1153,8 +1159,31 @@ export default function ChatView(props: ChatViewProps) {
     activeProject ?? undefined,
   );
   const activeProjectScripts = activeProject ? resolveProjectScripts(settings, activeProject) : [];
-  const { projectCloneBannerItem, projectCloneSendBlockReason } =
-    useProjectCloneBanner(activeProjectRef);
+  const [bannerActionFailures, setBannerActionFailures] = useState<
+    Readonly<Record<string, ComposerBannerActionFailure>>
+  >({});
+  const reportBannerActionFailure = (id: string, failure: ComposerBannerActionFailure) => {
+    setBannerActionFailures((current) =>
+      recordComposerBannerActionFailure(current, routeThreadKey, id, failure),
+    );
+  };
+  const dismissBannerActionFailure = (id: string) => {
+    setBannerActionFailures((current) =>
+      dismissComposerBannerActionFailure(current, routeThreadKey, id),
+    );
+  };
+  const visibleBannerActionFailures = visibleComposerBannerActionFailures(
+    bannerActionFailures,
+    routeThreadKey,
+  );
+  const { projectCloneBannerItem, projectCloneSendBlockReason } = useProjectCloneBanner(
+    activeProjectRef,
+    {
+      actionFailures: visibleBannerActionFailures,
+      reportActionFailure: reportBannerActionFailure,
+      dismissActionFailure: dismissBannerActionFailure,
+    },
+  );
   const activeProjectDefaultModelSelection =
     !isServerThread && draftFallback
       ? draftFallback.selection
@@ -1352,6 +1381,9 @@ export default function ChatView(props: ChatViewProps) {
     hasMultipleRegisteredEnvironments: environments.length > 1,
     automaticEnvironment,
     autoUpdateEnvironments,
+    actionFailures: visibleBannerActionFailures,
+    reportActionFailure: reportBannerActionFailure,
+    dismissActionFailure: dismissBannerActionFailure,
   });
   const providerInstanceEntries = providerInstanceEntriesFor(
     providerStatuses,
@@ -2611,16 +2643,26 @@ export default function ChatView(props: ChatViewProps) {
   };
   const handleRestoreThreadBranchStable = useStableCallback(handleRestoreThreadBranch);
   const feedbackBannerItems = feedbackSubmissions.flatMap((submission) => {
-    const item = feedbackBannerItem(submission, () => {
-      setFeedbackSubmissionsByThreadKey((current) => ({
-        ...current,
-        [routeThreadKey]: (current[routeThreadKey] ?? []).filter(
-          (entry) => entry.id !== submission.id,
-        ),
-      }));
-    });
+    const id = `feedback:${submission.id}`;
+    const item = feedbackBannerItem(
+      submission,
+      () => {
+        setFeedbackSubmissionsByThreadKey((current) => ({
+          ...current,
+          [routeThreadKey]: (current[routeThreadKey] ?? []).filter(
+            (entry) => entry.id !== submission.id,
+          ),
+        }));
+      },
+      visibleBannerActionFailures[id],
+      reportBannerActionFailure,
+      dismissBannerActionFailure,
+    );
     return item ? [item] : [];
   });
+  const limitRecoveryBannerId = limitRecoveryRun
+    ? `usage-limit-recovery:${limitRecoveryRun.runId}`
+    : null;
   const limitRecoveryBanner =
     limitRecoveryRun !== null && activeThreadShell !== null
       ? usageLimitRecoveryBannerItem({
@@ -2633,6 +2675,11 @@ export default function ChatView(props: ChatViewProps) {
           recovery: activeThreadShell.limitRecovery ?? null,
           snoozedUntil: activeThreadShell.snoozedUntil,
           timestampFormat,
+          actionFailure: limitRecoveryBannerId
+            ? visibleBannerActionFailures[limitRecoveryBannerId]
+            : undefined,
+          reportActionFailure: reportBannerActionFailure,
+          dismissActionFailure: dismissBannerActionFailure,
           onChange: async (limitRecovery) => {
             const result = await updateThreadMetadata({
               environmentId,
