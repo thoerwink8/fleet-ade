@@ -574,7 +574,7 @@ it.effect("在途老数据：#450 前形状的行没有父链、不参与重派�
   ),
 );
 
-it.effect("开关关着：不写任何租约、不写心跳、不清看板标记，行为和合入前完全一样", () =>
+it.effect("开关关着：不写任何租约、不写心跳，行为和合入前完全一样", () =>
   withLedger(
     ({ claims, redispatch, sql }) =>
       Effect.gen(function* () {
@@ -851,6 +851,129 @@ it.effect("看板：lease lost 的行进等机器、派出去后落回 lease los
           WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'
         `;
         assert.strictEqual(after[0]?.stale_reason, "lease lost");
+      }),
+    1,
+  ),
+);
+
+it.effect("开关关着：到顶的子任务在 sweep 后不标任何陈旧，和合入前一样", () =>
+  withLedger(
+    ({ claims, redispatch, summary, sql }) =>
+      Effect.gen(function* () {
+        yield* seedFamily(claims, ["child-a"]);
+        yield* claims.reportStatus(caller("machine-a"), statusInput("child-a", "failed", 1));
+        yield* summary.report("machine-a", {
+          type: "upsert-task",
+          repo: "example/one",
+          issue: 7,
+          taskId: "child-a",
+          threadId: "thread-child-a",
+          title: "child a",
+          sessionRun: "failed",
+          reason: "working",
+          needsYou: false,
+          lastProgress: "",
+        });
+        // Burn the attempt budget directly: attempt 3, failed, lease dead.
+        yield* sql`UPDATE node_claims SET attempt = 3, fencing = '3',
+          lease_until = '1970-01-01T00:00:00.000Z'
+          WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'`;
+
+        yield* redispatch.tick;
+        yield* summary.sweepStale;
+        const rows = yield* sql<{ readonly stale: number; readonly stale_reason: string | null }>`
+          SELECT stale, stale_reason FROM fleet_summary_rows
+          WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'
+        `;
+        // 开关关着，cap 集合为空，这行就是个普通的失败终态行：什么都不标。
+        assert.strictEqual(rows[0]?.stale, 0);
+        assert.strictEqual(rows[0]?.stale_reason, null);
+      }),
+    undefined,
+    { enabled: false },
+  ),
+);
+
+it.effect("开关开着：到顶的子任务由 tick 写进 cap 集合，sweep 标出重试到头", () =>
+  withLedger(({ claims, redispatch, summary, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-a"]);
+      yield* claims.reportStatus(caller("machine-a"), statusInput("child-a", "failed", 1));
+      yield* summary.report("machine-a", {
+        type: "upsert-task",
+        repo: "example/one",
+        issue: 7,
+        taskId: "child-a",
+        threadId: "thread-child-a",
+        title: "child a",
+        sessionRun: "failed",
+        reason: "working",
+        needsYou: false,
+        lastProgress: "",
+      });
+      yield* sql`UPDATE node_claims SET attempt = 3, fencing = '3',
+        lease_until = '1970-01-01T00:00:00.000Z'
+        WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'`;
+
+      const round = yield* redispatch.tick;
+      assert.deepEqual(round.assigned, []);
+      yield* summary.sweepStale;
+      const rows = yield* sql<{ readonly stale_reason: string | null }>`
+        SELECT stale_reason FROM fleet_summary_rows
+        WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'
+      `;
+      assert.strictEqual(rows[0]?.stale_reason, "redispatch cap reached");
+    }),
+  ),
+);
+
+it.effect("tick 出错：等机器集合被清空，sweep 不再挂等机器", () =>
+  withLedger(
+    ({ claims, redispatch, summary, sql }) =>
+      Effect.gen(function* () {
+        // Fill the awaiting set first: coordinator full at cap 1, machine-b busy.
+        yield* claims.claim(caller("coordinator"), claimInput("root", "claim-root"));
+        yield* claims.claim(caller("machine-a"), claimInput("child-a", "claim-child", "root"));
+        yield* presence(claims, "machine-b");
+        yield* summary.report("machine-a", {
+          type: "upsert-task",
+          repo: "example/one",
+          issue: 7,
+          taskId: "child-a",
+          threadId: "thread-child-a",
+          title: "child a",
+          sessionRun: "running",
+          reason: "working",
+          needsYou: false,
+          lastProgress: "",
+        });
+        yield* expireLease(sql, "child-a");
+        yield* claims.claim(caller("machine-b"), claimInput("busy", "claim-busy"));
+        yield* presence(claims, "machine-b", 2);
+        const waiting = yield* redispatch.tick;
+        assert.deepEqual(
+          waiting.awaitingMachine.map((entry) => entry.taskId),
+          ["child-a"],
+        );
+        yield* summary.sweepStale;
+        const marked = yield* sql<{ readonly stale_reason: string | null }>`
+          SELECT stale_reason FROM fleet_summary_rows
+          WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'
+        `;
+        assert.strictEqual(marked[0]?.stale_reason, "awaiting machine");
+
+        // Break the round itself: the term read has no table left. The error
+        // path must still drop the in-memory marks it can no longer recompute.
+        yield* sql`ALTER TABLE fleet_coordinator_terms RENAME TO fleet_coordinator_terms_broken`;
+        const outcome = yield* Effect.exit(redispatch.tick);
+        assert.strictEqual(outcome._tag, "Failure");
+
+        yield* summary.sweepStale;
+        const after = yield* sql<{ readonly stale_reason: string | null }>`
+          SELECT stale_reason FROM fleet_summary_rows
+          WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'
+        `;
+        assert.notStrictEqual(after[0]?.stale_reason, "awaiting machine");
       }),
     1,
   ),
