@@ -232,6 +232,8 @@ import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as FleetSummary from "./ledger/FleetSummary.ts";
+import * as FleetCoordinator from "./ledger/FleetCoordinator.ts";
+import * as FleetCoordinatorSessions from "./ledger/FleetCoordinatorSessions.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import { listLinkedPullRequestThreads } from "./pullRequest/linkedThreads.ts";
 import { pullRequestSyncKey } from "./pullRequest/pullRequestSyncKey.ts";
@@ -697,7 +699,13 @@ const ServerWsRpcGroup = WsRpcGroup.middleware(RpcInstrumentation);
 // crosses TypeScript's instantiation limit and the layer's requirements degrade to
 // `any`, so the handlers are registered as two disjoint, smaller groups.
 type ServerWsRpc = RpcGroup.Rpcs<typeof ServerWsRpcGroup>;
-const SPLIT_WS_RPC_PREFIXES = ["server", "pullRequests", "provider", "orchestration"] as const;
+const SPLIT_WS_RPC_PREFIXES = [
+  "server",
+  "pullRequests",
+  "provider",
+  "orchestration",
+  "fleet",
+] as const;
 type SplitWsRpc = Extract<
   ServerWsRpc,
   { readonly _tag: `${(typeof SPLIT_WS_RPC_PREFIXES)[number]}.${string}` }
@@ -1329,6 +1337,18 @@ export const layerWsRpc = (
       const currentSessionId = currentSession.sessionId;
       const sql = yield* SqlClient.SqlClient;
       const fleetSummary = yield* FleetSummary.FleetSummary;
+      // Binding these two services normally puts them in the layer's inferred
+      // requirements, and the group is at TypeScript's instantiation limit — the
+      // server layer degrades to `any`. server.ts provides both layers around
+      // every build of this one, so the handlers read them untyped from ambient.
+      const ambient = (yield* Effect.context<never>()) as Context.Context<
+        FleetCoordinator.FleetCoordinator | FleetCoordinatorSessions.FleetCoordinatorSessions
+      >;
+      const fleetCoordinator = Context.get(ambient, FleetCoordinator.FleetCoordinator);
+      const coordinatorSessions = Context.get(
+        ambient,
+        FleetCoordinatorSessions.FleetCoordinatorSessions,
+      );
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
@@ -3256,6 +3276,11 @@ export const layerWsRpc = (
               Stream.concat(Stream.make(latest), changes),
             ),
           ),
+        [WS_METHODS.fleetCoordinatorSubscribe]: (_input) =>
+          Stream.unwrap(coordinatorSessions.subscribe),
+        [WS_METHODS.fleetCoordinatorHandover]: (input) => fleetCoordinator.handover(input.target),
+        [WS_METHODS.fleetCoordinatorTakeover]: (input) =>
+          fleetCoordinator.takeover({ force: input }),
         [WS_METHODS.fleetSummarySubscribe]: (input) => Stream.unwrap(fleetSummary.subscribe(input)),
       });
       const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;

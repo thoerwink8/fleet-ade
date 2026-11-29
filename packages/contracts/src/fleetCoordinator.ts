@@ -39,24 +39,6 @@ export const FleetCoordinatorSessionDigest = Schema.Struct({
 export type FleetCoordinatorSessionDigest = typeof FleetCoordinatorSessionDigest.Type;
 
 /** Handover results as the board shows them; the term stays server-side. */
-export const FleetCoordinatorHandoverOutcome = Schema.Struct({
-  outcome: Schema.Literals(["handed-over", "handed-over-unconfirmed", "stale"]),
-});
-export type FleetCoordinatorHandoverOutcome = typeof FleetCoordinatorHandoverOutcome.Type;
-
-export const FleetCoordinatorTakeoverOutcome = Schema.Struct({
-  outcome: Schema.Literals(["taken-over", "needs-confirmation", "stale"]),
-});
-export type FleetCoordinatorTakeoverOutcome = typeof FleetCoordinatorTakeoverOutcome.Type;
-
-export class FleetCoordinatorClientError extends Schema.TaggedError<FleetCoordinatorClientError>()(
-  "FleetCoordinatorClientError",
-  {
-    reason: Schema.Literals(["storage", "unknown-target", "peer-unreachable", "not-coordinator"]),
-    message: Schema.String,
-  },
-) {}
-
 export const FleetTermHandoverInput = Schema.Struct({
   /**
    * The machine the coordinator hands over to. It must be the calling machine;

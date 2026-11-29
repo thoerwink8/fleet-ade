@@ -18,7 +18,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import * as Queue from "effect/Queue";
+import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -85,6 +85,17 @@ export class FleetCoordinatorSessions extends Context.Service<
     ) => Effect.Effect<void, FleetCoordinatorSessionError>;
     /** Wakes when this machine's current session changes, so subscribers resync. */
     readonly changes: Stream.Stream<void>;
+    /** The board's stream: coordinator and this machine's session entry, deduplicated. */
+    readonly subscribe: Effect.Effect<
+      Stream.Stream<
+        {
+          readonly coordinatorId: EnvironmentId | null;
+          readonly sessionThreadId: string | null;
+        },
+        never
+      >,
+      never
+    >;
   }
 >()("t3/ledger/FleetCoordinatorSessions") {}
 
@@ -101,8 +112,8 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const environmentId = yield* identity.getEnvironmentId;
   const peers = yield* PeerMcpClient.PeerMcpClient;
-  const wakes = yield* Queue.sliding<void>(1);
-  const wake = Queue.offer(wakes, undefined).pipe(Effect.asVoid);
+  const wakes = yield* PubSub.unbounded<void>();
+  const wake = PubSub.publish(wakes, undefined).pipe(Effect.asVoid);
 
   const loadRows = sql<SessionRow>`
     SELECT thread_id, created_at, sealed
@@ -113,12 +124,19 @@ const make = Effect.gen(function* () {
     Effect.mapError((cause) => new FleetCoordinatorSessionError({ reason: "storage", cause })),
   );
 
-  const currentSession = loadRows.pipe(
-    Effect.map((rows) => {
-      const open = rows.filter((row) => !row.sealed);
-      const latest = open[open.length - 1];
-      return latest === undefined ? null : { threadId: latest.threadId };
-    }),
+  const currentSession = terms.read(CoordinatorTerm.FLEET_TERM_KEY).pipe(
+    Effect.orElseSucceed(() => ({ term: 0, coordinatorId: null })),
+    Effect.flatMap((snapshot) =>
+      snapshot.term > 0 && snapshot.coordinatorId === environmentId
+        ? loadRows.pipe(
+            Effect.map((rows) => {
+              const open = rows.filter((row) => !row.sealed);
+              const latest = open[open.length - 1];
+              return latest === undefined ? null : { threadId: latest.threadId };
+            }),
+          )
+        : Effect.succeed(null),
+    ),
   );
 
   const sealThread = Effect.fn("FleetCoordinatorSessions.sealThread")(function* (
@@ -334,7 +352,7 @@ const make = Effect.gen(function* () {
         ),
       );
       yield* Stream.merge(
-        Stream.merge(Stream.fromQueue(wakes), Stream.tick(RECONCILE_INTERVAL)).pipe(
+        Stream.merge(Stream.fromPubSub(wakes), Stream.tick(RECONCILE_INTERVAL)).pipe(
           Stream.as(undefined),
         ),
         terms.changes.pipe(Stream.map((transition) => transition)),
@@ -350,15 +368,61 @@ const make = Effect.gen(function* () {
     }),
   );
 
+  const readState = Effect.map(
+    Effect.zip(
+      terms
+        .read(CoordinatorTerm.FLEET_TERM_KEY)
+        .pipe(Effect.orElseSucceed(() => ({ term: 0, coordinatorId: null }))),
+      // Session reads degrade to no entry rather than dying the board stream; the next wake retries.
+      currentSession.pipe(Effect.orElseSucceed(() => null)),
+    ),
+    ([snapshot, session]) => ({
+      coordinatorId:
+        snapshot.coordinatorId === null ? null : EnvironmentId.make(snapshot.coordinatorId),
+      sessionThreadId: session?.threadId ?? null,
+    }),
+  );
+  const subscribe = readState.pipe(
+    Effect.map((initial) =>
+      Stream.concat(
+        Stream.make(initial),
+        Stream.fromPubSub(wakes).pipe(Stream.mapEffect(() => readState)),
+      ).pipe(
+        Stream.changesWith(
+          (left, right) =>
+            left.coordinatorId === right.coordinatorId &&
+            left.sessionThreadId === right.sessionThreadId,
+        ),
+      ),
+    ),
+  );
+
   return FleetCoordinatorSessions.of({
     currentSession,
     predecessorDigest,
     reconcile,
-    changes: Stream.fromQueue(wakes),
+    changes: Stream.fromPubSub(wakes),
+    subscribe,
   });
 });
 
-export const layer = Layer.effect(FleetCoordinatorSessions, make).pipe(
+// The explicit type caps inference depth where the server composes its whole graph;
+// unannotated, composing this layer degrades runServer's effect to `any` and floods
+// unrelated CLI files with TS377030.
+export const layer: Layer.Layer<
+  FleetCoordinatorSessions | CoordinatorTerm.CoordinatorTerm,
+  CoordinatorTerm.CoordinatorTermStorageError | import("effect/sql/SqlError").SqlError,
+  | import("../config.ts").ServerConfig
+  | Orchestrator.OrchestratorV2
+  | ProjectionStore.ProjectionStoreV2
+  | ThreadLaunch.ThreadLaunchService
+  | ManagedProjectFolders.ManagedProjectFolders
+  | ProviderRegistry.ProviderRegistry
+  | PeerMcpClient.PeerMcpClient
+  | ServerSettings.ServerSettingsService
+  | ServerEnvironment.ServerEnvironment
+  | ServerEnvironment.ServerEnvironmentIdentity
+> = Layer.effect(FleetCoordinatorSessions, make).pipe(
   Layer.provideMerge(CoordinatorTerm.layer),
   Layer.provide(LedgerDb.layer),
 );
@@ -378,5 +442,6 @@ export const layerForTest = Layer.succeed(
     }),
     reconcile: Effect.fn("FleetCoordinatorSessions.reconcile.test")(() => Effect.void),
     changes: Stream.never,
+    subscribe: Effect.succeed(Stream.never),
   }),
 );

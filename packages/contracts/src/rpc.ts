@@ -37,7 +37,7 @@ import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
-import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { EnvironmentId, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ServerNetworkInput, ServerNetworkResult } from "./network.ts";
 import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
@@ -360,9 +360,18 @@ import {
   FleetSummaryEvent,
   FleetSummarySubscribeInput,
 } from "./fleetSummary.ts";
+import {
+  FleetCoordinatorError,
+  FleetTermHandoverResult,
+  FleetCoordinatorState,
+  FleetTermTakeoverResult,
+} from "./fleetCoordinator.ts";
 
 export const WS_METHODS = {
   fleetSummarySubscribe: "fleetSummary.subscribe",
+  fleetCoordinatorSubscribe: "fleetCoordinator.subscribe",
+  fleetCoordinatorHandover: "fleetCoordinator.handover",
+  fleetCoordinatorTakeover: "fleetCoordinator.takeover",
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -1667,6 +1676,25 @@ const WsFleetSummarySubscribeRpc = Rpc.make(WS_METHODS.fleetSummarySubscribe, {
   stream: true,
 });
 
+const WsFleetCoordinatorSubscribeRpc = Rpc.make(WS_METHODS.fleetCoordinatorSubscribe, {
+  payload: Schema.Struct({}),
+  success: FleetCoordinatorState,
+  error: Schema.Union([FleetCoordinatorError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsFleetCoordinatorHandoverRpc = Rpc.make(WS_METHODS.fleetCoordinatorHandover, {
+  payload: Schema.Struct({ target: EnvironmentId }),
+  success: FleetTermHandoverResult,
+  error: Schema.Union([FleetCoordinatorError, EnvironmentAuthorizationError]),
+});
+
+const WsFleetCoordinatorTakeoverRpc = Rpc.make(WS_METHODS.fleetCoordinatorTakeover, {
+  payload: Schema.Boolean,
+  success: FleetTermTakeoverResult,
+  error: Schema.Union([FleetCoordinatorError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2CommandChildrenRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.commandChildren, {
   payload: OrchestrationV2RpcSchemas.commandChildren.input,
   success: OrchestrationV2RpcSchemas.commandChildren.output,
@@ -1845,6 +1873,9 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
 
 export const WsRpcGroup = RpcGroup.make(
   WsFleetSummarySubscribeRpc,
+  WsFleetCoordinatorSubscribeRpc,
+  WsFleetCoordinatorHandoverRpc,
+  WsFleetCoordinatorTakeoverRpc,
   WsServerProbeRpc,
   WsServerNetworkRpc,
   WsServerGetConfigRpc,
