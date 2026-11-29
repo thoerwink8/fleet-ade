@@ -1,3 +1,4 @@
+import type { BackgroundWorkIndex } from "./workStepSentence.logic";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomMount, useAtomSubscribe } from "@effect/atom-react";
@@ -102,6 +103,7 @@ import {
   resolveEstimatedTimelineItemSize,
   TIMELINE_MINIMAP_TARGET_OFFSET,
   timelineTurnFoldRunIdsByEntryId,
+  withoutRunFoldKeys,
   liveAnswerPreview,
   type MessagesTimelineRow,
   type TimelineLatestRun,
@@ -355,6 +357,8 @@ interface MessagesTimelineProps {
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
   semanticWorkStream?: boolean;
+  /** What counts as background work, for the finished turn's one-sentence summary. */
+  backgroundWork?: BackgroundWorkIndex;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -450,6 +454,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   topFadeEnabled = false,
   historyControls,
   semanticWorkStream: semanticWorkStreamProp,
+  backgroundWork,
 }: MessagesTimelineProps) {
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
   // Snapshot restore positions on identity changes; ongoing scroll writes must not move them.
@@ -609,8 +614,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
 
   // Turn and attempt folds reveal later rows rather than growing their own row.
-  const onToggleTurnFold = (runId: RunId) => {
-    preserveDisclosurePosition(`turn-fold:${runId}`);
+  const onToggleTurnFold = (runId: RunId, anchorKey: string) => {
+    preserveDisclosurePosition(anchorKey);
     setExpandedRunIds((existing) => {
       const next = new Set(existing);
       if (next.has(runId)) {
@@ -621,11 +626,23 @@ const ConversationTimeline = memo(function ConversationTimeline({
       return next;
     });
   };
-  const onToggleWorkGroup = (groupId: string, anchorKey: string) => {
+  const onToggleWorkGroup = (groupId: string, anchorKey: string, runId?: RunId | null) => {
+    const opening = !expandedWorkGroupIds.has(groupId);
     preserveDisclosurePosition(
       anchorKey,
-      expandedWorkGroupIds.has(groupId) ? undefined : { contentKey: `${groupId}:details` },
+      opening ? { contentKey: `${groupId}:details` } : undefined,
     );
+    if (runId != null) {
+      setExpandedRunIds((existing) => {
+        const next = new Set(existing);
+        if (opening) {
+          next.add(runId);
+        } else {
+          next.delete(runId);
+        }
+        return next;
+      });
+    }
     setExpandedWorkGroupIds((existing) => {
       const next = new Set(existing);
       if (next.has(groupId)) {
@@ -676,12 +693,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           setExpandedRunIds((existing) => new Set(existing).add(latestRun.runId));
         }
       } else {
-        setExpandedRunIds((existing) => {
-          if (!existing.has(previousRunId)) return existing;
-          const next = new Set(existing);
-          next.delete(previousRunId);
-          return next;
-        });
+        setExpandedRunIds((existing) => withoutRunFoldKeys(existing, previousRunId));
       }
     }
   }
@@ -812,6 +824,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     toolCallVisibility,
     revealedMessageId,
     semanticWorkStream,
+    ...(backgroundWork ? { backgroundWork } : {}),
   });
   const rows = useStableRows(rawRows, listIdentityKey);
   // Integer start index is safe across history prepends: "load earlier" lives in ListHeaderComponent
@@ -1332,6 +1345,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     isPreparingWorktree,
     providerStartingLabel,
     latestRunId: latestRun?.runId ?? null,
+    turnStartedAt: activeTurnStartedAt,
     liveAnswerPreview:
       isWorking && toolCallVisibility === "zen" ? liveAnswerPreview(timelineEntries) : null,
   };
@@ -1863,21 +1877,23 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       className={cn(
         isWorkLogRow || isSubagentGroup
           ? undefined
-          : row.kind === "turn-fold" || row.kind === "working"
-            ? "pb-1.5"
-            : row.kind === "message" && row.groupedWithNext
-              ? "pb-1"
-              : (row.kind === "message" &&
-                    row.message.role === "assistant" &&
-                    !row.showAssistantMeta) ||
-                  row.kind === "worktree-setup" ||
-                  row.kind === "event" ||
-                  row.kind === "attempt-fold" ||
-                  row.kind === "html-render" ||
-                  row.kind === "mcp-app" ||
-                  row.kind === "viewed-images"
-                ? "pb-2"
-                : "pb-4",
+          : row.kind === "working" && row.statusMerged
+            ? undefined
+            : row.kind === "turn-fold" || row.kind === "working"
+              ? "pb-1.5"
+              : row.kind === "message" && row.groupedWithNext
+                ? "pb-1"
+                : (row.kind === "message" &&
+                      row.message.role === "assistant" &&
+                      !row.showAssistantMeta) ||
+                    row.kind === "worktree-setup" ||
+                    row.kind === "event" ||
+                    row.kind === "attempt-fold" ||
+                    row.kind === "html-render" ||
+                    row.kind === "mcp-app" ||
+                    row.kind === "viewed-images"
+                  ? "pb-2"
+                  : "pb-4",
         (row.kind === "message" && row.message.role === "assistant") ||
           row.kind === "assistant-meta"
           ? "group/assistant"
@@ -2139,11 +2155,18 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   const ctx = use(TimelineRowCtx);
   const { loading, errorMessage, showManualRetry, retry, toggle } = useDeferredWorkLoading(
     row,
-    () => ctx.onToggleTurnFold(row.runId),
+    // An in-place row holds the row above it still: the row itself gives way to the steps.
+    () => ctx.onToggleTurnFold(row.runId, row.anchorRowId ?? row.id),
   );
 
   return (
-    <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
+    <div
+      className={
+        row.inPlace
+          ? "group/timeline-row pe-0.5 py-0.5"
+          : "group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1"
+      }
+    >
       <div className="relative flex items-center gap-1">
         <button
           type="button"
@@ -2154,6 +2177,8 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
           className="flex cursor-pointer select-none items-center gap-1 rounded-md px-1 text-sm leading-relaxed text-muted-foreground tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
         >
           <span>{row.label}</span>
+          {row.summary ? <span aria-hidden>·</span> : null}
+          {row.summary ? <span>{row.summary}</span> : null}
           {row.expanded ? (
             <ChevronDownIcon className="size-3.5" />
           ) : (

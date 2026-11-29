@@ -1919,7 +1919,7 @@ describe("deriveMessagesTimelineRows", () => {
     expect(rows.some((row) => row.kind === "thinking")).toBe(false);
   });
 
-  it("carries the latest thought on the live row while a later tool runs", () => {
+  it("keeps the running tool as the live row after a later thought", () => {
     type WorkEntry = Extract<
       Parameters<typeof deriveMessagesTimelineRows>[0]["timelineEntries"][number],
       { kind: "work" }
@@ -1969,7 +1969,6 @@ describe("deriveMessagesTimelineRows", () => {
 
     expect(rows.find((row) => row.kind === "work-live")).toMatchObject({
       entry: { id: "running-command" },
-      thought: { id: "new-thought" },
     });
   });
 
@@ -3623,7 +3622,7 @@ describe("v2 run and attempt history", () => {
     expect(stoppedRows.map((row) => row.id)).toEqual(["stopped-command-entry", "interrupt-result"]);
     expect(stoppedRows[0]).toMatchObject({
       kind: "work",
-      displayLabel: "sleep 90 && echo slept",
+      displayLabel: "已停止 sleep 90 && echo slept",
     });
   });
 });
@@ -5046,7 +5045,7 @@ describe("subagent continued by a later turn", () => {
     ]);
   });
 
-  it("unfolds settled turns into semantic rows when semanticWorkStream is enabled", () => {
+  it("folds a settled turn into one sentence even in the show-all stream", () => {
     const semanticItems: OrchestrationV2TurnItem[] = [
       user("u1", run1, 1001, 0),
       reasoning("r1", run1, 1002, 1),
@@ -5105,20 +5104,18 @@ describe("subagent continued by a later turn", () => {
       semanticWorkStream: true,
     });
 
-    expect(rows.some((row) => row.kind === "turn-fold")).toBe(false);
-    expect(rows.map((row) => `${row.kind}:${row.id}`)).toEqual([
-      "message:u1",
-      "work:r1",
-      "work-toggle:work-toggle:read-1",
-      "viewed-images:work-group:read-1:viewed-images",
-      "work:write-1",
-      "work:cmd-1",
-      "message:a1",
+    const fold = rows.find((row) => row.kind === "turn-fold");
+    expect(fold).toMatchObject({ kind: "turn-fold", summary: "运行了 1 条命令", expanded: false });
+    // Steps fold; the image the agent opened and the messages stay in the stream, and the steps
+    // after the image fold again where they are.
+    expect(rows.map((row) => row.kind)).toEqual([
+      "message",
+      "turn-fold",
+      "work",
+      "viewed-images",
+      "turn-fold",
+      "message",
     ]);
-    const readGroup = rows.find((row) => row.kind === "work-toggle");
-    expect(readGroup?.kind === "work-toggle" && readGroup.summary).toBe("读了 2 个文件");
-    const viewed = rows.find((row) => row.kind === "viewed-images");
-    expect(viewed?.kind === "viewed-images" && viewed.paths).toEqual(["/repo/docs/shot-a.png"]);
   });
 });
 

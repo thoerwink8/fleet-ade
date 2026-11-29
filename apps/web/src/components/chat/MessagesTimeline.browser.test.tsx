@@ -2280,6 +2280,8 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
   );
   await expect.element(screen.getByRole("group", { name: "命令审批" })).not.toBeInTheDocument();
   await vi.waitFor(() => expect(screen.text()).not.toContain("等你批准"));
+  // Settled steps now sit under one summary line; opening it restores the rows.
+  await screen.getByRole("button", { name: /^读了 1 个文件/ }).click();
   await expect
     .element(screen.getByRole("button", { name: approvals[0]!.detail!, exact: true }))
     .toBeVisible();

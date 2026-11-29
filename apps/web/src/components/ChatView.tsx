@@ -13,6 +13,8 @@ import {
 } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import {
   deriveAvailableRevertTurnCounts,
+  deriveBackgroundWorkIndex,
+  backgroundWorkIndexKey,
   deriveThreadPendingBackgroundTasks,
   presentThreadShellFromProjection,
 } from "./ChatView.logic";
@@ -1592,6 +1594,17 @@ export default function ChatView(props: ChatViewProps) {
   );
   const headerCost = formatHeaderCostUsd(activeSessionUsage?.costUsd);
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(serverProjection);
+  const derivedBackgroundWork = deriveBackgroundWorkIndex(serverProjection);
+  const derivedBackgroundWorkKey = backgroundWorkIndexKey(derivedBackgroundWork);
+  const [keptBackgroundWork, setKeptBackgroundWork] = useState({
+    key: derivedBackgroundWorkKey,
+    value: derivedBackgroundWork,
+  });
+  let backgroundWork = keptBackgroundWork.value;
+  if (keptBackgroundWork.key !== derivedBackgroundWorkKey) {
+    backgroundWork = derivedBackgroundWork;
+    setKeptBackgroundWork({ key: derivedBackgroundWorkKey, value: derivedBackgroundWork });
+  }
   const activeWorkStartedAt =
     deriveActiveWorkStartedAt(activeActivityRun, activeRuntime, localDispatchStartedAt) ??
     runlessWorkStartedAt;
@@ -3630,6 +3643,7 @@ export default function ChatView(props: ChatViewProps) {
             >
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline
+                  {...(backgroundWork ? { backgroundWork } : {})}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
                   respondingRequestIds={respondingRequestIds}

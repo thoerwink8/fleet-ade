@@ -2,7 +2,6 @@ import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogButton, WorkLogList, WorkLogRow } from "./WorkLog";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { type ToolActivityIcon } from "@t3tools/contracts";
-import { liveThoughtLine } from "@t3tools/client-runtime/work-log/presentation";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
 import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
@@ -55,6 +54,7 @@ import {
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
 import { formatAgentOutputSilence, formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import { describeWorkStep, formatCoarseElapsed } from "./workStepSentence.logic";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
@@ -124,6 +124,47 @@ function WorkingTimer({ createdAt }: { createdAt: string }) {
       ref={tickTextContent(() => formatWorkingTimerNow(createdAt), true)}
       className="tabular-nums"
     />
+  );
+}
+
+/**
+ * Time used since the turn began, in whole minutes. It reads the shared second tick but writes the
+ * DOM only when the words change, so it repaints once a minute yet turns over exactly 60 seconds
+ * after the turn began, whatever second of the clock minute that was.
+ */
+function LiveElapsed({ startIso }: { startIso: string }) {
+  return (
+    <span
+      ref={tickTextContent((nowMs) => formatCoarseElapsed(startIso, nowMs), true)}
+      className="tabular-nums"
+    />
+  );
+}
+
+/** The right end of the one-line live status: minutes used, and the step list's toggle. */
+function LiveStatusTrailing({
+  startIso,
+  expanded,
+  expandable,
+}: {
+  startIso: string | null;
+  expanded: boolean;
+  expandable: boolean;
+}) {
+  return (
+    <span className="flex shrink-0 items-center gap-1 ps-2 text-meta text-muted-foreground">
+      {startIso ? <LiveElapsed startIso={startIso} /> : null}
+      {expandable ? (
+        <>
+          <span aria-hidden>·</span>
+          <span>{expanded ? "收起" : "展开"}</span>
+          <ChevronRightIcon
+            aria-hidden
+            className={cn("size-3.5 shrink-0 opacity-75", expanded && "rotate-90")}
+          />
+        </>
+      ) : null}
+    </span>
   );
 }
 
@@ -292,28 +333,31 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
     use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
+  // The live status line carries the time, but the background-setup chip lives only here.
+  const hideTimer = row.statusMerged === true && !compacting && !isPreparingWorktree;
+  if (hideTimer && !backgroundWorktreeSetup) return null;
   const shimmer = isPreparingWorktree || compacting;
-  const label = isPreparingWorktree ? (
+  const label = hideTimer ? null : isPreparingWorktree ? (
     "正在设置工作树…"
   ) : compacting ? (
     <CompactingLabel createdAt={row.createdAt} />
   ) : row.createdAt ? (
-    <>
-      已工作 <WorkingTimer createdAt={row.createdAt} />
-    </>
+    <LiveElapsed startIso={row.createdAt} />
   ) : (
     "运行中"
   );
   return (
     <div className="border-b border-border/60 pb-2 pt-1">
       <div className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
-        <span
-          ref={shimmer ? observeVisibleAnimation : undefined}
-          className="relative shrink-0 overflow-hidden whitespace-nowrap"
-        >
-          {label}
-          {shimmer ? <ActivityShimmerOverlay>{label}</ActivityShimmerOverlay> : null}
-        </span>
+        {label ? (
+          <span
+            ref={shimmer ? observeVisibleAnimation : undefined}
+            className="relative shrink-0 overflow-hidden whitespace-nowrap"
+          >
+            {label}
+            {shimmer ? <ActivityShimmerOverlay>{label}</ActivityShimmerOverlay> : null}
+          </span>
+        ) : null}
         {backgroundWorktreeSetup ? (
           <BackgroundWorktreeSetupChip snapshot={backgroundWorktreeSetup} />
         ) : null}
@@ -381,8 +425,13 @@ function AgentSilenceLabel({ since, fallback }: { since: string; fallback: strin
 
 export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "thinking" }> }) {
   const ctx = use(TimelineRowCtx);
-  const { isCompacting, isPreparingWorktree, liveAnswerPreview, providerStartingLabel } =
-    use(TimelineRowActivityCtx);
+  const {
+    isCompacting,
+    isPreparingWorktree,
+    liveAnswerPreview,
+    providerStartingLabel,
+    turnStartedAt,
+  } = use(TimelineRowActivityCtx);
   if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
   // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
   const live = ctx.pendingApprovals.size === 0;
@@ -407,15 +456,27 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
     />
   );
   const { groupId } = row;
-  if (groupId === undefined) return activity;
+  const line = (
+    <>
+      <span className="min-w-0 flex-1">{activity}</span>
+      <LiveStatusTrailing
+        startIso={turnStartedAt ?? row.createdAt}
+        expanded={row.expanded === true}
+        expandable={groupId !== undefined}
+      />
+    </>
+  );
+  if (groupId === undefined) {
+    return <div className="flex min-h-6 w-full max-w-full items-center">{line}</div>;
+  }
   return (
     <button
       type="button"
       className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       aria-expanded={row.expanded === true}
-      onClick={() => ctx.onToggleWorkGroup(groupId, row.id)}
+      onClick={() => ctx.onToggleWorkGroup(groupId, row.id, row.runId)}
     >
-      {activity}
+      {line}
     </button>
   );
 }
@@ -546,8 +607,13 @@ export function LiveWorkEntryTimelineRow({
   row: Extract<TimelineRow, { kind: "work-live" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const { turnStartedAt } = use(TimelineRowActivityCtx);
   const threadTarget = useThreadReadTarget(row.entry, ctx.activeThreadEnvironmentId);
-  const label = liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active);
+  // Tense follows the step's own state: running reads 正在运行, finished reads 运行了.
+  const label = describeWorkStep(row.entry, {
+    active: false,
+    fallbackLabel: liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active),
+  });
   const threadLabel = threadReadLabel(label, threadTarget);
 
   const item = row.entry.projectedItem?.item;
@@ -556,84 +622,58 @@ export function LiveWorkEntryTimelineRow({
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
 
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
-  const thoughtLine =
-    row.thought && !row.expanded
-      ? liveThoughtLine((row.thought.detail ?? "").slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH))
-      : "";
-  const thoughtIsStatus = thoughtLine !== "" && row.entry === row.thought;
 
   return (
     <button
       type="button"
-      className={cn(
-        "group/live-work flex w-full max-w-full cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-        thoughtLine ? "flex-col items-start" : "min-h-6 items-center",
-      )}
-      aria-label={
-        failed
-          ? `${thoughtLine ? `${thoughtLine} ` : ""}${threadLabel?.text ?? label}，工具调用失败`
-          : undefined
-      }
+      className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      aria-label={failed ? `${threadLabel?.text ?? label}，工具调用失败` : undefined}
       aria-expanded={row.expanded}
-      onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
+      onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id, row.runId)}
     >
-      {thoughtLine ? (
-        <WorkLogRow
-          icon={
-            <span className="flex size-4 items-center justify-center text-primary/75">
-              <ToolActivityIconView
-                icon={undefined}
-                fallbackName="brain"
-                className="block size-3.5 shrink-0 stroke-2"
-                muted={false}
-              />
-            </span>
-          }
+      <span className="flex min-w-0 flex-1 flex-col items-start justify-center">
+        <LiveActivityRow
           label={
-            <span className="line-clamp-4">
+            row.entry.itemType === "reasoning" ? (
               <ChatMarkdown
                 inline
-                text={thoughtLine}
+                text={(row.entry.detail ?? label).slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH)}
                 cwd={ctx.markdownCwd}
                 parseRawHtml={false}
-                extraRemarkPlugins={THOUGHT_PREVIEW_PLUGINS}
+                extraRemarkPlugins={row.active ? THINKING_PREVIEW_PLUGINS : THOUGHT_PREVIEW_PLUGINS}
               />
-            </span>
-          }
-          wrapLabel
-        />
-      ) : null}
-      <LiveActivityRow
-        label={
-          thoughtIsStatus ? (
-            row.active ? (
-              "正在思考"
+            ) : threadLabel ? (
+              <ThreadReadLabel
+                label={threadLabel}
+                environmentId={ctx.activeThreadEnvironmentId}
+                linked={false}
+              />
             ) : (
-              "已思考"
+              label
             )
-          ) : row.entry.itemType === "reasoning" ? (
-            <ChatMarkdown
-              inline
-              text={(row.entry.detail ?? label).slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH)}
-              cwd={ctx.markdownCwd}
-              parseRawHtml={false}
-              extraRemarkPlugins={row.active ? THINKING_PREVIEW_PLUGINS : THOUGHT_PREVIEW_PLUGINS}
-            />
-          ) : threadLabel ? (
-            <ThreadReadLabel
-              label={threadLabel}
-              environmentId={ctx.activeThreadEnvironmentId}
-              linked={false}
-            />
-          ) : (
-            label
-          )
-        }
-        iconName={workEntryIconName(row.entry)}
-        toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon}
-        failed={failed}
-        active={row.active}
-      />
+          }
+          iconName={workEntryIconName(row.entry)}
+          toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon}
+          failed={failed}
+          active={row.active}
+        />
+      </span>
+      {/* A finished-but-not-live step leaves the status line to the thinking row below it. */}
+      {row.active ? (
+        <LiveStatusTrailing
+          startIso={turnStartedAt ?? row.createdAt}
+          expanded={row.expanded}
+          expandable
+        />
+      ) : (
+        <ChevronRightIcon
+          aria-hidden
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground opacity-75",
+            row.expanded && "rotate-90",
+          )}
+        />
+      )}
     </button>
   );
 }
