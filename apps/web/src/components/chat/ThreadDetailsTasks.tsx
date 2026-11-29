@@ -328,6 +328,15 @@ export function ThreadDetailsTasks(props: {
     presentation !== "column" && openDetailRow !== undefined && overlay?.host != null
       ? { row: openDetailRow, host: overlay.host }
       : null;
+  // A detail never follows a change of session. Unmounting alone does not close it: the overview
+  // remounts when the window changes size, and the detail goes with it into the new layout.
+  const previousThreadKey = useRef(threadKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops the open row of the session just left from the detail store
+  useEffect(() => {
+    if (previousThreadKey.current === threadKey) return;
+    closeDetail(previousThreadKey.current);
+    previousThreadKey.current = threadKey;
+  }, [threadKey, closeDetail]);
   const rowGone = projection !== null && openRowId !== null && openDetailRow === undefined;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the pane in the detail store once its row has left the roster
   useEffect(() => {

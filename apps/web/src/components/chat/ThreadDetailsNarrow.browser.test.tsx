@@ -23,6 +23,7 @@ import {
   installFakeEnvironment,
   threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../../test/fakeEnvironment";
 import { act, render } from "../../../test/render";
 import { useBackgroundTaskDetailStore } from "./backgroundTaskDetailStore";
@@ -100,7 +101,7 @@ async function fitCanvas(width: number, height = 900) {
   await vi.waitFor(() => expect(canvasWidth()).toBe(width));
 }
 
-async function openApp(thread: ReturnType<typeof commanderWithChildren>["thread"]) {
+async function openApp(thread: FakeThread) {
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -158,7 +159,7 @@ it("counts the commander's rows in the header from the live subscription", async
 });
 
 it("shows no count on a session that is not a commander", async () => {
-  const thread = PLAIN;
+  const thread: FakeThread = PLAIN;
   using _environment = installFakeEnvironment(SESSIONS);
   await using _viewport = await setViewport(1024, 800);
   await using _app = await openApp(thread);

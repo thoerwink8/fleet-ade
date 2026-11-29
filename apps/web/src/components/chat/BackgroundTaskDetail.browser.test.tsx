@@ -137,6 +137,7 @@ import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
+import { ThreadDetailsOverlayFrame } from "./ThreadDetailsOverlay";
 import { resolveDetailColumnLayout } from "./backgroundTaskDetail.logic";
 import { useBackgroundTaskDetailStore } from "./backgroundTaskDetailStore";
 import { resolveThreadDetailsCardLayout } from "./threadDetailsCardLayout";
@@ -277,13 +278,21 @@ function Canvas(props: { readonly width: number; readonly activeThreadId?: Threa
               right: card?.right ?? 12,
               top: card?.y ?? 12,
               width: 280,
+              height: 500,
+              display: "grid",
+              gridTemplateRows: "minmax(0, 1fr)",
               background: "var(--popover)",
             }}
           >
-            <ThreadDetailsTasks
-              environmentId={environmentId}
-              threadId={props.activeThreadId ?? threadId}
-            />
+            <ThreadDetailsOverlayFrame
+              threadRef={{ environmentId, threadId: props.activeThreadId ?? threadId }}
+              overview="card"
+            >
+              <ThreadDetailsTasks
+                environmentId={environmentId}
+                threadId={props.activeThreadId ?? threadId}
+              />
+            </ThreadDetailsOverlayFrame>
           </aside>
         </div>
       </ChatCanvasContext>
@@ -396,16 +405,16 @@ it("closes when the session changes", async () => {
   expect(detailPane()).toBeNull();
 });
 
-it("opens in the row, not a second column, where the canvas has no room", async () => {
+it("covers the card with a back control, not a second column, where the canvas has no room", async () => {
   setup({ children: [childRow] });
   await using screen = await render(<Canvas width={1000} />, { router: "/" });
   const row = screen.getByRole("button", { name: "改登录页" });
   await row.click();
   expect(document.querySelector("[data-background-task-detail-column]")).toBeNull();
   const pane = detailPane()!;
-  expect(pane.getAttribute("data-placement")).toBe("inline");
-  expect(pane.closest("li")).toBe(row.element().closest("li"));
-  await page.getByRole("button", { name: "关闭详情" }).click();
+  expect(pane.getAttribute("data-placement")).toBe("merged");
+  expect(pane.closest("[data-overview-frame]")).not.toBeNull();
+  await page.getByRole("button", { name: "返回列表" }).click();
   expect(detailPane()).toBeNull();
   await row.click();
   expect(detailPane()).not.toBeNull();
