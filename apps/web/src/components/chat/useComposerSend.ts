@@ -433,13 +433,12 @@ export function useComposerSend(input: ComposerSendInput) {
 
     const notifyDirectAnnotationAttached = () => {
       if (!directAnnotation) return;
-      toastManager.add(
-        stackedThreadToast({
-          type: "info",
-          title: "标注已附加到草稿",
-          description: "现在无法发送。请先完成当前操作再发送。",
-        }),
-      );
+      reportComposerSendFailure(composerDraftTarget, {
+        title: "标注已附加到草稿",
+        description: "现在无法发送。请先完成当前操作再发送。",
+        variant: "info",
+        actions: [],
+      });
     };
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
@@ -461,8 +460,8 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     if (needsLoadBalancing) {
       const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
-      toastManager.add({
-        type: "warning",
+      reportComposerSendFailure(composerDraftTarget, {
+        variant: "warning",
         ...loadBalancingSendWarning({
           pending: loadBalancing.pending,
           threadContexts: draft ? referencedThreadContexts(draft) : [],
@@ -470,6 +469,7 @@ export function useComposerSend(input: ComposerSendInput) {
             (candidate) => candidate.environmentId,
           ),
         }),
+        actions: [],
       });
       return;
     }
@@ -481,13 +481,12 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     // Where side chats are unavailable, `/side` text can still be a literal answer.
     if (sideChatDisabledReason !== null && sideChatCommand && !answeringQuestion) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "warning",
-          title: "侧聊未开始",
-          description: sideChatDisabledReason,
-        }),
-      );
+      reportComposerSendFailure(composerDraftTarget, {
+        variant: "warning",
+        title: "侧聊未开始",
+        description: sideChatDisabledReason,
+        actions: [],
+      });
       return;
     }
     if (onSideChat && sendCtx && sideChatCommand && sideChatDisabledReason === null) {
@@ -501,13 +500,12 @@ export function useComposerSend(input: ComposerSendInput) {
         sendCtx.environmentContexts.length > 0 ||
         useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo
       ) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "warning",
-            title: "侧聊只支持文字",
-            description: "请移除附件和上下文后再发送。",
-          }),
-        );
+        reportComposerSendFailure(composerDraftTarget, {
+          variant: "warning",
+          title: "侧聊只支持文字",
+          description: "请移除附件和上下文后再发送。",
+          actions: [],
+        });
         return;
       }
       const started = await onSideChat(sideChatCommand.prompt);
@@ -557,13 +555,12 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     if (multipleModelBlock === "needs-new-git-thread") {
-      toastManager.add(
-        stackedThreadToast({
-          type: "warning",
-          title: "请选择模型和基准分支",
-          description: "多模型需要在 Git 项目中新建会话，每个模型各有自己的工作树。",
-        }),
-      );
+      reportComposerSendFailure(composerDraftTarget, {
+        variant: "warning",
+        title: "请选择模型和基准分支",
+        description: "多模型需要在 Git 项目中新建会话，每个模型各有自己的工作树。",
+        actions: [],
+      });
       return;
     }
     const {
@@ -612,13 +609,12 @@ export function useComposerSend(input: ComposerSendInput) {
       const owner =
         readEnvironmentPresentation(strandedThread.environmentId)?.entry.target.label ??
         "它所在的电脑";
-      toastManager.add(
-        stackedThreadToast({
-          type: "warning",
-          title: "附加的会话在另一台电脑上",
-          description: `这台电脑上的智能体无法读取“${strandedThread.title}”。请移除它，或切回 ${owner} 再发送。`,
-        }),
-      );
+      reportComposerSendFailure(composerDraftTarget, {
+        variant: "warning",
+        title: "附加的会话在另一台电脑上",
+        description: `这台电脑上的智能体无法读取“${strandedThread.title}”。请移除它，或切回 ${owner} 再发送。`,
+        actions: [],
+      });
       return;
     }
     if (queuedRunEdit.isEditing) {
@@ -668,13 +664,12 @@ export function useComposerSend(input: ComposerSendInput) {
         : null;
     if (feedbackCommand && multipleModelSelections === null) {
       if (!isServerThread || activeThread.activeProviderThreadId === null) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "warning",
-            title: "请先开始一个 Codex 会话",
-            description: "提交反馈前请先发送一条消息。",
-          }),
-        );
+        reportComposerSendFailure(composerDraftTarget, {
+          variant: "warning",
+          title: "请先开始一个 Codex 会话",
+          description: "提交反馈前请先发送一条消息。",
+          actions: [],
+        });
         return;
       }
       feedbackUploadsInFlightRef.current.add(routeThreadKey);
@@ -736,24 +731,22 @@ export function useComposerSend(input: ComposerSendInput) {
           expiredTerminalContextCount,
           "empty",
         );
-        toastManager.add(
-          stackedThreadToast({
-            type: "warning",
-            title: toastCopy.title,
-            description: toastCopy.description,
-          }),
-        );
+        reportComposerSendFailure(composerDraftTarget, {
+          variant: "warning",
+          title: toastCopy.title,
+          description: toastCopy.description,
+          actions: [],
+        });
       }
       return;
     }
     if (!activeProject) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "warning",
-          title: "请先选择项目",
-          description: "这个草稿关联的项目已不可用。",
-        }),
-      );
+      reportComposerSendFailure(composerDraftTarget, {
+        variant: "warning",
+        title: "请先选择项目",
+        description: "这个草稿关联的项目已不可用。",
+        actions: [],
+      });
       return;
     }
     const threadIdForSend = activeThread.id;
@@ -1061,10 +1054,11 @@ export function useComposerSend(input: ComposerSendInput) {
           currentThreadKey === activeThreadKey ? null : currentThreadKey,
         );
         if (notice !== null) {
-          toastManager.add({
-            type: "info",
+          reportComposerSendFailure(composerDraftTarget, {
+            variant: "info",
             title: notice,
             description: "准备好后请再次发送。",
+            actions: [],
           });
         }
         return;
@@ -1146,13 +1140,12 @@ export function useComposerSend(input: ComposerSendInput) {
         expiredTerminalContextCount,
         "omitted",
       );
-      toastManager.add(
-        stackedThreadToast({
-          type: "warning",
-          title: toastCopy.title,
-          description: toastCopy.description,
-        }),
-      );
+      reportComposerSendFailure(composerDraftTarget, {
+        variant: "warning",
+        title: toastCopy.title,
+        description: toastCopy.description,
+        actions: [],
+      });
     }
     const sentDraftThreadRef = isLocalDraftThread
       ? scopeThreadRef(environmentId, threadIdForSend)

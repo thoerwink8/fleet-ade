@@ -9,7 +9,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { WifiOffIcon } from "lucide-react";
-import { stackedThreadToast, toastManager } from "../ui/toast";
+import { withComposerBannerActionFailure } from "./composerBannerActionFailure";
+import type { ComposerBannerActionFailure } from "./composerSendFailure.logic";
 import { environmentCatalog } from "../../connection/catalog";
 import { ConnectionDiagnosisHeadline } from "../settings/ConnectionDiagnosisDetails";
 import {
@@ -49,6 +50,9 @@ interface SystemComposerBannersInput {
   readonly hasMultipleRegisteredEnvironments: boolean;
   readonly automaticEnvironment: boolean;
   readonly autoUpdateEnvironments: ReadonlyArray<EnvironmentPresentation>;
+  readonly actionFailures: Readonly<Record<string, ComposerBannerActionFailure>>;
+  readonly reportActionFailure: (id: string, failure: ComposerBannerActionFailure) => void;
+  readonly dismissActionFailure: (id: string) => void;
 }
 
 /**
@@ -84,6 +88,9 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     ENVIRONMENT_RECONNECT_WARNING_GRACE_MS,
   );
   const handleReconnectActiveEnvironment = async (environmentId: EnvironmentId) => {
+    const { dismissActionFailure, reportActionFailure } = input;
+    const id = `environment-unavailable:${environmentId}`;
+    dismissActionFailure(id);
     // A retry does nothing while the environment is switched off.
     const result =
       activeEnvironment?.entry.enabled === false
@@ -91,13 +98,10 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
         : await retryEnvironment(environmentId);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: "无法重新连接电脑",
-          description: error instanceof Error ? error.message : "重新连接失败。",
-        }),
-      );
+      reportActionFailure(id, {
+        title: "无法重新连接电脑",
+        description: error instanceof Error ? error.message : "重新连接失败。",
+      });
     }
   };
   const handleReconnectActiveEnvironmentStable = useStableCallback(
@@ -111,20 +115,22 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     target: activeEnvironment?.entry.target ?? null,
   });
   const [disconnectingEnvironment, setDisconnectingEnvironment] = useState(false);
-  const handleDisconnectActiveEnvironment = async (environmentId: EnvironmentId) => {
+  const handleDisconnectActiveEnvironment = async (
+    environmentId: EnvironmentId,
+    bannerId: string,
+  ) => {
+    const { dismissActionFailure, reportActionFailure } = input;
+    dismissActionFailure(bannerId);
     setDisconnectingEnvironment(true);
     const result = await setEnvironmentEnabled({ environmentId, enabled: false });
     setDisconnectingEnvironment(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "无法断开电脑",
-            description: error instanceof Error ? error.message : "断开连接失败。",
-          }),
-        );
+        reportActionFailure(bannerId, {
+          title: "无法断开电脑",
+          description: error instanceof Error ? error.message : "断开连接失败。",
+        });
       }
       return;
     }
@@ -152,9 +158,16 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     isServerUpdateFailureDismissed(serverUpdateState);
   return (() => {
     const items: ComposerBannerStackItem[] = [];
+    const pushItem = (item: ComposerBannerStackItem) => {
+      items.push(
+        withComposerBannerActionFailure(item, input.actionFailures[item.id], () =>
+          input.dismissActionFailure(item.id),
+        ),
+      );
+    };
     const updateRunning = serverUpdateState.status === "running";
     const unavailableConnection = activeEnvironmentUnavailableState?.connection ?? null;
-    const disconnectAction =
+    const disconnectAction = (bannerId: string) =>
       canDisconnectActiveEnvironment && activeEnvironmentUnavailableState ? (
         <Menu>
           <MenuTrigger
@@ -171,6 +184,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
               onClick={() =>
                 void handleDisconnectActiveEnvironmentStable(
                   activeEnvironmentUnavailableState.environmentId,
+                  bannerId,
                 )
               }
             >
@@ -192,7 +206,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
       unavailableConnection !== null &&
       !suppressUnavailableBanner;
     if (showUnavailableBanner) {
-      items.push({
+      pushItem({
         id: `environment-unavailable:${activeEnvironmentUnavailableState.environmentId}`,
         variant: unavailableConnection.phase === "error" ? "error" : "warning",
         group: "environment",
@@ -216,7 +230,9 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
                 {environmentReconnecting ? "立即重试" : "重新连接"}
               </Button>
             ) : null}
-            {disconnectAction}
+            {disconnectAction(
+              `environment-unavailable:${activeEnvironmentUnavailableState.environmentId}`,
+            )}
           </>
         ),
       });
@@ -230,7 +246,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
       !serverUpdateFailureDismissed
     ) {
       const updateFailed = serverUpdateState.status === "failed";
-      items.push({
+      pushItem({
         id: `server-version:${serverUpdateEnvironmentId}`,
         variant: updateFailed ? "error" : "default",
         group: "environment",
@@ -241,7 +257,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
             ? serverUpdateState.message
             : serverUpdateStageLabel(serverUpdateState.stage),
         actions: !updateFailed ? (
-          disconnectAction
+          disconnectAction(`server-version:${serverUpdateEnvironmentId}`)
         ) : versionMismatchSelfUpdate === "desktop-managed" ? undefined : (
           <ServerUpdateAction
             environmentId={serverUpdateEnvironmentId}

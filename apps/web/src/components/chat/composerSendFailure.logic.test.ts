@@ -2,7 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   clearComposerSendFailure,
+  dismissComposerBannerActionFailure,
+  recordComposerBannerActionFailure,
   upsertComposerSendFailure,
+  visibleComposerBannerActionFailures,
   visibleComposerSendFailures,
   type ComposerSendFailure,
   type ComposerSendFailureState,
@@ -56,6 +59,18 @@ describe("composerSendFailure visibility", () => {
     ]);
   });
 
+  it("keeps pinned fanout and recovery entries when an ordinary failure arrives", () => {
+    let state = upsertComposerSendFailure({}, failure("fanout:a", "draft-1"), true);
+    state = upsertComposerSendFailure(state, failure("draft-recovery", "draft-1"), true);
+    state = upsertComposerSendFailure(state, failure("paste-failure", "draft-1"));
+
+    expect(visibleComposerSendFailures(state, "draft-1").map((entry) => entry.id)).toEqual([
+      "fanout:a",
+      "draft-recovery",
+      "paste-failure",
+    ]);
+  });
+
   it("updates a repeated failure without duplicating it", () => {
     let state = upsertComposerSendFailure({}, failure("draft-recovery", "draft-1"), true);
     state = upsertComposerSendFailure(
@@ -89,5 +104,18 @@ describe("clearComposerSendFailure", () => {
     const state = upsertComposerSendFailure({}, failure("a", "env:thread-a"));
 
     expect(clearComposerSendFailure(state, "env:missing")).toBe(state);
+  });
+});
+
+describe("thread-scoped banner action failures", () => {
+  it("records, reads, and dismisses shared environment banner ids without cross-thread leakage", () => {
+    const failure = { title: "无法重新连接电脑", description: "旧失败" };
+    const id = "environment-unavailable:local";
+    const recorded = recordComposerBannerActionFailure({}, "thread-a", id, failure);
+    expect(visibleComposerBannerActionFailures(recorded, "thread-a")).toEqual({ [id]: failure });
+    expect(visibleComposerBannerActionFailures(recorded, "thread-b")).toEqual({});
+    const dismissed = dismissComposerBannerActionFailure(recorded, "thread-a", id);
+    expect(visibleComposerBannerActionFailures(dismissed, "thread-a")).toEqual({});
+    expect(dismissComposerBannerActionFailure(recorded, "thread-b", id)).toBe(recorded);
   });
 });
