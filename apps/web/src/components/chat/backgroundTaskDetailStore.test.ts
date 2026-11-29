@@ -6,7 +6,7 @@ const store = () => useBackgroundTaskDetailStore.getState();
 const openRow = (threadKey: string) => selectOpenDetailRow(threadKey)(store());
 
 beforeEach(() => {
-  useBackgroundTaskDetailStore.setState({ open: null });
+  useBackgroundTaskDetailStore.setState({ open: null, reveal: null });
 });
 
 it("opens, closes and opens again; a second click on the same row closes it", () => {
@@ -41,4 +41,11 @@ it("keeps state identity when closing what is already closed", () => {
   const before = store();
   store().close("a");
   expect(store()).toBe(before);
+});
+
+it("holds a reveal request until the section takes it, once, and only for its own session", () => {
+  store().requestReveal("a");
+  expect(store().takeReveal("b")).toBe(false);
+  expect(store().takeReveal("a")).toBe(true);
+  expect(store().takeReveal("a")).toBe(false);
 });

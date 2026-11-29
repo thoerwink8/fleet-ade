@@ -11,6 +11,7 @@ import {
   processStepLines,
   promptNeedsFold,
   resolveDetailColumnLayout,
+  resolveDetailPresentation,
   subagentHasThread,
   totalDeltaText,
 } from "./backgroundTaskDetail.logic";
@@ -224,5 +225,31 @@ describe("small formatters", () => {
     expect(
       openSessionTarget({ environmentId: here, childEnvironmentId: EnvironmentId.make("there") }),
     ).toBe("page");
+  });
+});
+
+describe("resolveDetailPresentation", () => {
+  // One rule on the chat canvas width, no device width: the card needs room for a 640px lane, the
+  // column needs 480px more. A window loses the sidebar's 240px before it reaches the canvas.
+  const tierAt = (canvasWidth: number) => {
+    const { card, placement } = column(canvasWidth);
+    return resolveDetailPresentation({
+      overviewInline: card !== null,
+      columnFits: placement !== null,
+    });
+  };
+
+  it("puts the 1440 window beside the card, the 1100px canvas over it, and the 1024 and 390 windows full screen", () => {
+    expect(tierAt(1440 - 240)).toBe("column");
+    expect(tierAt(1100)).toBe("merged");
+    expect(tierAt(1024 - 240)).toBe("fullscreen");
+    expect(tierAt(390)).toBe("fullscreen");
+  });
+
+  it("changes tier at the canvas width where the lane would drop under its minimum", () => {
+    expect(tierAt(1011)).toBe("fullscreen");
+    expect(tierAt(1012)).toBe("merged");
+    expect(tierAt(1183)).toBe("merged");
+    expect(tierAt(1184)).toBe("column");
   });
 });

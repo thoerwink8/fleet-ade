@@ -193,7 +193,7 @@
 /* The dot hangs 6px below the badge (see .fa-agent above); the line below keeps clear of it. */
 [data-thread-details-tasks][data-narrow] .fa-task .sub {
   grid-column: 2;
-  margin-top: 4px;
+  margin-top: 6px;
 }
 
 [data-thread-details-tasks] .fa-task .sub .st {
