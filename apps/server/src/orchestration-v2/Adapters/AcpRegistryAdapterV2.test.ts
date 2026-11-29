@@ -12,6 +12,7 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
+  type TurnTokenUsage,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Queue from "effect/Queue";
@@ -27,6 +28,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
+import type { Usage } from "effect-acp/compat";
 
 import { resolveSelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
 import type { ProviderReplayGate } from "@t3tools/provider-testing/replayGate";
@@ -182,11 +184,12 @@ const registryFrames = {
       state: "running",
     }),
   ],
-  idle: (stopReason: string) =>
+  idle: (stopReason: string, usage?: Usage) =>
     registryFrames.update(REGISTRY_ROOT_SESSION, {
       sessionUpdate: "state_update",
       state: "idle",
       stopReason,
+      ...(usage === undefined ? {} : { usage }),
     }),
   closeRequest: {
     type: "expect_outbound",
@@ -415,6 +418,99 @@ describe("AcpRegistryAdapterV2", () => {
       assert.isNull(row?.reasoningTokens);
       assert.isNull(row?.durationMs);
       assert.isNull(row?.reportedCostUsd);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  const fullPromptUsage = {
+    totalTokens: 140,
+    inputTokens: 100,
+    outputTokens: 40,
+    thoughtTokens: 10,
+    cachedReadTokens: 30,
+    cachedWriteTokens: 5,
+  } satisfies Usage;
+  const partialPromptUsage = {
+    totalTokens: 100,
+    inputTokens: 80,
+    outputTokens: 20,
+  } satisfies Usage;
+  const recordedPromptUsage = (usage: Usage) =>
+    Effect.gen(function* () {
+      const session = yield* openRegistryReplaySession([
+        ...acpFrames.open,
+        ...acpFrames.prompt(1),
+        acpFrames.idle("end_turn", usage),
+        acpFrames.closeRequest,
+        acpFrames.closed,
+      ]);
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const seen = yield* session.until((event) => event.type === "turn.terminal");
+      const rows = seen.flatMap((event) =>
+        event.type === "turn_usage.recorded" ? [event.usage] : [],
+      );
+      assert.lengthOf(rows, 1);
+      const [row] = rows;
+      if (row === undefined) throw new Error("expected a usage row");
+      const turn = seen.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.equal(turn?.type, "provider_turn.updated");
+      if (turn?.type !== "provider_turn.updated") throw new Error("expected a completed turn");
+      return { row, snapshot: turn.providerTurn.turnTokenUsage };
+    });
+  const assertTurnTokenUsageMatchesRow = (recorded: {
+    readonly row: {
+      readonly uncachedInputTokens: number | null;
+      readonly cachedInputTokens: number | null;
+      readonly cacheCreationTokens: number | null;
+      readonly outputTokens: number | null;
+    };
+    readonly snapshot: TurnTokenUsage | undefined;
+  }) => {
+    assert.equal(recorded.snapshot?.usageStatus, "complete");
+    assert.equal(
+      (recorded.row.uncachedInputTokens ?? 0) +
+        (recorded.row.cachedInputTokens ?? 0) +
+        (recorded.row.cacheCreationTokens ?? 0),
+      recorded.snapshot?.inputTokens,
+    );
+    assert.equal(recorded.snapshot?.outputTokens, recorded.row.outputTokens);
+  };
+
+  it.effect("records ACP prompt usage with cache counted inside input", () =>
+    Effect.gen(function* () {
+      const { row, snapshot } = yield* recordedPromptUsage(fullPromptUsage);
+      assert.equal(row.granularity, "turn");
+      assert.isNull(row.model);
+      assert.equal(row.uncachedInputTokens, 65);
+      assert.equal(row.cachedInputTokens, 30);
+      assert.equal(row.cacheCreationTokens, 5);
+      assert.equal(row.outputTokens, 40);
+      assert.equal(row.reasoningTokens, 10);
+      assert.isNull(row.durationMs);
+      assert.isNull(row.reportedCostUsd);
+      assert.equal(snapshot?.inputTokens, 100);
+      assert.equal(snapshot?.cachedInputTokens, 30);
+      assert.equal(snapshot?.cacheCreationTokens, 5);
+      assert.equal(snapshot?.reasoningTokens, 10);
+      assertTurnTokenUsageMatchesRow({ row, snapshot });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stores omitted ACP prompt usage fields as null", () =>
+    Effect.gen(function* () {
+      const { row, snapshot } = yield* recordedPromptUsage(partialPromptUsage);
+      assert.equal(row.uncachedInputTokens, 80);
+      assert.isNull(row.cachedInputTokens);
+      assert.isNull(row.cacheCreationTokens);
+      assert.equal(row.outputTokens, 20);
+      assert.isNull(row.reasoningTokens);
+      assert.equal(snapshot?.inputTokens, 80);
+      assert.notProperty(snapshot, "cachedInputTokens");
+      assert.notProperty(snapshot, "cacheCreationTokens");
+      assert.notProperty(snapshot, "reasoningTokens");
+      assertTurnTokenUsageMatchesRow({ row, snapshot });
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
