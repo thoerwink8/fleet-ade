@@ -1,6 +1,10 @@
 import { assert, it } from "@effect/vitest";
 import {
+  ACP_REGISTRY_UNDISCOVERED_MODEL,
   EnvironmentId,
+  GROK_BUILT_IN_MODEL,
+  PROVIDER_DISPLAY_NAMES,
+  ProviderDriverKind,
   ThreadId,
   type ChildSummaryListItem,
   type FleetSummaryRow,
@@ -52,6 +56,55 @@ const row = (patch: Partial<ChildSummaryListItem> = {}): ChildSummaryListItem =>
   createdAtMs: 0,
   updatedAt: "2026-11-19T00:00:00.000Z",
   ...patch,
+});
+
+it("fills Codex with the catalog display name", () => {
+  const driver = ProviderDriverKind.make("codex");
+  const derived = deriveChildSummary(base({ driver, modelSlug: "gpt-6-astra" }), 0);
+  assert.strictEqual(derived.list.agent?.provider, PROVIDER_DISPLAY_NAMES[driver]);
+  assert.strictEqual(derived.list.agent?.model, "GPT-6 Astra");
+  assert.deepStrictEqual(derived.detail.agent, derived.list.agent);
+});
+
+it("fills Claude with the catalog display name", () => {
+  const driver = ProviderDriverKind.make("claudeAgent");
+  const derived = deriveChildSummary(base({ driver, modelSlug: "claude-opus-5-5" }), 0);
+  assert.strictEqual(derived.list.agent?.provider, PROVIDER_DISPLAY_NAMES[driver]);
+  assert.strictEqual(derived.list.agent?.model, "Claude Opus 5.5");
+});
+
+it("fills Grok with the built-in display name", () => {
+  const driver = ProviderDriverKind.make("grok");
+  const derived = deriveChildSummary(base({ driver, modelSlug: GROK_BUILT_IN_MODEL.slug }), 0);
+  assert.strictEqual(derived.list.agent?.provider, PROVIDER_DISPLAY_NAMES[driver]);
+  assert.strictEqual(derived.list.agent?.model, GROK_BUILT_IN_MODEL.name);
+});
+
+it("fills Antigravity with the catalog display name", () => {
+  const driver = ProviderDriverKind.make("antigravity");
+  const derived = deriveChildSummary(base({ driver, modelSlug: "gemini-4-carbon" }), 0);
+  assert.strictEqual(derived.list.agent?.provider, PROVIDER_DISPLAY_NAMES[driver]);
+  assert.strictEqual(derived.list.agent?.model, "Gemini 4 Carbon");
+});
+
+it("fills ACP Registry with the undiscovered-model display name", () => {
+  const driver = ProviderDriverKind.make("acpRegistry");
+  const derived = deriveChildSummary(
+    base({ driver, modelSlug: ACP_REGISTRY_UNDISCOVERED_MODEL.slug }),
+    0,
+  );
+  assert.strictEqual(derived.list.agent?.provider, PROVIDER_DISPLAY_NAMES[driver]);
+  assert.strictEqual(derived.list.agent?.model, ACP_REGISTRY_UNDISCOVERED_MODEL.name);
+});
+
+it("leaves the agent off when the model has no display name", () => {
+  const missing = deriveChildSummary(
+    base({ driver: "codex", modelSlug: "not-a-catalog-model" }),
+    0,
+  );
+  assert.strictEqual(missing.list.agent, undefined);
+  const remote = deriveChildSummary(base({ driver: "remote", modelSlug: "gpt-6-astra" }), 0);
+  assert.strictEqual(remote.list.agent, undefined);
 });
 
 it("names a file edit and a command without keeping the diff or output", () => {
@@ -307,8 +360,12 @@ it("derives remote child rows from FleetSummary and marks unreachable rows stuck
     previousCommit: null,
     previousTitle: null,
     previousRepo: null,
+    driver: "remote",
+    providerInstanceId: "codex",
+    modelSlug: "gpt-6-astra",
   });
   assert.strictEqual(live.list.phase, "在做");
+  assert.deepStrictEqual(live.list.agent, { provider: "Codex", model: "GPT-6 Astra" });
   assert.strictEqual(live.list.environmentId, remoteEnv);
   assert.strictEqual(live.list.environmentLabel, "Linux Box");
   assert.strictEqual(live.list.title, "Cross-machine build");

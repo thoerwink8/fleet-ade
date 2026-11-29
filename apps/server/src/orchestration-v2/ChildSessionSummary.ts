@@ -100,6 +100,8 @@ interface SummaryRow {
   readonly prState: string | null;
   readonly grandchildCount: number;
   readonly grandchildNote: string | null;
+  readonly agentProvider: string | null;
+  readonly agentModel: string | null;
   readonly createdAtMs: number;
   readonly activityAtMs: number;
   readonly idleEligible: number;
@@ -129,6 +131,9 @@ function storedRowToItem(row: SummaryRow): ChildSummaryListItem {
     ...(row.commitSha === null ? {} : { commit: row.commitSha }),
     ...(row.stale === 1 ? { stale: true } : {}),
     ...(row.staleReason === null ? {} : { staleReason: row.staleReason }),
+    ...(row.agentProvider === null || row.agentModel === null
+      ? {}
+      : { agent: { provider: row.agentProvider, model: row.agentModel } }),
   };
 }
 
@@ -201,7 +206,9 @@ function sameContent(
     (previous.stale === 1) === (list.stale === true) &&
     previous.staleReason === (list.staleReason ?? null) &&
     previous.prNumber === detail.prNumber &&
-    previous.prState === prState
+    previous.prState === prState &&
+    previous.agentProvider === (list.agent?.provider ?? null) &&
+    previous.agentModel === (list.agent?.model ?? null)
   );
 }
 
@@ -231,6 +238,8 @@ const SELECT_COLUMNS = `
     pr_state AS prState,
     grandchild_count AS grandchildCount,
     grandchild_note AS grandchildNote,
+    agent_provider AS agentProvider,
+    agent_model AS agentModel,
     created_at_ms AS createdAtMs,
     activity_at_ms AS activityAtMs,
     idle_eligible AS idleEligible,
@@ -618,6 +627,7 @@ export class ChildSessionSummary extends Context.Service<
                 thread_id, parent_thread_id, revision, phase, reason, conclusion, needs_you,
                 activity, goal_summary, goal, avoid, files_json, latest_command, branch,
                 pr_number, pr_state, grandchild_count, grandchild_note,
+                agent_provider, agent_model,
                 created_at_ms, activity_at_ms, idle_eligible, updated_at
               ) VALUES (
                 ${facts.threadId}, ${facts.parentThreadId}, ${revision}, ${derived.list.phase},
@@ -627,6 +637,7 @@ export class ChildSessionSummary extends Context.Service<
                 ${derived.detail.latestCommand}, ${derived.detail.branch},
                 ${derived.detail.prNumber}, ${facts.pr?.state ?? null},
                 ${derived.list.grandchildCount}, ${derived.list.grandchildNote},
+                ${derived.list.agent?.provider ?? null}, ${derived.list.agent?.model ?? null},
                 ${facts.createdAtMs}, ${facts.activityAtMs}, ${derived.idleEligible ? 1 : 0},
                 ${updatedAt}
               )
@@ -648,6 +659,8 @@ export class ChildSessionSummary extends Context.Service<
                 pr_state = excluded.pr_state,
                 grandchild_count = excluded.grandchild_count,
                 grandchild_note = excluded.grandchild_note,
+                agent_provider = excluded.agent_provider,
+                agent_model = excluded.agent_model,
                 created_at_ms = excluded.created_at_ms,
                 activity_at_ms = excluded.activity_at_ms,
                 idle_eligible = excluded.idle_eligible,
@@ -691,6 +704,7 @@ export class ChildSessionSummary extends Context.Service<
                 activity, goal_summary, goal, avoid, files_json, latest_command, branch,
                 commit_sha, environment_id, environment_label, title, repo, stale, stale_reason,
                 pr_number, pr_state, grandchild_count, grandchild_note,
+                agent_provider, agent_model,
                 created_at_ms, activity_at_ms, idle_eligible, updated_at
               ) VALUES (
                 ${input.threadId}, ${input.parentThreadId}, ${revision}, ${derived.list.phase},
@@ -702,6 +716,7 @@ export class ChildSessionSummary extends Context.Service<
                 ${derived.list.repo ?? null}, ${derived.list.stale === true ? 1 : 0},
                 ${derived.list.staleReason ?? null},
                 ${null}, ${null}, ${0}, ${null},
+                ${derived.list.agent?.provider ?? null}, ${derived.list.agent?.model ?? null},
                 ${input.createdAtMs}, ${nowMs}, ${0}, ${updatedAt}
               )
               ON CONFLICT(thread_id) DO UPDATE SET
@@ -729,6 +744,8 @@ export class ChildSessionSummary extends Context.Service<
                 pr_state = excluded.pr_state,
                 grandchild_count = excluded.grandchild_count,
                 grandchild_note = excluded.grandchild_note,
+                agent_provider = excluded.agent_provider,
+                agent_model = excluded.agent_model,
                 created_at_ms = excluded.created_at_ms,
                 activity_at_ms = excluded.activity_at_ms,
                 idle_eligible = excluded.idle_eligible,
@@ -863,6 +880,15 @@ export class ChildSessionSummary extends Context.Service<
           Number.isNaN(itemUpdatedMs) ? 0 : itemUpdatedMs,
         );
 
+        const recordedAgent = yield* sql<{
+          readonly driver: string | null;
+        }>`
+            SELECT json_extract(payload_json, '$.driver') AS driver
+            FROM orchestration_v2_projection_subagents
+            WHERE child_thread_id = ${shell.id}
+            ORDER BY updated_at DESC
+            LIMIT 1
+          `;
         const timedOut = yield* sql<{ readonly marked: number }>`
             SELECT 1 AS marked
             FROM orchestration_v2_projection_subagents
@@ -890,6 +916,9 @@ export class ChildSessionSummary extends Context.Service<
           branch: shell.branch ?? null,
           pr: pr === null ? null : { number: pr.number, state: pr.snapshot?.state ?? "unknown" },
           grandchildCount: Number(grandchildren[0]?.total ?? 0),
+          driver: recordedAgent[0]?.driver ?? null,
+          providerInstanceId: shell.providerInstanceId,
+          modelSlug: shell.modelSelection.model,
         } satisfies SummaryFacts;
       }, Effect.mapError(readError));
 
@@ -1252,6 +1281,9 @@ export class ChildSessionSummary extends Context.Service<
         readonly title: string | null;
         readonly prompt: string;
         readonly result: string | null;
+        readonly driver: string | null;
+        readonly providerInstanceId: string | null;
+        readonly modelSlug: string | null;
       }
 
       const remoteKey = (environmentId: string, threadId: string) =>
@@ -1300,6 +1332,10 @@ export class ChildSessionSummary extends Context.Service<
           readonly result?: unknown;
           readonly startedAt?: unknown;
           readonly updatedAt?: unknown;
+          readonly driver?: unknown;
+          readonly providerInstanceId?: unknown;
+          readonly model?: unknown;
+          readonly modelSelection?: { readonly instanceId?: unknown; readonly model?: unknown };
         },
       ): RemoteBinding | null => {
         const remote = payload.remoteChild;
@@ -1333,6 +1369,19 @@ export class ChildSessionSummary extends Context.Service<
                 : null,
           prompt: typeof payload.prompt === "string" ? payload.prompt : "",
           result: typeof payload.result === "string" ? payload.result : null,
+          driver: typeof payload.driver === "string" ? payload.driver : null,
+          providerInstanceId:
+            typeof payload.providerInstanceId === "string"
+              ? payload.providerInstanceId
+              : typeof payload.modelSelection?.instanceId === "string"
+                ? payload.modelSelection.instanceId
+                : null,
+          modelSlug:
+            typeof payload.model === "string"
+              ? payload.model
+              : typeof payload.modelSelection?.model === "string"
+                ? payload.modelSelection.model
+                : null,
         };
       };
 
@@ -1355,6 +1404,9 @@ export class ChildSessionSummary extends Context.Service<
           title: subagent.remoteChild.title ?? subagent.title,
           prompt: subagent.prompt,
           result: subagent.result,
+          driver: subagent.driver,
+          providerInstanceId: subagent.providerInstanceId,
+          modelSlug: subagent.model ?? subagent.modelSelection?.model ?? null,
         };
       };
 
@@ -1397,6 +1449,9 @@ export class ChildSessionSummary extends Context.Service<
             result: binding.result,
             fleetRow,
             linkState,
+            driver: binding.driver,
+            providerInstanceId: binding.providerInstanceId,
+            modelSlug: binding.modelSlug,
           })
           .pipe(Effect.ignore);
       });

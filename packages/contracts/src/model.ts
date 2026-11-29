@@ -121,6 +121,12 @@ const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
 export const DEFAULT_MODEL = "gpt-6-astra";
 
+/** The model Grok ships before a session reports its own list. */
+export const GROK_BUILT_IN_MODEL = { slug: "grok-build", name: "Grok Build" } as const;
+
+/** Shown until an ACP Registry agent reports its own models. */
+export const ACP_REGISTRY_UNDISCOVERED_MODEL = { slug: "default", name: "Default" } as const;
+
 /** First model present in model/list wins; otherwise use Codex's isDefault. */
 export const PREFERRED_DEFAULT_CODEX_MODELS: ReadonlyArray<string> = [
   DEFAULT_MODEL,
@@ -136,8 +142,8 @@ export const DEFAULT_MODEL_BY_PROVIDER: Partial<Record<ProviderDriverKind, strin
   [CODEX_DRIVER_KIND]: DEFAULT_MODEL,
   [CLAUDE_DRIVER_KIND]: "claude-opus-5-5",
   // Product slug meaning the current session model, never an ACP model id.
-  [GROK_DRIVER_KIND]: "grok-build",
-  [ACP_REGISTRY_DRIVER_KIND]: "default",
+  [GROK_DRIVER_KIND]: GROK_BUILT_IN_MODEL.slug,
+  [ACP_REGISTRY_DRIVER_KIND]: ACP_REGISTRY_UNDISCOVERED_MODEL.slug,
   [ProviderDriverKind.make("antigravity")]: ANTIGRAVITY_DEFAULT_MODEL,
 };
 

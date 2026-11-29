@@ -205,6 +205,38 @@ it.layer(layerTest)("child session summaries", (it) => {
     }),
   );
 
+  it.effect("stores the shell's provider and model on the child row", () =>
+    Effect.gen(function* () {
+      const internal = yield* ChildSessionSummaryInternal;
+      const service = yield* ChildSessionSummary;
+      const parent = ThreadId.make("thread:agent-parent");
+      const child = ThreadId.make("thread:agent-child");
+      const instanceId = ProviderInstanceId.make("claudeAgent");
+      const shell = {
+        ...liveThreadShell(child),
+        providerInstanceId: instanceId,
+        modelSelection: { instanceId, model: "claude-opus-5-5" },
+        lineage: {
+          parentThreadId: parent,
+          rootThreadId: parent,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      yield* internal.recompute(child, shell);
+      const page = yield* service.list({ threadId: parent });
+      assert.deepStrictEqual(page.children[0]?.agent, {
+        provider: "Claude",
+        model: "Claude Opus 5.5",
+      });
+      yield* TestClock.adjust(Date.parse("2026-01-02T00:00:00.000Z"));
+      yield* internal.markIdle();
+      const detail = yield* service.detail({ threadId: child });
+      assert.ok(detail !== null);
+      assert.strictEqual(detail.phase, "卡住");
+      assert.deepStrictEqual(detail.agent, page.children[0]?.agent);
+    }),
+  );
+
   it.effect("replays the snapshot then pushes a delete", () =>
     Effect.gen(function* () {
       const internal = yield* ChildSessionSummaryInternal;
@@ -935,7 +967,7 @@ const seedParentAndRemoteSubagent = (input: {
       nativeTaskRef: null,
       prompt: input.prompt,
       title: input.title,
-      model: "gpt-5.4",
+      model: "gpt-6-astra",
       status: "running",
       result: null,
       startedAt: input.startedAt,
@@ -1053,6 +1085,7 @@ it.effect(
           assert.strictEqual(remoteRow.title, "Fix remote parser");
           assert.strictEqual(remoteRow.phase, "在做");
           assert.strictEqual(remoteRow.activity, "Running parser tests");
+          assert.deepStrictEqual(remoteRow.agent, { provider: "Codex", model: "GPT-6 Astra" });
           assert.strictEqual(remoteRow.branch, "local/118-fleet-row");
           assert.strictEqual(remoteRow.commit, "deadbeef1234");
           // No tenure / term / handoff fields are added in this phase.

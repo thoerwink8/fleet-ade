@@ -1,4 +1,5 @@
 import {
+  ACP_REGISTRY_UNDISCOVERED_MODEL,
   officialAcpRegistryIconUrlForAgentId,
   ProviderDriverKind,
   resolveOfficialAcpRegistryIconUrl,
@@ -123,8 +124,8 @@ function modelsFromDiscovery(
     discovered.length === 0
       ? [
           {
-            slug: "default",
-            name: "Default",
+            slug: ACP_REGISTRY_UNDISCOVERED_MODEL.slug,
+            name: ACP_REGISTRY_UNDISCOVERED_MODEL.name,
             isCustom: false,
             isDefault: true,
             capabilities,
