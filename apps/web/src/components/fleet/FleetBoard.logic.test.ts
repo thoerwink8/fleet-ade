@@ -162,6 +162,9 @@ it("formats reasons, ages and machine names", () => {
   expect(fleetStaleReason({ stale: true, staleReason: "awaiting machine" })).toBe(
     "等机器 · 没有可用的执行机",
   );
+  expect(fleetStaleReason({ stale: true, staleReason: "redispatch cap reached" })).toBe(
+    "重试到头 · 不再自动重派",
+  );
   const at = "2026-01-01T00:00:00Z";
   const now = Date.parse("2026-01-01T00:02:00Z");
   expect(fleetStatusAge(at, now, true)).toBe("状态截至 2 分钟前");
