@@ -20,6 +20,7 @@ import {
   TurnItemId,
   WS_METHODS,
   WsRpcGroup,
+  type ChildSummaryDetail,
   type ChildSummaryListItem,
   type ChildSummaryStreamEvent,
   type VcsStatusStreamEvent,
@@ -223,6 +224,8 @@ export interface FakeThread {
   readonly commander?: true;
   /** The child sessions the live child-summary subscription starts with. */
   readonly children?: ReadonlyArray<ChildSummaryListItem>;
+  /** What a child's one-shot detail read answers, by the child's thread id. */
+  readonly childDetails?: Readonly<Record<string, ChildSummaryDetail>>;
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
@@ -439,6 +442,11 @@ const handlers: Record<string, (input: never) => unknown> = {
           }
         };
       },
+    ),
+  [ORCHESTRATION_V2_WS_METHODS.commandChildDetail]: (input: { readonly threadId: ThreadId }) =>
+    Effect.succeed(
+      threads.find((candidate) => candidate.childDetails?.[input.threadId] !== undefined)
+        ?.childDetails?.[input.threadId] ?? null,
     ),
   [WS_METHODS.subscribeTerminalMetadata]: () =>
     subscribe<TerminalMetadataStreamEvent>([{ type: "snapshot", terminals: [] }], (queue) => {

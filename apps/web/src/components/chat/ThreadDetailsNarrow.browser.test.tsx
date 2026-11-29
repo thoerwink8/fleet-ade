@@ -3,7 +3,7 @@
 // does not have (fleet-ade#326). Only the socket is fake; see test/fakeEnvironment.ts.
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ThreadId, type ChildSummaryListItem } from "@t3tools/contracts";
+import { ThreadId, type ChildSummaryDetail, type ChildSummaryListItem } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -73,7 +73,29 @@ function commanderWithChildren(name: string) {
     ...Array.from({ length: 8 }, (_, index) => childOf(base.id, `r${index}`)),
     childOf(base.id, "ask", { needsYou: true, reason: "等你批准" }),
   ];
-  return { thread: { ...base, commander: true as const, children }, children };
+  // The one-shot detail read of r2 answers with a changed file, so its detail has something to show.
+  const r2 = children[2]!;
+  const detail: ChildSummaryDetail = {
+    ...r2,
+    goal: r2.goalSummary,
+    avoid: "",
+    files: [{ path: "apps/web/src/routes/login.tsx", additions: 4, deletions: 1 }],
+    latestCommand: null,
+    branch: "fix/login",
+    commit: null,
+    prNumber: null,
+    outlook: null,
+    handback: null,
+  };
+  return {
+    thread: {
+      ...base,
+      commander: true as const,
+      children,
+      childDetails: { [r2.threadId]: detail },
+    },
+    children,
+  };
 }
 
 // The window the rest of this run expects, put back when a test that resized it ends.
@@ -261,6 +283,7 @@ it("takes the detail into a column at 1440, over the card when the second column
   await fitCanvas(1200);
   await expect.poll(column).not.toBeNull();
   expect(detail.query()).toBeNull();
+  await expect.element(page.getByText("apps/web/src/routes/login.tsx")).toBeVisible();
 
   // Narrower: the card is inline but the second column does not fit, so the detail covers the
   // card, with the same open row.

@@ -255,3 +255,13 @@
     min-height: 44px;
   }
 }
+
+/* The heading is where the header count lands; it is not a control, so it carries no ring. */
+[data-thread-details-tasks] .fa-sec__h:focus-visible {
+  outline: 0;
+}
+
+/* The drawer has the window's height, so its list grows to a share of it before it scrolls. */
+[data-thread-details-panel="drawer"] [data-background-task-list].is-scrollable {
+  max-height: max(192px, 40vh);
+}
