@@ -52,7 +52,6 @@ test("Paste and send failures anchor to the composer instead of floating toasts"
   const pasteBanner = browser.locator(
     '[data-slot="composer-banner"]:has-text("粘贴的文字对这条消息来说太长了")',
   );
-  await expect(pasteBanner).toBeVisible();
 
   // `/side` before the first message cannot start a side chat: the send is blocked in place.
   await screen.getByRole("button", "新建会话").tap();
@@ -67,5 +66,9 @@ test("Paste and send failures anchor to the composer instead of floating toasts"
   await browser.setViewport({ width: 390, height: 844 });
   await app.screenshot("send-blocked-narrow");
   await browser.setViewport({ width: 1280, height: 800 });
+
+  // Both assertions stay after every capture: the base run must reach the floating-toast
+  // screenshots before it fails here.
+  await expect(pasteBanner).toBeVisible();
   await expect(sendBanner).toBeVisible();
 });
