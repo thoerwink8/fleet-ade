@@ -702,6 +702,6 @@ describe("second line text", () => {
   ] as const)("does not write the status word twice: %s", (_name, patch, word, expected) => {
     const line = backgroundWorkSecondLineFor({ ...base, ...patch }, NOW, word);
     expect(line?.text).toBe(expected);
-    expect(line?.text.split(word).length - 1).toBe(1);
+    expect((line?.text ?? "").split(word).length - 1).toBe(1);
   });
 });
