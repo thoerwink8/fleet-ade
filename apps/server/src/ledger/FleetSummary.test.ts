@@ -572,19 +572,17 @@ it.effect("重试到顶的子任务就算终态行也标出来，不再自动重
       const sql = Context.get(context, SqlClient.SqlClient);
       yield* sql`INSERT INTO repos (owner, name) VALUES ('example', 'one')`;
 
-      // A subtask whose sessions ended failed at the attempt cap: its summary
-      // row reads done, yet the board must still say why nothing will pick it
-      // up, instead of letting cleanup erase the story within a day.
+      // The cap mark is redispatch-loop memory, written wholesale every round:
+      // the sweep renders exactly that set, nothing derived from SQL shape.
+      yield* summary.setRedispatchCapped([
+        { repo: "example/one", issue: 7, taskId: "capped-child" },
+      ]);
       yield* sql`INSERT INTO node_claims (
         repo, issue, task_id, claimed_by, holder_environment, lease_until, state, attempt,
         parent_task_id, task_status
       ) VALUES ('example/one', 7, 'capped-child', 'session-a', 'environment-a',
-        '1970-01-01T00:00:00.000Z', 'released', 3, 'root', 'failed')`;
-      // Below the cap the same shape is just a failed task redispatch may still retry.
-      yield* sql`INSERT INTO node_claims (
-        repo, issue, task_id, claimed_by, holder_environment, lease_until, state, attempt,
-        parent_task_id, task_status
-      ) VALUES ('example/one', 7, 'retryable-child', 'session-a', 'environment-a',
+        '1970-01-01T00:00:00.000Z', 'released', 3, 'root', 'failed'),
+        ('example/one', 7, 'retryable-child', 'session-a', 'environment-a',
         '1970-01-01T00:00:00.000Z', 'released', 2, 'root', 'failed')`;
       yield* sql`INSERT INTO fleet_summary_rows (
         row_id, environment_id, kind, repo, issue, task_id, thread_id, title, phase, reason,
@@ -615,8 +613,18 @@ it.effect("清理只删除超过保留期的终态行并推送一次 tombstone",
   serviceTest(
     Effect.gen(function* () {
       const summary = yield* FleetSummary.FleetSummary;
+      const sql = yield* SqlClient.SqlClient;
       yield* summary.report("environment-a", adhoc("old", { sessionRun: "completed" }));
       yield* summary.report("environment-a", adhoc("active"));
+      // A task row carrying the durable cap mark: it reads done and ages the
+      // same, but deleting it would erase the only record the task died at the
+      // retry cap, so cleanup must pass it by no matter how old it gets.
+      yield* sql`INSERT INTO fleet_summary_rows (
+        row_id, environment_id, kind, repo, issue, task_id, thread_id, title, phase, reason,
+        needs_you, last_progress, stale, stale_reason, updated_at, revision
+      ) VALUES ('task\nenvironment-a\nexample/one\n7\ncapped-old', 'environment-a', 'task',
+        'example/one', 7, 'capped-old', 'thread-capped-old', 'Capped old', 'done', 'working',
+        0, 'failed', 1, 'redispatch cap reached', '1969-01-01T00:00:00.000Z', 1)`;
       yield* TestClock.adjust("24 hours");
       yield* summary.report("environment-a", adhoc("recent", { sessionRun: "failed" }));
       const stream = yield* summary.subscribe({});
@@ -629,7 +637,11 @@ it.effect("清理只删除超过保留期的终态行并推送一次 tombstone",
       yield* summary.cleanupDone;
       const after = yield* first(yield* summary.subscribe({}));
       if (after?.type !== "snapshot") throw new Error("Expected snapshot");
-      expect(after.rows.map((row) => row.threadId).sort()).toEqual(["active", "recent"]);
+      expect(after.rows.map((row) => row.threadId).sort()).toEqual([
+        "active",
+        "recent",
+        "thread-capped-old",
+      ]);
       expect(after.revision).toBe(snapshot.revision + 1);
     }),
   ),
