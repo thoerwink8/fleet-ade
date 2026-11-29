@@ -22,9 +22,10 @@ import { toastManager } from "../ui/toast";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import {
   persistScopedSettingsPatch,
+  planClearCommandAssistRowOverride,
   planProjectOverridesClear,
-  planScopedSettingsClear,
   planScopedSettingsPatch,
+  planScopedSettingsClear,
   scopedSettingsAreMixed,
   scopedSettingsSource,
   type ProjectOverrideEntry,
@@ -134,6 +135,15 @@ export function useClearScopedSettings() {
   return (keys: readonly ProjectScopedServerSettingKey[], options?: ScopedSettingsSaveOptions) => {
     if (context === null) return;
     run(planScopedSettingsClear(context.scope, context.environments, keys), options);
+  };
+}
+
+export function useClearCommandAssistRow() {
+  const context = useOptionalSettingsScope();
+  const run = useRunScopedPlan();
+  return (step: string, options?: ScopedSettingsSaveOptions) => {
+    if (context === null) return;
+    run(planClearCommandAssistRowOverride(context.scope, context.environments, step), options);
   };
 }
 

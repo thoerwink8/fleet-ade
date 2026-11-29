@@ -188,7 +188,9 @@ import type {
   PullRequestContextMetadata,
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
+import { SPEECH_TIDY_FAILED } from "@t3tools/contracts";
 import { threadContextAttachment } from "~/lib/threadContextAttachment";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   type ComposerCommandItem,
   ComposerCommandMenu,
@@ -203,14 +205,21 @@ import {
   ComposerRestingImagePreviews,
 } from "./ComposerAttachmentStrip";
 import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
+import {
+  guardSpeechTidyApply,
+  speechTidyFailureMessage,
+  speechTidyOutcome,
+} from "./commandSpeechTidy.logic";
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { EMPTY_TAKEOVER_DRAFT, takeoverDraftSnapshot } from "./questionTakeoverNotice.logic";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
 import { getComposerPromptInjectionState, getComposerReasoningStep } from "./composerProviderState";
-import { readPromptUltrathink } from "./TraitsPicker";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { commandTidySpeech } from "../../state/orchestration";
+import { readPromptUltrathink } from "./TraitsPicker";
 import {
   buildAttachmentVideoPreview,
   buildExpandedImagePreview,
@@ -1327,6 +1336,57 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const setPrompt = (nextPrompt: string) => {
     setComposerDraftPrompt(composerDraftTarget, nextPrompt);
   };
+
+  const [speechTidyState, setSpeechTidyState] = useState<
+    "idle" | "running" | { readonly _tag: "failed"; readonly message: string }
+  >("idle");
+  const speechTidyRequestRef = useRef(0);
+  const speechTidyAvailable =
+    routeKind === "server" &&
+    activeThread?.commander === true &&
+    activeThreadId !== null &&
+    activeProjectId !== null &&
+    pendingPrimaryAction === null &&
+    !activePendingIsResponding;
+  const tidySpeech = useStableCallback(async () => {
+    const text = promptRef.current;
+    if (
+      !speechTidyAvailable ||
+      activeThreadId === null ||
+      activeProjectId === null ||
+      text.trim().length === 0 ||
+      speechTidyState === "running"
+    ) {
+      return;
+    }
+    const requestId = speechTidyRequestRef.current + 1;
+    speechTidyRequestRef.current = requestId;
+    setSpeechTidyState("running");
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      commandTidySpeech,
+      {
+        environmentId,
+        input: { threadId: activeThreadId, projectId: activeProjectId, cwd: gitCwd ?? "", text },
+      },
+      { reportFailure: false },
+    );
+    if (speechTidyRequestRef.current !== requestId) return;
+    if (result._tag !== "Success") {
+      setSpeechTidyState({ _tag: "failed", message: SPEECH_TIDY_FAILED });
+      return;
+    }
+    const outcome = guardSpeechTidyApply(speechTidyOutcome(result.value), text, promptRef.current);
+    if (outcome._tag === "applied") {
+      setComposerDraftPrompt(composerDraftTarget, outcome.text);
+      setSpeechTidyState("idle");
+      return;
+    }
+    setSpeechTidyState({
+      _tag: "failed",
+      message: outcome._tag === "skipped" ? outcome.reason : speechTidyFailureMessage(result.value),
+    });
+  });
 
   const addComposerImage = (image: ComposerImageAttachment) =>
     addComposerDraftImages(attachmentDraftTarget, [image]);
@@ -4224,6 +4284,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               >
                 {composerAttachButton ? (
                   <div className="me-1 pointer-coarse:me-2">{composerAttachButton}</div>
+                ) : null}
+                {speechTidyAvailable ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={speechTidyState === "running" || prompt.trim().length === 0}
+                    aria-label="整理口语"
+                    onClick={() => void tidySpeech()}
+                  >
+                    {speechTidyState === "running" ? "整理中" : "整理"}
+                  </Button>
+                ) : null}
+                {speechTidyState !== "idle" && speechTidyState !== "running" ? (
+                  <span role="status" className="max-w-48 truncate text-xs text-destructive">
+                    {speechTidyState.message}
+                  </span>
                 ) : null}
                 <div
                   data-chat-composer-actions="right"

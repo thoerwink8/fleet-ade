@@ -6,6 +6,8 @@ import {
   FleetClaimHeartbeatResult,
   FleetClaimLeaseInput,
   FleetClaimLeaseResult,
+  FleetClaimStatusInput,
+  FleetClaimStatusResult,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -73,6 +75,21 @@ const FleetHeartbeatTool = Tool.make("fleet_heartbeat", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.visibleToLinkedClients);
 
+const FleetReportStatusTool = Tool.make("fleet_report_status", {
+  description:
+    "Records the holder's per-attempt subtask status; a takeover fences older attempts out.",
+  parameters: FleetClaimStatusInput,
+  success: FleetClaimStatusResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Report fleet task status")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.visibleToLinkedClients);
+
 const FleetPeerProofInput = Schema.Struct({
   challenge: Schema.String,
   target: EnvironmentId,
@@ -102,5 +119,6 @@ export const FleetClaimsToolkit = Toolkit.make(
   FleetRenewTool,
   FleetReleaseTool,
   FleetHeartbeatTool,
+  FleetReportStatusTool,
   FleetPeerProofTool,
 );

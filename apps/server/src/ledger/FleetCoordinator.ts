@@ -60,7 +60,7 @@ export class FleetCoordinator extends Context.Service<
     }) => Effect.Effect<FleetTermTakeoverResult, FleetCoordinatorError>;
     /** The coordinator term as this machine last heard it. */
     readonly current: Effect.Effect<FleetTermExchangeResult, FleetCoordinatorError>;
-    /** Machines a handover push failed to reach; a later version's re-push loop reads this. */
+    /** Machines a handover push failed to reach; the re-push loop below retries them every 30 seconds. */
     readonly pendingPush: Effect.Effect<ReadonlyArray<EnvironmentId>, never>;
   }
 >()("t3/ledger/FleetCoordinator") {}
@@ -123,7 +123,7 @@ const make = Effect.gen(function* () {
     return snapshotOf(yield* adopt(input.term, input.coordinatorId, caller));
   });
 
-  /** Pushes the snapshot to one peer. Failure records it for a later version's re-push loop. */
+  /** Pushes the snapshot to one peer. Failure records it for the re-push loop below. */
   const pushTo = (
     environmentId: EnvironmentId,
     snapshot: { readonly term: number; readonly coordinatorId: EnvironmentId },
@@ -292,7 +292,7 @@ const make = Effect.gen(function* () {
     const confirmed = yield* pushTo(to, pushed);
     const others = yield* links.list.pipe(Effect.mapError(linkError));
     // Best effort: every other paired machine learns the new term now. Failures
-    // land on the pending list a later version's re-push loop reads.
+    // land on the pending list the re-push loop reads.
     yield* Effect.forEach(
       others.filter((link) => link.environmentId !== to),
       (link) => pushTo(link.environmentId, pushed),

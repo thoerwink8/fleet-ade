@@ -322,6 +322,18 @@ export class OrchestratorThreadRotatedError extends Schema.TaggedError<Orchestra
   }
 }
 
+export class OrchestratorThreadSealedError extends Schema.TaggedError<OrchestratorThreadSealedError>()(
+  "OrchestratorThreadSealedError",
+  {
+    commandId: CommandId,
+    threadId: ThreadId,
+  },
+) {
+  override get message(): string {
+    return `Thread ${this.threadId} is sealed read-only.`;
+  }
+}
+
 export class OrchestratorThreadAboveModeLimitError extends Schema.TaggedError<OrchestratorThreadAboveModeLimitError>()(
   "OrchestratorThreadAboveModeLimitError",
   {
@@ -363,6 +375,7 @@ function threadAfterEvents(
       case "thread.unsettled":
       case "thread.snoozed":
       case "thread.unsnoozed":
+      case "thread.sealed":
       case "thread.auto-settle-set":
       case "thread.pinned":
       case "thread.unpinned":
@@ -512,6 +525,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorCommandIdConflictError,
   OrchestratorSubagentThreadReadOnlyError,
   OrchestratorThreadRotatedError,
+  OrchestratorThreadSealedError,
   OrchestratorThreadAboveModeLimitError,
   OrchestratorProviderSelectionBusyError,
   OrchestratorDispatchConcurrencyLimitError,
@@ -772,6 +786,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.unsettle":
     case "thread.snooze":
     case "thread.unsnooze":
+    case "thread.seal":
     case "thread.auto-settle.set":
     case "thread.pin":
     case "thread.unpin":
@@ -4149,6 +4164,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: command.threadId,
       occurredAt: now,
       payload: { ...bot, status: "retired" as const, updatedAt: now },
+    });
+  });
+
+  const dispatchThreadSeal = Effect.fn("orchestrationV2.dispatch.threadSeal")(function* (
+    command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.seal" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const thread = yield* projectionStore.getThread(command.threadId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrchestratorProjectionError({
+            threadId: command.threadId,
+            cause,
+          }),
+      ),
+    );
+    if (thread.deletedAt !== null) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.threadId} is deleted.`,
+      });
+    }
+    // A retry or a second seal from a converging fleet peer is a no-op; the seal is terminal.
+    if (thread.sealedAt != null) return;
+    const now = yield* DateTime.now;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "thread.sealed",
+      threadId: command.threadId,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: now,
+      payload: { ...thread, sealedAt: now, updatedAt: now },
     });
   });
 
@@ -16311,6 +16361,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.project.adopt-folder":
         yield* dispatchThreadProjectAdoptFolder(command, events);
         break;
+      case "thread.seal":
+        yield* dispatchThreadSeal(command, events);
+        break;
       case "message.dispatch": {
         // Providers own native subagent conversations; messages cannot target them, and adapters ask questions on the parent.
         const thread = yield* projectionStore
@@ -16326,6 +16379,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             threadId: command.threadId,
             successorThreadId: thread.rotatedTo.threadId,
             botId: thread.rotatedTo.botId,
+          });
+        }
+        if (thread.sealedAt != null) {
+          return yield* new OrchestratorThreadSealedError({
+            commandId: command.commandId,
+            threadId: command.threadId,
           });
         }
         if (isProviderNativeSubagentThread(thread)) {
@@ -16678,6 +16737,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "bot.pause" ||
           command.type === "bot.resume" ||
           command.type === "bot.switch-thread" ||
+          // Sealing an already-sealed thread leaves it as it is.
+          command.type === "thread.seal" ||
           command.type === "delegated_task.timeout" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true) ||
           command.type === "thread.batch",

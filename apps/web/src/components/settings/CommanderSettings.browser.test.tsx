@@ -37,11 +37,24 @@ const PROVIDERS: ReadonlyArray<ServerProvider> = [
         name: "GPT 5.6",
         isCustom: false,
         isDefault: true,
-        capabilities: {},
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "effort",
+              label: "推理深度",
+              type: "select",
+              options: [
+                { id: "low", label: "低" },
+                { id: "medium", label: "中" },
+                { id: "high", label: "高" },
+              ],
+            },
+          ],
+        },
       },
     ],
-    slashCommands: [],
     skills: [],
+    slashCommands: [],
   },
   {
     instanceId: claudeId,
@@ -72,8 +85,8 @@ const state = vi.hoisted(() => ({
   providers: [] as ReadonlyArray<ServerProvider>,
   updateSettings: vi.fn<(patch: ScopedSettingsPatch) => Promise<boolean>>(),
   clearOverrides: vi.fn<(keys: readonly string[]) => void>(),
+  clearAssistRow: vi.fn<(step: string) => void>(),
 }));
-
 vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),
   useNavigate: (() => vi.fn()) as never,
@@ -212,9 +225,9 @@ vi.mock(import("./useScopedSettings"), async (original) => ({
   useScopedSettingsWriteAllowed: () => true,
   useUpdateScopedSettings: () => state.updateSettings,
   useClearScopedSettings: () => state.clearOverrides,
+  useClearCommandAssistRow: () => state.clearAssistRow,
   useClearProjectOverrides: () => vi.fn(),
 }));
-
 import { CommanderSettingsSection } from "./CommanderSettings";
 
 const content = () => (
@@ -234,10 +247,11 @@ function setup(options?: {
   state.rawSettings = options?.rawSettings ?? { ...DEFAULT_UNIFIED_SETTINGS };
   state.updateSettings.mockReset().mockResolvedValue(true);
   state.clearOverrides.mockReset();
+  state.clearAssistRow.mockReset();
 }
 
 describe("CommanderSettingsSection", () => {
-  it("shows only the dispatch rows and commits the concurrency limit on Enter", async () => {
+  it("shows dispatch and 6 assist rows, toggles assist, and commits concurrency limit on Enter", async () => {
     setup({
       rawSettings: {
         ...DEFAULT_UNIFIED_SETTINGS,
@@ -246,7 +260,21 @@ describe("CommanderSettingsSection", () => {
     });
     await using screen = await render(content(), { router: "/settings/threads" });
 
-    for (const heading of ["指挥", "写码", "复查", "只读查看", "出方案", "同时派出上限"]) {
+    for (const heading of [
+      "指挥",
+      "写码",
+      "复查",
+      "只读查看",
+      "出方案",
+      "同时派出上限",
+      "辅助",
+      "起名",
+      "现在在做什么",
+      "走偏",
+      "交回核对",
+      "口语整理",
+      "自动巡检",
+    ]) {
       await expect.element(screen.getByRole("heading", { name: heading })).toBeVisible();
     }
     for (const role of ["写码模型", "复查模型", "只读查看模型", "出方案模型"]) {
@@ -254,10 +282,31 @@ describe("CommanderSettingsSection", () => {
         .element(screen.getByRole("button", { name: role }))
         .toHaveTextContent("跟随默认模型");
     }
+    for (const assist of [
+      "起名模型",
+      "现在在做什么模型",
+      "走偏模型",
+      "交回核对模型",
+      "口语整理模型",
+      "自动巡检模型",
+    ]) {
+      await expect
+        .element(screen.getByRole("button", { name: assist }))
+        .toHaveTextContent("跟随文本生成模型");
+    }
+    await expect.element(screen.getByRole("switch", { name: "启用起名" })).toBeChecked();
+    await expect.element(screen.getByRole("switch", { name: "启用自动巡检" })).not.toBeChecked();
     const text = screen.container.textContent ?? "";
     for (const excluded of ["派谁做", "沉默", "单次时限", "到点就停止", "指挥守则", "租约"]) {
       expect(text).not.toContain(excluded);
     }
+
+    await userEvent.click(screen.getByRole("switch", { name: "启用自动巡检" }));
+    expect(state.updateSettings).toHaveBeenCalledWith({
+      commandAssist: {
+        patrol: { enabled: true, modelSelection: null },
+      },
+    });
 
     const limitInput = screen.getByRole("textbox", { name: "同时派出上限" });
     await expect.element(limitInput).toHaveValue("2");
@@ -266,6 +315,83 @@ describe("CommanderSettingsSection", () => {
     expect(state.updateSettings).toHaveBeenCalledWith({ dispatchConcurrencyLimit: 4 });
   });
 
+  it("writes a picked effort through the assist row traits picker", async () => {
+    setup({
+      rawSettings: {
+        ...DEFAULT_UNIFIED_SETTINGS,
+        commandAssist: {
+          ...DEFAULT_UNIFIED_SETTINGS.commandAssist,
+          patrol: {
+            enabled: true,
+            modelSelection: { instanceId: codexId, model: "gpt-5.6" },
+          },
+        },
+      },
+    });
+    await using screen = await render(content(), { router: "/settings/threads" });
+
+    const patrolRowRoot = screen
+      .getByRole("heading", { name: "自动巡检" })
+      .element()
+      .closest(".group\\/settings-row");
+    expect(patrolRowRoot).not.toBeNull();
+    if (patrolRowRoot === null) return;
+    const buttons = [...patrolRowRoot.querySelectorAll("button")].filter(
+      (button) => !button.getAttribute("aria-label")?.includes("查看此值的来源"),
+    );
+    // switch + model picker + traits picker: a row with a dedicated model shows three controls
+    expect(
+      buttons.map((button) => button.getAttribute("role") ?? button.getAttribute("aria-label")),
+    ).toHaveLength(3);
+    const traitsTrigger = buttons.find(
+      (button) =>
+        button.getAttribute("role") !== "switch" &&
+        button.getAttribute("aria-label") !== "自动巡检模型" &&
+        !button.getAttribute("aria-label")?.includes("恢复为默认值"),
+    );
+    expect(traitsTrigger).toBeDefined();
+    if (traitsTrigger === undefined) return;
+    await userEvent.click(traitsTrigger);
+    const high = screen.getByText("高");
+    await expect.element(high).toBeVisible();
+    await userEvent.click(high);
+    expect(state.updateSettings).toHaveBeenCalledWith({
+      commandAssist: {
+        patrol: {
+          enabled: true,
+          modelSelection: {
+            instanceId: codexId,
+            model: "gpt-5.6",
+            options: [{ id: "effort", value: "high" }],
+          },
+        },
+      },
+    });
+  });
+
+  it("resets a customized assist row back to its default", async () => {
+    setup({
+      rawSettings: {
+        ...DEFAULT_UNIFIED_SETTINGS,
+        commandAssist: {
+          ...DEFAULT_UNIFIED_SETTINGS.commandAssist,
+          patrol: {
+            enabled: true,
+            modelSelection: { instanceId: codexId, model: "gpt-5.6" },
+          },
+        },
+      },
+    });
+    await using screen = await render(content(), { router: "/settings/threads" });
+
+    await expect.element(screen.getByRole("switch", { name: "启用自动巡检" })).toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "将 自动巡检 恢复为默认值" }));
+    expect(state.updateSettings).toHaveBeenCalledWith({
+      commandAssist: {
+        patrol: { enabled: false, modelSelection: null },
+      },
+    });
+  });
   it("fits within a 390px narrow mobile viewport without horizontal overflow", async () => {
     await page.viewport(390, 844);
     await using _restore = {

@@ -24,6 +24,7 @@ import {
   type ProjectOverrideEntry,
   scopedSettingsAreMixed,
   scopedSettingsSource,
+  type ScopedSettingSource,
 } from "./scopedSettings";
 import { useClearProjectOverrides, useClearScopedSettings } from "./useScopedSettings";
 import {
@@ -335,6 +336,7 @@ export function SettingsRow({
   control,
   serverScoped = false,
   settingKeys = EMPTY_SETTING_KEYS,
+  source: sourceOverride,
   mixed: mixedOverride,
   children,
   className,
@@ -348,8 +350,8 @@ export function SettingsRow({
   control?: ReactNode;
   serverScoped?: boolean;
   settingKeys?: readonly (keyof ServerSettings)[];
+  source?: ScopedSettingSource;
   mixed?: boolean;
-  children?: ReactNode;
 }) {
   const targetRef = useSettingsSearchTarget<HTMLDivElement>(rowProps.id);
   const primarySettingsAvailable = usePrimarySettingsAvailable();
@@ -374,7 +376,8 @@ export function SettingsRow({
   const mixed =
     mixedOverride ?? (context !== null && scopedSettingsAreMixed(context.targets, settingKeys));
   const source =
-    context && isProjectScope ? scopedSettingsSource(context.targets, scopedKeys) : null;
+    sourceOverride ??
+    (context && isProjectScope ? scopedSettingsSource(context.targets, scopedKeys) : null);
   const unavailable =
     serverScoped &&
     (!canWriteSettings ||

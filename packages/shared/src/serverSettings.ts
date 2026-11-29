@@ -359,6 +359,7 @@ export function applyServerSettingsPatch(
     projectAutoPullOverrides: _legacyAutoPull,
     projectScriptOverrides: _legacyScripts,
     network: networkPatch,
+    commandAssist: commandAssistPatch,
     ...patchForMerge
   } = patch;
   const currentBackgroundActivity = normalizeServerBackgroundActivitySettings(current);
@@ -592,6 +593,14 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.maxConcurrentSessions !== undefined
       ? { maxConcurrentSessions: patch.maxConcurrentSessions }
+      : {}),
+    ...(commandAssistPatch !== undefined
+      ? {
+          commandAssist: {
+            ...current.commandAssist,
+            ...commandAssistPatch,
+          },
+        }
       : {}),
     ...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
     ...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),

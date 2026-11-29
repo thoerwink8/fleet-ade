@@ -26,7 +26,10 @@ const missingLinkedEnvironment = () =>
   });
 const fromFleetClaimsError = (error: FleetClaimsError) =>
   new OrchestratorMcpFailure({
-    code: error.reason === "unknown-repo" ? "invalid_request" : "orchestration_error",
+    code:
+      error.reason === "unknown-repo" || error.reason === "parent-mismatch"
+        ? "invalid_request"
+        : "orchestration_error",
     message:
       error.reason === "not-coordinator"
         ? `${error.message} Fleet lease writes are accepted by the current coordinator only.`
@@ -78,6 +81,16 @@ const handlers = {
           scope.client?.environmentId !== undefined,
           scope.client!.sessionId,
         )
+        .pipe(Effect.mapError(fromFleetClaimsError));
+    }),
+  ),
+  fleet_report_status: McpToolAccess.writesForLinkedClient((input) =>
+    Effect.gen(function* () {
+      const scope = yield* linkedClient;
+      const environmentId = scope.client?.environmentId ?? scope.client!.sessionId;
+      const claims = yield* FleetClaims.FleetClaims;
+      return yield* claims
+        .reportStatus({ sessionId: scope.client!.sessionId, environmentId }, input)
         .pipe(Effect.mapError(fromFleetClaimsError));
     }),
   ),

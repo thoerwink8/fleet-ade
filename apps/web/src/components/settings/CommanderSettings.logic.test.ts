@@ -4,27 +4,36 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ServerSettings,
+  defaultCommandAssistRows,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS, type UnifiedSettings } from "@t3tools/contracts/settings";
-import { createModelSelection } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { createModelSelection } from "@t3tools/shared/model";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import {
-  COMMANDER_DISPATCH_ROLES,
-  COMMANDER_DISPATCH_SETTING_KEYS,
-  COMMANDER_RESET_ALL_PATCH,
+  canResetCommanderAssistRow,
   canResetCommanderSettingRow,
+  COMMANDER_ASSIST_STEPS,
+  COMMANDER_RESET_ALL_PATCH,
+  commanderAssistRowSource,
+  commanderResetAssistRowPatch,
   commanderResetRowPatch,
   hasAnyCommanderSettingToReset,
+  isCommanderAssistRowMixed,
   parseDispatchConcurrencyLimitDraft,
+  readCommanderAssistRows,
   readCommanderDispatchSettings,
   resolveCommanderRoleModelPresentation,
+  COMMANDER_DISPATCH_ROLES,
+  COMMANDER_DISPATCH_SETTING_KEYS,
 } from "./CommanderSettings.logic";
 
+const envId = EnvironmentId.make("env-1");
+const projectId = ProjectId.make("proj-1");
 const codexId = ProviderInstanceId.make("codex");
 const claudeId = ProviderInstanceId.make("claudeAgent");
 const decodeServerSettings = Schema.decodeSync(ServerSettings);
@@ -326,12 +335,124 @@ describe("CommanderSettings logic", () => {
     expect(commanderResetRowPatch("dispatchCodeModelSelection")).toEqual({
       dispatchCodeModelSelection: null,
     });
+    expect(commanderResetAssistRowPatch("patrol")).toEqual({
+      commandAssist: { patrol: { enabled: false, modelSelection: null } },
+    });
+    expect(commanderResetAssistRowPatch("naming")).toEqual({
+      commandAssist: { naming: { enabled: true, modelSelection: null } },
+    });
     expect(COMMANDER_RESET_ALL_PATCH).toEqual({
       dispatchCodeModelSelection: null,
       dispatchReviewModelSelection: null,
       dispatchReadonlyModelSelection: null,
       dispatchPlanModelSelection: null,
       dispatchConcurrencyLimit: null,
+      commandAssist: defaultCommandAssistRows(),
     });
+  });
+
+  it("tracks per-row assist defaults, mixed state, and project overrides", () => {
+    expect(COMMANDER_ASSIST_STEPS.map((step) => step.step)).toEqual([
+      "naming",
+      "activity",
+      "drift",
+      "handback",
+      "speech",
+      "patrol",
+    ]);
+    expect(readCommanderAssistRows({})).toEqual(defaultCommandAssistRows());
+
+    const defaultEnvSettings = { ...DEFAULT_UNIFIED_SETTINGS };
+    const defaultTarget = {
+      environmentId: envId,
+      label: "Env 1",
+      projectId: null,
+      ...resolveProjectSettings(defaultEnvSettings, null),
+    };
+    const defaultEnvSnapshot = {
+      environmentId: envId,
+      serverConfig: { settings: defaultEnvSettings },
+    };
+    expect(isCommanderAssistRowMixed([defaultTarget], "patrol")).toBe(false);
+    expect(
+      canResetCommanderAssistRow({
+        step: "naming",
+        isProjectScope: false,
+        targets: [defaultTarget],
+        mixed: false,
+      }),
+    ).toBe(false);
+
+    const patrolOnSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      commandAssist: {
+        ...defaultCommandAssistRows(),
+        patrol: { enabled: true, modelSelection: null },
+      },
+    };
+    const patrolOnTarget = {
+      environmentId: EnvironmentId.make("env-2"),
+      label: "Env 2",
+      projectId: null,
+      ...resolveProjectSettings(patrolOnSettings, null),
+    };
+    expect(isCommanderAssistRowMixed([defaultTarget, patrolOnTarget], "patrol")).toBe(true);
+    expect(isCommanderAssistRowMixed([defaultTarget, patrolOnTarget], "naming")).toBe(false);
+    expect(
+      hasAnyCommanderSettingToReset({
+        isProjectScope: false,
+        targets: [patrolOnTarget],
+      }),
+    ).toBe(true);
+
+    const projectOverrideSettings = {
+      ...defaultEnvSettings,
+      projectSettingsOverrides: {
+        [projectId]: {
+          commandAssist: {
+            activity: { enabled: true, modelSelection: null },
+          },
+        },
+      },
+    };
+    const projectTarget = {
+      environmentId: envId,
+      label: "Env 1",
+      projectId,
+      ...resolveProjectSettings(projectOverrideSettings, projectId),
+    };
+    const envSnapshots = [
+      {
+        ...defaultEnvSnapshot,
+        serverConfig: { settings: projectOverrideSettings },
+      },
+    ];
+    expect(commanderAssistRowSource([projectTarget], envSnapshots, "activity")).toBe("project");
+    expect(commanderAssistRowSource([projectTarget], envSnapshots, "naming")).toBe("environment");
+    expect(
+      canResetCommanderAssistRow({
+        step: "activity",
+        isProjectScope: true,
+        targets: [projectTarget],
+        environments: envSnapshots,
+        mixed: false,
+      }),
+    ).toBe(true);
+    expect(
+      canResetCommanderAssistRow({
+        step: "naming",
+        isProjectScope: true,
+        targets: [projectTarget],
+        environments: envSnapshots,
+        mixed: false,
+      }),
+    ).toBe(false);
+    expect(
+      hasAnyCommanderSettingToReset({
+        isProjectScope: true,
+        targets: [projectTarget],
+        environments: envSnapshots,
+      }),
+    ).toBe(true);
   });
 });

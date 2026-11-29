@@ -85,6 +85,12 @@ function formatValue(key: keyof ServerSettings, value: unknown): string {
   }
   if (Array.isArray(value)) return `${value.length} 项`;
   if (typeof value === "object") {
+    if (key === "commandAssist") {
+      const enabledCount = Object.values(
+        value as Readonly<Record<string, { readonly enabled?: boolean }>>,
+      ).filter((row) => row?.enabled === true).length;
+      return `已开启 ${enabledCount} 项`;
+    }
     if (key === "backgroundActivity" && "profile" in value && typeof value.profile === "string") {
       return BACKGROUND_ACTIVITY_PROFILE_LABELS[value.profile] ?? value.profile;
     }

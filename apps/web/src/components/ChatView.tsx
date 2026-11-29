@@ -1837,7 +1837,9 @@ export default function ChatView(props: ChatViewProps) {
   const isGitRepo = liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd) ?? true;
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
-  const composerMounted = !showProviderSubagentBar;
+  // A sealed thread refuses new work; the composer gives way to a read-only bar.
+  const sealedReadOnly = isServerThread && serverThread?.sealedAt != null;
+  const composerMounted = !showProviderSubagentBar && !sealedReadOnly;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   const providerSubagentModelLabel = resolveModelDisplayName({
     driverKind: selectedProviderEntry?.driverKind,
@@ -3855,6 +3857,11 @@ export default function ChatView(props: ChatViewProps) {
                           aria-busy={queuedRunEdit.isSaving}
                         >
                           <div className="relative z-10">
+                            {sealedReadOnly ? (
+                              <div className="px-3 py-2 text-sm text-muted-foreground">
+                                这是上一任协调者的会话，已封存为只读。
+                              </div>
+                            ) : null}
                             {showProviderSubagentBar ? (
                               <ProviderSubagentBar
                                 provider={selectedProviderEntry ?? null}
