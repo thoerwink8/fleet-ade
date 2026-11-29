@@ -116,6 +116,8 @@ export interface TimelineRowActivityState {
   isPreparingWorktree: boolean;
   providerStartingLabel: string | null;
   latestRunId: RunId | null;
+  /** When the running turn began; the live status line counts its elapsed minutes from here. */
+  turnStartedAt: string | null;
   backgroundWorktreeSetup: WorktreeSetupSnapshot | null;
   liveAnswerPreview: string | null;
 }

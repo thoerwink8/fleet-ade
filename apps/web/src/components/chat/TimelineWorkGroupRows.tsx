@@ -2,10 +2,9 @@ import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogButton, WorkLogList, WorkLogRow } from "./WorkLog";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { type ToolActivityIcon } from "@t3tools/contracts";
-import { liveThoughtLine } from "@t3tools/client-runtime/work-log/presentation";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
 import { observeResize } from "~/lib/observeResize";
-import { tickTextContent } from "~/lib/tickTextContent";
+import { tickMinuteTextContent, tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
@@ -55,6 +54,7 @@ import {
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
 import { formatAgentOutputSilence, formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import { describeWorkStep, formatCoarseElapsed } from "./workStepSentence.logic";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
@@ -124,6 +124,43 @@ function WorkingTimer({ createdAt }: { createdAt: string }) {
       ref={tickTextContent(() => formatWorkingTimerNow(createdAt), true)}
       className="tabular-nums"
     />
+  );
+}
+
+/** Minutes used so far. Repaints once a minute, never per second. */
+function LiveElapsed({ startIso }: { startIso: string }) {
+  return (
+    <span
+      ref={tickMinuteTextContent((nowMs) => formatCoarseElapsed(startIso, nowMs), true)}
+      className="tabular-nums"
+    />
+  );
+}
+
+/** The right end of the one-line live status: minutes used, and the step list's toggle. */
+function LiveStatusTrailing({
+  startIso,
+  expanded,
+  expandable,
+}: {
+  startIso: string | null;
+  expanded: boolean;
+  expandable: boolean;
+}) {
+  return (
+    <span className="flex shrink-0 items-center gap-1 ps-2 text-meta text-muted-foreground">
+      {startIso ? <LiveElapsed startIso={startIso} /> : null}
+      {expandable ? (
+        <>
+          <span aria-hidden>·</span>
+          <span>{expanded ? "收起" : "展开"}</span>
+          <ChevronRightIcon
+            aria-hidden
+            className={cn("size-3.5 shrink-0 opacity-75", expanded && "rotate-90")}
+          />
+        </>
+      ) : null}
+    </span>
   );
 }
 
@@ -292,15 +329,14 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
     use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
+  if (row.statusMerged && !compacting && !isPreparingWorktree) return null;
   const shimmer = isPreparingWorktree || compacting;
   const label = isPreparingWorktree ? (
     "正在设置工作树…"
   ) : compacting ? (
     <CompactingLabel createdAt={row.createdAt} />
   ) : row.createdAt ? (
-    <>
-      已工作 <WorkingTimer createdAt={row.createdAt} />
-    </>
+    <LiveElapsed startIso={row.createdAt} />
   ) : (
     "运行中"
   );
@@ -381,8 +417,13 @@ function AgentSilenceLabel({ since, fallback }: { since: string; fallback: strin
 
 export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "thinking" }> }) {
   const ctx = use(TimelineRowCtx);
-  const { isCompacting, isPreparingWorktree, liveAnswerPreview, providerStartingLabel } =
-    use(TimelineRowActivityCtx);
+  const {
+    isCompacting,
+    isPreparingWorktree,
+    liveAnswerPreview,
+    providerStartingLabel,
+    turnStartedAt,
+  } = use(TimelineRowActivityCtx);
   if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
   // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
   const live = ctx.pendingApprovals.size === 0;
@@ -407,7 +448,19 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
     />
   );
   const { groupId } = row;
-  if (groupId === undefined) return activity;
+  const line = (
+    <>
+      <span className="min-w-0 flex-1">{activity}</span>
+      <LiveStatusTrailing
+        startIso={row.createdAt ?? turnStartedAt}
+        expanded={row.expanded === true}
+        expandable={groupId !== undefined}
+      />
+    </>
+  );
+  if (groupId === undefined) {
+    return <div className="flex min-h-6 w-full max-w-full items-center">{line}</div>;
+  }
   return (
     <button
       type="button"
@@ -415,7 +468,7 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
       aria-expanded={row.expanded === true}
       onClick={() => ctx.onToggleWorkGroup(groupId, row.id)}
     >
-      {activity}
+      {line}
     </button>
   );
 }
@@ -546,8 +599,12 @@ export function LiveWorkEntryTimelineRow({
   row: Extract<TimelineRow, { kind: "work-live" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const { turnStartedAt } = use(TimelineRowActivityCtx);
   const threadTarget = useThreadReadTarget(row.entry, ctx.activeThreadEnvironmentId);
-  const label = liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active);
+  const label = describeWorkStep(row.entry, {
+    active: row.active,
+    fallbackLabel: liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active),
+  });
   const threadLabel = threadReadLabel(label, threadTarget);
 
   const item = row.entry.projectedItem?.item;
@@ -556,83 +613,46 @@ export function LiveWorkEntryTimelineRow({
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
 
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
-  const thoughtLine =
-    row.thought && !row.expanded
-      ? liveThoughtLine((row.thought.detail ?? "").slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH))
-      : "";
-  const thoughtIsStatus = thoughtLine !== "" && row.entry === row.thought;
 
   return (
     <button
       type="button"
-      className={cn(
-        "group/live-work flex w-full max-w-full cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-        thoughtLine ? "flex-col items-start" : "min-h-6 items-center",
-      )}
-      aria-label={
-        failed
-          ? `${thoughtLine ? `${thoughtLine} ` : ""}${threadLabel?.text ?? label}，工具调用失败`
-          : undefined
-      }
+      className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      aria-label={failed ? `${threadLabel?.text ?? label}，工具调用失败` : undefined}
       aria-expanded={row.expanded}
       onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
     >
-      {thoughtLine ? (
-        <WorkLogRow
-          icon={
-            <span className="flex size-4 items-center justify-center text-primary/75">
-              <ToolActivityIconView
-                icon={undefined}
-                fallbackName="brain"
-                className="block size-3.5 shrink-0 stroke-2"
-                muted={false}
-              />
-            </span>
-          }
+      <span className="flex min-w-0 flex-1 flex-col items-start justify-center">
+        <LiveActivityRow
           label={
-            <span className="line-clamp-4">
+            row.entry.itemType === "reasoning" ? (
               <ChatMarkdown
                 inline
-                text={thoughtLine}
+                text={(row.entry.detail ?? label).slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH)}
                 cwd={ctx.markdownCwd}
                 parseRawHtml={false}
-                extraRemarkPlugins={THOUGHT_PREVIEW_PLUGINS}
+                extraRemarkPlugins={row.active ? THINKING_PREVIEW_PLUGINS : THOUGHT_PREVIEW_PLUGINS}
               />
-            </span>
-          }
-          wrapLabel
-        />
-      ) : null}
-      <LiveActivityRow
-        label={
-          thoughtIsStatus ? (
-            row.active ? (
-              "正在思考"
+            ) : threadLabel ? (
+              <ThreadReadLabel
+                label={threadLabel}
+                environmentId={ctx.activeThreadEnvironmentId}
+                linked={false}
+              />
             ) : (
-              "已思考"
+              label
             )
-          ) : row.entry.itemType === "reasoning" ? (
-            <ChatMarkdown
-              inline
-              text={(row.entry.detail ?? label).slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH)}
-              cwd={ctx.markdownCwd}
-              parseRawHtml={false}
-              extraRemarkPlugins={row.active ? THINKING_PREVIEW_PLUGINS : THOUGHT_PREVIEW_PLUGINS}
-            />
-          ) : threadLabel ? (
-            <ThreadReadLabel
-              label={threadLabel}
-              environmentId={ctx.activeThreadEnvironmentId}
-              linked={false}
-            />
-          ) : (
-            label
-          )
-        }
-        iconName={workEntryIconName(row.entry)}
-        toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon}
-        failed={failed}
-        active={row.active}
+          }
+          iconName={workEntryIconName(row.entry)}
+          toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon}
+          failed={failed}
+          active={row.active}
+        />
+      </span>
+      <LiveStatusTrailing
+        startIso={turnStartedAt ?? row.createdAt}
+        expanded={row.expanded}
+        expandable
       />
     </button>
   );

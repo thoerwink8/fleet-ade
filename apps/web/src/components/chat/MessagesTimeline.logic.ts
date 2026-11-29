@@ -77,6 +77,7 @@ import {
 } from "@t3tools/shared/toolActivity";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { agentOutputSilenceSince } from "./TimelineWorkGroupRows.logic";
+import { summarizeTurnWork } from "./workStepSentence.logic";
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -584,6 +585,8 @@ type MessagesTimelineRowContent =
       createdAt: string | null;
       /** A running compaction owns the working row, so its divider appears only once it ends. */
       compacting?: true;
+      /** The live activity row below carries the elapsed time, so this row draws nothing. */
+      statusMerged?: true;
     }
   | {
       kind: "thinking";
@@ -621,6 +624,8 @@ type MessagesTimelineRowContent =
       createdAt: string;
       runId: RunId;
       label: string;
+      /** The finished turn in one sentence, such as 「跑了 12 条命令、完成 2 个后台任务」. */
+      summary?: string;
       expanded: boolean;
     }
   | {
@@ -789,6 +794,8 @@ interface TurnFold {
   /** Every entry in the segment, including the cards a fold never hides. */
   entryIds: ReadonlySet<string>;
   label: string;
+  /** What the turn ran, as one sentence; null when it ran no commands. */
+  summary: string | null;
 }
 
 interface SupersededAttemptFold {
@@ -1270,6 +1277,8 @@ function deriveTurnFolds(input: {
     // so each segment opens on its own.
     const segmentHiddenIds = (entries: ReadonlyArray<TimelineEntry>) =>
       new Set(entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])));
+    const summarizeEntries = (entries: ReadonlyArray<TimelineEntry>) =>
+      summarizeTurnWork(entries.flatMap((entry) => (entry.kind === "work" ? [entry.entry] : [])));
     const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
     foldsByAnchorEntryId.set(group.anchorEntryId, {
       runId,
@@ -1278,6 +1287,7 @@ function deriveTurnFolds(input: {
       hiddenEntryIds: segmentHiddenIds(firstSegment),
       entryIds: new Set(firstSegment.map((entry) => entry.id)),
       label,
+      summary: summarizeEntries(group.entries),
     });
     for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
       const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
@@ -1295,6 +1305,7 @@ function deriveTurnFolds(input: {
         hiddenEntryIds: segmentHiddenIds(entries),
         entryIds: new Set(entries.map((entry) => entry.id)),
         label: segmentMs !== null ? `继续工作了 ${formatDuration(segmentMs)}` : "继续工作",
+        summary: summarizeEntries(entries),
       });
     }
   }
@@ -1980,6 +1991,10 @@ export function deriveMessagesTimelineRows(input: {
         createdAt: turnFold.createdAt,
         runId: turnFold.runId,
         label: turnFold.label,
+        // Work history that has not loaded yet would undercount, so the sentence waits for it.
+        ...(turnFold.summary !== null && deferredWorkItemIds.length === 0
+          ? { summary: turnFold.summary }
+          : {}),
         expanded: input.expandedRunIds?.has(turnFold.runId) ?? false,
       });
     }
@@ -2423,8 +2438,20 @@ export function deriveMessagesTimelineRows(input: {
     }
   }
 
+  // The live activity row is the one status line (what it is doing, minutes used, expand).
+  // The timer row keeps its place in the list but draws nothing, so it never repeats it.
+  const liveStatusRowShown = nextRows.some(
+    (row) => row.kind === "thinking" || (row.kind === "work-live" && row.active),
+  );
+  const statusRows = liveStatusRowShown
+    ? nextRows.map((row) =>
+        row.kind === "working" && row.compacting !== true
+          ? { ...row, statusMerged: true as const }
+          : row,
+      )
+    : nextRows;
   const result = attachTrailingToolGroupsToAssistant(
-    attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
+    attachCreatedThreadSummaries(statusRows, timelineEntries, collapsedFoldMemberIds),
   );
   return result.map((row, index) => {
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
@@ -2783,7 +2810,9 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
   switch (a.kind) {
     case "working":
       return (
-        a.createdAt === (b as typeof a).createdAt && a.compacting === (b as typeof a).compacting
+        a.createdAt === (b as typeof a).createdAt &&
+        a.compacting === (b as typeof a).compacting &&
+        a.statusMerged === (b as typeof a).statusMerged
       );
     case "thinking": {
       const bt = b as typeof a;
@@ -2816,6 +2845,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.createdAt === bf.createdAt &&
         a.label === bf.label &&
+        ("summary" in a ? a.summary : undefined) === ("summary" in bf ? bf.summary : undefined) &&
         a.expanded === bf.expanded &&
         anchors.length === nextAnchors.length &&
         anchors.every((id, index) => id === nextAnchors[index])
