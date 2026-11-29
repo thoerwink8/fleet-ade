@@ -445,6 +445,8 @@ export interface BackgroundWorkChildSession {
   /** Computer name; set only when the child runs on another computer. */
   readonly environmentLabel?: string;
   readonly grandchildCount?: number;
+  /** Who runs the child (display names). Absent on rows from older servers; the slot stays blank. */
+  readonly agent?: { readonly provider: string; readonly model: string };
   /** The link to its computer is down or the lease moved; the reason is in `reason`. */
   readonly stale?: boolean;
 }
@@ -552,6 +554,7 @@ export function applyChildSummaries(
       repo: fields.repo ?? row.repo,
       machine: fields.machine,
       grandchildCount: fields.grandchildCount,
+      agentName: row.agentName ?? child.agent?.provider ?? null,
     };
     if (!isActiveBackgroundWork(row.status)) return { ...row, ...labels };
     return {
@@ -584,7 +587,7 @@ export function backgroundWorkRowsFromChildren(
       id: `child:${child.threadId}`,
       source: "child" as const,
       title: rowTitle("child", child.title ?? undefined),
-      agentName: null,
+      agentName: child.agent?.provider ?? null,
       startedAt: createdAtIso(child),
       completedAt: null,
       stop: null,

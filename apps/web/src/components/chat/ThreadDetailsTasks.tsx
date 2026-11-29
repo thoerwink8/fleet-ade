@@ -58,6 +58,7 @@ function childSessionOf(item: ChildSummaryListItem) {
     ...(item.repo === undefined ? {} : { repo: item.repo }),
     ...(item.environmentLabel === undefined ? {} : { environmentLabel: item.environmentLabel }),
     grandchildCount: item.grandchildCount,
+    ...(item.agent === undefined ? {} : { agent: item.agent }),
     ...(item.stale === true ? { stale: true } : {}),
   };
 }

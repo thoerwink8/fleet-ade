@@ -617,6 +617,31 @@ describe("child summaries folded into subagent rows", () => {
     expect(merged).toMatchObject({ status: "failed", needsYou: false, grandchildCount: 1 });
   });
 
+  it("names the agent from the summary on a child row and on a subagent row that has none", () => {
+    const agent = { provider: "Claude", model: "Claude Haiku 4.5" };
+    const [child] = backgroundWorkRowsFromChildren([{ ...approval, agent }], new Set());
+    expect(child?.agentName).toBe("Claude");
+    const [merged] = applyChildSummaries(
+      [subagentRow({ id: "subagent:a", childThreadId: LOCAL, summaryThreadId: LOCAL })],
+      [{ ...approval, agent }],
+    ).rows;
+    expect(merged?.agentName).toBe("Claude");
+    const [kept] = applyChildSummaries(
+      [
+        subagentRow({
+          id: "subagent:a",
+          agentName: "Codex",
+          childThreadId: LOCAL,
+          summaryThreadId: LOCAL,
+        }),
+      ],
+      [{ ...approval, agent }],
+    ).rows;
+    expect(kept?.agentName).toBe("Codex");
+    // An older server sends no agent: the slot stays blank.
+    expect(backgroundWorkRowsFromChildren([approval], new Set())[0]?.agentName).toBeNull();
+  });
+
   it("leaves a subagent with no summary untouched", () => {
     const lone = subagentRow({ id: "subagent:z", summaryThreadId: ThreadId.make("other") });
     const folded = applyChildSummaries([lone], [approval]);
