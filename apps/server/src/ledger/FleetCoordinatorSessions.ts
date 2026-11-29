@@ -362,3 +362,21 @@ export const layer = Layer.effect(FleetCoordinatorSessions, make).pipe(
   Layer.provideMerge(CoordinatorTerm.layer),
   Layer.provide(LedgerDb.layer),
 );
+
+/** Term tests compose the toolkit without the orchestration runtime; sessions stay empty. */
+export const layerForTest = Layer.succeed(
+  FleetCoordinatorSessions,
+  FleetCoordinatorSessions.of({
+    currentSession: Effect.succeed(null),
+    predecessorDigest: Effect.succeed({
+      threadId: null,
+      label: null,
+      title: null,
+      sessionRun: null,
+      lastProgress: null,
+      branch: null,
+    }),
+    reconcile: Effect.fn("FleetCoordinatorSessions.reconcile.test")(() => Effect.void),
+    changes: Stream.never,
+  }),
+);
