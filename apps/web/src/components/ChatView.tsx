@@ -20,6 +20,7 @@ import { usePullRequestDraftThread } from "./chat/usePullRequestDraftThread";
 import { usePullRequestLinking } from "../hooks/usePullRequestLinking";
 import { useComposerSelection } from "./chat/useComposerSelection";
 import { useProjectCloneBanner } from "./chat/useProjectCloneBanner";
+import { useComposerSendFailureBanners } from "./chat/useComposerSendFailureBanner";
 import { useAttachmentPreviewHandoff } from "./chat/useAttachmentPreviewHandoff";
 import {
   applyOptimisticUserMessagesAction,
@@ -2639,6 +2640,7 @@ export default function ChatView(props: ChatViewProps) {
           },
         })
       : null;
+  const composerSendFailureItems = useComposerSendFailureBanners(baseComposerDraftTarget);
   const composerBannerItems = (() => {
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -2706,6 +2708,7 @@ export default function ChatView(props: ChatViewProps) {
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
         ...feedbackBannerItems,
+        ...composerSendFailureItems,
         ...fallbackItems,
         ...limitRecoveryItems,
         ...extensionStatusItems,
@@ -2717,6 +2720,7 @@ export default function ChatView(props: ChatViewProps) {
     }
     return [
       ...feedbackBannerItems,
+      ...composerSendFailureItems,
       ...fallbackItems,
       ...limitRecoveryItems,
       ...extensionStatusItems,
