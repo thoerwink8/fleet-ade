@@ -11,6 +11,9 @@ import {
   FleetClaimKey,
   FleetClaimLeaseInput,
   FleetClaimLeaseResult,
+  FleetClaimStatusInput,
+  FleetClaimStatusResult,
+  type FleetTaskStatus,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -42,6 +45,8 @@ interface ClaimRow {
   readonly renew_idempotency_key: string | null;
   readonly renew_lease_until: string | null;
   readonly release_idempotency_key: string | null;
+  readonly parent_task_id: string | null;
+  readonly task_status: FleetTaskStatus;
 }
 
 /** Session is who called. Environment is the machine, and renewal trusts only that. */
@@ -66,6 +71,10 @@ export class FleetClaims extends Context.Service<
       caller: FleetCaller,
       input: FleetClaimLeaseInput,
     ) => Effect.Effect<FleetClaimLeaseResult, FleetClaimsError>;
+    readonly reportStatus: (
+      caller: FleetCaller,
+      input: FleetClaimStatusInput,
+    ) => Effect.Effect<FleetClaimStatusResult, FleetClaimsError>;
     readonly heartbeat: (
       environmentId: string,
       input: FleetClaimHeartbeatInput,
@@ -134,7 +143,7 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
     sql<ClaimRow>`
       SELECT fleet_id, repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
         fencing, state, claim_idempotency_key, renew_idempotency_key, renew_lease_until,
-        release_idempotency_key
+        release_idempotency_key, parent_task_id, task_status
       FROM node_claims
       WHERE repo = ${key.repo} AND issue = ${key.issue} AND task_id = ${key.taskId}
     `.pipe(Effect.mapError(storageError));
@@ -148,6 +157,8 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
     fencing: row.fencing ?? String(row.attempt),
     leaseUntil: row.lease_until,
     ...(row.holder_environment === null ? {} : { holderEnvironment: row.holder_environment }),
+    ...(row.parent_task_id === null ? {} : { parentTaskId: row.parent_task_id }),
+    status: row.task_status,
   });
   const sameEnvironment = (row: ClaimRow, caller: FleetCaller) =>
     row.holder_environment === row.claimed_by
@@ -201,30 +212,52 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
               ? { outcome: "claimed" as const, claim: toClaim(current) }
               : { outcome: "stale" as const, claim: null };
           }
+          if (
+            input.parentTaskId !== undefined &&
+            (input.parentTaskId === input.taskId ||
+              (current !== undefined &&
+                current.parent_task_id !== null &&
+                current.parent_task_id !== input.parentTaskId))
+          ) {
+            return yield* new FleetClaimsError({
+              reason: "parent-mismatch",
+              message: "The parent task id does not match the registered parent of this task.",
+            });
+          }
           if (active) {
             return {
               outcome: "already-held" as const,
               claim: sameEnvironment(current, caller) ? toClaim(current) : null,
             };
           }
+          if (
+            current !== undefined &&
+            current.task_status === "completed" &&
+            current.parent_task_id !== null
+          ) {
+            return { outcome: "already-completed" as const, claim: toClaim(current) };
+          }
           const attempt = (current?.attempt ?? 0) + 1;
           const fencing = String(attempt);
+          const parentTaskId = input.parentTaskId ?? current?.parent_task_id ?? null;
           yield* sql`
             INSERT INTO node_claims (
               fleet_id, repo, issue, task_id, claimed_by, holder_environment, lease_until, executor,
               state, fencing, attempt, claim_idempotency_key, renew_idempotency_key,
-              renew_lease_until, release_idempotency_key
+              renew_lease_until, release_idempotency_key, parent_task_id, task_status
             ) VALUES (
               ${fleetId}, ${repo}, ${input.issue}, ${input.taskId}, ${caller.sessionId},
               ${caller.environmentId}, ${leaseUntil}, 'fleet', 'running', ${fencing}, ${attempt},
-              ${input.idempotencyKey}, NULL, NULL, NULL
+              ${input.idempotencyKey}, NULL, NULL, NULL, ${parentTaskId}, 'working'
             ) ON CONFLICT(repo, issue, task_id) DO UPDATE SET
               fleet_id = excluded.fleet_id, claimed_by = excluded.claimed_by,
               holder_environment = excluded.holder_environment,
               lease_until = excluded.lease_until, executor = excluded.executor,
               state = excluded.state, fencing = excluded.fencing, attempt = excluded.attempt,
               claim_idempotency_key = excluded.claim_idempotency_key,
-              renew_idempotency_key = NULL, renew_lease_until = NULL, release_idempotency_key = NULL
+              renew_idempotency_key = NULL, renew_lease_until = NULL, release_idempotency_key = NULL,
+              parent_task_id = COALESCE(node_claims.parent_task_id, excluded.parent_task_id),
+              task_status = 'working'
           `;
           return {
             outcome: "claimed" as const,
@@ -238,6 +271,8 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
               attempt,
               fencing,
               leaseUntil,
+              ...(parentTaskId === null ? {} : { parentTaskId }),
+              status: "working" as const,
             },
           };
         }),
@@ -324,6 +359,43 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
                 OR (holder_environment != claimed_by AND holder_environment = ${caller.environmentId}))
           `;
           return { outcome: "released" as const, claim: null };
+        }),
+      )
+      .pipe(Effect.mapError(asFleetClaimsError));
+  });
+
+  const reportStatus = Effect.fn("FleetClaims.reportStatus")(function* (
+    caller: FleetCaller,
+    input: FleetClaimStatusInput,
+  ) {
+    const repo = yield* canonicalRepo(input.repo);
+    const key = { ...input, repo };
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* requireCoordinator;
+          const current = (yield* read(key))[0];
+          const matches =
+            current !== undefined &&
+            sameEnvironment(current, caller) &&
+            current.attempt === input.attempt &&
+            current.fencing === input.fencing;
+          if (!matches || current.state !== "running") {
+            return { outcome: "stale" as const, claim: null };
+          }
+          // Status is the holder's per-attempt fact; expiry alone must not lose
+          // a completion that raced the takeover decision, fencing does.
+          yield* sql`
+            UPDATE node_claims SET task_status = ${input.status}
+            WHERE repo = ${repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
+              AND attempt = ${input.attempt} AND fencing = ${input.fencing} AND state = 'running'
+              AND ((holder_environment = claimed_by AND claimed_by = ${caller.sessionId})
+                OR (holder_environment != claimed_by AND holder_environment = ${caller.environmentId}))
+          `;
+          return {
+            outcome: "recorded" as const,
+            claim: toClaim({ ...current, task_status: input.status }),
+          };
         }),
       )
       .pipe(Effect.mapError(asFleetClaimsError));
@@ -448,7 +520,7 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
     return { sequence: input.sequence, results };
   });
 
-  return FleetClaims.of({ claim, renew, release, heartbeat, requireCoordinator });
+  return FleetClaims.of({ claim, renew, release, reportStatus, heartbeat, requireCoordinator });
 });
 
 /** Same service on the caller's ambient SqlClient: one connection per ledger. */
