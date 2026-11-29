@@ -29,6 +29,8 @@ import {
   dispatchedCommands,
   installFakeEnvironment,
   rejectPendingCommand,
+  launchedThreads,
+  rejectPendingLaunch,
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
@@ -365,4 +367,81 @@ it("keeps fanout and draft recovery failures when a normal send succeeds", async
     const failures = useComposerSendFailureStore.getState()[scopedThreadKey(threadRef)] ?? [];
     expect(failures.map((failure) => failure.id)).toEqual(["fanout:model-a", "draft-recovery"]);
   });
+});
+
+it("reports a rejected draft send after navigating away from the draft", async () => {
+  const otherThread = threadWithHistory("other-thread-during-draft-send", 1);
+  using _environment = installFakeEnvironment([otherThread], { holdLaunch: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  useComposerSendFailureStore.setState({}, true);
+  const draftId = DraftId.make("draft-detached-rejection");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make("thread-detached-rejection"),
+    });
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("Detached failure");
+  const sendButton = page.getByRole("button", { name: "发送消息", exact: true });
+  await expect.element(sendButton).toBeEnabled();
+  await sendButton.click();
+  await vi.waitFor(() => expect(launchedThreads()).toHaveLength(1));
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: otherThread.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${otherThread.id}.`)).toBeVisible();
+  await rejectPendingLaunch("后台草稿发送失败");
+
+  await vi.waitFor(() => {
+    const failures = useComposerSendFailureStore.getState()[draftId] ?? [];
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({
+      title: "无法开始会话",
+      description: "后台草稿发送失败",
+      actions: [{ id: "open-draft", label: "打开草稿" }],
+    });
+  });
+});
+
+it("does not report a rejected draft send while the draft remains open", async () => {
+  using _environment = installFakeEnvironment([], { holdLaunch: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  useComposerSendFailureStore.setState({}, true);
+  const draftId = DraftId.make("draft-open-rejection");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make("thread-open-rejection"),
+    });
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("Open draft failure");
+  const sendButton = page.getByRole("button", { name: "发送消息", exact: true });
+  await expect.element(sendButton).toBeEnabled();
+  await sendButton.click();
+  await vi.waitFor(() => expect(launchedThreads()).toHaveLength(1));
+  await rejectPendingLaunch("当前草稿发送失败");
+
+  await expect.element(page.getByText("当前草稿发送失败")).toBeVisible();
+  expect(useComposerSendFailureStore.getState()[draftId]).toBeUndefined();
 });
