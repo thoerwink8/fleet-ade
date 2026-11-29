@@ -14,7 +14,6 @@ import {
   FleetSummaryTombstoneKey,
   FleetSummaryWriteResult,
   phaseFromSessionRun,
-  FLEET_TASK_ATTEMPT_CAP,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -98,6 +97,7 @@ export class FleetSummary extends Context.Service<
      * each round. `sweepStale` owns the row writes it influences.
      */
     readonly setAwaitingMachine: (tasks: ReadonlyArray<FleetClaimKey>) => Effect.Effect<void>;
+    readonly setRedispatchCapped: (tasks: ReadonlyArray<FleetClaimKey>) => Effect.Effect<void>;
   }
 >()("t3/ledger/FleetSummary") {}
 
@@ -242,9 +242,15 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   const hub = yield* PubSub.unbounded<FleetSummaryChangeEvent>();
   const publishLock = yield* Semaphore.make(1);
   const awaitingMachine = yield* Ref.make<ReadonlySet<string>>(new Set());
+  const redispatchCapped = yield* Ref.make<ReadonlySet<string>>(new Set());
   const setAwaitingMachine = (tasks: ReadonlyArray<FleetClaimKey>) =>
     Ref.set(
       awaitingMachine,
+      new Set(tasks.map((task) => keyOfTask(task.repo, task.issue, task.taskId))),
+    );
+  const setRedispatchCapped = (tasks: ReadonlyArray<FleetClaimKey>) =>
+    Ref.set(
+      redispatchCapped,
       new Set(tasks.map((task) => keyOfTask(task.repo, task.issue, task.taskId))),
     );
   const publish = (events: ReadonlyArray<FleetSummaryChangeEvent>) =>
@@ -593,6 +599,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   const sweepStale = publishLock.withPermits(1)(
     Effect.gen(function* () {
       const awaiting = yield* Ref.get(awaitingMachine);
+      const capped = yield* Ref.get(redispatchCapped);
       const nowDate = yield* DateTime.now;
       const now = DateTime.formatIso(nowDate);
       const heartbeatCutoff = DateTime.formatIso(
@@ -605,7 +612,6 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
               RowRecord & {
                 readonly has_lease: number;
                 readonly offline: number;
-                readonly capped: number;
               }
             >`
               SELECT summary.*, EXISTS (
@@ -618,14 +624,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
                 SELECT heartbeat.last_seen <= ${heartbeatCutoff}
                 FROM fleet_environment_heartbeats AS heartbeat
                 WHERE heartbeat.environment_id = summary.environment_id
-              ), summary.updated_at <= ${heartbeatCutoff}) AS offline, EXISTS (
-                SELECT 1 FROM node_claims AS claim
-                WHERE claim.repo = summary.repo AND claim.issue = summary.issue
-                  AND claim.task_id = summary.task_id
-                  AND claim.parent_task_id IS NOT NULL
-                  AND claim.task_status IN ('failed', 'interrupted')
-                  AND claim.attempt >= ${FLEET_TASK_ATTEMPT_CAP}
-              ) AS capped
+              ), summary.updated_at <= ${heartbeatCutoff}) AS offline
               FROM fleet_summary_rows AS summary ORDER BY summary.row_id
             `;
             const changes: Array<FleetSummaryChangeEvent> = [];
@@ -633,22 +632,27 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
               const row = toRow(record);
               // A capped task's session ended, so its row reads done: the cap
               // is the one fact done rows still have to show, or the task would
-              // look like it finished normally and vanish in a day.
-              if (row.phase === "done" && record.capped !== 1) continue;
+              // look like it finished normally. The set lives in the redispatch
+              // loop's memory, so with the feature off nothing here changes.
+              const isCapped =
+                row.repo !== undefined &&
+                row.issue !== undefined &&
+                row.taskId !== undefined &&
+                capped.has(keyOfTask(row.repo, row.issue, row.taskId));
+              if (row.phase === "done" && !isCapped) continue;
               if (!managed(row.staleReason)) continue;
-              const staleReason =
-                record.capped === 1
-                  ? "redispatch cap reached"
-                  : row.repo !== undefined &&
-                      row.issue !== undefined &&
-                      row.taskId !== undefined &&
-                      awaiting.has(keyOfTask(row.repo, row.issue, row.taskId))
-                    ? "awaiting machine"
-                    : record.offline === 1
-                      ? "environment offline"
-                      : record.kind === "task" && record.has_lease === 0
-                        ? "lease lost"
-                        : undefined;
+              const staleReason = isCapped
+                ? "redispatch cap reached"
+                : row.repo !== undefined &&
+                    row.issue !== undefined &&
+                    row.taskId !== undefined &&
+                    awaiting.has(keyOfTask(row.repo, row.issue, row.taskId))
+                  ? "awaiting machine"
+                  : record.offline === 1
+                    ? "environment offline"
+                    : record.kind === "task" && record.has_lease === 0
+                      ? "lease lost"
+                      : undefined;
               const stale = staleReason !== undefined;
               if (row.stale === stale && row.staleReason === staleReason) continue;
               const revision = yield* nextRevision;
@@ -675,9 +679,13 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
       const events = yield* sql
         .withTransaction(
           Effect.gen(function* () {
+            // Rows marked redispatch-capped keep their story: deleting them
+            // would erase the only record that the task died at the retry cap.
             const rows = yield* sql<RowRecord>`
             SELECT * FROM fleet_summary_rows
-            WHERE phase = 'done' AND updated_at <= ${cutoff} ORDER BY row_id
+            WHERE phase = 'done' AND updated_at <= ${cutoff}
+              AND stale_reason IS NOT 'redispatch cap reached'
+            ORDER BY row_id
           `;
             const changes: Array<FleetSummaryChangeEvent> = [];
             for (const record of rows) {
@@ -700,7 +708,14 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
     }),
   );
 
-  return FleetSummary.of({ report, subscribe, sweepStale, cleanupDone, setAwaitingMachine });
+  return FleetSummary.of({
+    report,
+    subscribe,
+    sweepStale,
+    cleanupDone,
+    setAwaitingMachine,
+    setRedispatchCapped,
+  });
 });
 
 const rowIdOfRow = (row: FleetSummaryRow) =>
