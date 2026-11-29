@@ -868,34 +868,73 @@ it.effect("旧 attempt 的登记重放、续期和状态写都被接管结果拒
   }).pipe(Effect.provide(ledgerLayer)),
 );
 
-it.effect("状态上报幂等，未接管的过期租约仍收终态", () =>
-  Effect.gen(function* () {
-    const claims = yield* FleetClaims.FleetClaims;
-    const held = yield* claims.claim(
-      caller("node-b"),
-      claimInput("child-1", "register-child-1", "root"),
-    );
-    const report = statusInput("child-1", held.claim!.attempt, held.claim!.fencing, "failed");
-    const first = yield* claims.reportStatus(caller("node-b"), report);
-    assert.strictEqual(first.outcome, "recorded");
-    assert.strictEqual(first.claim?.status, "failed");
-    const repeat = yield* claims.reportStatus(caller("node-b"), report);
-    assert.strictEqual(repeat.outcome, "recorded");
-    assert.strictEqual(repeat.claim?.status, "failed");
+it.effect(
+  "状态上报幂等，未接管的过期租约仍收终态，completed 和 cancelled 不再被同 attempt 后写覆盖",
+  () =>
+    Effect.gen(function* () {
+      const claims = yield* FleetClaims.FleetClaims;
+      const sql = yield* SqlClient.SqlClient;
+      const held = yield* claims.claim(
+        caller("node-b"),
+        claimInput("child-1", "register-child-1", "root"),
+      );
+      const report = statusInput("child-1", held.claim!.attempt, held.claim!.fencing, "failed");
+      const first = yield* claims.reportStatus(caller("node-b"), report);
+      assert.strictEqual(first.outcome, "recorded");
+      assert.strictEqual(first.claim?.status, "failed");
+      const repeat = yield* claims.reportStatus(caller("node-b"), report);
+      assert.strictEqual(repeat.outcome, "recorded");
+      assert.strictEqual(repeat.claim?.status, "failed");
 
-    yield* TestClock.adjust("91 seconds");
-    const late = yield* claims.reportStatus(
-      caller("node-b"),
-      statusInput("child-1", held.claim!.attempt, held.claim!.fencing, "completed"),
-    );
-    assert.strictEqual(late.outcome, "recorded");
-    assert.strictEqual(late.claim?.status, "completed");
-    const sql = yield* SqlClient.SqlClient;
-    assert.strictEqual(
-      (yield* sql`SELECT task_status FROM node_claims WHERE task_id = 'child-1'`)[0]?.task_status,
-      "completed",
-    );
-  }).pipe(Effect.provide(ledgerLayer)),
+      // failed stays correctable: the executor's own later truth wins while the
+      // attempt never reached a terminal verdict.
+      const corrected = yield* claims.reportStatus(
+        caller("node-b"),
+        statusInput("child-1", held.claim!.attempt, held.claim!.fencing, "completed"),
+      );
+      assert.strictEqual(corrected.outcome, "recorded");
+      assert.strictEqual(corrected.claim?.status, "completed");
+
+      // Expiry alone must not reopen a completed attempt, and the same attempt's
+      // later writes must not overwrite the terminal verdict.
+      yield* TestClock.adjust("91 seconds");
+      const late = yield* claims.reportStatus(
+        caller("node-b"),
+        statusInput("child-1", held.claim!.attempt, held.claim!.fencing, "failed"),
+      );
+      assert.strictEqual(late.outcome, "stale");
+      assert.strictEqual(late.claim, null);
+      const sameTerminal = yield* claims.reportStatus(
+        caller("node-b"),
+        statusInput("child-1", held.claim!.attempt, held.claim!.fencing, "completed"),
+      );
+      assert.strictEqual(sameTerminal.outcome, "recorded");
+      assert.strictEqual(sameTerminal.claim?.status, "completed");
+      assert.strictEqual(
+        (yield* sql`SELECT task_status FROM node_claims WHERE task_id = 'child-1'`)[0]?.task_status,
+        "completed",
+      );
+
+      // cancelled is terminal the same way: even a completion cannot flip it.
+      const stopped = yield* claims.claim(
+        caller("node-b"),
+        claimInput("child-stopped", "register-stopped", "root"),
+      );
+      yield* claims.reportStatus(
+        caller("node-b"),
+        statusInput("child-stopped", stopped.claim!.attempt, stopped.claim!.fencing, "cancelled"),
+      );
+      const flipped = yield* claims.reportStatus(
+        caller("node-b"),
+        statusInput("child-stopped", stopped.claim!.attempt, stopped.claim!.fencing, "completed"),
+      );
+      assert.strictEqual(flipped.outcome, "stale");
+      assert.strictEqual(
+        (yield* sql`SELECT task_status FROM node_claims WHERE task_id = 'child-stopped'`)[0]
+          ?.task_status,
+        "cancelled",
+      );
+    }).pipe(Effect.provide(ledgerLayer)),
 );
 
 it.effect("完成的子任务拒绝重派，失败和取消的子任务到期后可重派，根活不受完成态限制", () =>
@@ -926,7 +965,15 @@ it.effect("完成的子任务拒绝重派，失败和取消的子任务到期后
 
     const blocked = yield* claims.claim(caller("node-c"), claimInput("child-done", "claim-done"));
     assert.strictEqual(blocked.outcome, "already-completed");
-    assert.strictEqual(blocked.claim?.attempt, 1);
+    // Another machine learns that the task is finished, not who holds or held it;
+    // same visibility rule as already-held.
+    assert.strictEqual(blocked.claim, null);
+    const byHolder = yield* claims.claim(
+      caller("node-b"),
+      claimInput("child-done", "claim-done-b"),
+    );
+    assert.strictEqual(byHolder.outcome, "already-completed");
+    assert.strictEqual(byHolder.claim?.attempt, 1);
     const redispatched = yield* claims.claim(
       caller("node-c"),
       claimInput("child-failed", "claim-failed"),
@@ -986,5 +1033,59 @@ it.effect("同机重领新 attempt 后，旧 attempt 的续期和状态写被 fe
       (yield* sql`SELECT task_status FROM node_claims WHERE task_id = 'child-1'`)[0]?.task_status,
       "failed",
     );
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("confirm 按 attempt 和 fencing 回答，过期和释放不失租约，接管和重领翻转答案", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const claimed = yield* claims.claim(caller("node-a"), input("root", "claim-a"));
+    const lease = {
+      repo: "example/one",
+      issue: 7,
+      taskId: "root",
+      attempt: claimed.claim!.attempt,
+      fencing: claimed.claim!.fencing,
+    };
+    assert.strictEqual(yield* claims.confirm(lease), "held");
+    assert.strictEqual(yield* claims.confirm({ ...lease, taskId: "missing" }), "missing");
+    assert.strictEqual(yield* claims.confirm({ ...lease, fencing: "not-the-fencing" }), "mismatch");
+
+    // Expiry alone forfeits nothing: nothing else can hold the row until a new
+    // claim bumps the attempt.
+    yield* TestClock.adjust("91 seconds");
+    assert.strictEqual(yield* claims.confirm(lease), "held");
+
+    // A release without a competing claim keeps the row the attempt owns.
+    yield* claims.release(caller("node-a"), { ...lease, idempotencyKey: "release-a" });
+    assert.strictEqual(yield* claims.confirm(lease), "held");
+
+    // Any takeover bumps the attempt and flips the old fencing's answer.
+    const retaken = yield* claims.claim(caller("node-b"), input("root", "claim-b"));
+    assert.strictEqual(retaken.claim?.attempt, 2);
+    assert.strictEqual(yield* claims.confirm(lease), "mismatch");
+    assert.strictEqual(
+      yield* claims.confirm({ ...lease, attempt: 2, fencing: retaken.claim!.fencing }),
+      "held",
+    );
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("协调者换人时 confirm 整次拒绝", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const terms = yield* CoordinatorTerm.CoordinatorTerm;
+    const claimed = yield* claims.claim(caller("node-a"), input("root", "claim-a"));
+    yield* terms.handover(CoordinatorTerm.FLEET_TERM_KEY, "other-machine", 0, null);
+    const refused = yield* claims
+      .confirm({
+        repo: "example/one",
+        issue: 7,
+        taskId: "root",
+        attempt: claimed.claim!.attempt,
+        fencing: claimed.claim!.fencing,
+      })
+      .pipe(Effect.flip);
+    assert.strictEqual(refused.reason, "not-coordinator");
   }).pipe(Effect.provide(ledgerLayer)),
 );

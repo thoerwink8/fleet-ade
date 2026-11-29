@@ -40,12 +40,6 @@ const STUCK_SESSION_FAILED = "会话失败";
 const STUCK_TIMEOUT = "超时";
 const STUCK_CANCELLED = "取消";
 
-export const sessionBranch = (
-  issueNumber: number,
-  title: string,
-  repository: string = DEFAULT_REPO,
-): string => worktreeBranch(repository, issueNumber, title);
-
 /** A run the session step can still move. Later states belong to later issues. */
 const OPEN_STATUSES = ["claimed", "session"] as const;
 
@@ -305,9 +299,7 @@ const make = Effect.gen(function* () {
     }
     const project = yield* projectForRepository(repo.owner, repo.name);
     if (project === undefined) return yield* failed("no project for this repository");
-    // The branch name comes from the run row, not the live issue title: the title can be
-    // edited after the run was claimed, and a redispatch must stay on its first branch.
-    const branch = sessionBranch(run.issueNumber, run.title, run.repository);
+    const branch = worktreeBranch(run.repository, run.issueNumber);
     const cwd = project.workspaceRoot;
     const listed = yield* driver
       .execute({
@@ -338,10 +330,56 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.orElseSucceed(() => null));
       }
+      // A machine that takes the work over continues the pushed commits: fetch the
+      // remote head of this branch first and fall back to main only for a branch
+      // that was never pushed. Reading the remote head is what makes takeover lossless.
+      const remoteHead = yield* git
+        .fetchWorktreeBaseCommit({ cwd, refName: branch })
+        .pipe(Effect.orElseSucceed(() => null));
       const existing = yield* git
         .listLocalBranchNames(cwd)
         .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
       if (existing.includes(branch)) {
+        if (remoteHead !== null) {
+          // A stale local branch fast-forwards to the pushed head; a diverged one is
+          // kept, since either direction could hold unpushed work.
+          const localSha = yield* driver
+            .execute({
+              operation: "DispatchSession.localBranchHead",
+              cwd,
+              args: ["rev-parse", "--verify", `refs/heads/${branch}`],
+              allowNonZeroExit: true,
+            })
+            .pipe(Effect.orElseSucceed(() => null));
+          const ancestor = yield* driver
+            .execute({
+              operation: "DispatchSession.localBranchAncestor",
+              cwd,
+              args: [
+                "merge-base",
+                "--is-ancestor",
+                localSha?.stdout.trim() ?? "",
+                remoteHead.commitSha,
+              ],
+              allowNonZeroExit: true,
+            })
+            .pipe(Effect.orElseSucceed(() => null));
+          if (
+            ancestor !== null &&
+            ancestor.exitCode === 0 &&
+            localSha !== null &&
+            localSha.stdout.trim() !== remoteHead.commitSha
+          ) {
+            yield* driver
+              .execute({
+                operation: "DispatchSession.advanceStaleBranch",
+                cwd,
+                args: ["branch", "--force", "--", branch, remoteHead.commitSha],
+                allowNonZeroExit: true,
+              })
+              .pipe(Effect.orElseSucceed(() => null));
+          }
+        }
         const reused = yield* git
           .createWorktree({
             cwd,
@@ -352,9 +390,11 @@ const make = Effect.gen(function* () {
         if (Exit.isFailure(reused)) return yield* failed("worktree was not created");
         worktreePath = reused.value.worktree.path;
       } else {
-        const base = yield* git
-          .fetchWorktreeBaseCommit({ cwd, refName: "main" })
-          .pipe(Effect.orElseSucceed(() => null));
+        const base =
+          remoteHead ??
+          (yield* git
+            .fetchWorktreeBaseCommit({ cwd, refName: "main" })
+            .pipe(Effect.orElseSucceed(() => null)));
         if (base === null) return yield* failed("remote base main is unavailable");
         const created = yield* git
           .createWorktree({

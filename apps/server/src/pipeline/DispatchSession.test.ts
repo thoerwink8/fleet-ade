@@ -28,6 +28,7 @@ import { PipelineGitHubIssues, type PipelineIssue } from "./GitHubIssues.ts";
 import * as ClaimLease from "./claimLease.ts";
 import { PipelineRuns, PipelineUsage, layer as runsLayer } from "./PipelineRuns.ts";
 import { layerPortsDefault } from "./intakeGates.ts";
+import { worktreeBranch } from "./repoAllowlist.ts";
 import { SessionEndInbox, layer as inboxLayer, type SessionEndStatus } from "./SessionEndInbox.ts";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -82,6 +83,13 @@ interface FakeGit {
   readonly branches: Set<string>;
   /** branch → checkout; prunable means the directory is gone but the registration remains. */
   readonly checkouts: Map<string, { readonly path: string; readonly prunable: boolean }>;
+  /** branch → pushed head sha; a branch absent here was never pushed. */
+  readonly remoteHeads: Map<string, string>;
+  readonly creations: Array<{
+    readonly refName: string;
+    readonly newRefName?: string;
+    readonly baseRefName?: string;
+  }>;
 }
 
 class FakeWorktreeError extends Schema.TaggedError<FakeWorktreeError>()("FakeWorktreeError", {
@@ -143,8 +151,15 @@ const sessionLayer = (
     }),
   );
   const git = Layer.succeed(GitWorkflowService.GitWorkflowService, {
-    fetchWorktreeBaseCommit: () =>
-      Effect.succeed({ commitSha: "base", remoteRefName: "origin/main" }),
+    fetchWorktreeBaseCommit: (input: { readonly refName: string }) => {
+      const pushed = fake.remoteHeads.get(input.refName);
+      if (input.refName === "main") {
+        return Effect.succeed({ commitSha: "base", remoteRefName: "origin/main" });
+      }
+      return pushed === undefined
+        ? Effect.succeed(null)
+        : Effect.succeed({ commitSha: pushed, remoteRefName: `origin/${input.refName}` });
+    },
     createWorktree: (input: VcsCreateWorktreeInput) => {
       const branch = input.newRefName ?? input.refName;
       const path = `/worktrees/${branch}`;
@@ -165,6 +180,11 @@ const sessionLayer = (
       }
       fake.branches.add(branch);
       fake.checkouts.set(branch, { path, prunable: false });
+      fake.creations.push({
+        refName: input.refName,
+        ...(input.newRefName === undefined ? {} : { newRefName: input.newRefName }),
+        ...(input.baseRefName === undefined ? {} : { baseRefName: input.baseRefName }),
+      });
       return Ref.update(created, (current) => [...current, branch]).pipe(
         Effect.as({ worktree: { path, refName: branch } }),
       );
@@ -253,7 +273,12 @@ const run = <E, R>(
     const opened = yield* Ref.make<ReadonlyArray<DispatchSession.DispatchedSession>>([]);
     const created = yield* Ref.make<ReadonlyArray<string>>([]);
     const visible = yield* Ref.make(issues);
-    const git: FakeGit = { branches: new Set(), checkouts: new Map() };
+    const git: FakeGit = {
+      branches: new Set(),
+      checkouts: new Map(),
+      remoteHeads: new Map(),
+      creations: [],
+    };
     yield* body({ opened, created, visible, git }).pipe(
       Effect.provide(sessionLayer(patch, visible, opened, created, git, options)),
     );
@@ -427,7 +452,7 @@ describe("DispatchSession", () => {
     run(enabled, [issue(5)], ({ opened, created }) =>
       Effect.gen(function* () {
         const first = yield* openClaimed;
-        const branch = DispatchSession.sessionBranch(5, "fix tests");
+        const branch = worktreeBranch("thoerwink8/fleet-ade", 5);
         assert.deepEqual(yield* Ref.get(created), [branch]);
         const sessions = yield* Ref.get(opened);
         assert.strictEqual(sessions.length, 1);
@@ -522,7 +547,7 @@ describe("DispatchSession", () => {
   it.effect("分支已存在但没人占着时沿用这条分支而不新建", () =>
     run(enabled, [issue(5)], ({ created, opened, git }) =>
       Effect.gen(function* () {
-        const branch = DispatchSession.sessionBranch(5, "fix tests");
+        const branch = worktreeBranch("thoerwink8/fleet-ade", 5);
         git.branches.add(branch);
         yield* (yield* PipelineRuns).tick;
         yield* (yield* DispatchSession.DispatchSession).tick;
@@ -541,11 +566,10 @@ describe("DispatchSession", () => {
         // The issue title can be edited after the run was claimed; the branch must not move.
         yield* Ref.set(visible, [issue(5, "renamed title")]);
         yield* (yield* DispatchSession.DispatchSession).tick;
-        const branch = DispatchSession.sessionBranch(5, "fix tests");
+        const branch = worktreeBranch("thoerwink8/fleet-ade", 5);
         const session = (yield* Ref.get(opened))[0];
         assert.strictEqual(session?.branch, branch);
-        const runRow = (yield* (yield* PipelineRuns).list).runs[0];
-        assert.strictEqual(DispatchSession.sessionBranch(5, runRow?.title ?? ""), branch);
+        assert.strictEqual(branch, "pipeline/5");
       }),
     ),
   );
@@ -553,7 +577,7 @@ describe("DispatchSession", () => {
   it.effect("登记还在目录已删的工作树不复用，清掉登记后重新建树", () =>
     run(enabled, [issue(5)], ({ created, opened, git }) =>
       Effect.gen(function* () {
-        const branch = DispatchSession.sessionBranch(5, "fix tests");
+        const branch = worktreeBranch("thoerwink8/fleet-ade", 5);
         git.branches.add(branch);
         git.checkouts.set(branch, { path: `/worktrees/${branch}`, prunable: true });
         yield* (yield* PipelineRuns).tick;
@@ -641,6 +665,41 @@ describe("DispatchSession", () => {
         assert.strictEqual(kept?.renewedOnce, true);
         assert.strictEqual(kept?.id !== next?.id, true);
         assert.strictEqual(listed.filter((item) => item.status === "session").length, 1);
+      }),
+    ),
+  );
+
+  it.effect("接手的机器从远端分支头继续建树而不是从 main", () =>
+    run(enabled, [issue(5)], ({ opened, git }) =>
+      Effect.gen(function* () {
+        // The first machine pushed two commits before its lease expired; this machine
+        // never saw the branch locally.
+        git.remoteHeads.set("pipeline/5", "pushed-sha");
+        yield* (yield* PipelineRuns).tick;
+        yield* (yield* DispatchSession.DispatchSession).tick;
+        const session = (yield* Ref.get(opened))[0];
+        assert.strictEqual(session?.branch, "pipeline/5");
+        assert.deepStrictEqual(git.creations, [
+          {
+            refName: "pushed-sha",
+            newRefName: "pipeline/5",
+            baseRefName: "refs/remotes/origin/pipeline/5",
+          },
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("从没推过的分支仍然从 main 建树", () =>
+    run(enabled, [issue(5)], ({ opened, git }) =>
+      Effect.gen(function* () {
+        yield* (yield* PipelineRuns).tick;
+        yield* (yield* DispatchSession.DispatchSession).tick;
+        const session = (yield* Ref.get(opened))[0];
+        assert.strictEqual(session?.branch, "pipeline/5");
+        assert.deepStrictEqual(git.creations, [
+          { refName: "base", newRefName: "pipeline/5", baseRefName: "refs/remotes/origin/main" },
+        ]);
       }),
     ),
   );

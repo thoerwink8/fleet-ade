@@ -10,19 +10,11 @@ export const parseRepo = parsePipelineRepo;
 
 export const isDefaultRepo = (slug: string): boolean => slug === DEFAULT_REPO;
 
-const branchFragment = (title: string): string => {
-  const fragment = title
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32)
-    .replace(/-+$/g, "");
-  return fragment.length > 0 ? fragment : "issue";
-};
-
-/** Default repository keeps `pipeline/<issue>-<short>`. Every other repository uses `local/`. */
-export const worktreeBranch = (repository: string, issueNumber: number, title: string): string =>
-  `${isDefaultRepo(repository) ? "pipeline" : "local"}/${issueNumber}-${branchFragment(title)}`;
+/**
+ * The branch name derives from the repository and issue alone: the issue title can be
+ * edited after the first attempt, a machine that takes the work over must reopen the
+ * same branch without ever having seen that title, and repeating the derivation on any
+ * machine must name the same branch.
+ */
+export const worktreeBranch = (repository: string, issueNumber: number): string =>
+  `${isDefaultRepo(repository) ? "pipeline" : "local"}/${issueNumber}`;

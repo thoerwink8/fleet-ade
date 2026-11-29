@@ -54,6 +54,15 @@ export interface FleetCaller {
   readonly sessionId: string;
   readonly environmentId: string;
 }
+export interface FleetClaimConfirmInput {
+  readonly repo: string;
+  readonly issue: number;
+  readonly taskId: string;
+  readonly attempt: number;
+  readonly fencing: string;
+}
+
+export type FleetLeaseHoldConfirmation = "held" | "missing" | "mismatch";
 
 export class FleetClaims extends Context.Service<
   FleetClaims,
@@ -75,6 +84,14 @@ export class FleetClaims extends Context.Service<
       caller: FleetCaller,
       input: FleetClaimStatusInput,
     ) => Effect.Effect<FleetClaimStatusResult, FleetClaimsError>;
+    /**
+     * Read-only lease check for a write that is about to leave this machine.
+     * Expiry and release alone do not forfeit the row: nothing else can hold it
+     * until a new claim bumps the attempt, and that bump is what flips the answer.
+     */
+    readonly confirm: (
+      input: FleetClaimConfirmInput,
+    ) => Effect.Effect<FleetLeaseHoldConfirmation, FleetClaimsError>;
     readonly heartbeat: (
       environmentId: string,
       input: FleetClaimHeartbeatInput,
@@ -235,7 +252,10 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
             current.task_status === "completed" &&
             current.parent_task_id !== null
           ) {
-            return { outcome: "already-completed" as const, claim: toClaim(current) };
+            return {
+              outcome: "already-completed" as const,
+              claim: sameEnvironment(current, caller) ? toClaim(current) : null,
+            };
           }
           const attempt = (current?.attempt ?? 0) + 1;
           const fencing = String(attempt);
@@ -384,7 +404,15 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
             return { outcome: "stale" as const, claim: null };
           }
           // Status is the holder's per-attempt fact; expiry alone must not lose
-          // a completion that raced the takeover decision, fencing does.
+          // a completion that raced the takeover decision, fencing does. Completed
+          // and cancelled are terminal: a late report must not reopen the attempt
+          // for redispatch; identical retries record, failed stays correctable.
+          if (
+            (current.task_status === "completed" || current.task_status === "cancelled") &&
+            current.task_status !== input.status
+          ) {
+            return { outcome: "stale" as const, claim: null };
+          }
           yield* sql`
             UPDATE node_claims SET task_status = ${input.status}
             WHERE repo = ${repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
@@ -396,6 +424,23 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
             outcome: "recorded" as const,
             claim: toClaim({ ...current, task_status: input.status }),
           };
+        }),
+      )
+      .pipe(Effect.mapError(asFleetClaimsError));
+  });
+
+  const confirm = Effect.fn("FleetClaims.confirm")(function* (input: FleetClaimConfirmInput) {
+    const repo = yield* canonicalRepo(input.repo);
+    const key = { repo, issue: input.issue, taskId: input.taskId };
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* requireCoordinator;
+          const current = (yield* read(key))[0];
+          if (current === undefined) return "missing" as const;
+          return current.attempt === input.attempt && current.fencing === input.fencing
+            ? ("held" as const)
+            : ("mismatch" as const);
         }),
       )
       .pipe(Effect.mapError(asFleetClaimsError));
@@ -520,7 +565,15 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
     return { sequence: input.sequence, results };
   });
 
-  return FleetClaims.of({ claim, renew, release, reportStatus, heartbeat, requireCoordinator });
+  return FleetClaims.of({
+    claim,
+    renew,
+    release,
+    reportStatus,
+    confirm,
+    heartbeat,
+    requireCoordinator,
+  });
 });
 
 /** Same service on the caller's ambient SqlClient: one connection per ledger. */

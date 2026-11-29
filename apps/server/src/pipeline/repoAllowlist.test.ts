@@ -477,10 +477,7 @@ describe("repo allowlist", () => {
       yield* dispatch.tick;
       yield* dispatch.tick;
       assert.equal(created.opened, 2);
-      assert.deepStrictEqual([first, created.branches[0]].sort(), [
-        "local/7-fix-tests",
-        "pipeline/7-fix-tests",
-      ]);
+      assert.deepStrictEqual([first, created.branches[0]].sort(), ["local/7", "pipeline/7"]);
       assert.equal(
         remote.calls.some(
           (call) => call.method === "POST" && call.path.startsWith("repos/thoerwink8/fleet-ade/"),

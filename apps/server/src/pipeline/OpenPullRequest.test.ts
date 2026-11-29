@@ -45,7 +45,7 @@ import { layerPortsDefault } from "./intakeGates.ts";
 
 const ENDED_AT = "1970-01-01T01:00:00.000Z";
 const SHA = "abc123";
-const BRANCH = "pipeline/6-fix-tests";
+const BRANCH = "pipeline/6";
 const SUCCESS = "1111111";
 const RED = "2222222";
 const MISSING = "3333333";
@@ -167,7 +167,7 @@ describe("OpenPullRequest", () => {
           "claimed",
         );
         const drafts = yield* Ref.get(opened);
-        assert.strictEqual(drafts[0]?.branch, "local/6-fix-tests");
+        assert.strictEqual(drafts[0]?.branch, "local/6");
         assert.strictEqual(drafts[0]?.cwd, "/wt/acme");
         assert.deepStrictEqual(targets, [{ headSha: SHA, repository: "acme/widgets" }]);
       }).pipe(

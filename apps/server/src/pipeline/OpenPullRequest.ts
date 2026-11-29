@@ -17,11 +17,10 @@ import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import { PipelineBudget } from "./budget.ts";
-import { sessionBranch } from "./DispatchSession.ts";
+import { parseRepo, worktreeBranch } from "./repoAllowlist.ts";
 import { PIPELINE_HOST, PipelineGitHubIssues, layer as issuesLayer } from "./GitHubIssues.ts";
 import { PipelineRuns, type PipelineRunNote } from "./PipelineRuns.ts";
 import { shouldAdvancePipelineRun } from "./pipelineAdvance.ts";
-import { parseRepo } from "./repoAllowlist.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 
 const BASE_BRANCH = "main";
@@ -443,7 +442,7 @@ const make = Effect.gen(function* () {
         const opened = yield* opener
           .open({
             cwd,
-            branch: sessionBranch(run.issueNumber, run.title, run.repository),
+            branch: worktreeBranch(run.repository, run.issueNumber),
             title: run.title,
             issueBody: issue.value.body,
             headSha,
