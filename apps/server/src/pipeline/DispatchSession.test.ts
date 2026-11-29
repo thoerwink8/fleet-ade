@@ -769,7 +769,8 @@ describe("DispatchSession", () => {
         assert.strictEqual(waiting.length, 1);
         assert.strictEqual(waiting[0]?.status, "claimed");
         assert.strictEqual(waiting[0]?.renewedOnce, false);
-        assert.strictEqual(waiting[0]?.detail, null);
+        // 等的时候看板上要知道在等什么。
+        assert.strictEqual(waiting[0]?.detail, "读不到远端分支头，下一轮重试");
 
         // 再抖一次也一样：续期次数不动，整单不会因此卡住。
         yield* (yield* DispatchSession.DispatchSession).tick;
@@ -777,7 +778,7 @@ describe("DispatchSession", () => {
         assert.strictEqual(stillWaiting[0]?.status, "claimed");
         assert.strictEqual(stillWaiting[0]?.renewedOnce, false);
 
-        // 远端读得到之后照常从推送的头建树接上，不用人工解锁。
+        // 远端读得到之后照常从推送的头建树接上，失败轮的原因一并清掉。
         git.unreadable.delete(branch);
         yield* (yield* DispatchSession.DispatchSession).tick;
         const session = (yield* Ref.get(opened))[0];
@@ -789,6 +790,39 @@ describe("DispatchSession", () => {
             baseRefName: `refs/remotes/origin/${branch}`,
           },
         ]);
+        const recovered = (yield* (yield* PipelineRuns).list).runs;
+        assert.strictEqual(recovered[0]?.detail, null);
+      }),
+    ),
+  );
+
+  it.effect("连续读不到走正常的会话失败路径：先续一次，再失败才彻底卡住", () =>
+    run(enabled, [issue(5)], ({ created, git }) =>
+      Effect.gen(function* () {
+        const branch = worktreeBranch("thoerwink8/fleet-ade", 5);
+        git.remoteHeads.set(branch, "pushed-sha");
+        git.unreadable.add(branch);
+        yield* (yield* PipelineRuns).tick;
+        yield* (yield* DispatchSession.DispatchSession).tick;
+        yield* (yield* DispatchSession.DispatchSession).tick;
+        yield* (yield* DispatchSession.DispatchSession).tick;
+
+        // 会话失败的既有恢复路径先续一次：回到认领态，续期计数用掉。
+        const renewed = (yield* (yield* PipelineRuns).list).runs;
+        assert.strictEqual(renewed.length, 1);
+        assert.strictEqual(renewed[0]?.status, "claimed");
+        assert.strictEqual(renewed[0]?.renewedOnce, true);
+        assert.strictEqual(renewed[0]?.detail, "已续一次");
+
+        // 续完还是读不到：再连续三轮，第二次失败就不再续，彻底卡住，原因写满。
+        yield* (yield* DispatchSession.DispatchSession).tick;
+        yield* (yield* DispatchSession.DispatchSession).tick;
+        yield* (yield* DispatchSession.DispatchSession).tick;
+        const listed = (yield* (yield* PipelineRuns).list).runs;
+        assert.strictEqual(listed[0]?.status, "stuck");
+        assert.strictEqual(listed[0]?.stuckReason, "会话失败");
+        assert.strictEqual(listed[0]?.detail, "连续 3 轮读不到远端分支头，无法接手");
+        assert.deepStrictEqual(yield* Ref.get(created), []);
       }),
     ),
   );
