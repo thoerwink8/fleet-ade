@@ -22,6 +22,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
@@ -112,6 +113,14 @@ export class ManagedProjectFolders extends Context.Service<
   {
     readonly scratchRoot: Effect.Effect<Option.Option<string>>;
     readonly ensureScratchProject: Effect.Effect<{ readonly projectId: ProjectId }, ScratchError>;
+    /**
+     * A project whose workspace is its own Git repository. Threads without a project stay off
+     * when the data directory sits inside a checkout; this is the workspace that does not inherit it.
+     */
+    readonly ensureStandaloneProject: Effect.Effect<
+      { readonly projectId: ProjectId },
+      ScratchError
+    >;
     readonly isScratchProject: (projectId: ProjectId) => Effect.Effect<boolean>;
     readonly folderForThread: (input: {
       readonly projectId: ProjectId;
@@ -342,6 +351,78 @@ const make = Effect.gen(function* () {
     },
   );
 
+  // A folder under the home is still inside the enclosing checkout. Git stops walking at this
+  // nested repository, so status and checkpoints stay here instead of the checkout that holds the home.
+  // Two callers running `git init` in the same folder at once collide on the template files
+  // ("cannot copy ... File exists", exit 128). One at a time, the second finds the repository.
+  const standaloneLock = yield* Semaphore.make(1);
+  const ensureStandaloneProject: ManagedProjectFolders["Service"]["ensureStandaloneProject"] =
+    standaloneLock
+      .withPermits(1)(
+        Effect.gen(function* () {
+          const workspaceRoot = path.resolve(config.baseDir, "coordinator");
+          yield* makeScratchFolder(workspaceRoot);
+          const detected = yield* gitWorkflow.repositoryRoot(workspaceRoot).pipe(
+            Effect.catchIf(isGitMissing, () => Effect.succeed(null)),
+            Effect.mapError((cause) => new ScratchProjectError({ workspaceRoot, cause })),
+          );
+          const [detectedPath, workspacePath] = yield* Effect.all([
+            detected === null
+              ? Effect.succeed(null)
+              : fileSystem
+                  .realPath(detected)
+                  .pipe(Effect.orElseSucceed(() => path.resolve(detected))),
+            fileSystem.realPath(workspaceRoot).pipe(Effect.orElseSucceed(() => workspaceRoot)),
+          ]);
+          if (detectedPath !== workspacePath) {
+            const configured = yield* git
+              .readConfigValue(workspaceRoot, "init.defaultBranch")
+              .pipe(Effect.orElseSucceed(() => null));
+            const branch = configured?.trim() || "main";
+            const init = yield* git
+              .execute({
+                operation: "ManagedProjectFolders.init",
+                cwd: workspaceRoot,
+                args: ["init", `--initial-branch=${branch}`],
+                allowNonZeroExit: true,
+                timeoutMs: 10_000,
+              })
+              .pipe(Effect.mapError((cause) => new ScratchProjectError({ workspaceRoot, cause })));
+            if (init.exitCode !== 0) {
+              // The generic git error keeps only the stderr length; the text is what names the cause.
+              return yield* new ScratchProjectError({
+                workspaceRoot,
+                cause: new Error(
+                  `git init exited with ${init.exitCode}: ${init.stderr.trim().slice(0, 500)}`,
+                ),
+              });
+            }
+          }
+          const id = yield* random
+            .uuidV4()
+            .pipe(Effect.mapError((cause) => new ScratchProjectError({ workspaceRoot, cause })));
+          const bootstrapped = yield* projects
+            .bootstrap({
+              commandId: CommandId.make(`coordinator-project:${id}`),
+              projectId: ProjectId.make(id),
+              title: "协调者",
+              workspaceRoot,
+            })
+            .pipe(
+              Effect.catchTags({
+                ProjectConflictError: (conflict) =>
+                  Effect.succeed({
+                    project: { id: conflict.conflictingProjectId },
+                    created: false,
+                  }),
+              }),
+              Effect.mapError((cause) => new ScratchProjectError({ workspaceRoot, cause })),
+            );
+          return { projectId: bootstrapped.project.id };
+        }),
+      )
+      .pipe(Effect.withSpan("ManagedProjectFolders.ensureStandaloneProject"));
+
   const isScratchRoot = (projectId: ProjectId, root: string) =>
     projects.getById(projectId).pipe(
       Effect.map(
@@ -534,6 +615,7 @@ const make = Effect.gen(function* () {
   return ManagedProjectFolders.of({
     scratchRoot,
     ensureScratchProject,
+    ensureStandaloneProject,
     isScratchProject,
     folderForThread,
     namedProjectsRoot,
