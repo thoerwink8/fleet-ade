@@ -76,6 +76,7 @@ export function fleetStaleReason(
   if (!row.stale || row.staleReason === "environment offline") return null;
   if (row.staleReason === "lease lost") return "出错了 · 这台电脑已不在处理这单";
   if (row.staleReason === "awaiting machine") return "等机器 · 没有可用的执行机";
+  if (row.staleReason === "redispatch cap reached") return "重试到头 · 不再自动重派";
   return "出错了 · 信息可能过时";
 }
 
