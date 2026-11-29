@@ -2275,7 +2275,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       };
       const tokenUsage = (last: typeof first | typeof second) => ({
         last,
-        total: { ...last, cacheWriteInputTokens: last.cacheWriteInputTokens ?? 0 },
+        total: {
+          ...last,
+          cacheWriteInputTokens: "cacheWriteInputTokens" in last ? last.cacheWriteInputTokens : 0,
+        },
         modelContextWindow: 200_000,
       });
       const harness = yield* makeCodexReplayHarness(

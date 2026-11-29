@@ -9,7 +9,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 const layer = it.layer(Layer.mergeAll(NodeSqliteClient.layer({ filename: ":memory:" })));
 
 const insertProviderTurn = (
-  sql: SqlClient.SqlClient["Service"],
+  sql: SqlClient.SqlClient,
   input: {
     readonly providerTurnId: string;
     readonly ordinal: number;

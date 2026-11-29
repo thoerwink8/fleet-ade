@@ -30,6 +30,10 @@ const advertisedCommandNames = (process.env.T3_ACP_AVAILABLE_COMMANDS ?? "")
   .filter((name) => name.length > 0);
 const loadedCommandNames = process.env.T3_ACP_LOADED_COMMANDS?.split(",").filter(Boolean);
 const emitToolCalls = process.env.T3_ACP_EMIT_TOOL_CALLS === "1";
+const promptUsageJson = process.env.T3_ACP_PROMPT_USAGE_JSON;
+const promptUsage: AcpCompat.Usage | undefined =
+  promptUsageJson === undefined ? undefined : (JSON.parse(promptUsageJson) as AcpCompat.Usage);
+
 const emitInterleavedAssistantToolCalls =
   process.env.T3_ACP_EMIT_INTERLEAVED_ASSISTANT_TOOL_CALLS === "1";
 const emitV2Fidelity = process.env.T3_ACP_EMIT_V2_FIDELITY === "1";
@@ -484,12 +488,6 @@ const program = Effect.gen(function* () {
         ],
       },
     });
-
-  const promptUsageJson = process.env.T3_ACP_PROMPT_USAGE_JSON;
-  const promptUsage =
-    promptUsageJson === undefined
-      ? undefined
-      : (JSON.parse(promptUsageJson) as NonNullable<AcpSchema.PromptResponse["usage"]>);
 
   const finishPrompt = (
     targetSessionId: string,
