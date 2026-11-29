@@ -1380,7 +1380,6 @@ describe("PullRequestSyncReactor", () => {
             settledAt: at,
             lastVisitedAt: null,
             deletedAt: null,
-            sealedAt: null,
           },
         });
         yield* Queue.take(fixture.snapshotReads);
