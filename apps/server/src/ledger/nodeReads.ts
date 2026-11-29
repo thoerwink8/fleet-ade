@@ -221,6 +221,8 @@ export const migrate = Effect.gen(function* () {
           renew_idempotency_key TEXT,
           renew_lease_until TEXT,
           release_idempotency_key TEXT,
+          parent_task_id TEXT,
+          task_status TEXT NOT NULL DEFAULT 'working',
           PRIMARY KEY (repo, issue, task_id)
         )
       `;
@@ -284,6 +286,12 @@ export const migrate = Effect.gen(function* () {
         }[];
         if (!migrated.some((column) => column.name === "holder_environment")) {
           yield* sql`ALTER TABLE node_claims ADD COLUMN holder_environment TEXT`;
+        }
+        if (!migrated.some((column) => column.name === "parent_task_id")) {
+          yield* sql`ALTER TABLE node_claims ADD COLUMN parent_task_id TEXT`;
+        }
+        if (!migrated.some((column) => column.name === "task_status")) {
+          yield* sql`ALTER TABLE node_claims ADD COLUMN task_status TEXT NOT NULL DEFAULT 'working'`;
         }
       }
     }),

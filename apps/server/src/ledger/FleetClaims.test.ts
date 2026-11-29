@@ -661,3 +661,287 @@ it.effect("心跳带相同任期不被发送方名字的平局裁决顶掉协调
     });
   }).pipe(Effect.provide(ledgerLayer)),
 );
+
+const claimInput = (taskId: string, idempotencyKey: string, parentTaskId?: string) => ({
+  repo: "example/one",
+  issue: 7,
+  taskId,
+  idempotencyKey,
+  ...(parentTaskId === undefined ? {} : { parentTaskId }),
+});
+
+const statusInput = (
+  taskId: string,
+  attempt: number,
+  fencing: string,
+  status: "working" | "completed" | "failed" | "interrupted" | "cancelled",
+) => ({
+  repo: "example/one",
+  issue: 7,
+  taskId,
+  attempt,
+  fencing,
+  status,
+});
+
+it.effect("子任务登记挂在父活下，各自带独立租约 attempt fencing 和状态", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const root = yield* claims.claim(caller("node-a"), claimInput("root", "claim-root"));
+    assert.strictEqual(root.outcome, "claimed");
+    assert.strictEqual(root.claim?.parentTaskId, undefined);
+    assert.strictEqual(root.claim?.status, "working");
+
+    const child1 = yield* claims.claim(
+      caller("node-b"),
+      claimInput("child-1", "claim-child-1", "root"),
+    );
+    assert.strictEqual(child1.outcome, "claimed");
+    assert.strictEqual(child1.claim?.parentTaskId, "root");
+    assert.strictEqual(child1.claim?.status, "working");
+    assert.strictEqual(child1.claim?.attempt, 1);
+
+    const child2 = yield* claims.claim(
+      caller("node-c"),
+      claimInput("child-2", "claim-child-2", "root"),
+    );
+    assert.strictEqual(child2.outcome, "claimed");
+    assert.strictEqual(child2.claim?.parentTaskId, "root");
+
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{
+      readonly task_id: string;
+      readonly attempt: number;
+      readonly task_status: string;
+      readonly parent_task_id: string | null;
+    }>`
+      SELECT task_id, attempt, task_status, parent_task_id FROM node_claims ORDER BY task_id
+    `;
+    assert.deepEqual(
+      rows.map((row) => [row.task_id, row.attempt, row.task_status, row.parent_task_id]),
+      [
+        ["child-1", 1, "working", "root"],
+        ["child-2", 1, "working", "root"],
+        ["root", 1, "working", null],
+      ],
+    );
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("冲突的父号和自我父号登记被拒绝", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    yield* claims.claim(caller("node-b"), claimInput("child-1", "claim-child-1", "root"));
+    const conflict = yield* claims
+      .claim(caller("node-c"), claimInput("child-1", "claim-other-parent", "sibling"))
+      .pipe(Effect.flip);
+    assert.strictEqual(conflict.reason, "parent-mismatch");
+    const selfParent = yield* claims
+      .claim(caller("node-c"), claimInput("child-2", "claim-self", "child-2"))
+      .pipe(Effect.flip);
+    assert.strictEqual(selfParent.reason, "parent-mismatch");
+    const sql = yield* SqlClient.SqlClient;
+    assert.strictEqual((yield* sql`SELECT COUNT(*) AS count FROM node_claims`)[0]?.count, 1);
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("单子任务过期重派只动那个 taskId，兄弟和父活不动", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const root = yield* claims.claim(caller("node-a"), claimInput("root", "claim-root"));
+    const child1 = yield* claims.claim(
+      caller("node-b"),
+      claimInput("child-1", "claim-child-1", "root"),
+    );
+    const child2 = yield* claims.claim(
+      caller("node-c"),
+      claimInput("child-2", "claim-child-2", "root"),
+    );
+    yield* TestClock.adjust("91 seconds");
+
+    const redispatched = yield* claims.claim(
+      caller("node-d"),
+      claimInput("child-1", "claim-child-1-again"),
+    );
+    assert.strictEqual(redispatched.outcome, "claimed");
+    assert.strictEqual(redispatched.claim?.attempt, 2);
+    assert.strictEqual(redispatched.claim?.fencing, "2");
+    assert.strictEqual(redispatched.claim?.parentTaskId, "root");
+    assert.strictEqual(redispatched.claim?.holderEnvironment, "node-d");
+    assert.strictEqual(redispatched.claim?.status, "working");
+
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{
+      readonly task_id: string;
+      readonly attempt: number;
+      readonly holder_environment: string | null;
+      readonly lease_until: string;
+    }>`
+      SELECT task_id, attempt, holder_environment, lease_until FROM node_claims ORDER BY task_id
+    `;
+    const byTask = new Map(rows.map((row) => [row.task_id, row]));
+    assert.strictEqual(byTask.get("child-2")?.attempt, 1);
+    assert.strictEqual(byTask.get("child-2")?.holder_environment, "node-c");
+    assert.strictEqual(byTask.get("child-2")?.lease_until, child2.claim?.leaseUntil);
+    assert.strictEqual(byTask.get("root")?.attempt, 1);
+    assert.strictEqual(byTask.get("root")?.holder_environment, "node-a");
+    assert.strictEqual(byTask.get("root")?.lease_until, root.claim?.leaseUntil);
+    assert.strictEqual(child1.claim?.attempt, 1);
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("同一 taskId 同一 attempt 的重复登记和续期得到确定结果", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const registered = yield* claims.claim(
+      caller("node-b"),
+      claimInput("child-1", "register-child-1", "root"),
+    );
+    yield* TestClock.adjust("10 seconds");
+    const replay = yield* claims.claim(
+      caller("node-b"),
+      claimInput("child-1", "register-child-1", "root"),
+    );
+    assert.strictEqual(replay.outcome, "claimed");
+    assert.deepEqual(replay.claim, registered.claim);
+
+    const lease = input("child-1", "renew-once", 1, registered.claim!.fencing);
+    const renewed = yield* claims.renew(caller("node-b"), lease);
+    yield* TestClock.adjust("10 seconds");
+    assert.deepEqual(yield* claims.renew(caller("node-b"), lease), renewed);
+    assert.strictEqual(
+      (yield* claims.claim(caller("node-b"), claimInput("child-1", "register-child-1", "root")))
+        .claim?.attempt,
+      1,
+    );
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("旧 attempt 的登记重放、续期和状态写都被接管结果拒绝", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const first = yield* claims.claim(
+      caller("node-b"),
+      claimInput("child-1", "register-child-1", "root"),
+    );
+    yield* TestClock.adjust("91 seconds");
+    const second = yield* claims.claim(
+      caller("node-d"),
+      claimInput("child-1", "register-takeover"),
+    );
+    assert.strictEqual(second.claim?.attempt, 2);
+
+    const replayedRegistration = yield* claims.claim(
+      caller("node-b"),
+      claimInput("child-1", "register-child-1", "root"),
+    );
+    assert.strictEqual(replayedRegistration.outcome, "already-held");
+    assert.strictEqual(replayedRegistration.claim, null);
+
+    const oldLease = {
+      repo: "example/one",
+      issue: 7,
+      taskId: "child-1",
+      attempt: first.claim!.attempt,
+      fencing: first.claim!.fencing,
+      idempotencyKey: "renew-old",
+    };
+    assert.strictEqual((yield* claims.renew(caller("node-b"), oldLease)).outcome, "stale");
+    assert.strictEqual(
+      (yield* claims.reportStatus(
+        caller("node-b"),
+        statusInput("child-1", first.claim!.attempt, first.claim!.fencing, "failed"),
+      )).outcome,
+      "stale",
+    );
+
+    const recorded = yield* claims.reportStatus(
+      caller("node-d"),
+      statusInput("child-1", second.claim!.attempt, second.claim!.fencing, "working"),
+    );
+    assert.strictEqual(recorded.outcome, "recorded");
+    const sql = yield* SqlClient.SqlClient;
+    assert.strictEqual(
+      (yield* sql`SELECT attempt FROM node_claims WHERE task_id = 'child-1'`)[0]?.attempt,
+      2,
+    );
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("状态上报幂等，未接管的过期租约仍收终态", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const held = yield* claims.claim(
+      caller("node-b"),
+      claimInput("child-1", "register-child-1", "root"),
+    );
+    const report = statusInput("child-1", held.claim!.attempt, held.claim!.fencing, "failed");
+    const first = yield* claims.reportStatus(caller("node-b"), report);
+    assert.strictEqual(first.outcome, "recorded");
+    assert.strictEqual(first.claim?.status, "failed");
+    const repeat = yield* claims.reportStatus(caller("node-b"), report);
+    assert.strictEqual(repeat.outcome, "recorded");
+    assert.strictEqual(repeat.claim?.status, "failed");
+
+    yield* TestClock.adjust("91 seconds");
+    const late = yield* claims.reportStatus(
+      caller("node-b"),
+      statusInput("child-1", held.claim!.attempt, held.claim!.fencing, "completed"),
+    );
+    assert.strictEqual(late.outcome, "recorded");
+    assert.strictEqual(late.claim?.status, "completed");
+    const sql = yield* SqlClient.SqlClient;
+    assert.strictEqual(
+      (yield* sql`SELECT task_status FROM node_claims WHERE task_id = 'child-1'`)[0]?.task_status,
+      "completed",
+    );
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("完成的子任务拒绝重派，失败和取消的子任务到期后可重派，根活不受完成态限制", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const completed = yield* claims.claim(
+      caller("node-b"),
+      claimInput("child-done", "register-done", "root"),
+    );
+    yield* claims.reportStatus(
+      caller("node-b"),
+      statusInput("child-done", completed.claim!.attempt, completed.claim!.fencing, "completed"),
+    );
+    const failed = yield* claims.claim(
+      caller("node-b"),
+      claimInput("child-failed", "register-failed", "root"),
+    );
+    yield* claims.reportStatus(
+      caller("node-b"),
+      statusInput("child-failed", failed.claim!.attempt, failed.claim!.fencing, "failed"),
+    );
+    const root = yield* claims.claim(caller("node-a"), claimInput("root", "register-root"));
+    yield* claims.reportStatus(
+      caller("node-a"),
+      statusInput("root", root.claim!.attempt, root.claim!.fencing, "completed"),
+    );
+    yield* TestClock.adjust("91 seconds");
+
+    const blocked = yield* claims.claim(caller("node-c"), claimInput("child-done", "claim-done"));
+    assert.strictEqual(blocked.outcome, "already-completed");
+    assert.strictEqual(blocked.claim?.attempt, 1);
+    const redispatched = yield* claims.claim(
+      caller("node-c"),
+      claimInput("child-failed", "claim-failed"),
+    );
+    assert.strictEqual(redispatched.outcome, "claimed");
+    assert.strictEqual(redispatched.claim?.attempt, 2);
+    assert.strictEqual(redispatched.claim?.status, "working");
+    const rootAgain = yield* claims.claim(caller("node-a"), claimInput("root", "claim-root-2"));
+    assert.strictEqual(rootAgain.outcome, "claimed");
+    assert.strictEqual(rootAgain.claim?.attempt, 2);
+
+    const sql = yield* SqlClient.SqlClient;
+    assert.strictEqual(
+      (yield* sql`SELECT attempt FROM node_claims WHERE task_id = 'child-done'`)[0]?.attempt,
+      1,
+    );
+  }).pipe(Effect.provide(ledgerLayer)),
+);
