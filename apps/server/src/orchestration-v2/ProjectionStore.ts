@@ -1140,6 +1140,9 @@ export function applyToProjection(
       };
     case "checkpoint.rollback-requested":
       return base;
+    case "provider-turn-usage.recorded":
+      // Usage rows live in their own table; the snapshot projection carries nothing for them.
+      return projection;
     case "context-handoff.updated":
       return {
         ...base,
@@ -3104,6 +3107,66 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             `;
               break;
             }
+            case "provider-turn-usage.recorded": {
+              yield* sql`
+              INSERT INTO orchestration_v2_projection_turn_usage (
+                thread_id,
+                provider_turn_id,
+                driver,
+                turn_ordinal,
+                invocation_index,
+                granularity,
+                native_invocation_id,
+                model,
+                uncached_input_tokens,
+                cached_input_tokens,
+                cache_creation_tokens,
+                output_tokens,
+                reasoning_tokens,
+                started_at,
+                ended_at,
+                duration_ms,
+                reported_cost_usd
+              )
+              VALUES (
+                ${event.threadId},
+                ${event.payload.providerTurnId},
+                ${event.payload.driver},
+                ${event.payload.turnOrdinal},
+                ${event.payload.invocationIndex},
+                ${event.payload.granularity},
+                ${event.payload.nativeInvocationId},
+                ${event.payload.model},
+                ${event.payload.uncachedInputTokens},
+                ${event.payload.cachedInputTokens},
+                ${event.payload.cacheCreationTokens},
+                ${event.payload.outputTokens},
+                ${event.payload.reasoningTokens},
+                ${event.payload.startedAt},
+                ${event.payload.endedAt},
+                ${event.payload.durationMs},
+                ${event.payload.reportedCostUsd}
+              )
+              ON CONFLICT(provider_turn_id, invocation_index)
+              DO UPDATE SET
+                thread_id = excluded.thread_id,
+                driver = excluded.driver,
+                turn_ordinal = excluded.turn_ordinal,
+                granularity = excluded.granularity,
+                native_invocation_id = excluded.native_invocation_id,
+                model = excluded.model,
+                uncached_input_tokens = excluded.uncached_input_tokens,
+                cached_input_tokens = excluded.cached_input_tokens,
+                cache_creation_tokens = excluded.cache_creation_tokens,
+                output_tokens = excluded.output_tokens,
+                reasoning_tokens = excluded.reasoning_tokens,
+                started_at = excluded.started_at,
+                ended_at = excluded.ended_at,
+                duration_ms = excluded.duration_ms,
+                reported_cost_usd = excluded.reported_cost_usd
+            `;
+              break;
+            }
             case "runtime-request.updated": {
               const payloadJson = yield* encodeRuntimeRequestPayload(event.payload);
               const payload = parseEncodedPayload(payloadJson);
@@ -3516,7 +3579,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             event.type !== "thread.interaction-mode-updated" &&
             event.type !== "thread.model-selection-updated" &&
             event.type !== "thread.provider-switched" &&
-            event.type !== "thread.guest-share-updated"
+            event.type !== "thread.guest-share-updated" &&
+            event.type !== "provider-turn-usage.recorded"
           ) {
             const updatedAt = yield* encodeThreadUpdatedAt(event.occurredAt);
             yield* sql`

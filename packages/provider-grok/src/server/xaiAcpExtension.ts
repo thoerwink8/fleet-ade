@@ -19,6 +19,8 @@ const XAiPromptCompleteNotification = Schema.Struct({
   promptId: Schema.optional(Schema.String),
   stopReason: Schema.optional(Schema.String),
   agentResult: Schema.optional(Schema.NullOr(Schema.Unknown)),
+  /** Grok's per-turn usage object as it arrived; adapter flavors parse it for usage rows. */
+  turnUsage: Schema.optional(Schema.Unknown),
 });
 
 type XAiPromptCompleteNotification = typeof XAiPromptCompleteNotification.Type;
@@ -36,6 +38,7 @@ const XAiSessionUpdateNotification = Schema.Struct({
     status: Schema.optional(Schema.String),
     output: Schema.optional(Schema.NullOr(Schema.String)),
     error: Schema.optional(Schema.NullOr(Schema.String)),
+    usage: Schema.optional(Schema.Unknown),
   }),
   _meta: Schema.optional(Schema.Unknown),
 });
@@ -69,6 +72,7 @@ export function xAiPromptCompleteFromSessionUpdate(
     sessionId: notification.sessionId,
     promptId,
     ...(stopReason === undefined ? {} : { stopReason }),
+    ...(update.usage === undefined ? {} : { turnUsage: update.usage }),
     ...(update.agent_result === undefined ? {} : { agentResult: update.agent_result }),
   };
 }
@@ -1299,6 +1303,62 @@ function normalizeXAiStopReason(value: string | undefined): EffectAcpSchema.Stop
   }
 }
 
+const numberField = (record: Record<string, unknown>, key: string): number | undefined => {
+  const value = record[key];
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+};
+
+/** Grok reports per-turn usage on its turn_completed notification; absent fields stay absent. */
+export interface XAiTurnUsage {
+  readonly inputTokens: number | undefined;
+  readonly outputTokens: number | undefined;
+  readonly cachedReadTokens: number | undefined;
+  readonly cacheCreationTokens: number | undefined;
+  readonly reasoningTokens: number | undefined;
+  readonly apiDurationMs: number | undefined;
+  readonly costUsdTicks: number | undefined;
+  readonly modelUsage: ReadonlyArray<{
+    readonly model: string;
+    readonly inputTokens: number | undefined;
+    readonly outputTokens: number | undefined;
+    readonly cachedReadTokens: number | undefined;
+    readonly cacheCreationTokens: number | undefined;
+    readonly reasoningTokens: number | undefined;
+    readonly apiDurationMs: number | undefined;
+    readonly costUsdTicks: number | undefined;
+  }>;
+}
+
+function parseXAiUsageTotals(value: unknown): Omit<XAiTurnUsage, "modelUsage"> {
+  const record = unknownRecord(value) ?? {};
+  return {
+    inputTokens: numberField(record, "inputTokens"),
+    outputTokens: numberField(record, "outputTokens"),
+    cachedReadTokens: numberField(record, "cachedReadTokens"),
+    cacheCreationTokens: numberField(record, "cacheCreationTokens"),
+    reasoningTokens: numberField(record, "reasoningTokens"),
+    apiDurationMs: numberField(record, "apiDurationMs"),
+    costUsdTicks: numberField(record, "costUsdTicks"),
+  };
+}
+
+export function parseXAiTurnUsage(value: unknown): XAiTurnUsage | undefined {
+  const record = unknownRecord(value);
+  if (record === undefined) return undefined;
+  const totals = parseXAiUsageTotals(record);
+  const modelUsage: Array<XAiTurnUsage["modelUsage"][number]> = [];
+  const models = unknownRecord(record["modelUsage"]);
+  if (models !== undefined) {
+    for (const [model, raw] of Object.entries(models)) {
+      if (model.length === 0 || unknownRecord(raw) === undefined) continue;
+      modelUsage.push({ model, ...parseXAiUsageTotals(raw) });
+    }
+  }
+  const hasAny =
+    Object.values(totals).some((count) => count !== undefined) || modelUsage.length > 0;
+  return hasAny ? { ...totals, modelUsage } : undefined;
+}
+
 function promptResponseFromXAi(
   notification: XAiPromptCompleteNotification,
 ): EffectAcpSchema.PromptResponse {
@@ -1313,8 +1373,36 @@ function promptResponseFromXAi(
   if (notification.agentResult !== undefined) {
     meta.agentResult = notification.agentResult as Schema.Json;
   }
+  const turnUsage = parseXAiTurnUsage(notification.turnUsage);
+  // The wire payload is decoded JSON-RPC content, so the raw usage object is JSON data.
+  const rawTurnUsageJson = notification.turnUsage as Schema.Json;
+  const usage =
+    turnUsage === undefined ||
+    turnUsage.inputTokens === undefined ||
+    turnUsage.outputTokens === undefined
+      ? undefined
+      : {
+          // Grok's input already counts cached reads and cache writes toward it.
+          totalTokens: turnUsage.inputTokens + turnUsage.outputTokens,
+          inputTokens: turnUsage.inputTokens,
+          outputTokens: turnUsage.outputTokens,
+          ...(turnUsage.cachedReadTokens === undefined
+            ? {}
+            : { cachedReadTokens: turnUsage.cachedReadTokens }),
+          ...(turnUsage.cacheCreationTokens === undefined
+            ? {}
+            : { cachedWriteTokens: turnUsage.cacheCreationTokens }),
+          ...(turnUsage.reasoningTokens === undefined
+            ? {}
+            : { thoughtTokens: turnUsage.reasoningTokens }),
+          _meta: {
+            // Grok keys do not fit the ACP usage shape; adapters read the untouched payload here.
+            grokTurnUsage: rawTurnUsageJson,
+          },
+        };
   return {
     stopReason,
+    ...(usage === undefined ? {} : { usage }),
     _meta: meta,
   };
 }

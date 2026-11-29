@@ -260,6 +260,7 @@ const layerUsage = UsageService.layer.pipe(
     ),
   ),
   Layer.provide(layerServerSettings),
+  Layer.provide(SqlitePersistence.layerConfig),
 );
 
 const layerResourceDiagnostics = Layer.mergeAll(

@@ -390,6 +390,8 @@ export function applyOrchestrationV2ProjectionEvent(
       };
     case "provider-thread.updated":
       return { ...base, providerThreads: upsertEntity(base.providerThreads, event.payload) };
+    case "provider-turn-usage.recorded":
+      return base;
     case "provider-turn.updated":
       return {
         ...base,

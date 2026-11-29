@@ -528,6 +528,14 @@ export const layer: Layer.Layer<
                   nodeId: input.event.providerTurn.nodeId,
                 }),
               ];
+            case "turn_usage.recorded":
+              return [
+                yield* makeDomainEvent(input, {
+                  type: "provider-turn-usage.recorded",
+                  threadId: input.event.threadId,
+                  payload: input.event.usage,
+                }),
+              ];
             case "node.updated":
               // Adapters send an unchanged node again with each text delta. Compare with the
               // stored node, not the last one sent, because the server also writes nodes.

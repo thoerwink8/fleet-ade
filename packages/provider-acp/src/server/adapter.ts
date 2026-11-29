@@ -609,6 +609,24 @@ export interface AcpAdapterV2Flavor {
   /** Gemini-style usage: inputTokens leaves out cachedReadTokens, outputTokens leaves out thoughtTokens. */
   readonly geminiPromptUsage?: boolean;
   /**
+   * Reads provider-specific extras out of a per-turn usage sample: generation duration, cost and
+   * per-model splits the ACP shape has no keys for. Absent extras stay absent in the usage rows.
+   */
+  readonly turnUsageExtras?: (usage: EffectAcpSchema.Usage) => {
+    readonly durationMs?: number | undefined;
+    readonly reportedCostUsd?: number | undefined;
+    readonly modelRows?: ReadonlyArray<{
+      readonly model: string;
+      readonly inputTokens: number | undefined;
+      readonly outputTokens: number | undefined;
+      readonly cachedReadTokens: number | undefined;
+      readonly cacheCreationTokens: number | undefined;
+      readonly reasoningTokens: number | undefined;
+      readonly durationMs: number | undefined;
+      readonly reportedCostUsd: number | undefined;
+    }>;
+  };
+  /**
    * Fails a dispatched prompt after this long with no update for its session while no
    * agent request, tool or subagent is open, and replaces the agent before the next turn.
    */
@@ -8002,6 +8020,126 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             updated.set(String(turn.id), turn);
             return updated;
           });
+          // Usage rows precede the terminal turn update; a turn without counters still leaves a
+          // null-carrying row so readers can tell "no report" apart from missing history.
+          const promptUsage =
+            flavor.reportsPerTurnPromptUsage === true ? context.promptUsage : undefined;
+          const usageExtras =
+            promptUsage === undefined ? undefined : flavor.turnUsageExtras?.(promptUsage);
+          const clampCount = (value: number | null | undefined, parent: number | null) =>
+            value == null
+              ? null
+              : parent === null
+                ? Math.max(0, Math.trunc(value))
+                : Math.max(0, Math.min(Math.trunc(value), parent));
+          const rowTokenParts = (row: {
+            readonly inputTokens: number | undefined;
+            readonly cachedReadTokens: number | null | undefined;
+            readonly cacheCreationTokens: number | null | undefined;
+            readonly outputTokens: number | undefined;
+            readonly reasoningTokens: number | null | undefined;
+          }) => {
+            const input =
+              row.inputTokens === undefined
+                ? null
+                : flavor.geminiPromptUsage === true
+                  ? row.inputTokens + (row.cachedReadTokens ?? 0)
+                  : row.inputTokens;
+            const cached = clampCount(row.cachedReadTokens, input);
+            const created =
+              input === null
+                ? clampCount(row.cacheCreationTokens, null)
+                : clampCount(row.cacheCreationTokens, input - (cached ?? 0));
+            const output =
+              row.outputTokens === undefined
+                ? null
+                : flavor.geminiPromptUsage === true
+                  ? row.outputTokens + (row.reasoningTokens ?? 0)
+                  : row.outputTokens;
+            return {
+              uncachedInputTokens:
+                input === null ? null : Math.max(0, input - (cached ?? 0) - (created ?? 0)),
+              cachedInputTokens: cached,
+              cacheCreationTokens: created,
+              outputTokens: output,
+              reasoningTokens: clampCount(row.reasoningTokens, output),
+            };
+          };
+          const emitUsageRow = Effect.fnUntraced(function* (
+            invocationIndex: number,
+            row: {
+              readonly model: string | null;
+              readonly inputTokens: number | undefined;
+              readonly outputTokens: number | undefined;
+              readonly cachedReadTokens: number | null | undefined;
+              readonly cacheCreationTokens: number | null | undefined;
+              readonly reasoningTokens: number | null | undefined;
+              readonly durationMs: number | undefined;
+              readonly reportedCostUsd: number | undefined;
+            },
+          ) {
+            yield* emitProviderEvent({
+              type: "turn_usage.recorded",
+              driver,
+              threadId: context.input.threadId,
+              usage: {
+                threadId: context.input.threadId,
+                providerTurnId: context.providerTurnId,
+                driver,
+                turnOrdinal: context.input.providerTurnOrdinal,
+                invocationIndex,
+                granularity: "turn",
+                nativeInvocationId: null,
+                model: row.model,
+                ...rowTokenParts(row),
+                startedAt:
+                  context.startedAt === null ? null : DateTime.formatIso(context.startedAt),
+                endedAt: DateTime.formatIso(now),
+                durationMs:
+                  row.durationMs === undefined || row.durationMs < 0
+                    ? null
+                    : Math.trunc(row.durationMs),
+                reportedCostUsd: row.reportedCostUsd ?? null,
+              },
+            });
+          });
+          const modelRows = usageExtras?.modelRows;
+          if (promptUsage === undefined) {
+            yield* emitUsageRow(0, {
+              model: null,
+              inputTokens: undefined,
+              outputTokens: undefined,
+              cachedReadTokens: undefined,
+              cacheCreationTokens: undefined,
+              reasoningTokens: undefined,
+              durationMs: undefined,
+              reportedCostUsd: undefined,
+            });
+          } else if (modelRows !== undefined && modelRows.length > 0) {
+            for (const [index, modelRow] of modelRows.entries()) {
+              yield* emitUsageRow(index, {
+                model: modelRow.model,
+                inputTokens: modelRow.inputTokens,
+                outputTokens: modelRow.outputTokens,
+                cachedReadTokens: modelRow.cachedReadTokens,
+                cacheCreationTokens: modelRow.cacheCreationTokens,
+                reasoningTokens: modelRow.reasoningTokens,
+                durationMs: modelRow.durationMs,
+                reportedCostUsd: modelRow.reportedCostUsd,
+              });
+            }
+          } else {
+            yield* emitUsageRow(0, {
+              model: null,
+              inputTokens: promptUsage.inputTokens,
+              outputTokens: promptUsage.outputTokens,
+              cachedReadTokens: promptUsage.cachedReadTokens,
+              cacheCreationTokens: promptUsage.cachedWriteTokens,
+              reasoningTokens: promptUsage.thoughtTokens,
+              durationMs: usageExtras?.durationMs,
+              reportedCostUsd: usageExtras?.reportedCostUsd,
+            });
+          }
           yield* emitProviderEvent({
             type: "provider_turn.updated",
             driver,

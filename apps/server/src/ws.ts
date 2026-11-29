@@ -2595,6 +2595,7 @@ export const layerWsRpc = (
           resourceTelemetry.readHistory(input),
         [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
         [WS_METHODS.serverGetSessionUsage]: (input) => usage.readSessionUsage(input),
+        [WS_METHODS.serverGetThreadTurnUsage]: (input) => usage.readThreadTurnUsage(input),
         [WS_METHODS.serverGetExternalQuotas]: () => usage.readExternalQuotas(),
         [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
         [WS_METHODS.serverRetryResourceTelemetry]: (_input) => resourceTelemetry.retry,

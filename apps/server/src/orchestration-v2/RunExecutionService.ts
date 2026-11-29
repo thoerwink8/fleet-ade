@@ -420,6 +420,10 @@ export function routeProviderEvent(
           ]
         : [false, state];
     }
+    case "turn_usage.recorded": {
+      const turnThread = state.ownedProviderTurns.get(event.usage.providerTurnId);
+      return [turnThread !== undefined && ownsThread(event.threadId), state];
+    }
     case "node.updated": {
       const belongs = ownsRun(event.node.runId) || ownsChildThread(event.node.threadId);
       if (!belongs || event.node.providerThreadId === null) {

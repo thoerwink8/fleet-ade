@@ -17,6 +17,7 @@ import {
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ThreadId,
   UsageDay,
   type UsageSummary,
   type UsageSummaryInput,
@@ -2685,4 +2686,87 @@ describe("UsageService", () => {
         assert.closeTo(sessionUsage.costUsd!, summaryCost, 1e-6);
       }),
   );
+  describe("readThreadTurnUsage", () => {
+    it.effect("returns rows ordered by turn and invocation with projected fields", () =>
+      Effect.gen(function* () {
+        const { home, settings } = yield* setup;
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const service = yield* UsageService.make;
+          const insertRow = (input: {
+            readonly turnId: string;
+            readonly ordinal: number;
+            readonly invocationIndex: number;
+            readonly granularity?: string;
+            readonly model?: string | null;
+          }) =>
+            sql`
+              INSERT INTO orchestration_v2_projection_turn_usage (
+                thread_id, provider_turn_id, driver, turn_ordinal, invocation_index,
+                granularity, native_invocation_id, model, uncached_input_tokens,
+                cached_input_tokens, cache_creation_tokens, output_tokens, reasoning_tokens,
+                started_at, ended_at, duration_ms, reported_cost_usd
+              ) VALUES (
+                'thread-read', ${input.turnId}, 'claudeAgent', ${input.ordinal},
+                ${input.invocationIndex}, ${input.granularity ?? "invocation"},
+                ${input.granularity === "turn" ? null : "msg_1"},
+                ${input.model ?? null}, 10, 20, 30, 40, 50,
+                '2026-08-01T10:00:00.000Z', '2026-08-01T10:00:05.000Z', 5000, 0.25
+              )
+            `;
+          yield* insertRow({ turnId: "turn-1", ordinal: 1, invocationIndex: 1 });
+          yield* insertRow({
+            turnId: "turn-1",
+            ordinal: 1,
+            invocationIndex: 0,
+            model: "claude-fable-5",
+          });
+          yield* insertRow({
+            turnId: "turn-2",
+            ordinal: 2,
+            invocationIndex: 0,
+            granularity: "turn",
+            model: null,
+          });
+
+          const result = yield* service.readThreadTurnUsage({
+            threadId: ThreadId.make("thread-read"),
+          });
+          assert.strictEqual(result.threadId, "thread-read");
+          assert.strictEqual(result.records.length, 3);
+          // invocation 0 of turn 1 comes first, then invocation 1, then turn 2.
+          assert.deepStrictEqual(
+            result.records.map((row) => [row.turnOrdinal, row.invocationIndex]),
+            [
+              [1, 0],
+              [1, 1],
+              [2, 0],
+            ],
+          );
+          const [first] = result.records;
+          assert.strictEqual(first!.threadId, "thread-read");
+          assert.strictEqual(first!.driver, "claudeAgent");
+          assert.strictEqual(first!.granularity, "invocation");
+          assert.strictEqual(first!.model, "claude-fable-5");
+          assert.strictEqual(first!.uncachedInputTokens, 10);
+          assert.strictEqual(first!.cachedInputTokens, 20);
+          assert.strictEqual(first!.cacheCreationTokens, 30);
+          assert.strictEqual(first!.outputTokens, 40);
+          assert.strictEqual(first!.reasoningTokens, 50);
+          assert.strictEqual(first!.startedAt, "2026-08-01T10:00:00.000Z");
+          assert.strictEqual(first!.endedAt, "2026-08-01T10:00:05.000Z");
+          assert.strictEqual(first!.durationMs, 5000);
+          assert.closeTo(first!.reportedCostUsd!, 0.25, 1e-9);
+          const [, , last] = result.records;
+          assert.strictEqual(last!.granularity, "turn");
+          assert.strictEqual(last!.nativeInvocationId, null);
+
+          const empty = yield* service.readThreadTurnUsage({
+            threadId: ThreadId.make("thread-absent"),
+          });
+          assert.deepStrictEqual(empty.records, []);
+        }).pipe(Effect.provide(layerService({ prefix: "usage-turn-read-test", home, settings })));
+      }),
+    );
+  });
 });

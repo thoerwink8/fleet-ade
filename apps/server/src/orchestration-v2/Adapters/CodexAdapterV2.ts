@@ -2104,6 +2104,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }
           return state;
         };
+        // Per-turn usage rows keyed by native turn id. `last` in a tokenUsage notification is the
+        // newest model response: every change is one invocation. Codex reports no response timing,
+        // so generation duration stays null.
+        const usageEmissionByNativeTurnId = new Map<
+          string,
+          {
+            nativeThreadId: string;
+            count: number;
+            last: {
+              readonly inputTokens: number;
+              readonly cachedInputTokens: number;
+              readonly cacheWriteInputTokens: number;
+              readonly outputTokens: number;
+              readonly reasoningOutputTokens: number;
+            } | null;
+          }
+        >();
         const beginTurnTokenUsage = (context: ActiveCodexTurnContext) => {
           const nativeThreadId = context.providerThread.nativeThreadRef?.nativeId;
           if (!nativeThreadId) return;
@@ -4963,6 +4980,61 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               rememberedContextWindow = reportedWindow;
             }
             const now = yield* DateTime.now;
+            const invocationUsage = payload.tokenUsage.last;
+            const cachedInput = invocationUsage.cachedInputTokens;
+            const cacheWriteInput = invocationUsage.cacheWriteInputTokens;
+            const emission = usageEmissionByNativeTurnId.get(payload.turnId) ?? {
+              nativeThreadId: payload.threadId,
+              count: 0,
+              last: null,
+            };
+            const breakdown = {
+              inputTokens: invocationUsage.inputTokens,
+              cachedInputTokens: cachedInput,
+              cacheWriteInputTokens: cacheWriteInput ?? 0,
+              outputTokens: invocationUsage.outputTokens,
+              reasoningOutputTokens: invocationUsage.reasoningOutputTokens,
+            };
+            const unchanged =
+              emission.last !== null &&
+              emission.last.inputTokens === breakdown.inputTokens &&
+              emission.last.cachedInputTokens === breakdown.cachedInputTokens &&
+              emission.last.cacheWriteInputTokens === breakdown.cacheWriteInputTokens &&
+              emission.last.outputTokens === breakdown.outputTokens &&
+              emission.last.reasoningOutputTokens === breakdown.reasoningOutputTokens;
+            if (!unchanged && invocationUsage.totalTokens > 0) {
+              emission.last = breakdown;
+              const invocationIndex = emission.count++;
+              usageEmissionByNativeTurnId.set(payload.turnId, emission);
+              const endedAt = now;
+              yield* emitProviderEvent({
+                type: "turn_usage.recorded",
+                driver: CODEX_PROVIDER,
+                threadId: context.projectionThreadId,
+                usage: {
+                  threadId: context.projectionThreadId,
+                  providerTurnId: context.providerTurnId,
+                  driver: CODEX_PROVIDER,
+                  turnOrdinal: context.providerTurnOrdinal,
+                  invocationIndex,
+                  granularity: "invocation",
+                  nativeInvocationId: null,
+                  model: null,
+                  uncachedInputTokens: Math.max(
+                    0,
+                    invocationUsage.inputTokens - cachedInput - (cacheWriteInput ?? 0),
+                  ),
+                  cachedInputTokens: cachedInput,
+                  cacheCreationTokens: cacheWriteInput ?? null,
+                  outputTokens: invocationUsage.outputTokens,
+                  reasoningTokens: invocationUsage.reasoningOutputTokens,
+                  startedAt: null,
+                  endedAt: DateTime.formatIso(endedAt),
+                  durationMs: null,
+                  reportedCostUsd: null,
+                },
+              });
+            }
             yield* emitProviderEvent({
               type: "provider_turn.updated",
               driver: CODEX_PROVIDER,
@@ -6799,6 +6871,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (goalsByNativeThread.get(nativeThreadId)?.status === "active" ||
                   (activation !== undefined && !activation.stopped));
               const executedModel = reportedTurnModel(nativeThreadId ?? "", input.nativeTurnId);
+              usageEmissionByNativeTurnId.delete(input.nativeTurnId);
               const completedTurn: OrchestrationV2ProviderTurn = {
                 id: input.context.providerTurnId,
                 providerThreadId: input.context.providerThread.id,
@@ -8668,6 +8741,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 Effect.andThen(revertCodexThread(client, threadId, numTurns)),
               );
               turnTokenUsageByThread.delete(threadId);
+              for (const [turnId, emission] of usageEmissionByNativeTurnId) {
+                if (emission.nativeThreadId === threadId) {
+                  usageEmissionByNativeTurnId.delete(turnId);
+                }
+              }
               return {
                 providerThread: {
                   ...threadInput.providerThread,

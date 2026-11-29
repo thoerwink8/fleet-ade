@@ -485,6 +485,12 @@ const program = Effect.gen(function* () {
       },
     });
 
+  const promptUsageJson = process.env.T3_ACP_PROMPT_USAGE_JSON;
+  const promptUsage =
+    promptUsageJson === undefined
+      ? undefined
+      : (JSON.parse(promptUsageJson) as NonNullable<AcpSchema.PromptResponse["usage"]>);
+
   const finishPrompt = (
     targetSessionId: string,
     stopReason: AcpSchema.StopReason,
@@ -498,9 +504,15 @@ const program = Effect.gen(function* () {
           state: "idle",
           stopReason,
           ...(_meta === undefined ? {} : { _meta }),
+          ...(promptUsage === undefined ? {} : { usage: promptUsage }),
         },
       })
-      .pipe(Effect.as(_meta === undefined ? {} : { _meta }));
+      .pipe(
+        Effect.as({
+          ...(_meta === undefined ? {} : { _meta }),
+          ...(promptUsage === undefined ? {} : { usage: promptUsage }),
+        }),
+      );
 
   yield* agent.handleInitialize((request) =>
     Effect.gen(function* () {

@@ -94,6 +94,7 @@ import {
   ToolActivitySource,
 } from "./providerRuntime.ts";
 import { ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
+import { TurnUsageRecord } from "./usage.ts";
 
 export const THREAD_TRASH_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 
@@ -2289,6 +2290,16 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    /**
+     * One stored usage sample for the turn: a model invocation when the provider reports per-call
+     * usage, otherwise the turn total. Turn rows repeat what the turn carries so every thread has
+     * a queryable usage record even when per-invocation detail never arrives.
+     */
+    type: Schema.Literal("provider-turn-usage.recorded"),
+    payload: TurnUsageRecord,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("runtime-request.updated"),
     payload: OrchestrationV2RuntimeRequest,
   }),
@@ -3302,6 +3313,11 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
     ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("provider-turn.updated"),
     payload: OrchestrationV2ProviderTurnJson,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("provider-turn-usage.recorded"),
+    payload: TurnUsageRecord,
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
