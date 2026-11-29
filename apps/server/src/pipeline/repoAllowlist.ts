@@ -18,3 +18,33 @@ export const isDefaultRepo = (slug: string): boolean => slug === DEFAULT_REPO;
  */
 export const worktreeBranch = (repository: string, issueNumber: number): string =>
   `${isDefaultRepo(repository) ? "pipeline" : "local"}/${issueNumber}`;
+
+/**
+ * A branch this pipeline owns for the issue: the deterministic name or a legacy
+ * `<prefix>/<issue>-<slug>` name from before the title was dropped. `<issue>-`
+ * pins the boundary so issue 5 does not match issue 50.
+ */
+export const isWorktreeBranch = (
+  repository: string,
+  issueNumber: number,
+  branch: string,
+): boolean => {
+  const prefix = `${isDefaultRepo(repository) ? "pipeline" : "local"}/${issueNumber}`;
+  return branch === prefix || branch.startsWith(`${prefix}-`);
+};
+
+/**
+ * A checked-out or surviving legacy slug branch keeps the work so in-flight runs
+ * never lose commits to a rename; exact beats legacy when both exist.
+ */
+export const resolveWorktreeBranch = (
+  repository: string,
+  issueNumber: number,
+  branches: ReadonlyArray<string>,
+): string => {
+  const exact = worktreeBranch(repository, issueNumber);
+  const matching = branches.filter((branch) => isWorktreeBranch(repository, issueNumber, branch));
+  if (matching.includes(exact)) return exact;
+  const legacy = matching.filter((branch) => branch !== exact).sort();
+  return legacy[0] ?? exact;
+};

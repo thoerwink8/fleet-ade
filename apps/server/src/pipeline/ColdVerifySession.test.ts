@@ -27,7 +27,6 @@ import {
   layer as coldLayer,
   type ColdVerifyRequest,
 } from "./ColdVerifySession.ts";
-import * as FleetClaims from "../ledger/FleetClaims.ts";
 import { GitHubCommitStatus, type CommitStatusWrite } from "./GitHubCommitStatus.ts";
 import { PipelineGitHubIssues, type PipelineIssue } from "./GitHubIssues.ts";
 import * as ClaimLease from "./claimLease.ts";
@@ -114,8 +113,6 @@ const harness = (
   handles: Handles,
   openFails = false,
   eligible: ReadonlyArray<PipelineIssue> = [issue(8)],
-  confirm: () => Effect.Effect<"held" | "missing" | "mismatch"> = () =>
-    Effect.succeed("held" as const),
 ) => {
   const memory = SqlitePersistence.layerMemory;
   const issues = Layer.succeed(
@@ -205,15 +202,10 @@ const harness = (
     Layer.provide(usage),
     Layer.provide(settings),
     Layer.provide(layerPortsDefault),
-    Layer.provide(ClaimLease.layerPort()),
+    Layer.provideMerge(ClaimLease.layerPort()),
     Layer.provideMerge(memory),
   );
   return coldLayer.pipe(
-    Layer.provideMerge(
-      Layer.succeed(FleetClaims.FleetClaims, {
-        confirm,
-      } as unknown as FleetClaims.FleetClaims["Service"]),
-    ),
     Layer.provide(opener),
     Layer.provide(statuses),
     Layer.provide(projects),
@@ -229,7 +221,6 @@ const run = <E, R>(
     readonly verifier: ReadonlyArray<ModelSelection>;
     readonly repos?: ReadonlyArray<string>;
     readonly enabled?: boolean;
-    readonly confirm?: () => Effect.Effect<"held" | "missing" | "mismatch">;
   },
   body: (handles: Handles) => Effect.Effect<void, E, R>,
   openFails = false,
@@ -243,17 +234,7 @@ const run = <E, R>(
       ReadonlyArray<{ readonly role: string; readonly text: string }>
     >([]);
     const handles = { opened, written, writeState, messages };
-    return yield* body(handles).pipe(
-      Effect.provide(
-        harness(
-          models,
-          handles,
-          openFails,
-          eligible,
-          models.confirm ?? (() => Effect.succeed("held" as const)),
-        ),
-      ),
-    );
+    return yield* body(handles).pipe(Effect.provide(harness(models, handles, openFails, eligible)));
   });
 
 const claim = Effect.gen(function* () {
@@ -441,7 +422,6 @@ describe("ColdVerifySession", () => {
       {
         author: [AUTHOR],
         verifier: [VERIFIER],
-        confirm: () => Effect.succeed("mismatch" as const),
       },
       (handles) =>
         Effect.gen(function* () {

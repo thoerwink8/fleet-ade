@@ -1,4 +1,5 @@
 import {
+  FleetClaimsError,
   PipelineRunsError,
   ServerSettingsError,
   type PipelineRun,
@@ -18,7 +19,6 @@ import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { PipelineBudget } from "./budget.ts";
 import { PIPELINE_HOST } from "./GitHubIssues.ts";
-import * as FleetClaims from "../ledger/FleetClaims.ts";
 import { PipelineRuns, type PipelineRunNote } from "./PipelineRuns.ts";
 import * as ClaimLease from "./claimLease.ts";
 import { shouldAdvancePipelineRun } from "./pipelineAdvance.ts";
@@ -368,7 +368,7 @@ const makeMerger = Effect.gen(function* () {
 const layerMerger = Layer.effect(PullRequestMerger, makeMerger);
 
 interface MergeGateShape {
-  readonly tick: Effect.Effect<void, PipelineRunsError | ServerSettingsError>;
+  readonly tick: Effect.Effect<void, FleetClaimsError | PipelineRunsError | ServerSettingsError>;
 }
 
 export class MergeGate extends Context.Service<MergeGate, MergeGateShape>()(
@@ -386,7 +386,7 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const reader = yield* MergeGateReader;
   const merger = yield* PullRequestMerger;
-  const claims = yield* FleetClaims.FleetClaims;
+  const leasePort = yield* ClaimLease.ClaimLeasePort;
 
   const write = (run: PipelineRun, note: PipelineRunNote) =>
     sameNote(run, note) ? Effect.void : runs.note(run.issueNumber, note, run.repository);
@@ -468,26 +468,17 @@ const make = Effect.gen(function* () {
       const key = `${run.repository}:${prNumber}:${headSha}`;
       if (attempted.has(key)) continue;
       attempted.add(key);
-      const claimToken = yield* runs
-        .claimTokenForRun(run.id)
-        .pipe(Effect.orElseSucceed(() => null));
-      const lease = ClaimLease.leaseFromClaimToken(claimToken);
-      if (lease !== undefined) {
-        const confirmation = yield* claims
-          .confirm({
-            repo: lease.repo,
-            issue: lease.issue,
-            taskId: lease.taskId,
-            attempt: lease.attempt,
-            fencing: lease.fencing,
-          })
-          .pipe(Effect.orElseSucceed(() => "missing" as const));
-        if (confirmation !== "held") {
-          yield* write(run, {
-            detail: confirmation === "missing" ? "租约行没了，拒写" : "租约被接管，拒写",
-          });
-          continue;
-        }
+      // Token read errors propagate: an unreadable lease must refuse the write,
+      // never degrade to the unconfirmed legacy path.
+      const claimToken = yield* runs.claimTokenForRun(run.id);
+      const confirmation = yield* leasePort.confirmLease(
+        ClaimLease.leaseFromClaimToken(claimToken) ?? null,
+      );
+      if (confirmation !== "held" && confirmation !== "legacy") {
+        yield* write(run, {
+          detail: confirmation === "missing" ? "租约行没了，拒写" : "租约被接管，拒写",
+        });
+        continue;
       }
       const merged = yield* merger
         .merge({ number: prNumber, headSha, repository: run.repository })
@@ -513,11 +504,7 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(MergeGate, make);
 
-export const layerLive = layer.pipe(
-  Layer.provide(layerReader),
-  Layer.provide(layerMerger),
-  Layer.provideMerge(FleetClaims.layerShared),
-);
+export const layerLive = layer.pipe(Layer.provide(layerReader), Layer.provide(layerMerger));
 
 export const layerWorker = Layer.effectDiscard(
   Effect.gen(function* () {

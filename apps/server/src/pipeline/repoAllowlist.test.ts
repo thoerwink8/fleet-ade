@@ -16,7 +16,6 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
-import * as FleetClaims from "../ledger/FleetClaims.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -32,13 +31,6 @@ import { LOCAL_LABEL } from "./repoAllowlist.ts";
 import { layer as inboxLayer } from "./SessionEndInbox.ts";
 
 const decodeSettings = Schema.decodeUnknownSync(ServerSettingsSchema);
-const fleetClaimsStub = (
-  confirm: () => Effect.Effect<"held" | "missing" | "mismatch"> = () =>
-    Effect.succeed("held" as const),
-) =>
-  Layer.succeed(FleetClaims.FleetClaims, {
-    confirm,
-  } as unknown as FleetClaims.FleetClaims["Service"]);
 
 const MODEL: ModelSelection = { instanceId: ProviderInstanceId.make("test-model"), model: "test" };
 const ACCEPTANCE = `## 怎么算做完
@@ -180,6 +172,7 @@ const pipelineLayer = (input: {
   readonly issues: Layer.Layer<PipelineGitHubIssues>;
   readonly pipelineRepos?: ReadonlyArray<string>;
   readonly model?: boolean;
+  readonly confirmLease?: ClaimLease.ClaimLease["confirmLease"];
 }) =>
   runsLayer.pipe(
     Layer.provide(input.issues),
@@ -192,7 +185,11 @@ const pipelineLayer = (input: {
       }),
     ),
     Layer.provide(layerPortsDefault),
-    Layer.provide(ClaimLease.layerPort()),
+    Layer.provideMerge(
+      ClaimLease.layerPort(
+        input.confirmLease === undefined ? undefined : { confirmLease: input.confirmLease },
+      ),
+    ),
     Layer.provideMerge(SqlitePersistence.layerMemory),
   );
 
@@ -264,7 +261,7 @@ describe("repo allowlist", () => {
               ServerSettings.layerTest({ pipelineEnabled: true, pipelineRepos: ["acme/widgets"] }),
             ),
             Layer.provide(layerPortsDefault),
-            Layer.provide(ClaimLease.layerPort()),
+            Layer.provideMerge(ClaimLease.layerPort()),
             Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
           ),
         ),
@@ -303,7 +300,6 @@ describe("repo allowlist", () => {
       pipelineRepos: ["acme/widgets"],
     });
     const session = DispatchSession.layer.pipe(
-      Layer.provideMerge(fleetClaimsStub()),
       Layer.provide(budgetLayer),
       Layer.provide(reporterLayer),
       Layer.provide(Layer.succeed(PullRequestAdditions, { read: () => Effect.succeed(0) })),
@@ -336,7 +332,6 @@ describe("repo allowlist", () => {
       }).pipe(
         Effect.provide(
           Layer.fresh(DispatchSession.layer).pipe(
-            Layer.provideMerge(fleetClaimsStub()),
             Layer.provide(budgetLayer),
             Layer.provide(reporterLayer),
             Layer.provide(Layer.succeed(PullRequestAdditions, { read: () => Effect.succeed(0) })),
@@ -451,7 +446,6 @@ describe("repo allowlist", () => {
         }),
     });
     const session = DispatchSession.layer.pipe(
-      Layer.provideMerge(fleetClaimsStub()),
       Layer.provide(budgetLayer),
       Layer.provide(reporterLayer),
       Layer.provide(Layer.succeed(PullRequestAdditions, { read: () => Effect.succeed(0) })),
@@ -507,6 +501,51 @@ describe("repo allowlist", () => {
     }).pipe(Effect.provide(session));
   });
 
+  it.effect("已认领运行每 tick 重打标签前要确认租约，被接管就不再写", () => {
+    const remote = github({ "acme/widgets": [githubIssue(7, "fix tests")] });
+    const services = pipelineLayer({
+      issues: remote.layer,
+      pipelineRepos: ["acme/widgets"],
+    });
+    return Effect.gen(function* () {
+      const runs = yield* PipelineRuns;
+      const sql = yield* SqlClient.SqlClient;
+      yield* runs.tick;
+      assert.equal(
+        remote.calls.filter((call) => call.method === "POST" && call.path.endsWith("/labels"))
+          .length,
+        1,
+      );
+      // Still claimed and still owned: the next tick rewrites the label.
+      yield* runs.tick;
+      assert.equal(
+        remote.calls.filter((call) => call.method === "POST" && call.path.endsWith("/labels"))
+          .length,
+        2,
+      );
+      const runRow = (yield* runs.list).runs[0];
+      yield* sql`UPDATE pipeline_runs SET claim_token = ${JSON.stringify({
+        fleetId: "coordinator",
+        repo: "acme/widgets",
+        issue: 7,
+        taskId: "root",
+        holder: "pipeline",
+        attempt: 1,
+        fencing: "1",
+        leaseUntil: "2999-01-01T00:00:00.000Z",
+        status: "working",
+      })} WHERE id = ${runRow!.id}`;
+      yield* runs.tick;
+      // The legacy port cannot confirm a fleet token: mismatched means taken over,
+      // and the relabeling stops writing.
+      assert.equal(
+        remote.calls.filter((call) => call.method === "POST" && call.path.endsWith("/labels"))
+          .length,
+        2,
+      );
+    }).pipe(Effect.provide(services));
+  });
+
   it.effect("租约被接管时拒绝给非默认仓打标签并卡住", () => {
     const remote = github({ "acme/widgets": [githubIssue(7, "fix tests")] });
     const created = { branches: [] as Array<string>, opened: 0 };
@@ -534,7 +573,6 @@ describe("repo allowlist", () => {
         }),
     });
     const session = DispatchSession.layer.pipe(
-      Layer.provideMerge(fleetClaimsStub(() => Effect.succeed("mismatch" as const))),
       Layer.provide(budgetLayer),
       Layer.provide(reporterLayer),
       Layer.provide(Layer.succeed(PullRequestAdditions, { read: () => Effect.succeed(0) })),

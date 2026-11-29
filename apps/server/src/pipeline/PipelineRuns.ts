@@ -676,6 +676,18 @@ const make = Effect.gen(function* () {
       if (run.status !== "claimed" || isDefaultRepo(run.repository)) continue;
       const repo = repos.find((candidate) => candidate.slug === run.repository);
       if (repo === undefined) continue;
+      // Re-labeling is an external write on an old attempt: a run taken over by a
+      // newer claim must not rewrite the label over its replacement. An unreadable
+      // token fails the tick like a label failure — never the unconfirmed write.
+      const token = yield* claimTokenForRun(run.id);
+      const confirmation = yield* Effect.exit(
+        claims.confirmLease(ClaimLease.leaseFromClaimToken(token) ?? null),
+      );
+      if (Exit.isFailure(confirmation)) {
+        yield* noteTick("failed", failureTag(confirmation.cause));
+        return;
+      }
+      if (confirmation.value !== "held" && confirmation.value !== "legacy") continue;
       const labeled = yield* Effect.exit(issues.addLabel(run.issueNumber, LOCAL_LABEL, repo));
       if (Exit.isFailure(labeled)) {
         yield* noteTick("failed", failureTag(labeled.cause));
@@ -747,10 +759,19 @@ const make = Effect.gen(function* () {
         continue;
       }
       if (!isDefaultRepo(repository)) {
-        const labeled = yield* Effect.exit(issues.addLabel(issue.number, LOCAL_LABEL, repo));
-        if (Exit.isFailure(labeled)) {
-          yield* noteTick("failed", failureTag(labeled.cause));
+        const confirmation = yield* Effect.exit(
+          claims.confirmLease(ClaimLease.leaseFromClaimToken(leased.token) ?? null),
+        );
+        if (Exit.isFailure(confirmation)) {
+          yield* noteTick("failed", failureTag(confirmation.cause));
           return;
+        }
+        if (confirmation.value === "held" || confirmation.value === "legacy") {
+          const labeled = yield* Effect.exit(issues.addLabel(issue.number, LOCAL_LABEL, repo));
+          if (Exit.isFailure(labeled)) {
+            yield* noteTick("failed", failureTag(labeled.cause));
+            return;
+          }
         }
       }
       activeIssues.add(key);
@@ -1098,7 +1119,7 @@ export const layerUsageAt = (sessionsRoot: string | undefined) =>
 const layerUsage = layerUsageAt(undefined);
 
 export const layerLive = layer.pipe(
-  Layer.provide(ClaimLease.layerLive),
+  Layer.provideMerge(ClaimLease.layerLive),
   Layer.provide(dailyBriefLive),
   Layer.provide(feishuLayer.pipe(Layer.provide(FetchHttpClient.layer))),
   Layer.provide(layerPortsDefault),

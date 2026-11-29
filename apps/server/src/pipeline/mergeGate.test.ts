@@ -2,13 +2,13 @@ import { assert, describe, it } from "@effect/vitest";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
 import * as GitHubRest from "@t3tools/source-control-github/server/GitHubRest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { EnvironmentId } from "@t3tools/contracts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as FleetClaims from "../ledger/FleetClaims.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { PullRequestAdditions, layer as budgetLayer, layerLive as budgetLive } from "./budget.ts";
@@ -237,7 +237,6 @@ const gateLayer = (input: {
   readonly merge: (call: MergeCall) => Effect.Effect<void, MergeRequestError>;
   readonly calls: Ref.Ref<ReadonlyArray<MergeCall>>;
   readonly read?: MergeGateReader["Service"]["read"];
-  readonly confirm?: () => Effect.Effect<"held" | "missing" | "mismatch">;
 }) => {
   const settings = ServerSettings.layerTest({
     pipelineEnabled: input.enabled ?? true,
@@ -254,7 +253,7 @@ const gateLayer = (input: {
     Layer.provide(Layer.succeed(PipelineUsage, { read: () => Effect.succeed([]) })),
     Layer.provide(settings),
     Layer.provide(layerPortsDefault),
-    Layer.provide(ClaimLease.layerPort()),
+    Layer.provideMerge(ClaimLease.layerPort()),
     Layer.provideMerge(SqlitePersistence.layerMemory),
   );
   const reader = Layer.succeed(MergeGateReader, {
@@ -267,11 +266,6 @@ const gateLayer = (input: {
       ),
   });
   return layer.pipe(
-    Layer.provideMerge(
-      Layer.succeed(FleetClaims.FleetClaims, {
-        confirm: input.confirm ?? (() => Effect.succeed("held" as const)),
-      } as unknown as FleetClaims.FleetClaims["Service"]),
-    ),
     Layer.provide(budgetLayer),
     Layer.provide(Layer.succeed(PullRequestAdditions, { read: () => Effect.succeed(0) })),
     Layer.provide(reader),
@@ -619,7 +613,7 @@ describe("MergeGate", () => {
         Layer.provide(Layer.succeed(PipelineUsage, { read: () => Effect.succeed([]) })),
         Layer.provide(settings),
         Layer.provide(layerPortsDefault),
-        Layer.provide(ClaimLease.layerPort()),
+        Layer.provideMerge(ClaimLease.layerPort()),
         Layer.provideMerge(SqlitePersistence.layerMemory),
       );
       const live = layerLive.pipe(
@@ -760,7 +754,7 @@ describe("MergeGate", () => {
         Layer.provide(Layer.succeed(PipelineUsage, { read: () => Effect.succeed([]) })),
         Layer.provide(settings),
         Layer.provide(layerPortsDefault),
-        Layer.provide(ClaimLease.layerPort()),
+        Layer.provideMerge(ClaimLease.layerPort()),
         Layer.provideMerge(SqlitePersistence.layerMemory),
       );
       const live = layerLive.pipe(
@@ -822,7 +816,39 @@ it.effect("租约被接管时拒绝合并并写明原因，租约行没了同样
       Effect.provide(
         gateLayer({
           autoMerge: true,
-          confirm: () => Effect.succeed("mismatch" as const),
+          observe: () =>
+            Effect.succeed({
+              checks: [{ name: "CI", state: "success" }],
+              coldVerify: "success",
+              paths: ["apps/server/src/pipeline/mergeGate.ts"],
+              merged: false,
+            }),
+          merge: () => Effect.void,
+          calls,
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect("租约令牌读不出来时 tick 失败且不写合并", () =>
+  Effect.gen(function* () {
+    const calls = yield* Ref.make<ReadonlyArray<MergeCall>>([]);
+    yield* Effect.gen(function* () {
+      const runs = yield* PipelineRuns;
+      const gate = yield* MergeGate;
+      const sql = yield* SqlClient.SqlClient;
+      yield* runs.tick;
+      yield* runs.note(9, { status: "mergeable", prNumber: 18, headSha: HEAD });
+      // Breaking the token read must never degrade to the unconfirmed legacy write.
+      yield* sql`ALTER TABLE pipeline_runs DROP COLUMN claim_token`;
+      const outcome = yield* Effect.exit(gate.tick);
+      assert.strictEqual(Exit.isFailure(outcome), true);
+      assert.strictEqual((yield* Ref.get(calls)).length, 0);
+    }).pipe(
+      Effect.provide(
+        gateLayer({
+          autoMerge: true,
           observe: () =>
             Effect.succeed({
               checks: [{ name: "CI", state: "success" }],
@@ -854,7 +880,6 @@ it.effect("legacy 认领没有租约可确认，合并照旧不被拦", () =>
       Effect.provide(
         gateLayer({
           autoMerge: true,
-          confirm: () => Effect.succeed("mismatch" as const),
           observe: () =>
             Effect.succeed({
               checks: [{ name: "CI", state: "success" }],

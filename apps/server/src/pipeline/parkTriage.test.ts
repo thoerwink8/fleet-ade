@@ -75,7 +75,7 @@ const layerFor = (
     Layer.provide(Layer.succeed(PipelineUsage, { read: () => Effect.die("unused") })),
     Layer.provide(settings),
     Layer.provide(layerPortsDefault),
-    Layer.provide(ClaimLease.layerPort()),
+    Layer.provideMerge(ClaimLease.layerPort()),
     Layer.provideMerge(SqlitePersistence.layerMemory),
   );
   return Layer.mergeAll(
@@ -219,6 +219,47 @@ describe("parkTriage", () => {
         assert.notStrictEqual(listed[0]?.status, "claimed");
         assert.notStrictEqual(listed[0]?.status, "session");
       }).pipe(Effect.provide(layerFor([issue(8)], open)));
+    }),
+  );
+
+  it.effect("租约被接管时裁决贴本机做不写标签、保留待重试", () =>
+    Effect.gen(function* () {
+      const labels = yield* Ref.make<ReadonlyArray<number>>([]);
+      const open: CommanderSessionOpener["Service"]["open"] = () =>
+        Effect.succeed({
+          started: true,
+          verdict: { action: "贴本机做", category: null },
+        });
+      const addLabel: PipelineGitHubIssues["Service"]["addLabel"] = (number) =>
+        Ref.update(labels, (items) => [...items, number]);
+      yield* Effect.gen(function* () {
+        const runs = yield* PipelineRuns;
+        const triage = yield* ParkTriage;
+        const sql = yield* SqlClient.SqlClient;
+        yield* stick([{ number: 8, reason: "超预算" }]);
+        // The run carries a fleet lease token; the legacy port cannot confirm it,
+        // answering mismatch as a takeover would.
+        const runRow = (yield* runs.list).runs[0];
+        yield* sql`UPDATE pipeline_runs SET claim_token = ${JSON.stringify({
+          fleetId: "coordinator",
+          repo: "thoerwink8/fleet-ade",
+          issue: 8,
+          taskId: "root",
+          holder: "pipeline",
+          attempt: 1,
+          fencing: "1",
+          leaseUntil: "2999-01-01T00:00:00.000Z",
+          status: "working",
+        })} WHERE id = ${runRow!.id}`;
+        yield* TestClock.adjust(Duration.minutes(PARK_TRIAGE_AFTER_MINUTES));
+        const report = yield* triage.triage({ modelConfigured: true });
+        assert.deepStrictEqual(report.labelActions, []);
+        assert.deepStrictEqual(yield* Ref.get(labels), []);
+        see(report.lines, "本机做标签没写成");
+        const listed = (yield* runs.list).runs;
+        assert.strictEqual(listed[0]?.status, "stuck");
+        assert.ok(listed[0]?.detail?.includes("贴本机做待重试"), listed[0]?.detail ?? "");
+      }).pipe(Effect.provide(layerFor([issue(8)], open, undefined, addLabel)));
     }),
   );
 

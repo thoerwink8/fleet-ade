@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  FleetClaimsError,
   PipelineRunsError,
   ServerSettingsError,
   ThreadId,
@@ -27,12 +28,11 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { PipelineGitHubIssues, type PipelineIssue } from "./GitHubIssues.ts";
-import { DEFAULT_REPO, LOCAL_LABEL, parseRepo, worktreeBranch } from "./repoAllowlist.ts";
+import { DEFAULT_REPO, LOCAL_LABEL, parseRepo, resolveWorktreeBranch } from "./repoAllowlist.ts";
 import { PipelineBudget } from "./budget.ts";
 import { PipelineRuns, type PipelineRunNote } from "./PipelineRuns.ts";
 import { shouldAdvancePipelineRun } from "./pipelineAdvance.ts";
 import { SessionEndInbox, type SessionEndEntry } from "./SessionEndInbox.ts";
-import * as FleetClaims from "../ledger/FleetClaims.ts";
 import * as FleetSummaryReporter from "../ledger/FleetSummaryReporter.ts";
 import * as ClaimLease from "./claimLease.ts";
 import { orderedCandidates, pickRouteCandidate } from "./routeCandidates.ts";
@@ -144,6 +144,7 @@ const failNote = (terminal: SessionEndEntry["status"]): PipelineRunNote =>
 interface DispatchSessionShape {
   readonly tick: Effect.Effect<
     void,
+    | FleetClaimsError
     | PipelineRunsError
     | ProjectService.ProjectOperationError
     | Schema.SchemaError
@@ -163,7 +164,7 @@ const make = Effect.gen(function* () {
   const driver = yield* GitVcsDriver.GitVcsDriver;
   const opener = yield* SessionOpener;
   const reporter = yield* FleetSummaryReporter.FleetSummaryReporter;
-  const claims = yield* FleetClaims.FleetClaims;
+  const leasePort = yield* ClaimLease.ClaimLeasePort;
 
   const openRuns = Effect.fn("DispatchSession.openRuns")(function* () {
     const listed = yield* runs.list;
@@ -296,25 +297,12 @@ const make = Effect.gen(function* () {
     if (repo === undefined) return yield* failed("repository is not owner/name");
     if (repo.slug !== DEFAULT_REPO) {
       // The label tells the old engine to stay away from this issue; writing it
-      // unconfirmed could strand the issue on the wrong engine.
-      const claimToken = yield* runs
-        .claimTokenForRun(run.id)
-        .pipe(Effect.orElseSucceed(() => null));
-      const lease = ClaimLease.leaseFromClaimToken(claimToken);
-      const confirmation =
-        lease === undefined
-          ? // A claim from before the fleet switch has no attempt or fencing; it
-            // keeps its pre-fleet behavior rather than stalling mid-migration.
-            ("legacy" as const)
-          : yield* claims
-              .confirm({
-                repo: lease.repo,
-                issue: lease.issue,
-                taskId: lease.taskId,
-                attempt: lease.attempt,
-                fencing: lease.fencing,
-              })
-              .pipe(Effect.orElseSucceed(() => "missing" as const));
+      // unconfirmed could strand the issue on the wrong engine. A token read error
+      // propagates: unreadable means the lease cannot be confirmed, never legacy.
+      const claimToken = yield* runs.claimTokenForRun(run.id);
+      const confirmation = yield* leasePort.confirmLease(
+        ClaimLease.leaseFromClaimToken(claimToken) ?? null,
+      );
       if (confirmation !== "held" && confirmation !== "legacy") {
         return yield* failed(
           confirmation === "missing" ? "租约行没了，拒打标签" : "租约被接管，拒打标签",
@@ -326,7 +314,6 @@ const make = Effect.gen(function* () {
     }
     const project = yield* projectForRepository(repo.owner, repo.name);
     if (project === undefined) return yield* failed("no project for this repository");
-    const branch = worktreeBranch(run.repository, run.issueNumber);
     const cwd = project.workspaceRoot;
     const listed = yield* driver
       .execute({
@@ -340,6 +327,31 @@ const make = Effect.gen(function* () {
       listed !== null && listed.exitCode === 0
         ? parseWorktreeCheckouts(listed.stdout)
         : new Map<string, { readonly path: string; readonly prunable: boolean }>();
+    const existing = yield* git
+      .listLocalBranchNames(cwd)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    // A legacy `<prefix>/<issue>-<slug>` branch names the same issue's work. Whether
+    // it survives locally, on the remote, or only as the checkout, the run keeps it:
+    // renaming would strand pushed commits and any pull request opened on that name.
+    // A remote read failure refuses the dispatch rather than guessing a fresh name.
+    const remoteListed = yield* driver
+      .execute({
+        operation: "DispatchSession.remoteBranches",
+        cwd,
+        args: ["ls-remote", "--heads", "origin"],
+        allowNonZeroExit: true,
+      })
+      .pipe(Effect.mapError((cause) => new PipelineRunsError({ cause })));
+    if (remoteListed.exitCode !== 0) return yield* failed("remote branches were not read");
+    const remoteBranches = remoteListed.stdout
+      .split("\n")
+      .map((line) => /[0-9a-f]+\trefs\/heads\/(.+)$/.exec(line)?.[1])
+      .filter((name): name is string => name !== undefined);
+    const branch = resolveWorktreeBranch(run.repository, run.issueNumber, [
+      ...existing,
+      ...remoteBranches,
+      ...checkouts.keys(),
+    ]);
     const occupied = checkouts.get(branch);
     let worktreePath: string;
     if (occupied !== undefined && !occupied.prunable) {
@@ -363,9 +375,6 @@ const make = Effect.gen(function* () {
       const remoteHead = yield* git
         .fetchWorktreeBaseCommit({ cwd, refName: branch })
         .pipe(Effect.orElseSucceed(() => null));
-      const existing = yield* git
-        .listLocalBranchNames(cwd)
-        .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
       if (existing.includes(branch)) {
         if (remoteHead !== null) {
           // A stale local branch fast-forwards to the pushed head; a diverged one is
@@ -582,10 +591,7 @@ const liveOpener = Layer.effect(
 
 export const layer = Layer.effect(DispatchSession, make);
 
-export const layerLive = layer.pipe(
-  Layer.provide(liveOpener),
-  Layer.provideMerge(FleetClaims.layerShared),
-);
+export const layerLive = layer.pipe(Layer.provide(liveOpener));
 
 const TICK_INTERVAL = Duration.minutes(5);
 

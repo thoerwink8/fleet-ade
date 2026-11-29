@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  FleetClaimsError,
   PipelineRunsError,
   ServerSettingsError,
   ThreadId,
@@ -42,7 +43,6 @@ import {
   STUCK_NO_MODEL,
   type StageRoutePick,
 } from "./routeCandidates.ts";
-import * as FleetClaims from "../ledger/FleetClaims.ts";
 import * as ClaimLease from "./claimLease.ts";
 import { SessionEndInbox } from "./SessionEndInbox.ts";
 import { judgeColdVerify, type ColdVerifyModelOutput } from "./coldVerifyVerdict.ts";
@@ -298,6 +298,7 @@ export const conclusionOf = (
 interface ColdVerifySessionShape {
   readonly tick: Effect.Effect<
     void,
+    | FleetClaimsError
     | PipelineRunsError
     | ProjectService.ProjectOperationError
     | ProjectionStore.ProjectionStoreV2Error
@@ -333,7 +334,7 @@ const make = Effect.gen(function* () {
   const opener = yield* VerifierOpener;
   const inbox = yield* SessionEndInbox;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const claims = yield* FleetClaims.FleetClaims;
+  const leasePort = yield* ClaimLease.ClaimLeasePort;
 
   const verifyRuns = Effect.fn("ColdVerifySession.verifyRuns")(function* () {
     const current = yield* settings.getSettings;
@@ -463,23 +464,13 @@ const make = Effect.gen(function* () {
                     ),
                   ),
                 );
-        const claimToken = yield* runs
-          .claimTokenForRun(run.id)
-          .pipe(Effect.orElseSucceed(() => null));
-        const lease = ClaimLease.leaseFromClaimToken(claimToken);
-        const confirmation =
-          lease === undefined
-            ? ("missing" as const)
-            : yield* claims
-                .confirm({
-                  repo: lease.repo,
-                  issue: lease.issue,
-                  taskId: lease.taskId,
-                  attempt: lease.attempt,
-                  fencing: lease.fencing,
-                })
-                .pipe(Effect.orElseSucceed(() => "missing" as const));
-        if (lease !== undefined && confirmation !== "held") {
+        // Token read errors propagate: an unreadable lease must refuse the write,
+        // never degrade to the unconfirmed legacy path.
+        const claimToken = yield* runs.claimTokenForRun(run.id);
+        const confirmation = yield* leasePort.confirmLease(
+          ClaimLease.leaseFromClaimToken(claimToken) ?? null,
+        );
+        if (confirmation !== "held" && confirmation !== "legacy") {
           yield* runs.note(
             run.issueNumber,
             {
@@ -623,7 +614,6 @@ export const layerLive = layer.pipe(
   Layer.provide(liveOpener),
   Layer.provideMerge(commitStatusLayer.pipe(Layer.provide(GitHubRest.layerWithDependencies))),
   Layer.provideMerge(ProjectionStore.layer),
-  Layer.provideMerge(FleetClaims.layerShared),
 );
 
 const TICK_INTERVAL = Duration.minutes(5);

@@ -16,9 +16,8 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
-import * as FleetClaims from "../ledger/FleetClaims.ts";
 import { PipelineBudget } from "./budget.ts";
-import { parseRepo, worktreeBranch } from "./repoAllowlist.ts";
+import { isWorktreeBranch, parseRepo, worktreeBranch } from "./repoAllowlist.ts";
 import { PIPELINE_HOST, PipelineGitHubIssues, layer as issuesLayer } from "./GitHubIssues.ts";
 import * as ClaimLease from "./claimLease.ts";
 import { PipelineRuns, type PipelineRunNote } from "./PipelineRuns.ts";
@@ -198,11 +197,11 @@ const makeOpener = Effect.gen(function* () {
   const registry = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const fleetClaims = yield* FleetClaims.FleetClaims;
+  const leasePort = yield* ClaimLease.ClaimLeasePort;
   const open = Effect.fn("OpenPullRequest.open")(function* (draft: PullRequestDraft) {
     if (draft.lease !== undefined) {
-      const confirmation = yield* fleetClaims
-        .confirm(draft.lease)
+      const confirmation = yield* leasePort
+        .confirmLease(draft.lease)
         .pipe(
           Effect.mapError((error) =>
             failOpen(`the fleet lease could not be confirmed: ${error.message}`),
@@ -411,6 +410,7 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const opener = yield* PullRequestOpener;
   const reader = yield* CiCheckReader;
+  const driver = yield* GitVcsDriver.GitVcsDriver;
   const writeDetail = (
     issueNumber: number,
     current: string | null,
@@ -469,14 +469,29 @@ const make = Effect.gen(function* () {
           yield* writeDetail(run.issueNumber, run.detail, UNREAD, run.repository);
           continue;
         }
-        const claimToken = yield* runs
-          .claimTokenForRun(run.id)
-          .pipe(Effect.orElseSucceed(() => null));
+        // Token read errors propagate: an unreadable lease must refuse the write,
+        // never degrade to the unconfirmed legacy path.
+        const claimToken = yield* runs.claimTokenForRun(run.id);
         const lease = ClaimLease.leaseFromClaimToken(claimToken);
+        // The worktree carries the branch: a run claimed before the deterministic
+        // rename still sits on its `<prefix>/<issue>-<slug>` checkout, and pushing or
+        // matching pull requests by any other name strands that branch's work.
+        const checkedOut = yield* driver
+          .execute({
+            operation: "OpenPullRequest.checkedOutBranch",
+            cwd,
+            args: ["symbolic-ref", "--short", "HEAD"],
+            allowNonZeroExit: true,
+          })
+          .pipe(Effect.mapError((cause) => new PipelineRunsError({ cause })));
+        const onBranch = checkedOut.exitCode === 0 ? checkedOut.stdout.trim() : "";
+        const branch = isWorktreeBranch(run.repository, run.issueNumber, onBranch)
+          ? onBranch
+          : worktreeBranch(run.repository, run.issueNumber);
         const opened = yield* opener
           .open({
             cwd,
-            branch: worktreeBranch(run.repository, run.issueNumber),
+            branch,
             title: run.title,
             issueBody: issue.value.body,
             headSha,
@@ -577,7 +592,7 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(OpenPullRequest, make);
 export const layerLive = layer.pipe(
-  Layer.provide(layerOpener.pipe(Layer.provideMerge(FleetClaims.layerShared))),
+  Layer.provide(layerOpener),
   Layer.provide(layerReader),
   Layer.provide(issuesLayer),
   Layer.provide(GitHubRest.layerWithDependencies),
