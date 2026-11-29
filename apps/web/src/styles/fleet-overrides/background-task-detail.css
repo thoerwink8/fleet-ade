@@ -203,3 +203,11 @@
   line-height: 16px;
   color: var(--fa-fg-muted);
 }
+
+/* The send row stays at the bottom of a scrolling column, so it is always in reach. */
+.ade-task-detail-column .ade-task-detail__say {
+  position: sticky;
+  bottom: 0;
+  border-top: 1px solid var(--fa-border);
+  background: var(--popover);
+}
