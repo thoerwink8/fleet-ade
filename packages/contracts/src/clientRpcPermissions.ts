@@ -17,6 +17,10 @@ import { WS_METHODS } from "./rpc.ts";
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   [WS_METHODS.fleetSummarySubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.fleetCoordinatorSubscribe]: AuthOrchestrationReadScope,
+  // Moves the coordinator and seals its session here, as stopping a thread does.
+  [WS_METHODS.fleetCoordinatorHandover]: AuthOrchestrationOperateScope,
+  [WS_METHODS.fleetCoordinatorTakeover]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,
   [WS_METHODS.serverPreviewStorageCleanup]: AuthSettingsWriteScope,
   // Restarts the server, as an update does.

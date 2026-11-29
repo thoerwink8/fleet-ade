@@ -5,11 +5,13 @@ import {
   FleetClaimClaimResult,
   FleetClaimHeartbeatResult,
   FleetClaimLeaseResult,
+  FleetClaimStatusResult,
   FleetTermExchangeResult,
   FleetTermHandoverResult,
   type FleetClaimClaimInput,
   type FleetClaimHeartbeatInput,
   type FleetClaimLeaseInput,
+  type FleetClaimStatusInput,
   type FleetTermExchangeInput,
   type FleetTermHandoverInput,
 } from "@t3tools/contracts";
@@ -27,6 +29,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import { descriptorOf, linkTo, servePeer } from "../peer/PeerLinks.testkit.ts";
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as FleetCoordinator from "./FleetCoordinator.ts";
+import * as FleetCoordinatorSessions from "./FleetCoordinatorSessions.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 
 const coordinator = descriptorOf("coordinator", "Coordinator");
@@ -362,6 +365,7 @@ it.effect("协调者换成别的机器后远程调用解出拒绝码和提示，
       const deniedRelease = yield* release(aClient, lease).pipe(Effect.flip);
       expect(deniedRelease.code).toBe("orchestration_error");
       expect(deniedRelease.message).toContain("not the fleet coordinator");
+      expect(deniedRelease.message).toContain("current coordinator only");
       const deniedHeartbeat = yield* heartbeat(aClient, {
         sequence: 1,
         leases: [
@@ -406,6 +410,7 @@ const serveTerms = (descriptor: typeof nodeA, filename: string) =>
         descriptor,
         McpHttpServer.layerFleetCoordinatorToolkit.pipe(
           Layer.provide(FleetCoordinator.layerForTest(filename)),
+          Layer.provide(FleetCoordinatorSessions.layerForTest),
         ),
       ).pipe(Effect.provideContext(server)),
     ),
@@ -509,6 +514,7 @@ const machineLayer = (descriptor: typeof nodeA, filename: string) =>
     ),
     McpHttpServer.layerFleetCoordinatorToolkit.pipe(
       Layer.provide(FleetCoordinator.layerForTest(filename)),
+      Layer.provide(FleetCoordinatorSessions.layerForTest),
     ),
   );
 
@@ -763,6 +769,65 @@ it.effect("配对机请求把协调者交给第三台机器被拒", () =>
       expect(denied.message).toContain("only ask the coordinator for itself");
       expect(yield* readTerm(aLedger)).toEqual({ term: 1, coordinatorId: "node-a" });
       expect(yield* readTerm(bLedger)).toEqual({ term: 0, coordinatorId: null });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("子任务经真实 RPC 登记父号、上报状态并被接管 fencing 拒绝", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const peer = yield* servePeer(
+        coordinator,
+        McpHttpServer.layerFleetClaimsToolkit.pipe(Layer.provide(claimsLayer())),
+      );
+      const a = yield* serveApart(nodeA);
+      const b = yield* serveApart(nodeB);
+      yield* linkTo(a.links, peer);
+      yield* linkTo(peer.links, a);
+      yield* linkTo(b.links, peer);
+      yield* linkTo(peer.links, b);
+
+      const reportStatus = (
+        client: PeerMcpClient.PeerMcpClient["Service"],
+        input: FleetClaimStatusInput,
+      ) =>
+        client.call({
+          environmentId: coordinator.environmentId,
+          tool: "fleet_report_status",
+          arguments: input,
+          limits,
+          success: FleetClaimStatusResult,
+        });
+
+      const rootClaim = yield* claim(a.client, claimInput("example/one", "root", "a-root"));
+      expect(rootClaim.outcome).toBe("claimed");
+      const registered = yield* claim(a.client, {
+        ...claimInput("example/one", "child-1", "a-register-child"),
+        parentTaskId: "root",
+      });
+      expect(registered.outcome).toBe("claimed");
+      expect(registered.claim?.parentTaskId).toBe("root");
+      expect(registered.claim?.status).toBe("working");
+
+      const report = {
+        repo: "example/one",
+        issue: 7,
+        taskId: "child-1",
+        attempt: registered.claim!.attempt,
+        fencing: registered.claim!.fencing,
+        status: "failed" as const,
+      };
+      const recorded = yield* reportStatus(a.client, report);
+      expect(recorded.outcome).toBe("recorded");
+      expect(recorded.claim?.status).toBe("failed");
+      expect((yield* reportStatus(a.client, report)).outcome).toBe("recorded");
+
+      yield* TestClock.adjust("91 seconds");
+      const takeover = yield* claim(b.client, claimInput("example/one", "child-1", "b-takeover"));
+      expect(takeover.outcome).toBe("claimed");
+      expect(takeover.claim?.attempt).toBe(2);
+      expect(takeover.claim?.parentTaskId).toBe("root");
+      expect((yield* reportStatus(a.client, report)).outcome).toBe("stale");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

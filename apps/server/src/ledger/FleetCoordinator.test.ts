@@ -34,6 +34,7 @@ import {
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 import * as FleetCoordinator from "./FleetCoordinator.ts";
+import * as FleetCoordinatorSessions from "./FleetCoordinatorSessions.ts";
 
 const nodeA = descriptorOf("node-a", "Node A");
 const nodeB = descriptorOf("node-b", "Node B");
@@ -91,6 +92,7 @@ it.effect("交给目标机时推送失败返回未确认并把目标记入待重
         nodeB,
         McpHttpServer.layerFleetCoordinatorToolkit.pipe(
           Layer.provide(FleetCoordinator.layerForTest()),
+          Layer.provide(FleetCoordinatorSessions.layerForTest),
         ),
       );
       yield* linkTo(links, b);
@@ -154,6 +156,7 @@ const serveMachine = (descriptor: typeof nodeA, filename: string) =>
           ),
           McpHttpServer.layerFleetCoordinatorToolkit.pipe(
             Layer.provide(FleetCoordinator.layerForTest(filename)),
+            Layer.provide(FleetCoordinatorSessions.layerForTest),
           ),
         ),
       ).pipe(Effect.provideContext(server)),
@@ -389,6 +392,7 @@ const serveNeverMachine = (descriptor: typeof nodeA, exchangeSeen: Queue.Queue<v
               }),
             ),
           ),
+          Layer.provide(FleetCoordinatorSessions.layerForTest),
         ),
       ).pipe(Effect.provideContext(server)),
     ),

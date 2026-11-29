@@ -119,6 +119,13 @@ export const migrate = Effect.gen(function* () {
     CREATE INDEX IF NOT EXISTS idx_fleet_summary_rows_environment
     ON fleet_summary_rows (environment_id)
   `;
+      yield* sql`
+    CREATE TABLE IF NOT EXISTS fleet_coordinator_sessions (
+      thread_id TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL,
+      sealed INTEGER NOT NULL DEFAULT 0
+    )
+  `;
       {
         const registrationColumns =
           (yield* sql`PRAGMA table_info(fleet_summary_registrations)`) as readonly {
@@ -214,6 +221,8 @@ export const migrate = Effect.gen(function* () {
           renew_idempotency_key TEXT,
           renew_lease_until TEXT,
           release_idempotency_key TEXT,
+          parent_task_id TEXT,
+          task_status TEXT NOT NULL DEFAULT 'working',
           PRIMARY KEY (repo, issue, task_id)
         )
       `;
@@ -277,6 +286,12 @@ export const migrate = Effect.gen(function* () {
         }[];
         if (!migrated.some((column) => column.name === "holder_environment")) {
           yield* sql`ALTER TABLE node_claims ADD COLUMN holder_environment TEXT`;
+        }
+        if (!migrated.some((column) => column.name === "parent_task_id")) {
+          yield* sql`ALTER TABLE node_claims ADD COLUMN parent_task_id TEXT`;
+        }
+        if (!migrated.some((column) => column.name === "task_status")) {
+          yield* sql`ALTER TABLE node_claims ADD COLUMN task_status TEXT NOT NULL DEFAULT 'working'`;
         }
       }
     }),

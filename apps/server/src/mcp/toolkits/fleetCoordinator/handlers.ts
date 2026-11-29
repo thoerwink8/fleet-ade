@@ -2,6 +2,7 @@ import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as FleetCoordinator from "../../../ledger/FleetCoordinator.ts";
+import * as FleetCoordinatorSessions from "../../../ledger/FleetCoordinatorSessions.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { FleetCoordinatorToolkit } from "./tools.ts";
@@ -68,6 +69,21 @@ const handlers = {
               }),
           ),
         );
+    }),
+  ),
+  fleet_coordinator_session: McpToolAccess.writesForLinkedClient(() =>
+    Effect.gen(function* () {
+      yield* linkedClient;
+      const sessions = yield* FleetCoordinatorSessions.FleetCoordinatorSessions;
+      return yield* sessions.predecessorDigest.pipe(
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "The coordinator session registry is not readable.",
+            }),
+        ),
+      );
     }),
   ),
 } satisfies McpToolAccess.Handlers<typeof FleetCoordinatorToolkit.tools>;

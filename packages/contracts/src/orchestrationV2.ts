@@ -616,6 +616,12 @@ export const OrchestrationV2AppThread = Schema.Struct({
       rotatedAt: Schema.DateTimeUtc,
     }),
   ),
+  /**
+   * Set when the thread was sealed: permanently read-only, unlike a rotation it
+   * has no successor and late messages are refused instead of forwarded. The
+   * fleet coordinator seals its previous sessions this way.
+   */
+  sealedAt: Schema.optional(Schema.DateTimeUtc),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2AppThread = typeof OrchestrationV2AppThread.Type;
@@ -2193,6 +2199,7 @@ export const OrchestrationV2DomainEvent = Schema.Union([
       "thread.unsettled",
       "thread.snoozed",
       "thread.unsnoozed",
+      "thread.sealed",
       "thread.pinned",
       "thread.auto-settle-set",
       "thread.unpinned",
@@ -2497,6 +2504,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
     ),
   ),
   lastTitleRegeneration: Schema.optional(Schema.NullOr(OrchestrationV2LastTitleRegeneration)),
+  /** Set when the thread was sealed read-only; late messages are refused, not forwarded. */
+  sealedAt: Schema.optional(Schema.DateTimeUtc),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
@@ -2689,6 +2698,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
       rotatedAt: Schema.DateTimeUtcFromString,
     }),
   ),
+  sealedAt: Schema.optional(Schema.DateTimeUtcFromString),
   deletedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 }));
 export type OrchestrationV2AppThreadJson = typeof OrchestrationV2AppThreadJson.Type;
@@ -3151,6 +3161,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
       })),
     ),
   ),
+  sealedAt: Schema.optional(Schema.DateTimeUtcFromString),
   deletedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   pendingBackgroundTasks: Schema.optional(
     Schema.Array(OrchestrationV2PendingBackgroundTaskJson),
@@ -3205,6 +3216,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
       "thread.unsettled",
       "thread.snoozed",
       "thread.unsnoozed",
+      "thread.sealed",
       "thread.pinned",
       "thread.auto-settle-set",
       "thread.unpinned",
@@ -3915,6 +3927,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     projectId: ProjectId,
+  }),
+  /**
+   * Seals a thread permanently read-only: it stays readable but refuses new work,
+   * and late messages are refused instead of forwarded. Internal so no client can
+   * irreversibly close a thread; the fleet coordinator seals its previous sessions.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.seal"),
+    commandId: CommandId,
+    threadId: ThreadId,
   }),
   /**
    * After a push, the thread's watches forget whether their checks were running, since the push

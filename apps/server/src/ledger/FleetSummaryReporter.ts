@@ -40,6 +40,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as FleetClaims from "./FleetClaims.ts";
+import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as FleetSummary from "./FleetSummary.ts";
 
 const SentFields = Schema.Struct({
@@ -114,6 +115,7 @@ const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
   const summary = yield* FleetSummary.FleetSummary;
   const fleetClaims = yield* FleetClaims.FleetClaims;
+  const coordinatorTerms = yield* CoordinatorTerm.CoordinatorTerm;
   const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const sql = yield* SqlClient.SqlClient;
   const scheduler = yield* Scheduler.Scheduler;
@@ -622,6 +624,18 @@ const make = Effect.gen(function* () {
                 coordinators.set(entry.coordinator, list);
               }
               sequence += 1;
+              // Read once per round: the newest term this machine knows rides every
+              // heartbeat so the coordinator can refuse renewals it lost the term for.
+              const term = yield* coordinatorTerms.read(CoordinatorTerm.FLEET_TERM_KEY).pipe(
+                Effect.map((snapshot) => snapshot.term),
+                // A term-read failure must not stop renewals: the coordinator still
+                // fences its own writes, and an older client never carried a term.
+                Effect.catch((error) =>
+                  Effect.logWarning("fleet heartbeat term read failed", {
+                    message: error.message,
+                  }).pipe(Effect.as(undefined)),
+                ),
+              );
               yield* Effect.forEach(
                 coordinators,
                 ([environmentId, tasks]) => {
@@ -642,16 +656,17 @@ const make = Effect.gen(function* () {
                         ]
                       : [],
                   );
+                  const input = { sequence, leases, ...(term === undefined ? {} : { term }) };
                   const send: Effect.Effect<
                     FleetClaimHeartbeatResult,
                     FleetClaimsError | OrchestratorMcpFailure
                   > =
                     environmentId === selfId
-                      ? fleetClaims.heartbeat(selfId, { sequence, leases })
+                      ? fleetClaims.heartbeat(selfId, input)
                       : peers.call({
                           environmentId,
                           tool: "fleet_heartbeat",
-                          arguments: { sequence, leases },
+                          arguments: input,
                           limits: { runtimeMode: "auto", interactionMode: "default" },
                           success: FleetClaimHeartbeatResult,
                         });
@@ -733,9 +748,13 @@ const make = Effect.gen(function* () {
   return FleetSummaryReporter.of({ trackTask, trackAdhoc, untrack, handle, start });
 });
 
-export const layer = Layer.effect(FleetSummaryReporter, make).pipe(Layer.provide(LedgerDb.layer));
+export const layer = Layer.effect(FleetSummaryReporter, make).pipe(
+  Layer.provideMerge(CoordinatorTerm.layer),
+  Layer.provide(LedgerDb.layer),
+);
 
 export const layerForTest = (filename = ":memory:") =>
   Layer.effect(FleetSummaryReporter, make).pipe(
+    Layer.provideMerge(CoordinatorTerm.layer),
     Layer.provide(NodeSqliteClient.layer({ filename })),
   );

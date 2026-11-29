@@ -1,6 +1,15 @@
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
+export const FleetTaskStatus = Schema.Literals([
+  "working",
+  "completed",
+  "failed",
+  "interrupted",
+  "cancelled",
+]);
+export type FleetTaskStatus = typeof FleetTaskStatus.Type;
+
 export const FleetClaimKey = Schema.Struct({
   repo: TrimmedNonEmptyString,
   issue: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -16,12 +25,15 @@ export const FleetClaim = Schema.Struct({
   fencing: TrimmedNonEmptyString,
   leaseUntil: Schema.String,
   holderEnvironment: Schema.optional(TrimmedNonEmptyString),
+  parentTaskId: Schema.optional(TrimmedNonEmptyString),
+  status: Schema.optional(FleetTaskStatus),
 });
 export type FleetClaim = typeof FleetClaim.Type;
 
 export const FleetClaimClaimInput = Schema.Struct({
   ...FleetClaimKey.fields,
   idempotencyKey: TrimmedNonEmptyString,
+  parentTaskId: Schema.optional(TrimmedNonEmptyString),
 });
 export type FleetClaimClaimInput = typeof FleetClaimClaimInput.Type;
 
@@ -34,7 +46,7 @@ export const FleetClaimLeaseInput = Schema.Struct({
 export type FleetClaimLeaseInput = typeof FleetClaimLeaseInput.Type;
 
 export const FleetClaimClaimResult = Schema.Struct({
-  outcome: Schema.Literals(["claimed", "already-held", "stale"]),
+  outcome: Schema.Literals(["claimed", "already-held", "stale", "already-completed"]),
   claim: Schema.NullOr(FleetClaim),
 });
 export type FleetClaimClaimResult = typeof FleetClaimClaimResult.Type;
@@ -44,6 +56,24 @@ export const FleetClaimLeaseResult = Schema.Struct({
   claim: Schema.NullOr(FleetClaim),
 });
 export type FleetClaimLeaseResult = typeof FleetClaimLeaseResult.Type;
+
+/**
+ * Status writes are set-shaped, so identical retries land the same row without a
+ * replay key; the fence is attempt + fencing.
+ */
+export const FleetClaimStatusInput = Schema.Struct({
+  ...FleetClaimKey.fields,
+  attempt: Schema.Int.check(Schema.isGreaterThan(0)),
+  fencing: TrimmedNonEmptyString,
+  status: FleetTaskStatus,
+});
+export type FleetClaimStatusInput = typeof FleetClaimStatusInput.Type;
+
+export const FleetClaimStatusResult = Schema.Struct({
+  outcome: Schema.Literals(["recorded", "stale"]),
+  claim: Schema.NullOr(FleetClaim),
+});
+export type FleetClaimStatusResult = typeof FleetClaimStatusResult.Type;
 
 export const FleetClaimHeartbeatItem = Schema.Struct({
   ...FleetClaimKey.fields,
@@ -94,7 +124,7 @@ export const FleetLeaseConfirmation = Schema.Literals(["confirmed", "unconfirmed
 export type FleetLeaseConfirmation = typeof FleetLeaseConfirmation.Type;
 
 export class FleetClaimsError extends Schema.TaggedError<FleetClaimsError>()("FleetClaimsError", {
-  reason: Schema.Literals(["storage", "unknown-repo", "not-coordinator"]),
+  reason: Schema.Literals(["storage", "unknown-repo", "not-coordinator", "parent-mismatch"]),
   message: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {}
