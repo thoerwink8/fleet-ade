@@ -12,7 +12,7 @@ export function useComposerSendFailureBanners(
   return useComposerSendFailures(target).map((failure) => ({
     id: `composer-send-failure:${failure.id}`,
     variant: failure.variant ?? "error",
-    group: "environment",
+    group: "attention",
     icon: <CircleAlertIcon />,
     title: failure.title,
     ...(failure.description !== undefined ? { description: failure.description } : {}),

@@ -90,8 +90,9 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     ENVIRONMENT_RECONNECT_WARNING_GRACE_MS,
   );
   const handleReconnectActiveEnvironment = async (environmentId: EnvironmentId) => {
+    const { dismissActionFailure, reportActionFailure } = input;
     const id = `environment-unavailable:${environmentId}`;
-    input.dismissActionFailure(id);
+    dismissActionFailure(id);
     // A retry does nothing while the environment is switched off.
     const result =
       activeEnvironment?.entry.enabled === false
@@ -99,7 +100,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
         : await retryEnvironment(environmentId);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
-      input.reportActionFailure(id, {
+      reportActionFailure(id, {
         title: "无法重新连接电脑",
         description: error instanceof Error ? error.message : "重新连接失败。",
       });
@@ -120,14 +121,15 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     environmentId: EnvironmentId,
     bannerId: string,
   ) => {
-    input.dismissActionFailure(bannerId);
+    const { dismissActionFailure, reportActionFailure } = input;
+    dismissActionFailure(bannerId);
     setDisconnectingEnvironment(true);
     const result = await setEnvironmentEnabled({ environmentId, enabled: false });
     setDisconnectingEnvironment(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
-        input.reportActionFailure(bannerId, {
+        reportActionFailure(bannerId, {
           title: "无法断开电脑",
           description: error instanceof Error ? error.message : "断开连接失败。",
         });

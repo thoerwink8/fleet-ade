@@ -1,8 +1,12 @@
+import { createElement, Fragment } from "react";
+
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
+import { ErrorDetailsDisclosure } from "./ErrorDetailsDisclosure";
 
 export interface ComposerBannerActionFailure {
   readonly title: string;
   readonly description: string;
+  readonly detail?: string;
 }
 
 export function withComposerBannerActionFailure(
@@ -18,8 +22,23 @@ export function withComposerBannerActionFailure(
     description: failure.description,
     dismissLabel: "关闭操作错误",
     onDismiss,
+    children:
+      failure.detail === undefined
+        ? null
+        : createElement(
+            Fragment,
+            null,
+            item.children,
+            createElement(ErrorDetailsDisclosure, { detail: failure.detail }),
+          ),
   };
 }
+
+/** Namespaces failures by thread so a shared banner id cannot leak stale copy across threads. */
+export function scopedComposerBannerActionFailureId(threadKey: string, id: string): string {
+  return `${threadKey}:${id}`;
+}
+
 import { composerTargetKey } from "../../composerDraftStore";
 import type { ComposerThreadTarget } from "../../composerDraftStore";
 

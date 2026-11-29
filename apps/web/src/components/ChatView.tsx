@@ -37,7 +37,10 @@ import { useComposerResume } from "./chat/useComposerResume";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFind, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
-import type { ComposerBannerActionFailure } from "./chat/composerSendFailure.logic";
+import {
+  scopedComposerBannerActionFailureId,
+  type ComposerBannerActionFailure,
+} from "./chat/composerSendFailure.logic";
 import { usageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
 import {
   isThreadEnvironmentLocked,
@@ -1157,23 +1160,30 @@ export default function ChatView(props: ChatViewProps) {
   const [bannerActionFailures, setBannerActionFailures] = useState<
     Readonly<Record<string, ComposerBannerActionFailure>>
   >({});
-  const reportBannerActionFailure = useStableCallback(
-    (id: string, failure: ComposerBannerActionFailure) => {
-      setBannerActionFailures((current) => ({ ...current, [id]: failure }));
-    },
-  );
-  const dismissBannerActionFailure = useStableCallback((id: string) => {
+  const reportBannerActionFailure = (id: string, failure: ComposerBannerActionFailure) => {
+    const scopedId = scopedComposerBannerActionFailureId(routeThreadKey, id);
+    setBannerActionFailures((current) => ({ ...current, [scopedId]: failure }));
+  };
+  const dismissBannerActionFailure = (id: string) => {
+    const scopedId = scopedComposerBannerActionFailureId(routeThreadKey, id);
     setBannerActionFailures((current) => {
-      if (!(id in current)) return current;
+      if (!(scopedId in current)) return current;
       const next = { ...current };
-      delete next[id];
+      delete next[scopedId];
       return next;
     });
-  });
+  };
+  const visibleBannerActionFailures = Object.fromEntries(
+    Object.keys(bannerActionFailures).flatMap((id) => {
+      const scopedId = scopedComposerBannerActionFailureId(routeThreadKey, id);
+      const failure = bannerActionFailures[scopedId];
+      return failure ? [[id, failure] as const] : [];
+    }),
+  );
   const { projectCloneBannerItem, projectCloneSendBlockReason } = useProjectCloneBanner(
     activeProjectRef,
     {
-      actionFailures: bannerActionFailures,
+      actionFailures: visibleBannerActionFailures,
       reportActionFailure: reportBannerActionFailure,
       dismissActionFailure: dismissBannerActionFailure,
     },
@@ -1375,7 +1385,7 @@ export default function ChatView(props: ChatViewProps) {
     hasMultipleRegisteredEnvironments: environments.length > 1,
     automaticEnvironment,
     autoUpdateEnvironments,
-    actionFailures: bannerActionFailures,
+    actionFailures: visibleBannerActionFailures,
     reportActionFailure: reportBannerActionFailure,
     dismissActionFailure: dismissBannerActionFailure,
   });
@@ -2646,7 +2656,7 @@ export default function ChatView(props: ChatViewProps) {
           ),
         }));
       },
-      bannerActionFailures[id],
+      visibleBannerActionFailures[id],
       reportBannerActionFailure,
       dismissBannerActionFailure,
     );
@@ -2668,7 +2678,7 @@ export default function ChatView(props: ChatViewProps) {
           snoozedUntil: activeThreadShell.snoozedUntil,
           timestampFormat,
           actionFailure: limitRecoveryBannerId
-            ? bannerActionFailures[limitRecoveryBannerId]
+            ? visibleBannerActionFailures[limitRecoveryBannerId]
             : undefined,
           reportActionFailure: reportBannerActionFailure,
           dismissActionFailure: dismissBannerActionFailure,

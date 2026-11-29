@@ -51,13 +51,15 @@ export function useProjectCloneBanner(
     run: () => Promise<AtomCommandResult<unknown, unknown>>,
   ): Promise<void> => {
     const id = `project-clone:${projectId}`;
-    controls.dismissActionFailure(id);
+    const { dismissActionFailure, reportActionFailure } = controls;
+    dismissActionFailure(id);
     const result = await run();
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const presentation = presentVersionControlError(squashAtomCommandFailure(result), action);
-      controls.reportActionFailure(id, {
+      reportActionFailure(id, {
         title: presentation.title,
         description: presentation.description,
+        detail: presentation.detail,
       });
     }
   };

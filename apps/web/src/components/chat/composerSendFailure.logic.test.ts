@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   clearComposerSendFailure,
+  scopedComposerBannerActionFailureId,
   upsertComposerSendFailure,
   visibleComposerSendFailures,
   withComposerBannerActionFailure,
@@ -131,5 +132,16 @@ describe("withComposerBannerActionFailure", () => {
     expect(next.title).toBe("无法暂缓会话");
     expect(next.description).toBe("重置时间已过");
     expect(next.onDismiss).toBe(onDismiss);
+  });
+});
+
+describe("scopedComposerBannerActionFailureId", () => {
+  it("prevents a shared environment banner id from reading another thread's failure", () => {
+    const id = "environment-unavailable:local";
+    const previousThreadKey = scopedComposerBannerActionFailureId("thread-a", id);
+    const nextThreadKey = scopedComposerBannerActionFailureId("thread-b", id);
+    expect(nextThreadKey).not.toBe(previousThreadKey);
+    const failures = { [previousThreadKey]: { title: "无法重新连接电脑", description: "旧失败" } };
+    expect(failures[nextThreadKey as keyof typeof failures]).toBeUndefined();
   });
 });
