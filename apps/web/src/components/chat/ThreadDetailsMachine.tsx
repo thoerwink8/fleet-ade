@@ -26,6 +26,7 @@ export function ThreadDetailsMachine({
           label={row.label}
           value={row.value}
           tooltip={row.title}
+          className="ade-details-row--kv"
         />
       ))}
       {children}

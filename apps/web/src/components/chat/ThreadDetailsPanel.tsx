@@ -174,7 +174,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           props.availableEnvironments.find((env) => env.environmentId === props.environmentId) ??
           null;
         const show = {
-          environment: density === "full" && visible.environment,
+          // A started session shows its computer and worktree at every width; the pickers a draft
+          // needs keep to the full card.
+          environment: visible.environment && (started || density === "full"),
           openIn: density !== "essential" && visible.openIn && props.showOpenInPicker,
           scripts: visible.scripts && props.activeProjectScripts !== undefined,
           branch: gitRepo && visible.branch,

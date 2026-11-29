@@ -213,12 +213,7 @@ export function ThreadDetailsChanges(props: {
               <div role="listitem" key={row.path}>
                 <ThreadDetailsZoneRow
                   icon={<FileDiffIcon />}
-                  label={
-                    <>
-                      {row.name}
-                      {row.directory === "" ? null : <span className="dir">{row.directory}</span>}
-                    </>
-                  }
+                  label={row.name}
                   value={
                     <>
                       <span className="add">+{formatDiffCount(row.additions)}</span>

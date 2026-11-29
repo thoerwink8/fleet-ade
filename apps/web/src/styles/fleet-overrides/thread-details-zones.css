@@ -118,13 +118,6 @@
   white-space: nowrap;
 }
 
-/* The folder part of a file path sits after the name, quieter and cut first. */
-.ade-details-row__label > .dir {
-  margin-inline-start: 8px;
-  font-size: 12px;
-  color: var(--fa-fg-muted);
-}
-
 .ade-details-row__value {
   flex: none;
   max-width: 60cqw;
@@ -183,4 +176,14 @@ button.ade-details-note {
   button.ade-details-note {
     min-height: 44px;
   }
+}
+
+/* Computer and worktree: the short label keeps its width and the value gives way first. */
+.ade-details-row--kv {
+  grid-template-columns: 16px auto minmax(0, 1fr);
+}
+
+.ade-details-row--kv .ade-details-row__value {
+  max-width: none;
+  min-width: 0;
 }
