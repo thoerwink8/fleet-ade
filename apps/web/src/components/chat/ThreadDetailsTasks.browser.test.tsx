@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   version: 0,
   listeners: new Set<() => void>(),
   children: [] as unknown[],
+  childrenError: null as unknown,
   shells: [] as unknown[],
   projects: [] as unknown[],
   providers: [] as unknown[],
@@ -58,7 +59,7 @@ vi.mock(import("../../state/query"), async (original) => ({
     // The live stream: null until the first row arrives, then the whole list.
     data: state.children.length > 0 ? state.children : null,
     dataUpdatedAt: 0,
-    error: null,
+    error: state.childrenError,
     failure: null,
     isPending: false,
     isSuccess: true,
@@ -139,6 +140,7 @@ function setup(
   state.commandResult = "failure";
   state.canOperateWorkflow = extra?.canOperateWorkflow ?? true;
   state.children = [...(extra?.children ?? [])];
+  state.childrenError = null;
   state.shells = [...(extra?.shells ?? [])];
   state.projects = [...(extra?.projects ?? [])];
   state.providers = [...(extra?.providers ?? [])];
@@ -852,4 +854,17 @@ it("writes a wait once: the status word and the place, not the same words again"
   expect(screen.container.querySelector("[data-background-task] .sub")?.textContent).toBe(
     "等你批准 · example/api · dev-a",
   );
+});
+
+it("says the child sessions could not be read when the subscription ended with an error", async () => {
+  setup([], { children: [] });
+  state.childrenError = "stream failed";
+  await using _screen = await render(<Section />);
+  await expect.element(page.getByText("无法读取子会话")).toBeVisible();
+});
+
+it("does not say it while the subscription has no error", async () => {
+  setup([], { children: [child("ok-1", { phase: "在做", title: "正常" })] });
+  await using screen = await render(<Section />);
+  expect(screen.container.textContent).not.toContain("无法读取子会话");
 });

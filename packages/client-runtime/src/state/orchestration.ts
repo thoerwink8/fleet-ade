@@ -181,7 +181,7 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
         idleTtlMs: 60_000,
         // A failed read retries instead of leaving the section on rows it cannot refresh.
         retryExpectedFailureAfter: "5 seconds",
-        // The fold sits inside the per-session stream, so a reconnect re-seeds it from the new snapshot.
+        // A reconnect is corrected by the first frame, a snapshot that replaces everything held.
         transform: foldCommandChildren,
       }),
       // The open thread's predicted next prompt, while its composer is mounted. An older server
