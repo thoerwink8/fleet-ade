@@ -582,6 +582,7 @@ it.effect("开关关着：不写任何租约、不写心跳、不清看板标记
         yield* TestClock.adjust("91 seconds");
         yield* presence(claims, "machine-b", 2);
         const result = yield* redispatch.tick;
+        assert.strictEqual(result.coordinator, false);
         assert.deepEqual(result.assigned, []);
         assert.deepEqual(result.awaitingMachine, []);
 
