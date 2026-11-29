@@ -48,6 +48,7 @@ import type { ServedPeer } from "../peer/PeerLinks.testkit.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 import * as FleetSummary from "./FleetSummary.ts";
 import * as FleetSummaryReporter from "./FleetSummaryReporter.ts";
+import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 
 const coordinator = descriptorOf("coordinator", "Coordinator");
@@ -562,6 +563,11 @@ it.effect(
         expect(lastBeat?.arguments.leases).toEqual([
           { repo: "example/one", issue: 7, taskId: "t-1", attempt: 2, fencing: "2" },
         ]);
+        // Heartbeats carry the newest coordinator term this machine knows.
+        const terms = Context.get(reporterContext, CoordinatorTerm.CoordinatorTerm);
+        expect((yield* terms.observe("fleet", 4, "coordinator"))._tag).toBe("current");
+        yield* TestClock.adjust("30 seconds");
+        expect((yield* Ref.get(heartbeats)).at(-1)?.arguments.term).toBe(4);
         yield* coordinatorSql`DELETE FROM fleet_summary_rows WHERE thread_id = ${taskThread}`;
         yield* TestClock.adjust("30 seconds");
         expect((yield* snapshot()).rows.find((row) => row.threadId === taskThread)).toBeUndefined();
