@@ -35,6 +35,8 @@ import {
   AuthSessionState,
   AuthWebSocketTicketParams,
   AuthWebSocketTicketResult,
+  AuthWebSocketTicketRenewalRequest,
+  AuthWebSocketTicketRenewalResult,
   ServerAuthSessionMethod,
 } from "./auth.ts";
 import {
@@ -112,6 +114,7 @@ export const EnvironmentInternalErrorReason = Schema.Literals([
   "browser_session_cookie_failed",
   "access_token_issuance_failed",
   "websocket_ticket_issuance_failed",
+  "websocket_ticket_renewal_failed",
   "pairing_credential_issuance_failed",
   "pairing_links_load_failed",
   "pairing_link_revoke_failed",
@@ -434,7 +437,18 @@ class EnvironmentAuthHttpApi extends HttpApiGroup.make("auth")
       headers: OptionalBearerHeaders,
       params: AuthWebSocketTicketParams,
       success: AuthWebSocketTicketResult,
-      error: [EnvironmentInternalError],
+      // fleet-board tickets additionally answer 403 when the session lacks orchestration:read.
+      error: [EnvironmentInternalError, EnvironmentScopeRequiredError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    // Static segment, not a `:use`: renewal re-opens acceptance of the same signed
+    // ticket, so the iframe that carries it never has to reload for a fresh one.
+    HttpApiEndpoint.post("webSocketTicketRenewal", "/api/auth/websocket-ticket/renew", {
+      headers: OptionalBearerHeaders,
+      payload: AuthWebSocketTicketRenewalRequest,
+      success: AuthWebSocketTicketRenewalResult,
+      error: [EnvironmentInternalError, EnvironmentAuthInvalidError],
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
