@@ -1147,12 +1147,10 @@ export class ChildSessionSummary extends Context.Service<
               ORDER BY created_at_ms ASC, thread_id ASC
             `.pipe(Effect.mapError(readError));
             return Stream.concat(
-              Stream.fromIterable(
-                snapshot.map((row): ChildSummaryStreamEvent => ({
-                  _tag: "upsert",
-                  row: storedRowToItem(row),
-                })),
-              ),
+              Stream.make<[ChildSummaryStreamEvent]>({
+                _tag: "snapshot",
+                rows: snapshot.map(storedRowToItem),
+              }),
               Stream.fromSubscription(subscription).pipe(
                 Stream.filter(
                   (event) =>

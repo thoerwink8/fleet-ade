@@ -18,7 +18,7 @@ function rowStatusBadge(row: FleetSummaryRow): {
   variant: "dot-attention" | "dot-active" | "dot-blocked" | "dot-done";
   label: string;
 } {
-  if (row.needsYou) return { variant: "dot-attention", label: "要你看" };
+  if (row.needsYou) return { variant: "dot-attention", label: "等你处理" };
   if (row.phase === "stuck") return { variant: "dot-blocked", label: "出错了" };
   if (row.phase === "working") return { variant: "dot-active", label: "运行中" };
   return { variant: "dot-done", label: "已完成" };

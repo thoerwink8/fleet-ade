@@ -9,12 +9,11 @@ import { useState, type ReactNode } from "react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { providerInstanceInitials } from "@t3tools/client-runtime/state/provider-instance-display";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { RuntimeSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { deriveThreadPendingBackgroundTasks } from "../ChatView.logic";
-import { useThreadProjection } from "../../state/entities";
+import { useProjects, useQuietThreadShells, useThreadProjection } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -22,15 +21,22 @@ import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
-import { AgentElapsed } from "./AgentElapsed";
 import {
   backgroundWorkRowsFromChildren,
   backgroundWorkRowsFromCommands,
   backgroundWorkRowsFromSubagents,
+  backgroundWorkCounts,
+  backgroundWorkElapsedText,
+  backgroundWorkHeading,
+  backgroundWorkRepoLabel,
+  backgroundWorkRepoOptions,
   backgroundWorkRowStatusWord,
-  backgroundWorkSecondLine,
+  backgroundWorkSecondLineFor,
+  applyChildSummaries,
+  filterBackgroundWorkByRepo,
   isActiveBackgroundWork,
   presentBackgroundWorkSection,
   BACKGROUND_WORK_SCROLL_AFTER,
@@ -46,6 +52,14 @@ function childSessionOf(item: ChildSummaryListItem) {
     activity: item.activity,
     needsYou: item.needsYou,
     reason: item.reason,
+    conclusion: item.conclusion,
+    createdAtMs: item.createdAtMs,
+    updatedAt: item.updatedAt,
+    ...(item.repo === undefined ? {} : { repo: item.repo }),
+    ...(item.environmentLabel === undefined ? {} : { environmentLabel: item.environmentLabel }),
+    grandchildCount: item.grandchildCount,
+    ...(item.agent === undefined ? {} : { agent: item.agent }),
+    ...(item.stale === true ? { stale: true } : {}),
   };
 }
 
@@ -146,25 +160,28 @@ function BackgroundTaskRow(props: {
   const nowMinute = useNowMinute();
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
   const status = backgroundWorkRowStatusWord(row);
-  const secondLine = backgroundWorkSecondLine(row, nowMs);
+  const elapsed = backgroundWorkElapsedText(row, nowMs);
   const active = isActiveBackgroundWork(row.status);
   const stopping = active && props.stopping;
   const statusText = stopping ? "正在停止" : row.status === "running" ? null : status.label || null;
   const TypeIcon = SOURCE_ICONS[row.source];
   const initial = agentSlotInitial(row);
-  const secondLineNodes: ReactNode[] = [];
-  const secondLineFull = secondLine?.map((segment) => segment.text).join("") ?? "";
-  if (secondLine !== null) {
-    let offset = 0;
-    for (const segment of secondLine) {
-      secondLineNodes.push(
-        <span key={offset} className={cn(segment.bad && "bad")}>
-          {segment.text}
-        </span>,
-      );
-      offset += segment.text.length;
-    }
-  }
+  // The status word leads the second line, so the first line keeps title, agent, time, and stop
+  // at the 280px panel width. A running row shows no word; its dot says it.
+  const secondLine = backgroundWorkSecondLineFor(row, nowMs, statusText);
+  const secondLineNodes: ReactNode[] = (secondLine?.segments ?? []).map((segment) => (
+    <span
+      key={segment.key}
+      className={cn(
+        segment.status === true && "st",
+        segment.status === true && !stopping && status.failed && "is-bad",
+        segment.bad && "bad",
+      )}
+    >
+      {segment.text}
+    </span>
+  ));
+  const secondLineFull = secondLine?.text ?? "";
   return (
     <li>
       <div
@@ -201,23 +218,7 @@ function BackgroundTaskRow(props: {
           ) : (
             <span className={statusDotClass(row)} aria-hidden />
           )}
-          {statusText !== null ? (
-            <span className={cn("st", !stopping && status.failed && "is-bad")}>{statusText}</span>
-          ) : null}
-          {row.startedAt !== null ? (
-            <span className="tm">
-              <AgentElapsed
-                agent={{
-                  // Only subagent and command rows carry startedAt, and both use the subagent
-                  // status vocabulary, so the runtime type holds here.
-                  status: row.status as RuntimeSubagentStatus,
-                  startedAt: row.startedAt,
-                  completedAt: row.completedAt,
-                }}
-                compact
-              />
-            </span>
-          ) : null}
+          {elapsed !== null ? <span className="tm">{elapsed}</span> : null}
           {active ? (
             <BackgroundTaskStopButton
               row={row}
@@ -255,17 +256,24 @@ export function ThreadDetailsTasks(props: {
   );
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [completedOpen, setCompletedOpen] = useState(false);
+  const [repoFilter, setRepoFilter] = useState<string | null>(null);
   const providersByEnvironment = useEnvironmentProviders();
+  const projects = useProjects();
+  // Only project ids are read here, so the quiet list: it does not change on every streamed turn.
+  const shells = useQuietThreadShells();
 
   // The same roster the composer banner reads, so the count here and there agree.
   const pendingTasks = deriveThreadPendingBackgroundTasks(projection);
+  // Pushed by the server: the whole list once, then only the rows that change.
   const childrenQuery = useEnvironmentQuery(
-    orchestrationEnvironment.commandChildren({
+    orchestrationEnvironment.v2.commandChildrenLive({
       environmentId: props.environmentId,
       input: { threadId: props.threadId },
     }),
   );
-  const children = childrenQuery.data?.children ?? [];
+  // `null` is "no first frame yet", an empty list is "no children"; both show no counts.
+  const children = childrenQuery.data ?? [];
+  const childrenFailed = childrenQuery.error !== null && childrenQuery.error !== undefined;
 
   const sessionDriver =
     projection?.providerThreads.find(
@@ -285,12 +293,8 @@ export function ThreadDetailsTasks(props: {
   const subagentRows = backgroundWorkRowsFromSubagents(projection?.subagents ?? [], {
     canOperateWorkflow,
   });
-  const shownChildThreadIds = new Set(
-    subagentRows
-      .map((row) => row.childThreadId)
-      .filter((id): id is NonNullable<typeof id> => id !== null)
-      .map(String),
-  );
+  const childSessions = children.map(childSessionOf);
+  const folded = applyChildSummaries(subagentRows, childSessions);
   const finishedCommandTasks =
     projection === null
       ? []
@@ -302,20 +306,49 @@ export function ThreadDetailsTasks(props: {
     [...pendingTasks, ...finishedCommandTasks],
     sessionAgentName,
   );
-  const childRows = backgroundWorkRowsFromChildren(
-    children.map(childSessionOf),
-    shownChildThreadIds,
+  const childRows = backgroundWorkRowsFromChildren(childSessions, folded.used);
+  // A local row names no repo of its own, so it takes its child thread's project, else this
+  // session's, written as owner/name like the other computers' repos. A subagent that runs on
+  // another computer keeps no repo until its summary arrives.
+  const projectOf = (projectId: string | undefined) =>
+    projects.find((entry) => entry.environmentId === props.environmentId && entry.id === projectId);
+  const shellProjectId = (threadId: string | null) =>
+    threadId === null
+      ? undefined
+      : shells.find((entry) => entry.environmentId === props.environmentId && entry.id === threadId)
+          ?.projectId;
+  const sessionRepo = backgroundWorkRepoLabel(projectOf(shellProjectId(props.threadId)));
+  const allRows = [...folded.rows, ...commandRows, ...childRows].map((row) => {
+    if (row.repo !== null || row.machine !== null) return row;
+    if (row.source === "subagent" && row.childThreadId === null && row.summaryThreadId !== null) {
+      return row;
+    }
+    return {
+      ...row,
+      repo: backgroundWorkRepoLabel(projectOf(shellProjectId(row.summaryThreadId))) ?? sessionRepo,
+    };
+  });
+  const repoOptions = backgroundWorkRepoOptions(allRows);
+  const activeRepo = repoFilter !== null && repoOptions.includes(repoFilter) ? repoFilter : null;
+  const section = presentBackgroundWorkSection(
+    filterBackgroundWorkByRepo(allRows, activeRepo, repoOptions),
   );
-  const section = presentBackgroundWorkSection([...subagentRows, ...commandRows, ...childRows]);
+  // Only a commander session (one that has child sessions) counts running and waiting-on-you work
+  // in its heading; the counts cover every row, not just the filtered ones.
+  const heading =
+    children.length > 0 ? backgroundWorkHeading(backgroundWorkCounts(allRows)) : "后台任务";
+  const failureNote = childrenFailed ? "无法读取子会话" : null;
   const visibleRows = [...section.active, ...section.failed];
 
-  const activeRowKey = section.active.map((row) => row.id).join("\n");
+  // Keyed on every live row, not the filtered ones: a row the repo filter hides is still stopping.
+  const liveRows = allRows.filter((row) => isActiveBackgroundWork(row.status));
+  const activeRowKey = liveRows.map((row) => row.id).join("\n");
   // Stop markers end with the row's active state; a later row reusing the id must not inherit
   // 正在停止. Pruned during render (the derived-state pattern), not in an effect.
   const [prunedActiveKey, setPrunedActiveKey] = useState(activeRowKey);
   if (prunedActiveKey !== activeRowKey) {
     setPrunedActiveKey(activeRowKey);
-    const activeIds = new Set(section.active.map((row) => row.id));
+    const activeIds = new Set(liveRows.map((row) => row.id));
     setStoppingIds((prev) => {
       const next = new Set([...prev].filter((id) => activeIds.has(id)));
       return next.size === prev.size ? prev : next;
@@ -408,14 +441,33 @@ export function ThreadDetailsTasks(props: {
       data-thread-details-tasks
     >
       <div className="fa-sec__h" id="thread-details-tasks-heading">
-        后台任务
+        {heading}
       </div>
       <div className="fa-sec__b">
+        {repoOptions.length > 0 ? (
+          <div className="px-2 pb-2">
+            <ToggleGroup
+              aria-label="按仓筛选"
+              variant="default"
+              value={activeRepo === null ? [] : [activeRepo]}
+              onValueChange={(value) => setRepoFilter(value[0] ?? null)}
+              className="flex-wrap"
+              data-background-task-repo-filter
+            >
+              {repoOptions.map((repo) => (
+                <Toggle key={repo} value={repo} size="xs" variant="outline">
+                  {repo}
+                </Toggle>
+              ))}
+            </ToggleGroup>
+          </div>
+        ) : null}
         <ul
           aria-label="后台任务"
           data-background-task-list
           className={cn("m-0 list-none p-0", scrollable && "is-scrollable")}
         >
+          {failureNote !== null ? <li className="note">{failureNote}</li> : null}
           {rows}
         </ul>
       </div>

@@ -20,6 +20,9 @@ const state = vi.hoisted(() => ({
   version: 0,
   listeners: new Set<() => void>(),
   children: [] as unknown[],
+  childrenError: null as unknown,
+  shells: [] as unknown[],
+  projects: [] as unknown[],
   providers: [] as unknown[],
   canOperateWorkflow: true,
   commandCalls: [] as Array<{ command: unknown; environmentId: string; input: unknown }>,
@@ -32,6 +35,8 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 }));
 
 vi.mock(import("../../state/entities"), () => ({
+  useProjects: (() => state.projects) as never,
+  useQuietThreadShells: (() => state.shells) as never,
   useThreadProjection: ((ref: unknown) => {
     useSyncExternalStore(
       (listener) => {
@@ -51,9 +56,10 @@ vi.mock(import("../../state/environments"), () => ({
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: (() => ({
-    data: { children: state.children, nextCursor: null },
+    // The live stream: null until the first row arrives, then the whole list.
+    data: state.children.length > 0 ? state.children : null,
     dataUpdatedAt: 0,
-    error: null,
+    error: state.childrenError,
     failure: null,
     isPending: false,
     isSuccess: true,
@@ -77,7 +83,7 @@ vi.mock(import("../../state/use-atom-command"), () => ({
 
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { threadEnvironment } from "../../state/threads";
-import { render } from "../../../test/render";
+import { fakeTimers, render } from "../../../test/render";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
@@ -123,6 +129,8 @@ function setup(
     readonly providerThreads?: ReadonlyArray<unknown>;
     readonly turnItems?: ReadonlyArray<unknown>;
     readonly children?: ReadonlyArray<unknown>;
+    readonly shells?: ReadonlyArray<unknown>;
+    readonly projects?: ReadonlyArray<unknown>;
     readonly providers?: ReadonlyArray<unknown>;
     readonly providerInstanceId?: string;
     readonly canOperateWorkflow?: boolean;
@@ -132,6 +140,9 @@ function setup(
   state.commandResult = "failure";
   state.canOperateWorkflow = extra?.canOperateWorkflow ?? true;
   state.children = [...(extra?.children ?? [])];
+  state.childrenError = null;
+  state.shells = [...(extra?.shells ?? [])];
+  state.projects = [...(extra?.projects ?? [])];
   state.providers = [...(extra?.providers ?? [])];
   const projection = makeThreadProjectionFixture();
   state.projection = {
@@ -187,6 +198,10 @@ it("keeps a single-line row at 32px and a progress row at 52px with 14px title a
   ]);
   await using screen = await render(<Section />);
 
+  // A session with no child sessions keeps the plain title, not zero counts.
+  expect(screen.container.querySelector("#thread-details-tasks-heading")?.textContent).toBe(
+    "后台任务",
+  );
   const rows = screen.container.querySelectorAll("[data-background-task]");
   expect(rows).toHaveLength(2);
   expect(rows[0]!.getBoundingClientRect().height).toBe(32);
@@ -521,4 +536,335 @@ it("shows the 14/20 empty state when nothing runs and nothing finished", async (
   expect(style.fontSize).toBe("14px");
   expect(style.lineHeight).toBe("20px");
   expect(screen.container.querySelector("[data-thread-details-tasks]")).not.toBeNull();
+});
+
+function child(
+  id: string,
+  patch: Partial<Record<string, unknown>> & { readonly phase: string },
+): unknown {
+  return {
+    threadId: ThreadId.make(id),
+    parentThreadId: threadId,
+    revision: 1,
+    reason: "在跑",
+    conclusion: null,
+    needsYou: false,
+    activity: "在改 login.ts",
+    goalSummary: "",
+    grandchildCount: 0,
+    grandchildNote: null,
+    createdAtMs: NOW - 12 * MINUTE,
+    updatedAt: new Date(NOW).toISOString(),
+    title: id,
+    ...patch,
+  };
+}
+
+it("writes the counts in the heading and two lines per child row for a commander session", async () => {
+  using _timers = fakeTimers();
+  vi.setSystemTime(NOW);
+  setup([], {
+    children: [
+      child("c-run", { phase: "在做", title: "修登录", grandchildCount: 3 }),
+      child("c-silent", {
+        phase: "卡住",
+        reason: "没动静",
+        title: "跑测试",
+        updatedAt: new Date(NOW - 4 * MINUTE).toISOString(),
+      }),
+      child("c-ask", {
+        phase: "卡住",
+        reason: "等你批准：rm -rf dist",
+        needsYou: true,
+        title: "清缓存",
+        activity: "等你批准：rm -rf dist",
+      }),
+      child("c-done", { phase: "做完", reason: "已合并", conclusion: "已合并", title: "改文案" }),
+    ],
+  });
+  await using screen = await render(<Section />);
+
+  const heading = screen.container.querySelector("#thread-details-tasks-heading");
+  expect(heading?.textContent).toBe("2 运行中 · 1 等你处理");
+  const rows = [...screen.container.querySelectorAll("[data-background-task]")];
+  expect(rows).toHaveLength(3);
+  const byTitle = (title: string) => rows.find((row) => row.textContent?.includes(title))!;
+  expect(byTitle("修登录").querySelector(".sub")?.textContent).toContain("它还派了 3 个");
+  expect(byTitle("修登录").querySelector(".tm")?.textContent).toBe("12 分钟");
+  expect(byTitle("跑测试").querySelector(".sub")?.textContent).toContain("已 7 分钟无输出");
+  expect(byTitle("清缓存").querySelector(".sub")?.textContent).toBe("等你批准：rm -rf dist");
+  for (const row of rows) {
+    expect(row.getBoundingClientRect().height).toBe(52);
+    expect(row.textContent).not.toMatch(/在做|卡住|做完|要你看/);
+  }
+  // Only one repo (none here): no filter.
+  expect(screen.container.querySelector("[data-background-task-repo-filter]")).toBeNull();
+});
+
+it("shows the repo filter from two repos and names repo and computer on remote rows", async () => {
+  setup([], {
+    children: [
+      child("r-web", {
+        phase: "在做",
+        title: "改页面",
+        repo: "example/web",
+        environmentLabel: "dev-a",
+      }),
+      child("r-api", { phase: "在做", title: "改接口", repo: "example/api" }),
+    ],
+  });
+  await using screen = await render(<Section />);
+
+  const filter = screen.container.querySelector("[data-background-task-repo-filter]");
+  expect(filter).not.toBeNull();
+  expect(screen.container.querySelector("[data-background-task] .sub")?.textContent).toContain(
+    "example/web · dev-a",
+  );
+  await page.getByRole("button", { name: "example/api" }).click();
+  const rows = [...screen.container.querySelectorAll("[data-background-task]")];
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.textContent).toContain("改接口");
+});
+
+it("makes one row per session when the subagent and its summary both exist, and counts needsYou once", async () => {
+  using _timers = fakeTimers();
+  vi.setSystemTime(NOW);
+  const localChild = ThreadId.make("child-local");
+  const remoteChild = ThreadId.make("remote-t");
+  setup(
+    [
+      subagent({
+        id: NodeId.make("local"),
+        title: "清缓存",
+        status: "waiting",
+        origin: "app_owned",
+        childThreadId: localChild,
+      } as never),
+      subagent({
+        id: NodeId.make("remote"),
+        title: "改接口",
+        origin: "app_owned",
+        childThreadId: null,
+        remoteChild: { environmentId, threadId: remoteChild, label: "dev-a" },
+      } as never),
+    ],
+    {
+      children: [
+        child("child-local", {
+          phase: "卡住",
+          reason: "等你批准：rm -rf dist",
+          needsYou: true,
+          activity: "等你批准：rm -rf dist",
+          grandchildCount: 2,
+          title: "清缓存",
+        }),
+        child("remote-t", {
+          phase: "在做",
+          title: "改接口",
+          repo: "example/api",
+          environmentLabel: "dev-a",
+          activity: "在改 api.ts",
+        }),
+      ],
+    },
+  );
+  await using screen = await render(<Section />);
+
+  expect(screen.container.querySelector("#thread-details-tasks-heading")?.textContent).toBe(
+    "1 运行中 · 1 等你处理",
+  );
+  const rows = [...screen.container.querySelectorAll("[data-background-task]")];
+  expect(rows).toHaveLength(2);
+  const local = rows.find((row) => row.textContent?.includes("清缓存"))!;
+  expect(local.querySelector(".sub")?.textContent).toBe("等你批准：rm -rf dist · 它还派了 2 个");
+  expect(local.textContent).not.toContain("等空位");
+  const remote = rows.find((row) => row.textContent?.includes("改接口"))!;
+  expect(remote.querySelector(".sub")?.textContent).toBe("example/api · dev-a · 在改 api.ts");
+});
+
+it("filters by repo without hiding local rows, and keeps the heading counts unfiltered", async () => {
+  setup([subagent({ id: NodeId.make("mine"), title: "本机子代理" })], {
+    children: [
+      child("r-web", {
+        phase: "在做",
+        title: "改页面",
+        repo: "example/web",
+        environmentLabel: "dev-a",
+      }),
+      child("r-api", {
+        phase: "卡住",
+        reason: "等你批准：rm x",
+        needsYou: true,
+        title: "改接口",
+        repo: "example/api",
+        environmentLabel: "dev-a",
+      }),
+    ],
+  });
+  await using screen = await render(<Section />);
+
+  const heading = () =>
+    screen.container.querySelector("#thread-details-tasks-heading")?.textContent;
+  expect(heading()).toBe("2 运行中 · 1 等你处理");
+  await page.getByRole("button", { name: "example/api" }).click();
+  const titles = [...screen.container.querySelectorAll("[data-background-task]")].map(
+    (row) => row.querySelector(".t .x")?.textContent,
+  );
+  expect(titles.toSorted()).toEqual(["改接口", "本机子代理"].toSorted());
+  expect(heading()).toBe("2 运行中 · 1 等你处理");
+});
+
+it("counts local repos for the filter from each child's project", async () => {
+  const project = (id: string, title: string, owner: string, name: string) => ({
+    environmentId,
+    id,
+    title,
+    repositoryIdentity: { owner, name },
+  });
+  const shell = (id: string, projectId: string) => ({ environmentId, id, projectId });
+  setup([], {
+    projects: [
+      project("p-web", "web", "example", "web"),
+      project("p-api", "api", "example", "api"),
+      project("p-main", "fleet-ade", "example", "fleet-ade"),
+    ],
+    shells: [shell("thread", "p-main"), shell("l-web", "p-web"), shell("l-api", "p-api")],
+    children: [
+      child("l-web", { phase: "在做", title: "本机改页面" }),
+      child("l-api", { phase: "在做", title: "本机改接口" }),
+    ],
+  });
+  await using screen = await render(<Section />);
+
+  expect(screen.container.querySelector("[data-background-task-repo-filter]")).not.toBeNull();
+  await page.getByRole("button", { name: "example/web" }).click();
+  const rows = [...screen.container.querySelectorAll("[data-background-task]")];
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.textContent).toContain("本机改页面");
+});
+
+/** Hands the section a new list as the subscription would, then lets it re-render. */
+function pushChildren(next: ReadonlyArray<unknown>) {
+  state.children = [...next];
+  state.version += 1;
+  for (const listener of state.listeners) listener();
+}
+
+it("re-renders when the subscribed list changes: a changed row updates and a missing row goes", async () => {
+  using _timers = fakeTimers();
+  vi.setSystemTime(NOW);
+  setup([], { children: [child("s-1", { phase: "在做", title: "修登录" })] });
+  await using screen = await render(<Section />);
+  const heading = () =>
+    screen.container.querySelector("#thread-details-tasks-heading")?.textContent;
+  expect(heading()).toBe("1 运行中 · 0 等你处理");
+
+  pushChildren([
+    child("s-1", {
+      phase: "卡住",
+      reason: "等你批准：rm -rf dist",
+      needsYou: true,
+      activity: "等你批准：rm -rf dist",
+      title: "修登录",
+      revision: 2,
+    }),
+  ]);
+  await expect.element(page.getByText("等你批准：rm -rf dist")).toBeVisible();
+  expect(heading()).toBe("0 运行中 · 1 等你处理");
+
+  pushChildren([child("s-2", { phase: "在做", title: "写测试" })]);
+  await expect.element(page.getByText("写测试")).toBeVisible();
+  expect(screen.container.textContent).not.toContain("修登录");
+  expect(heading()).toBe("1 运行中 · 0 等你处理");
+});
+
+it("keeps 正在停止 on a row the repo filter hides and shows again", async () => {
+  setup([subagent({ id: NodeId.make("mine"), title: "本机子代理", status: "running" })], {
+    projects: [
+      {
+        environmentId,
+        id: "p-main",
+        title: "fleet-ade",
+        repositoryIdentity: { owner: "example", name: "fleet-ade" },
+      },
+    ],
+    shells: [{ environmentId, id: "thread", projectId: "p-main" }],
+    children: [
+      child("r-web", {
+        phase: "在做",
+        title: "改页面",
+        repo: "example/web",
+        environmentLabel: "dev-a",
+      }),
+      child("r-api", {
+        phase: "在做",
+        title: "改接口",
+        repo: "example/api",
+        environmentLabel: "dev-a",
+      }),
+    ],
+  });
+  state.commandResult = "pending";
+  await using screen = await render(<Section />);
+  await page.getByRole("button", { name: "停止 本机子代理" }).click();
+  await expect.element(page.getByRole("button", { name: "正在停止" })).toBeVisible();
+
+  // The repo filter hides the session's own row (example/fleet-ade) and shows it again.
+  await page.getByRole("button", { name: "example/api" }).click();
+  expect(screen.container.querySelectorAll("[data-background-task]")).toHaveLength(1);
+  await page.getByRole("button", { name: "example/api" }).click();
+  expect(screen.container.querySelectorAll('button[aria-label="正在停止"]')).toHaveLength(1);
+  expect(screen.container.querySelectorAll('button[aria-label="停止 本机子代理"]')).toHaveLength(0);
+});
+
+it("offers no repo filter for one repo written the same way on both sides", async () => {
+  const identity = { owner: "example", name: "fleet-ade" };
+  setup([], {
+    projects: [{ environmentId, id: "p-main", title: "fleet-ade", repositoryIdentity: identity }],
+    shells: [{ environmentId, id: "thread", projectId: "p-main" }],
+    children: [
+      child("local-1", { phase: "在做", title: "本机活" }),
+      child("remote-1", {
+        phase: "在做",
+        title: "跨机活",
+        repo: "example/fleet-ade",
+        environmentLabel: "dev-a",
+      }),
+    ],
+  });
+  await using screen = await render(<Section />);
+  expect(screen.container.querySelector("[data-background-task-repo-filter]")).toBeNull();
+});
+
+it("writes a wait once: the status word and the place, not the same words again", async () => {
+  setup([], {
+    children: [
+      child("w-1", {
+        phase: "卡住",
+        reason: "等你确认",
+        needsYou: true,
+        activity: "等你确认",
+        title: "问一下",
+        repo: "example/api",
+        environmentLabel: "dev-a",
+      }),
+    ],
+  });
+  await using screen = await render(<Section />);
+  expect(screen.container.querySelector("[data-background-task] .sub")?.textContent).toBe(
+    "等你批准 · example/api · dev-a",
+  );
+});
+
+it("says the child sessions could not be read when the subscription ended with an error", async () => {
+  setup([], { children: [] });
+  state.childrenError = "stream failed";
+  await using _screen = await render(<Section />);
+  await expect.element(page.getByText("无法读取子会话")).toBeVisible();
+});
+
+it("does not say it while the subscription has no error", async () => {
+  setup([], { children: [child("ok-1", { phase: "在做", title: "正常" })] });
+  await using screen = await render(<Section />);
+  expect(screen.container.textContent).not.toContain("无法读取子会话");
 });

@@ -14,6 +14,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import type { HttpClient } from "effect/http";
 import { Atom } from "effect/reactivity";
 
+import { foldCommandChildren } from "./commandChildren.ts";
 import {
   applyCommandOutputFrame,
   EMPTY_COMMAND_OUTPUT,
@@ -82,12 +83,6 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     });
   };
   return {
-    commandChildren: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:orchestration:command-children",
-      tag: ORCHESTRATION_V2_WS_METHODS.commandChildren,
-      staleTimeMs: 0,
-      idleTtlMs: 0,
-    }),
     threadTitles: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
@@ -174,6 +169,20 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
             Stream.scan(() => EMPTY_COMMAND_OUTPUT, applyCommandOutputFrame),
             Stream.filter((view) => view !== EMPTY_COMMAND_OUTPUT),
           ),
+      }),
+      // A commander session's child summaries, live: the server pushes the whole list once, then
+      // only rows that changed (or were deleted). Folded into one list, oldest first, so a session
+      // with more than one page of children is complete. Read it with `useEnvironmentQuery`; the
+      // value is `null` until the first frame arrives, and an empty list for a session with no children.
+      commandChildrenLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+        label: "environment-data:orchestration-v2:command-children",
+        tag: ORCHESTRATION_V2_WS_METHODS.subscribeCommandChildren,
+        // Kept a minute after the panel closes, so coming back shows rows at once.
+        idleTtlMs: 60_000,
+        // A failed read retries instead of leaving the section on rows it cannot refresh.
+        retryExpectedFailureAfter: "5 seconds",
+        // A reconnect is corrected by the first frame, a snapshot that replaces everything held.
+        transform: foldCommandChildren,
       }),
       // The open thread's predicted next prompt, while its composer is mounted. An older server
       // lacks the method, so park quietly instead of logging a transport warning each session.
