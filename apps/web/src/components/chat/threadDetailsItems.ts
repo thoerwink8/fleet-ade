@@ -8,12 +8,12 @@ export const THREAD_DETAILS_ITEMS = [
   { id: "scripts", label: "项目脚本", defaultVisible: true },
   { id: "branch", label: "分支与 PR", defaultVisible: true },
   { id: "gitActions", label: "Git 操作", defaultVisible: true },
-  { id: "changes", label: "改动", defaultVisible: true },
+  { id: "changes", label: "更改", defaultVisible: true },
   { id: "automations", label: "自动化", defaultVisible: true },
   { id: "lineage", label: "会话关系", defaultVisible: true },
   { id: "sideChats", label: "侧聊", defaultVisible: true },
   { id: "usage", label: "用量限制", defaultVisible: false },
-  { id: "context", label: "上下文窗口", defaultVisible: false },
+  { id: "context", label: "上下文窗口", defaultVisible: true },
 ] as const;
 
 export type ThreadDetailsItemId = (typeof THREAD_DETAILS_ITEMS)[number]["id"];
@@ -25,11 +25,9 @@ type ThreadDetailsItemSettings = Pick<
   "threadDetailsItems" | "threadDetailsUsageEnabled"
 >;
 
-// People who turned on the retired Labs toggle keep Usage and Context until they change them here.
+// People who turned on the retired Labs toggle keep Usage until they change it here.
 function defaultVisible(item: ThreadDetailsItem, settings: ThreadDetailsItemSettings) {
-  return item.id === "usage" || item.id === "context"
-    ? settings.threadDetailsUsageEnabled
-    : item.defaultVisible;
+  return item.id === "usage" ? settings.threadDetailsUsageEnabled : item.defaultVisible;
 }
 
 export function resolveThreadDetailsVisibility(
@@ -57,7 +55,7 @@ export function isDefaultThreadDetailsVisibility(visibility: ThreadDetailsVisibi
   return THREAD_DETAILS_ITEMS.every((item) => visibility[item.id] === item.defaultVisible);
 }
 
-/** Also clears the retired Labs flag, so Usage and Context return to off. */
+/** Also clears the retired Labs flag, so Usage returns to off. */
 export const RESET_THREAD_DETAILS_ITEMS = {
   threadDetailsItems: {},
   threadDetailsUsageEnabled: false,

@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, useState } from "react";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -38,6 +38,18 @@ const popoverOpen = (threadRef: ScopedThreadRef) =>
     "popover",
   );
 
+function FoldedFiles() {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <>
+      <div data-changed-files style={{ height: (expanded ? 30 : 8) * 32 }} />
+      <button type="button" onClick={() => setExpanded((open) => !open)}>
+        {expanded ? "收起" : "再显示 22 个"}
+      </button>
+    </>
+  );
+}
+
 function Card({
   threadRef,
   inline,
@@ -45,6 +57,7 @@ function Card({
   rows = 1,
   automationRows = 0,
   serverOverflowRows = 0,
+  foldedList = false,
 }: {
   threadRef: ScopedThreadRef;
   inline: boolean;
@@ -55,6 +68,8 @@ function Card({
   automationRows?: number;
   /** Rows of 100px that expanded server lists add, which density ignores. */
   serverOverflowRows?: number;
+  /** A changed-files list of 8 rows (32px) that a toggle grows to 30 rows. */
+  foldedList?: boolean;
 }) {
   return (
     // The web root renders in StrictMode, which re-runs ref callbacks on every mount.
@@ -85,6 +100,7 @@ function Card({
               {density === "full" && automationRows > 0 ? (
                 <section data-thread-automations-panel style={{ height: automationRows * 100 }} />
               ) : null}
+              {foldedList ? <FoldedFiles /> : null}
               {density === "full" && serverOverflowRows > 0 ? (
                 <div
                   data-thread-details-server-overflow
@@ -197,4 +213,22 @@ it("stays full while expanded server rows overflow", async () => {
   await expect
     .element(page.getByRole("region", { name: "会话详情" }))
     .toHaveAttribute("data-density", "full");
+});
+
+it("keeps full density after the changed-files list is expanded and folded again", async () => {
+  using fixture = setup();
+  useRightPanelStore.getState().setThreadPanelOpen(threadB, "inline", true);
+  await using _screen = await render(
+    <Card threadRef={threadB} inline fixture={fixture} rows={1} foldedList />,
+  );
+  const card = page.getByRole("region", { name: "会话详情" });
+  await expect.element(card).toHaveAttribute("data-density", "full");
+
+  await page.getByRole("button", { name: "再显示 22 个" }).click();
+  await expect.element(page.getByRole("button", { name: "收起" })).toBeVisible();
+  await expect.element(card).toHaveAttribute("data-density", "full");
+
+  await page.getByRole("button", { name: "收起" }).click();
+  await expect.element(page.getByRole("button", { name: "再显示 22 个" })).toBeVisible();
+  await expect.element(card).toHaveAttribute("data-density", "full");
 });

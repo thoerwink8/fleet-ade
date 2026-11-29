@@ -110,16 +110,6 @@
   white-space: nowrap;
 }
 
-[data-thread-details-tasks] .fa-task .end .st {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--fa-fg-muted);
-}
-
-[data-thread-details-tasks] .fa-task .end .st.is-bad {
-  color: var(--fa-danger);
-}
-
 [data-thread-details-tasks] .fa-task .tm {
   min-width: 0;
   font-size: 12px;
@@ -153,8 +143,9 @@
   color: var(--fa-fg-muted);
 }
 
-/* Narrow inline panels and popup cards keep the full title; metadata takes its own line. */
-@container (max-width: 320px) {
+/* Below the 280px panel the metadata drops under the title; the status word already sits on the
+   second line, so the 280px panel itself stays at two lines. */
+@container (max-width: 240px) {
   [data-thread-details-tasks] .fa-task {
     grid-template-columns: 16px minmax(98px, 1fr);
   }
@@ -164,15 +155,17 @@
     max-width: 100%;
   }
 
-  [data-thread-details-tasks] .fa-task .end .st {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
   [data-thread-details-tasks] .fa-task .sub {
     grid-column: 2;
   }
+}
+
+[data-thread-details-tasks] .fa-task .sub .st {
+  color: var(--fa-fg-muted);
+}
+
+[data-thread-details-tasks] .fa-task .sub .st.is-bad {
+  color: var(--fa-danger);
 }
 
 [data-thread-details-tasks] .fa-task .sub .bad {

@@ -23,10 +23,12 @@ export function ThreadDetailsSection({
       aria-labelledby={showHeading ? headingId : undefined}
       aria-label={showHeading ? undefined : title}
       // A row can still render nothing (a fresh draft quiets Git actions), so an empty section
-      // collapses, and a divider only follows a section that has content.
+      // collapses, and a divider only follows a section that has content. A zone brings its own line
+      // under it, so the section right after a zone adds none.
       className={cn(
         "px-2 pt-2 pb-2.5 has-[>div:last-child:empty]:hidden",
-        separated && "border-border/65 [section:not(:has(>div:last-child:empty))~&]:border-t",
+        separated &&
+          "border-border/65 [section:not(:has(>div:last-child:empty))~&]:border-t [.ade-details-zone+&]:border-t-0!",
       )}
     >
       <div

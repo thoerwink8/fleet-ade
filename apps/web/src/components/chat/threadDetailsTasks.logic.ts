@@ -1,4 +1,4 @@
-import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
+import { CHILD_SUMMARY_IDLE_MS, PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
 import type {
   NodeId,
   OrchestrationV2PendingBackgroundTask,
@@ -64,6 +64,22 @@ export interface BackgroundWorkRowInput {
   readonly stop: BackgroundWorkStopTarget | null;
   /** The child session a row click opens when one exists. */
   readonly childThreadId: ThreadId | null;
+  /** Repo name, set on child rows whose summary names one. Drives the per-repo filter. */
+  readonly repo: string | null;
+  /** Computer name, set only on rows running on another computer. */
+  readonly machine: string | null;
+  /** How many sessions this row's session delegated further down; 0 when none. */
+  readonly grandchildCount: number;
+  /**
+   * The server's `needsYou`: a command or file approval is blocking it. Only child summaries carry
+   * it. This is what 等你处理 counts, so the heading, the sidebar, and the fleet board agree.
+   */
+  readonly needsYou: boolean;
+  /**
+   * The thread id a child summary names this row by: the local child thread, or the thread on
+   * the other computer (`remoteChild.threadId`). Two rows with the same id are one session.
+   */
+  readonly summaryThreadId: string | null;
 }
 
 export interface BackgroundWorkStatusWord {
@@ -101,6 +117,99 @@ export function isActiveBackgroundWork(status: string): boolean {
   return ACTIVE_STATUSES[status] === true;
 }
 
+export interface BackgroundWorkCounts {
+  /** Live rows that are 运行中 and not blocked on a person. */
+  readonly running: number;
+  /**
+   * Live rows the server marks `needsYou` (a command or file approval blocks them). Waiting for an
+   * answer, a past failure, a finished row, and a queued row never count, so the number can reach 0.
+   */
+  readonly attention: number;
+}
+
+export function backgroundWorkCounts(
+  rows: ReadonlyArray<Pick<BackgroundWorkRowInput, "status" | "needsYou">>,
+): BackgroundWorkCounts {
+  let running = 0;
+  let attention = 0;
+  for (const row of rows) {
+    if (!isActiveBackgroundWork(row.status)) continue;
+    if (row.needsYou) attention += 1;
+    else if (row.status === "running") running += 1;
+  }
+  return { running, attention };
+}
+
+/** The section heading of a commander session: "N 运行中 · M 等你处理". */
+export function backgroundWorkHeading(counts: BackgroundWorkCounts): string {
+  return `${counts.running} 运行中 · ${counts.attention} 等你处理`;
+}
+
+/**
+ * A local project's repo written as owner/name, the shape other computers report. A project with
+ * no git remote has no owner, so its title stands in.
+ */
+export function backgroundWorkRepoLabel(
+  project:
+    | {
+        readonly title: string;
+        readonly repositoryIdentity?:
+          | {
+              readonly owner?: string | undefined;
+              readonly name?: string | undefined;
+            }
+          | null
+          | undefined;
+      }
+    | null
+    | undefined,
+): string | null {
+  if (project === null || project === undefined) return null;
+  const identity = project.repositoryIdentity;
+  return identity?.owner && identity.name ? `${identity.owner}/${identity.name}` : project.title;
+}
+
+/** Repos present across the rows, sorted. The filter only appears when there are two or more. */
+export function backgroundWorkRepoOptions(
+  rows: ReadonlyArray<Pick<BackgroundWorkRowInput, "repo">>,
+): ReadonlyArray<string> {
+  const repos = new Set<string>();
+  for (const row of rows) if (row.repo !== null) repos.add(row.repo);
+  return repos.size >= 2 ? [...repos].toSorted((a, b) => a.localeCompare(b)) : [];
+}
+
+/**
+ * `null`, or a repo no longer among the options, keeps every row. A row with no repo name at all
+ * stays visible under every choice, so a filter never hides work it cannot place.
+ */
+export function filterBackgroundWorkByRepo<T extends Pick<BackgroundWorkRowInput, "repo">>(
+  rows: ReadonlyArray<T>,
+  repo: string | null,
+  options: ReadonlyArray<string>,
+): ReadonlyArray<T> {
+  if (repo === null || !options.includes(repo)) return rows;
+  return rows.filter((row) => row.repo === null || row.repo === repo);
+}
+
+/** Minute-level running time: "不到 1 分钟", "N 分钟", "N 小时". Short enough for the first line; no second ticks. */
+export function backgroundWorkElapsedText(
+  row: Pick<BackgroundWorkRowInput, "startedAt" | "completedAt" | "status">,
+  nowMs: number,
+): string | null {
+  if (row.startedAt === null) return null;
+  const start = Date.parse(row.startedAt);
+  const end = isActiveBackgroundWork(row.status)
+    ? nowMs
+    : row.completedAt !== null
+      ? Date.parse(row.completedAt)
+      : Number.NaN;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const minutes = Math.floor(Math.max(0, end - start) / 60_000);
+  if (minutes < 1) return "不到 1 分钟";
+  if (minutes < 60) return `${minutes} 分钟`;
+  return `${Math.floor(minutes / 60)} 小时`;
+}
+
 /** Whole minutes since the last output, but only past the silence threshold; otherwise nothing. */
 export function backgroundWorkSilenceMinutes(
   lastOutputAtMs: number | null,
@@ -123,29 +232,81 @@ export interface BackgroundWorkSecondLineSegment {
  * Returns nothing when the row has neither, so the row stays a single line.
  */
 export function backgroundWorkSecondLine(
-  row: Pick<BackgroundWorkRowInput, "progress" | "lastOutputAtMs" | "errorReason">,
+  row: Pick<
+    BackgroundWorkRowInput,
+    "progress" | "lastOutputAtMs" | "errorReason" | "repo" | "machine" | "grandchildCount"
+  >,
   nowMs: number,
 ): ReadonlyArray<BackgroundWorkSecondLineSegment> | null {
-  const segments: BackgroundWorkSecondLineSegment[] = [];
+  // Parts are joined with " · ": where the row runs (other computers only), the progress
+  // sentence, the silence note, and the delegation note.
+  const parts: BackgroundWorkSecondLineSegment[][] = [];
+  if (row.machine !== null) {
+    parts.push([
+      { text: row.repo === null ? row.machine : `${row.repo} · ${row.machine}`, bad: false },
+    ]);
+  }
   const progress = row.progress?.trim() ?? "";
   if (progress.length > 0) {
     const reason = row.errorReason?.trim() ?? "";
     const at = reason.length > 0 ? progress.indexOf(reason) : -1;
+    const part: BackgroundWorkSecondLineSegment[] = [];
     if (at === -1) {
-      segments.push({ text: progress, bad: false });
+      part.push({ text: progress, bad: false });
     } else {
-      if (at > 0) segments.push({ text: progress.slice(0, at), bad: false });
-      segments.push({ text: progress.slice(at, at + reason.length), bad: true });
+      if (at > 0) part.push({ text: progress.slice(0, at), bad: false });
+      part.push({ text: progress.slice(at, at + reason.length), bad: true });
       const rest = progress.slice(at + reason.length);
-      if (rest.length > 0) segments.push({ text: rest, bad: false });
+      if (rest.length > 0) part.push({ text: rest, bad: false });
     }
+    parts.push(part);
   }
   const silentFor = backgroundWorkSilenceMinutes(row.lastOutputAtMs, nowMs);
-  if (silentFor !== null) {
-    if (segments.length > 0) segments.push({ text: " · ", bad: false });
-    segments.push({ text: `已 ${silentFor} 分钟无输出`, bad: false });
+  if (silentFor !== null) parts.push([{ text: `已 ${silentFor} 分钟无输出`, bad: false }]);
+  if (row.grandchildCount > 0) {
+    parts.push([{ text: `它还派了 ${row.grandchildCount} 个`, bad: false }]);
   }
-  return segments.length === 0 ? null : segments;
+  if (parts.length === 0) return null;
+  return parts.flatMap((part, index) =>
+    index === 0 ? part : [{ text: " · ", bad: false }, ...part],
+  );
+}
+
+export interface BackgroundWorkSecondLine {
+  /** Segments in order; the first may be the status word. */
+  readonly segments: ReadonlyArray<
+    BackgroundWorkSecondLineSegment & { readonly status?: true; readonly key: number }
+  >;
+  readonly text: string;
+}
+
+/**
+ * The whole second line: the status word first (nothing for 运行中), then where the row runs, the
+ * progress sentence, the silence note, and the delegation note. The word is left out when a
+ * later part already says it ("等你批准：…", "在等你回答"). Null when there is nothing to show.
+ */
+export function backgroundWorkSecondLineFor(
+  row: Parameters<typeof backgroundWorkSecondLine>[0],
+  nowMs: number,
+  statusText: string | null,
+): BackgroundWorkSecondLine | null {
+  const body = backgroundWorkSecondLine(row, nowMs) ?? [];
+  const bodyText = body.map((segment) => segment.text).join("");
+  const lead = statusText !== null && !bodyText.includes(statusText);
+  if (!lead && body.length === 0) return null;
+  const segments: Array<BackgroundWorkSecondLineSegment & { readonly status?: true }> = [];
+  if (lead) {
+    segments.push({ text: statusText, bad: false, status: true });
+    if (body.length > 0) segments.push({ text: " · ", bad: false });
+  }
+  segments.push(...body);
+  let offset = 0;
+  const keyed = segments.map((segment) => {
+    const key = offset;
+    offset += segment.text.length;
+    return { ...segment, key };
+  });
+  return { segments: keyed, text: segments.map((segment) => segment.text).join("") };
 }
 
 function rowTitle(source: BackgroundWorkSource, description: string | undefined): string {
@@ -214,6 +375,11 @@ export function backgroundWorkRowsFromSubagents(
       errorReason: failed ? resultText : null,
       stop,
       childThreadId: subagent.childThreadId,
+      repo: null,
+      machine: null,
+      grandchildCount: 0,
+      needsYou: false,
+      summaryThreadId: subagent.childThreadId ?? subagent.remoteChild?.threadId ?? null,
     };
   });
 }
@@ -253,6 +419,11 @@ export function backgroundWorkRowsFromCommands(
       errorReason: null,
       stop: null,
       childThreadId: null,
+      repo: null,
+      machine: null,
+      grandchildCount: 0,
+      needsYou: false,
+      summaryThreadId: null,
     });
   }
   return rows;
@@ -261,36 +432,150 @@ export function backgroundWorkRowsFromCommands(
 export interface BackgroundWorkChildSession {
   readonly threadId: ThreadId;
   readonly title: string | null;
+  /** Server grouping (在做 / 卡住 / 做完). Internal only: it is mapped to a status word, never shown. */
   readonly phase: string;
   readonly activity: string;
   readonly needsYou?: boolean;
   readonly reason?: string;
+  readonly conclusion?: string | null;
+  readonly createdAtMs?: number;
+  /** ISO time of the last summary change. */
+  readonly updatedAt?: string;
+  readonly repo?: string;
+  /** Computer name; set only when the child runs on another computer. */
+  readonly environmentLabel?: string;
+  readonly grandchildCount?: number;
+  /** Who runs the child (display names). Absent on rows from older servers; the slot stays blank. */
+  readonly agent?: { readonly provider: string; readonly model: string };
+  /** The link to its computer is down or the lease moved; the reason is in `reason`. */
+  readonly stale?: boolean;
 }
 
-function childPhaseStatus(child: BackgroundWorkChildSession): {
-  readonly status: string;
-  readonly statusLabel: string | null;
-} {
-  if (child.phase === "在做") return { status: "running", statusLabel: null };
-  if (child.phase === "做完") return { status: "completed", statusLabel: null };
-  if (child.phase === "卡住") {
-    if (child.needsYou) {
-      return {
-        status: child.reason?.startsWith("等你批准") ? "needs_approval" : "needs_answer",
-        statusLabel: null,
-      };
-    }
-    if (child.reason === "失败") return { status: "failed", statusLabel: null };
-    // 超时、没动静 and other stuck reasons stay active and show the server's reason verbatim;
-    // the section does not turn them into a queue or failure conclusion.
-    return { status: "waiting", statusLabel: child.reason?.trim() || null };
+/** The server's reason for a child it flagged as silent (CHILD_SUMMARY_SILENCE_REASON). */
+const SILENT_REASON = "没动静";
+/** The server's generic reasons that say nothing beyond the status word. */
+const GENERIC_FAILURE_REASON = "失败";
+
+/**
+ * Maps the server's internal grouping to a status the vocabulary table has a word for.
+ * 没动静 and 超时 stay 运行中: the child may well still be running, and the second line says why.
+ * A computer that cannot be reached stays 运行中 too, with the reason written on the line.
+ */
+export function backgroundWorkChildStatus(child: {
+  readonly phase: string;
+  readonly reason?: string | undefined;
+  readonly needsYou?: boolean | undefined;
+  readonly conclusion?: string | null | undefined;
+  readonly stale?: boolean | undefined;
+}): string {
+  const reason = child.reason?.trim() ?? "";
+  if (child.phase === "做完") return child.conclusion === "已取消" ? "cancelled" : "completed";
+  if (reason === SILENT_REASON || reason === "超时") return "running";
+  if (child.stale === true) return "running";
+  // 等你确认 is the server's blocking approval for an MCP question, so it reads as an approval.
+  if (reason.startsWith("等你批准") || reason.startsWith("等你确认")) return "needs_approval";
+  if (
+    reason === "在等你回答" ||
+    reason.startsWith("等你") ||
+    reason === "等待处理" ||
+    reason === "要重新登录"
+  ) {
+    return "needs_answer";
   }
-  return { status: "unknown", statusLabel: child.reason?.trim() || null };
+  if (child.phase === "在做") return reason === "排队中" ? "waiting" : "running";
+  if (child.phase === "卡住") {
+    // 失败, or a stuck reason that needs a person and names no wait we know.
+    return reason === GENERIC_FAILURE_REASON || child.needsYou === true ? "failed" : "running";
+  }
+  // A phase this build does not know gets no word rather than an invented one.
+  return "unknown";
+}
+
+type ChildRowFields = Pick<
+  BackgroundWorkRowInput,
+  | "status"
+  | "statusLabel"
+  | "progress"
+  | "errorReason"
+  | "lastOutputAtMs"
+  | "repo"
+  | "machine"
+  | "grandchildCount"
+  | "needsYou"
+>;
+
+function childRowFields(child: BackgroundWorkChildSession): ChildRowFields {
+  const status = backgroundWorkChildStatus(child);
+  const reason = child.reason?.trim() ?? "";
+  const updatedAtMs = child.updatedAt === undefined ? Number.NaN : Date.parse(child.updatedAt);
+  const silent = reason === SILENT_REASON && Number.isFinite(updatedAtMs);
+  // A failed or unreachable child says why instead of repeating an old progress sentence; a bare
+  // 失败 is the status word again, so the line stays empty.
+  const explains = status === "failed" || child.stale === true;
+  const errorReason =
+    explains && reason.length > 0 && reason !== GENERIC_FAILURE_REASON ? reason : null;
+  let progress = explains ? errorReason : child.activity.trim() || null;
+  // A wait the status word already names ("等你确认", "在等你回答") is not written a second time;
+  // a reason that carries detail ("等你批准：rm -rf dist") stays.
+  const waiting = status === "needs_approval" || status === "needs_answer" || status === "waiting";
+  if (waiting && !reason.includes("：") && progress === reason) progress = null;
+  return {
+    status,
+    statusLabel: status === "unknown" ? reason || null : null,
+    progress,
+    errorReason,
+    // The summary keeps no output stamp. The server flips a child to 没动静 after the idle
+    // window with no output, so the last output was at least that long before the flip.
+    lastOutputAtMs: silent ? updatedAtMs - CHILD_SUMMARY_IDLE_MS : null,
+    repo: child.repo ?? null,
+    machine: child.environmentLabel?.trim() || null,
+    grandchildCount: child.grandchildCount ?? 0,
+    needsYou: child.needsYou === true,
+  };
 }
 
 /**
- * Child sessions the two rosters above do not already show. A child that is itself a subagent is
- * one row, not two. The summary keeps no per-row output stamp, so the silence line stays off.
+ * Folds each child summary into the subagent row of the same session: its thread id equals the
+ * row's `childThreadId` or `remoteChild.threadId`. A live row takes the summary's status and labels
+ * (title, agent, times, stop stay); an ended one keeps its final status and takes only the labels.
+ */
+export function applyChildSummaries(
+  rows: ReadonlyArray<BackgroundWorkRowInput>,
+  children: ReadonlyArray<BackgroundWorkChildSession>,
+): { readonly rows: ReadonlyArray<BackgroundWorkRowInput>; readonly used: ReadonlySet<string> } {
+  const byThread = new Map(children.map((child) => [String(child.threadId), child]));
+  const used = new Set<string>();
+  const merged = rows.map((row) => {
+    const child = row.summaryThreadId === null ? undefined : byThread.get(row.summaryThreadId);
+    if (child === undefined) return row;
+    used.add(String(child.threadId));
+    const fields = childRowFields(child);
+    const labels = {
+      repo: fields.repo ?? row.repo,
+      machine: fields.machine,
+      grandchildCount: fields.grandchildCount,
+      agentName: row.agentName ?? child.agent?.provider ?? null,
+    };
+    if (!isActiveBackgroundWork(row.status)) return { ...row, ...labels };
+    return {
+      ...row,
+      ...fields,
+      ...labels,
+      startedAt: row.startedAt ?? createdAtIso(child),
+    };
+  });
+  return { rows: merged, used };
+}
+
+function createdAtIso(child: BackgroundWorkChildSession): string | null {
+  return child.createdAtMs !== undefined && child.createdAtMs > 0
+    ? new Date(child.createdAtMs).toISOString()
+    : null;
+}
+
+/**
+ * Child sessions no subagent row stands for. A finished one keeps no end time: the summary's
+ * `updatedAt` moves whenever the pull request changes, so it is not when the work stopped.
  */
 export function backgroundWorkRowsFromChildren(
   children: ReadonlyArray<BackgroundWorkChildSession>,
@@ -298,24 +583,18 @@ export function backgroundWorkRowsFromChildren(
 ): ReadonlyArray<BackgroundWorkRowInput> {
   return children
     .filter((child) => !alreadyShownThreadIds.has(child.threadId))
-    .map((child) => {
-      const phase = childPhaseStatus(child);
-      return {
-        id: `child:${child.threadId}`,
-        source: "child" as const,
-        title: rowTitle("child", child.title ?? undefined),
-        agentName: null,
-        status: phase.status,
-        statusLabel: phase.statusLabel,
-        startedAt: null,
-        completedAt: null,
-        progress: child.activity.trim() || null,
-        lastOutputAtMs: null,
-        errorReason: null,
-        stop: null,
-        childThreadId: child.threadId,
-      };
-    });
+    .map((child) => ({
+      id: `child:${child.threadId}`,
+      source: "child" as const,
+      title: rowTitle("child", child.title ?? undefined),
+      agentName: child.agent?.provider ?? null,
+      startedAt: createdAtIso(child),
+      completedAt: null,
+      stop: null,
+      childThreadId: child.threadId,
+      summaryThreadId: child.threadId,
+      ...childRowFields(child),
+    }));
 }
 
 export interface BackgroundWorkSectionModel {
@@ -328,8 +607,13 @@ export interface BackgroundWorkSectionModel {
   readonly droppedCompleted: number;
 }
 
+function recencyOf(row: BackgroundWorkRowInput): number {
+  const at = Date.parse(row.completedAt ?? "");
+  return Number.isFinite(at) ? at : 0;
+}
+
 function byRecency(left: BackgroundWorkRowInput, right: BackgroundWorkRowInput): number {
-  return Date.parse(right.completedAt ?? "") - Date.parse(left.completedAt ?? "");
+  return recencyOf(right) - recencyOf(left);
 }
 
 /** Splits the gathered rows into active, uncollapsed failed, and collapsed finished lists. */

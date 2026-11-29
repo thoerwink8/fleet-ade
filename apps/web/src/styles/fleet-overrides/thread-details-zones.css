@@ -1,0 +1,232 @@
+/* Zones of the session overview that follow 后台任务: 更改 and 电脑与工作树.
+ *
+ * Same layout as the 后台任务 zone: a hairline under each zone, a 32px title in 14/500, rows
+ * of icon, label and a right-aligned value. A row you can click is 32px, one you cannot is 24px.
+ * Nothing animates and no timer ticks here.
+ */
+
+.ade-details-zone {
+  container-type: inline-size;
+  min-width: 0;
+  max-width: 100%;
+  padding: 12px 0 8px;
+  border-bottom: 1px solid var(--fa-border);
+}
+
+.ade-details-zone__h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 20px;
+}
+
+.ade-details-zone__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--fa-fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-details-zone__aside {
+  flex: none;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fa-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ade-details-zone:has(> .ade-details-zone__b:empty) {
+  display: none;
+}
+
+.ade-details-zone__b {
+  display: flex;
+  flex-direction: column;
+  padding: 0 8px;
+}
+
+.ade-details-row {
+  --fa-hv: linear-gradient(var(--fa-hover), var(--fa-hover));
+
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 12px;
+  border: 0;
+  border-block: 2px solid transparent;
+  background-color: transparent;
+  background-clip: padding-box;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--fa-fg);
+  text-align: left;
+}
+
+.ade-details-row--action {
+  width: 100%;
+  min-height: 32px;
+  cursor: pointer;
+  outline: 0;
+}
+
+.ade-details-row--action:hover:not(:disabled) {
+  background-image: var(--fa-hv);
+}
+
+.ade-details-row--action:active:not(:disabled) {
+  background-image: var(--fa-hv), var(--fa-hv);
+}
+
+.ade-details-row--action:focus-visible {
+  box-shadow: 0 0 0 2px var(--fa-ring, var(--ring)) inset;
+}
+
+.ade-details-row--action:disabled {
+  cursor: default;
+  color: var(--fa-fg-muted);
+}
+
+.ade-details-row__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--fa-fg-muted);
+}
+
+.ade-details-row__icon > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.ade-details-row__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-details-row__value {
+  flex: none;
+  max-width: 60cqw;
+  overflow: hidden;
+  font-size: 14px;
+  color: var(--fa-fg-muted);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ade-details-row__value .add {
+  color: var(--diff-addition-foreground);
+}
+
+.ade-details-row__value .del {
+  margin-inline-start: 8px;
+  color: var(--diff-deletion-foreground);
+}
+
+.ade-details-note {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  margin: 0;
+  padding: 4px 12px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--fa-fg-muted);
+}
+
+.ade-details-note--error {
+  color: var(--fa-danger);
+}
+
+button.ade-details-note {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  border-radius: 4px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ade-details-subhead {
+  margin: 8px 0 0;
+  padding: 0 12px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fa-fg-muted);
+}
+
+@media (pointer: coarse) {
+  .ade-details-row--action,
+  button.ade-details-note {
+    min-height: 44px;
+  }
+}
+
+/* Computer and worktree: the short label keeps its width and the value gives way first. */
+.ade-details-row--kv {
+  grid-template-columns: 16px auto minmax(0, 1fr);
+}
+
+.ade-details-row--kv .ade-details-row__value {
+  max-width: none;
+  min-width: 0;
+}
+
+/* A file label is its name; when another changed file has the same name, the folder sits under it
+   in 12px, so a row is two lines (52px) and the folder is readable without hover. */
+.ade-details-file {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ade-details-file__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ade-details-file__dir {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fa-fg-muted);
+  text-overflow: ellipsis;
+}
+
+.ade-details-row--two {
+  min-height: 52px;
+}
+
+/* The card measures its content to pick a density and leaves these lists out of that, so a long
+   list scrolls inside the zone instead of squeezing the zones below it. Nine rows fit. */
+[data-changed-files][data-expanded],
+[data-child-pull-requests] {
+  max-height: 288px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+button.ade-details-note:hover {
+  background-image: linear-gradient(var(--fa-hover), var(--fa-hover));
+}
+
+button.ade-details-note:focus-visible {
+  outline: 0;
+  box-shadow: 0 0 0 2px var(--fa-ring, var(--ring)) inset;
+}

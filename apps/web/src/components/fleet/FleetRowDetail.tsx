@@ -92,7 +92,7 @@ export function FleetRowDetail({
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-6">
               <div className="flex flex-wrap items-center gap-2">
                 {offline ? <Badge variant="secondary">最后已知</Badge> : null}
-                {row.needsYou ? <Badge variant="dot-attention">要你看</Badge> : null}
+                {row.needsYou ? <Badge variant="dot-attention">等你处理</Badge> : null}
                 {!row.needsYou && row.phase === "stuck" ? (
                   <Badge variant="dot-blocked">出错了</Badge>
                 ) : null}

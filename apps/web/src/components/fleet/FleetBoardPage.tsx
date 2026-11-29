@@ -73,7 +73,7 @@ export interface FleetSearch {
 }
 
 const STATUS_LABELS: Record<FleetBoardStatus, string> = {
-  needsYou: "要你看",
+  needsYou: "等你处理",
   stuck: "出错了",
   working: "运行中",
   done: "已完成",

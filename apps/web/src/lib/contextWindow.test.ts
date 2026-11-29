@@ -3,6 +3,7 @@ import { OrchestrationV2ProviderTurnTokenUsage } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { formatContextWindowCompactionMessage } from "../components/chat/compaction.logic";
 import * as DateTime from "effect/DateTime";
+import { formatContextWindowTokens } from "./contextWindow";
 import {
   ContextTransferId,
   ProviderDriverKind,
@@ -205,5 +206,16 @@ describe("latestProviderTurnTokenUsage", () => {
     ]) {
       expect(latestProviderTurnTokenUsage([], { ...projection, contextTransfers })).toBeNull();
     }
+  });
+});
+
+describe("formatContextWindowTokens", () => {
+  it.each([
+    [950, "950"],
+    [82_000, "82k"],
+    [1_000_000, "1M"],
+    [1_250_000, "1.3M"],
+  ])("%d reads as %s", (value, text) => {
+    expect(formatContextWindowTokens(value)).toBe(text);
   });
 });

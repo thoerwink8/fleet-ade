@@ -15,6 +15,7 @@ import {
   ThreadId,
   type ChildSummaryStreamEvent,
   type OrchestrationV2DomainEvent,
+  type ServerProvider,
   type OrchestrationV2StoredEvent,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -40,10 +41,34 @@ import * as CommandAssist from "./CommandAssist.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type { SummaryFacts } from "./childSummaryDerive.ts";
+
+// Only the registry's snapshot read matters to child summaries.
+const registryServiceWith = (
+  driver: string,
+  instanceId: string,
+  models: ReadonlyArray<{ readonly slug: string; readonly name: string }>,
+) =>
+  ({
+    getProviders: Effect.succeed([
+      { instanceId, driver, models },
+    ] as unknown as ReadonlyArray<ServerProvider>),
+  }) as ProviderRegistry["Service"];
+
+const registryWith = (
+  driver: string,
+  instanceId: string,
+  models: ReadonlyArray<{ readonly slug: string; readonly name: string }>,
+) =>
+  Layer.mock(ProviderRegistry)({
+    getProviders: Effect.succeed([
+      { instanceId, driver, models },
+    ] as unknown as ReadonlyArray<ServerProvider>),
+  });
 
 const layerTest = ChildSessionSummary.layer.pipe(Layer.provide(SqlitePersistence.layerMemory));
 const isChildSummaryCursorError = Schema.is(ChildSummaryCursorError);
@@ -188,6 +213,24 @@ it.layer(layerTest)("child session summaries", (it) => {
     }),
   );
 
+  it.effect("carries the child's pull request on its list row, and none when it opened none", () =>
+    Effect.gen(function* () {
+      const internal = yield* ChildSessionSummaryInternal;
+      const service = yield* ChildSessionSummary;
+      const parent = ThreadId.make("thread:pr-parent");
+      const withPr = ThreadId.make("thread:pr-child");
+      const without = ThreadId.make("thread:no-pr-child");
+      yield* internal.note({
+        ...factsFor(withPr, parent, 1000),
+        pr: { number: 461, state: "open" },
+      });
+      yield* internal.note(factsFor(without, parent, 2000));
+      const page = yield* service.list({ threadId: parent });
+      assert.deepStrictEqual(page.children[0]?.pr, { number: 461, state: "open" });
+      assert.ok(!("pr" in (page.children[1] ?? {})));
+    }),
+  );
+
   it.effect("marks a quiet running child as stuck and bumps the revision", () =>
     Effect.gen(function* () {
       const internal = yield* ChildSessionSummaryInternal;
@@ -205,6 +248,51 @@ it.layer(layerTest)("child session summaries", (it) => {
     }),
   );
 
+  it.effect("stores the shell's provider and model on the child row", () =>
+    Effect.gen(function* () {
+      const internal = yield* ChildSessionSummaryInternal;
+      const service = yield* ChildSessionSummary;
+      const parent = ThreadId.make("thread:agent-parent");
+      const child = ThreadId.make("thread:agent-child");
+      const instanceId = ProviderInstanceId.make("claudeAgent");
+      const shell = {
+        ...liveThreadShell(child),
+        providerInstanceId: instanceId,
+        modelSelection: { instanceId, model: "claude-opus-5-5" },
+        lineage: {
+          parentThreadId: parent,
+          rootThreadId: parent,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      yield* internal.recompute(child, shell);
+      const page = yield* service.list({ threadId: parent });
+      assert.deepStrictEqual(page.children[0]?.agent, {
+        provider: "Claude",
+        model: "Claude Opus 5.5",
+      });
+      yield* TestClock.adjust(Date.parse("2026-01-02T00:00:00.000Z"));
+      yield* internal.markIdle();
+      const detail = yield* service.detail({ threadId: child });
+      assert.ok(detail !== null);
+      assert.strictEqual(detail.phase, "卡住");
+      assert.deepStrictEqual(detail.agent, page.children[0]?.agent);
+    }),
+  );
+
+  it.effect("sends an empty snapshot first when the parent has no children", () =>
+    Effect.gen(function* () {
+      const service = yield* ChildSessionSummary;
+      const queue = yield* Queue.unbounded<ChildSummaryStreamEvent>();
+      yield* service.subscribe(ThreadId.make("thread:no-children")).pipe(
+        Stream.runForEach((event) => Queue.offer(queue, event)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      const first = yield* Queue.take(queue);
+      assert.deepStrictEqual(first, { _tag: "snapshot", rows: [] });
+    }),
+  );
+
   it.effect("replays the snapshot then pushes a delete", () =>
     Effect.gen(function* () {
       const internal = yield* ChildSessionSummaryInternal;
@@ -218,9 +306,12 @@ it.layer(layerTest)("child session summaries", (it) => {
         Effect.forkScoped({ startImmediately: true }),
       );
       const first = yield* Queue.take(queue);
-      assert.ok(first._tag === "upsert");
-      if (first._tag === "upsert") {
-        assert.strictEqual(first.row.threadId, child);
+      assert.ok(first._tag === "snapshot");
+      if (first._tag === "snapshot") {
+        assert.deepStrictEqual(
+          first.rows.map((row) => row.threadId),
+          [child],
+        );
       }
       yield* internal.recompute(child, null);
       const second = yield* Queue.take(queue);
@@ -272,7 +363,7 @@ it.effect.each([
         Stream.runForEach((event) => Queue.offer(updates, event)),
         Effect.forkScoped({ startImmediately: true }),
       );
-      assert.strictEqual((yield* Queue.take(updates))._tag, "upsert");
+      assert.strictEqual((yield* Queue.take(updates))._tag, "snapshot");
       yield* Queue.offer(
         events,
         storedEvent(
@@ -306,6 +397,70 @@ it.effect.each([
     );
   }),
 );
+
+it.effect("names a discovered Grok model from the provider registry's snapshot", () => {
+  const database = SqlitePersistence.layerMemory;
+  return Effect.gen(function* () {
+    const internal = yield* ChildSessionSummaryInternal;
+    const service = yield* ChildSessionSummary;
+    const parent = ThreadId.make("thread:grok-snapshot-parent");
+    const child = ThreadId.make("thread:grok-snapshot-child");
+    const instanceId = ProviderInstanceId.make("grok");
+    yield* internal.recompute(child, {
+      ...liveThreadShell(child),
+      providerInstanceId: instanceId,
+      modelSelection: { instanceId, model: "grok-5-fast" },
+      lineage: {
+        parentThreadId: parent,
+        rootThreadId: parent,
+        relationshipToParent: "subagent" as const,
+      },
+    });
+    const page = yield* service.list({ threadId: parent });
+    assert.deepStrictEqual(page.children[0]?.agent, { provider: "Grok", model: "Grok 5 Fast" });
+  }).pipe(
+    Effect.provide(Layer.merge(ChildSessionSummary.layer.pipe(Layer.provide(database)), database)),
+    // Supplied only from outside the layer: the registry must still reach the summary service.
+    Effect.provideService(
+      ProviderRegistry,
+      registryServiceWith("grok", "grok", [{ slug: "grok-5-fast", name: "Grok 5 Fast" }]),
+    ),
+  );
+});
+
+it.effect("names the provider of a custom instance id from the recorded driver", () => {
+  const database = SqlitePersistence.layerMemory;
+  return Effect.gen(function* () {
+    const internal = yield* ChildSessionSummaryInternal;
+    const service = yield* ChildSessionSummary;
+    const sql = yield* SqlClient.SqlClient;
+    const parent = ThreadId.make("thread:custom-instance-parent");
+    const child = ThreadId.make("thread:custom-instance-child");
+    const instanceId = ProviderInstanceId.make("claude-work");
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status, updated_at, payload_json)
+      VALUES (${"custom-instance-task"}, ${parent}, ${"node"}, ${"claudeAgent"}, ${child}, ${"app_owned"}, ${"running"}, ${"2026-01-01T00:00:00.000Z"}, ${JSON.stringify({ driver: "claudeAgent", childThreadId: child })})
+    `;
+    yield* internal.recompute(child, {
+      ...liveThreadShell(child),
+      providerInstanceId: instanceId,
+      modelSelection: { instanceId, model: "claude-opus-5-5" },
+      lineage: {
+        parentThreadId: parent,
+        rootThreadId: parent,
+        relationshipToParent: "subagent" as const,
+      },
+    });
+    const page = yield* service.list({ threadId: parent });
+    assert.deepStrictEqual(page.children[0]?.agent, {
+      provider: "Claude",
+      model: "Claude Opus 5.5",
+    });
+  }).pipe(
+    Effect.provide(Layer.merge(ChildSessionSummary.layer.pipe(Layer.provide(database)), database)),
+  );
+});
 
 it.effect("rebuilds a soft-deleted child summary on restore and drops it on purge", () =>
   Effect.gen(function* () {
@@ -935,7 +1090,7 @@ const seedParentAndRemoteSubagent = (input: {
       nativeTaskRef: null,
       prompt: input.prompt,
       title: input.title,
-      model: "gpt-5.4",
+      model: "gpt-6-astra",
       status: "running",
       result: null,
       startedAt: input.startedAt,
@@ -962,6 +1117,10 @@ const takeUpsertMatching = (
     while (true) {
       const event = yield* Queue.take(queue);
       if (event._tag === "upsert" && predicate(event)) return event.row;
+      if (event._tag === "snapshot") {
+        const hit = event.rows.find((row) => predicate({ _tag: "upsert", row }));
+        if (hit !== undefined) return hit;
+      }
     }
   });
 
@@ -1053,6 +1212,7 @@ it.effect(
           assert.strictEqual(remoteRow.title, "Fix remote parser");
           assert.strictEqual(remoteRow.phase, "在做");
           assert.strictEqual(remoteRow.activity, "Running parser tests");
+          assert.deepStrictEqual(remoteRow.agent, { provider: "Codex", model: "GPT-6 Astra" });
           assert.strictEqual(remoteRow.branch, "local/118-fleet-row");
           assert.strictEqual(remoteRow.commit, "deadbeef1234");
           // No tenure / term / handoff fields are added in this phase.
@@ -1068,6 +1228,110 @@ it.effect(
         }).pipe(Effect.provide(appLayer));
       }),
     ),
+);
+
+it.effect("fills the agent for a cross-machine task dispatched while the server is running", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fleetContext = yield* FleetSummary.layerForTest().pipe(Layer.build);
+      const fleetSummary = Context.get(fleetContext, FleetSummary.FleetSummary);
+      const parent = ThreadId.make("thread:live-dispatch-parent");
+      const remoteEnv = EnvironmentId.make("env-live-dispatch");
+      const seededChild = ThreadId.make("thread:live-dispatch-seeded");
+      const liveChild = ThreadId.make("thread:live-dispatch-new");
+      const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const database = SqlitePersistence.layerMemory;
+      const seeded = Layer.effectDiscard(
+        seedParentAndRemoteSubagent({
+          parentThreadId: parent,
+          remoteEnvId: remoteEnv,
+          remoteThreadId: seededChild,
+          label: "Linux Box",
+          title: "Seeded task",
+          prompt: "Started before the server came up",
+          subagentId: NodeId.make("node:live-dispatch-seeded"),
+          startedAt: "2026-11-24T00:00:01.000Z",
+        }).pipe(Effect.orDie),
+      ).pipe(Layer.provide(database));
+      const appLayer = Layer.mergeAll(
+        ChildSessionSummary.layer,
+        ChildSessionSummary.layerRemoteWorker.pipe(
+          Layer.provide(ChildSessionSummary.layer),
+          Layer.provide(Layer.succeed(FleetSummary.FleetSummary, fleetSummary)),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.fromQueue(events),
+            }),
+          ),
+        ),
+      ).pipe(
+        Layer.provide(Layer.merge(database, seeded)),
+        Layer.provide(
+          registryWith("codex", "codex", [{ slug: "gpt-6-astra", name: "GPT-6 Astra (live)" }]),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* ChildSessionSummary;
+        const updates = yield* Queue.unbounded<ChildSummaryStreamEvent>();
+        yield* service.subscribe(parent).pipe(
+          Stream.runForEach((event) => Queue.offer(updates, event)),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        // The worker has finished seeding once the seeded task's row shows up.
+        yield* fleetSummary.report(remoteEnv, {
+          type: "upsert-adhoc",
+          threadId: seededChild,
+          title: "Seeded task",
+          sessionRun: "running",
+          reason: "running",
+          needsYou: false,
+          lastProgress: "Seeded progress",
+        });
+        yield* takeUpsertMatching(updates, (event) => event.row.threadId === seededChild);
+
+        const startedAt = DateTime.makeUnsafe(Date.parse("2026-11-24T00:00:05.000Z"));
+        yield* Queue.offer(events, {
+          id: EventId.make("event:live-dispatch"),
+          threadId: parent,
+          type: "subagent.updated",
+          occurredAt: startedAt,
+          payload: {
+            id: NodeId.make("node:live-dispatch-new"),
+            threadId: parent,
+            runId: null,
+            parentNodeId: NodeId.make("node:root"),
+            origin: "app_owned",
+            createdBy: "agent",
+            driver: "remote",
+            providerInstanceId: "codex",
+            providerThreadId: null,
+            childThreadId: null,
+            remoteChild: {
+              environmentId: remoteEnv,
+              threadId: liveChild,
+              label: "Linux Box",
+              title: "Live task",
+            },
+            nativeTaskRef: null,
+            prompt: "Dispatched while running",
+            title: "Live task",
+            model: "gpt-6-astra",
+            status: "running",
+            result: null,
+            startedAt,
+            completedAt: null,
+            updatedAt: startedAt,
+          },
+        } as unknown as OrchestrationV2DomainEvent);
+        const live = yield* takeUpsertMatching(
+          updates,
+          (event) => event.row.threadId === liveChild,
+        );
+        assert.deepStrictEqual(live.agent, { provider: "Codex", model: "GPT-6 Astra (live)" });
+      }).pipe(Effect.provide(appLayer));
+    }),
+  ),
 );
 
 it.effect("rebuilds a remote child summary on restore and drops it on purge", () =>

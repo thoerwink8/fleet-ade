@@ -1,5 +1,6 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import {
+  GROK_BUILT_IN_MODEL,
   type CustomModelSetting,
   type ModelCapabilities,
   type ServerProvider,
@@ -39,7 +40,6 @@ import {
   type ProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import {
-  GROK_DEFAULT_MODEL_SLUG,
   GROK_SUPPORTED_RUNTIME_MODES,
   isValidGrokReasoningEffortToken,
   makeGrokAcpRuntime,
@@ -68,8 +68,8 @@ const GROK_API_KEY_ENV = "XAI_API_KEY";
 
 const GROK_BUILT_IN_MODELS: ReadonlyArray<ServerProviderModel> = [
   {
-    slug: GROK_DEFAULT_MODEL_SLUG,
-    name: "Grok Build",
+    slug: GROK_BUILT_IN_MODEL.slug,
+    name: GROK_BUILT_IN_MODEL.name,
     isCustom: false,
     capabilities: EMPTY_CAPABILITIES,
   },
