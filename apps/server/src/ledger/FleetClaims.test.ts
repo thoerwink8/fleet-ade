@@ -945,3 +945,46 @@ it.effect("完成的子任务拒绝重派，失败和取消的子任务到期后
     );
   }).pipe(Effect.provide(ledgerLayer)),
 );
+
+it.effect("同机重领新 attempt 后，旧 attempt 的续期和状态写被 fencing 拒绝", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const first = yield* claims.claim(
+      caller("node-b"),
+      claimInput("child-1", "register-first", "root"),
+    );
+    yield* TestClock.adjust("91 seconds");
+    const second = yield* claims.claim(caller("node-b"), claimInput("child-1", "register-second"));
+    assert.strictEqual(second.claim?.attempt, 2);
+    assert.strictEqual(second.claim?.holderEnvironment, "node-b");
+
+    assert.strictEqual(
+      (yield* claims.reportStatus(
+        caller("node-b"),
+        statusInput("child-1", first.claim!.attempt, first.claim!.fencing, "completed"),
+      )).outcome,
+      "stale",
+    );
+    const oldLease = {
+      repo: "example/one",
+      issue: 7,
+      taskId: "child-1",
+      attempt: first.claim!.attempt,
+      fencing: first.claim!.fencing,
+      idempotencyKey: "renew-old",
+    };
+    assert.strictEqual((yield* claims.renew(caller("node-b"), oldLease)).outcome, "stale");
+    assert.strictEqual(
+      (yield* claims.reportStatus(
+        caller("node-b"),
+        statusInput("child-1", second.claim!.attempt, second.claim!.fencing, "failed"),
+      )).outcome,
+      "recorded",
+    );
+    const sql = yield* SqlClient.SqlClient;
+    assert.strictEqual(
+      (yield* sql`SELECT task_status FROM node_claims WHERE task_id = 'child-1'`)[0]?.task_status,
+      "failed",
+    );
+  }).pipe(Effect.provide(ledgerLayer)),
+);
