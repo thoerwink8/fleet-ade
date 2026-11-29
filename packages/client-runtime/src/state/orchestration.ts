@@ -87,6 +87,8 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       tag: ORCHESTRATION_V2_WS_METHODS.commandChildren,
       staleTimeMs: 0,
       idleTtlMs: 0,
+      // The section shows counts, minutes, and silence from these rows, so a one-time read goes stale.
+      refreshIntervalMs: 5_000,
     }),
     threadTitles: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",

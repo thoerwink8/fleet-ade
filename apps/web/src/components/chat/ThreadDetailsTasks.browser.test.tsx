@@ -20,6 +20,8 @@ const state = vi.hoisted(() => ({
   version: 0,
   listeners: new Set<() => void>(),
   children: [] as unknown[],
+  shells: [] as unknown[],
+  projects: [] as unknown[],
   providers: [] as unknown[],
   canOperateWorkflow: true,
   commandCalls: [] as Array<{ command: unknown; environmentId: string; input: unknown }>,
@@ -32,6 +34,8 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 }));
 
 vi.mock(import("../../state/entities"), () => ({
+  useProjects: (() => state.projects) as never,
+  useThreadShells: (() => state.shells) as never,
   useThreadProjection: ((ref: unknown) => {
     useSyncExternalStore(
       (listener) => {
@@ -123,6 +127,8 @@ function setup(
     readonly providerThreads?: ReadonlyArray<unknown>;
     readonly turnItems?: ReadonlyArray<unknown>;
     readonly children?: ReadonlyArray<unknown>;
+    readonly shells?: ReadonlyArray<unknown>;
+    readonly projects?: ReadonlyArray<unknown>;
     readonly providers?: ReadonlyArray<unknown>;
     readonly providerInstanceId?: string;
     readonly canOperateWorkflow?: boolean;
@@ -132,6 +138,8 @@ function setup(
   state.commandResult = "failure";
   state.canOperateWorkflow = extra?.canOperateWorkflow ?? true;
   state.children = [...(extra?.children ?? [])];
+  state.shells = [...(extra?.shells ?? [])];
+  state.projects = [...(extra?.projects ?? [])];
   state.providers = [...(extra?.providers ?? [])];
   const projection = makeThreadProjectionFixture();
   state.projection = {
@@ -187,6 +195,10 @@ it("keeps a single-line row at 32px and a progress row at 52px with 14px title a
   ]);
   await using screen = await render(<Section />);
 
+  // A session with no child sessions keeps the plain title, not zero counts.
+  expect(screen.container.querySelector("#thread-details-tasks-heading")?.textContent).toBe(
+    "后台任务",
+  );
   const rows = screen.container.querySelectorAll("[data-background-task]");
   expect(rows).toHaveLength(2);
   expect(rows[0]!.getBoundingClientRect().height).toBe(32);
@@ -577,7 +589,7 @@ it("writes the counts in the heading and two lines per child row for a commander
   expect(byTitle("修登录").querySelector(".sub")?.textContent).toContain("它还派了 3 个");
   expect(byTitle("修登录").querySelector(".tm")?.textContent).toBe("12 分钟");
   expect(byTitle("跑测试").querySelector(".sub")?.textContent).toContain("已 7 分钟无输出");
-  expect(byTitle("清缓存").textContent).toContain("等你批准");
+  expect(byTitle("清缓存").querySelector(".sub")?.textContent).toBe("等你批准：rm -rf dist");
   for (const row of rows) {
     expect(row.getBoundingClientRect().height).toBe(52);
     expect(row.textContent).not.toMatch(/在做|卡住|做完|要你看/);
@@ -604,4 +616,107 @@ it("shows the repo filter from two repos and names repo and computer on remote r
   const rows = [...screen.container.querySelectorAll("[data-background-task]")];
   expect(rows).toHaveLength(1);
   expect(rows[0]!.textContent).toContain("改接口");
+});
+
+it("makes one row per session when the subagent and its summary both exist, and counts needsYou once", async () => {
+  using _timers = fakeTimers();
+  vi.setSystemTime(NOW);
+  const localChild = ThreadId.make("child-local");
+  const remoteChild = ThreadId.make("remote-t");
+  setup(
+    [
+      subagent({
+        id: NodeId.make("local"),
+        title: "清缓存",
+        status: "waiting",
+        origin: "app_owned",
+        childThreadId: localChild,
+      } as never),
+      subagent({
+        id: NodeId.make("remote"),
+        title: "改接口",
+        origin: "app_owned",
+        childThreadId: null,
+        remoteChild: { environmentId, threadId: remoteChild, label: "dev-a" },
+      } as never),
+    ],
+    {
+      children: [
+        child("child-local", {
+          phase: "卡住",
+          reason: "等你批准：rm -rf dist",
+          needsYou: true,
+          activity: "等你批准：rm -rf dist",
+          grandchildCount: 2,
+          title: "清缓存",
+        }),
+        child("remote-t", {
+          phase: "在做",
+          title: "改接口",
+          repo: "api",
+          environmentLabel: "dev-a",
+          activity: "在改 api.ts",
+        }),
+      ],
+    },
+  );
+  await using screen = await render(<Section />);
+
+  expect(screen.container.querySelector("#thread-details-tasks-heading")?.textContent).toBe(
+    "1 运行中 · 1 等你处理",
+  );
+  const rows = [...screen.container.querySelectorAll("[data-background-task]")];
+  expect(rows).toHaveLength(2);
+  const local = rows.find((row) => row.textContent?.includes("清缓存"))!;
+  expect(local.querySelector(".sub")?.textContent).toBe("等你批准：rm -rf dist · 它还派了 2 个");
+  expect(local.textContent).not.toContain("等空位");
+  const remote = rows.find((row) => row.textContent?.includes("改接口"))!;
+  expect(remote.querySelector(".sub")?.textContent).toBe("api · dev-a · 在改 api.ts");
+});
+
+it("filters by repo without hiding local rows, and keeps the heading counts unfiltered", async () => {
+  setup([subagent({ id: NodeId.make("mine"), title: "本机子代理" })], {
+    children: [
+      child("r-web", { phase: "在做", title: "改页面", repo: "web", environmentLabel: "dev-a" }),
+      child("r-api", {
+        phase: "卡住",
+        reason: "等你批准：rm x",
+        needsYou: true,
+        title: "改接口",
+        repo: "api",
+        environmentLabel: "dev-a",
+      }),
+    ],
+  });
+  await using screen = await render(<Section />);
+
+  const heading = () =>
+    screen.container.querySelector("#thread-details-tasks-heading")?.textContent;
+  expect(heading()).toBe("2 运行中 · 1 等你处理");
+  await page.getByRole("button", { name: "api" }).click();
+  const titles = [...screen.container.querySelectorAll("[data-background-task]")].map(
+    (row) => row.querySelector(".t .x")?.textContent,
+  );
+  expect(titles.toSorted()).toEqual(["改接口", "本机子代理"].toSorted());
+  expect(heading()).toBe("2 运行中 · 1 等你处理");
+});
+
+it("counts local repos for the filter from each child's project", async () => {
+  const project = (id: string, title: string) => ({ environmentId, id, title });
+  const shell = (id: string, projectId: string) => ({ environmentId, id, projectId });
+  setup([], {
+    projects: [project("p-web", "web"), project("p-api", "api"), project("p-main", "fleet-ade")],
+    shells: [shell("thread", "p-main"), shell("l-web", "p-web"), shell("l-api", "p-api")],
+    children: [
+      child("l-web", { phase: "在做", title: "本机改页面" }),
+      child("l-api", { phase: "在做", title: "本机改接口" }),
+    ],
+  });
+  await using screen = await render(<Section />);
+
+  expect(screen.container.querySelector("[data-background-task-repo-filter]")).not.toBeNull();
+  await page.getByRole("button", { name: "web" }).click();
+  const rows = [...screen.container.querySelectorAll("[data-background-task]")];
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.textContent).toContain("本机改页面");
 });

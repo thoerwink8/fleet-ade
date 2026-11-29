@@ -13,7 +13,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { deriveThreadPendingBackgroundTasks } from "../ChatView.logic";
-import { useThreadProjection } from "../../state/entities";
+import { useProjects, useThreadProjection, useThreadShells } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -33,7 +33,8 @@ import {
   backgroundWorkHeading,
   backgroundWorkRepoOptions,
   backgroundWorkRowStatusWord,
-  backgroundWorkSecondLine,
+  backgroundWorkSecondLineFor,
+  applyChildSummaries,
   filterBackgroundWorkByRepo,
   isActiveBackgroundWork,
   presentBackgroundWorkSection,
@@ -56,6 +57,7 @@ function childSessionOf(item: ChildSummaryListItem) {
     ...(item.repo === undefined ? {} : { repo: item.repo }),
     ...(item.environmentLabel === undefined ? {} : { environmentLabel: item.environmentLabel }),
     grandchildCount: item.grandchildCount,
+    ...(item.stale === true ? { stale: true } : {}),
   };
 }
 
@@ -156,7 +158,6 @@ function BackgroundTaskRow(props: {
   const nowMinute = useNowMinute();
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
   const status = backgroundWorkRowStatusWord(row);
-  const secondLine = backgroundWorkSecondLine(row, nowMs);
   const elapsed = backgroundWorkElapsedText(row, nowMs);
   const active = isActiveBackgroundWork(row.status);
   const stopping = active && props.stopping;
@@ -165,30 +166,20 @@ function BackgroundTaskRow(props: {
   const initial = agentSlotInitial(row);
   // The status word leads the second line, so the first line keeps title, agent, time, and stop
   // at the 280px panel width. A running row shows no word; its dot says it.
-  const secondLineNodes: ReactNode[] = [];
-  const firstText = secondLine?.[0]?.text ?? "";
-  // A sentence that already opens with the word (等你批准：…) is not given it twice.
-  const showStatus = statusText !== null && !firstText.startsWith(statusText);
-  const lead = showStatus ? `${statusText}${secondLine === null ? "" : " · "}` : "";
-  const secondLineFull = lead + (secondLine?.map((segment) => segment.text).join("") ?? "");
-  if (showStatus) {
-    secondLineNodes.push(
-      <span key="status" className={cn("st", !stopping && status.failed && "is-bad")}>
-        {lead}
-      </span>,
-    );
-  }
-  if (secondLine !== null) {
-    let offset = 0;
-    for (const segment of secondLine) {
-      secondLineNodes.push(
-        <span key={offset} className={cn(segment.bad && "bad")}>
-          {segment.text}
-        </span>,
-      );
-      offset += segment.text.length;
-    }
-  }
+  const secondLine = backgroundWorkSecondLineFor(row, nowMs, statusText);
+  const secondLineNodes: ReactNode[] = (secondLine?.segments ?? []).map((segment) => (
+    <span
+      key={segment.key}
+      className={cn(
+        segment.status === true && "st",
+        segment.status === true && !stopping && status.failed && "is-bad",
+        segment.bad && "bad",
+      )}
+    >
+      {segment.text}
+    </span>
+  ));
+  const secondLineFull = secondLine?.text ?? "";
   return (
     <li>
       <div
@@ -265,6 +256,8 @@ export function ThreadDetailsTasks(props: {
   const [completedOpen, setCompletedOpen] = useState(false);
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
   const providersByEnvironment = useEnvironmentProviders();
+  const projects = useProjects();
+  const shells = useThreadShells();
 
   // The same roster the composer banner reads, so the count here and there agree.
   const pendingTasks = deriveThreadPendingBackgroundTasks(projection);
@@ -294,12 +287,8 @@ export function ThreadDetailsTasks(props: {
   const subagentRows = backgroundWorkRowsFromSubagents(projection?.subagents ?? [], {
     canOperateWorkflow,
   });
-  const shownChildThreadIds = new Set(
-    subagentRows
-      .map((row) => row.childThreadId)
-      .filter((id): id is NonNullable<typeof id> => id !== null)
-      .map(String),
-  );
+  const childSessions = children.map(childSessionOf);
+  const folded = applyChildSummaries(subagentRows, childSessions);
   const finishedCommandTasks =
     projection === null
       ? []
@@ -311,11 +300,26 @@ export function ThreadDetailsTasks(props: {
     [...pendingTasks, ...finishedCommandTasks],
     sessionAgentName,
   );
-  const childRows = backgroundWorkRowsFromChildren(
-    children.map(childSessionOf),
-    shownChildThreadIds,
+  const childRows = backgroundWorkRowsFromChildren(childSessions, folded.used);
+  // A row that names no repo of its own (a local one) takes the project of its child thread, or
+  // else the project of this session, so the repo filter counts local repos too.
+  const projectTitleOf = (projectId: string | undefined) =>
+    projects.find((entry) => entry.environmentId === props.environmentId && entry.id === projectId)
+      ?.title ?? null;
+  const shellProjectId = (threadId: string | null) =>
+    threadId === null
+      ? undefined
+      : shells.find((entry) => entry.environmentId === props.environmentId && entry.id === threadId)
+          ?.projectId;
+  const sessionRepo = projectTitleOf(shellProjectId(props.threadId));
+  const allRows = [...folded.rows, ...commandRows, ...childRows].map((row) =>
+    row.repo !== null || row.machine !== null
+      ? row
+      : {
+          ...row,
+          repo: projectTitleOf(shellProjectId(row.summaryThreadId)) ?? sessionRepo,
+        },
   );
-  const allRows = [...subagentRows, ...commandRows, ...childRows];
   const repoOptions = backgroundWorkRepoOptions(allRows);
   const activeRepo = repoFilter !== null && repoOptions.includes(repoFilter) ? repoFilter : null;
   const section = presentBackgroundWorkSection(

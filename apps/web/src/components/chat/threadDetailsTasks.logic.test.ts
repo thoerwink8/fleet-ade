@@ -26,6 +26,8 @@ import {
   backgroundWorkRowsFromCommands,
   backgroundWorkRowsFromSubagents,
   backgroundWorkSecondLine,
+  backgroundWorkSecondLineFor,
+  applyChildSummaries,
   backgroundWorkSilenceMinutes,
   backgroundWorkRowStatusWord,
   backgroundWorkStatusWord,
@@ -59,6 +61,8 @@ function row(
     repo: null,
     machine: null,
     grandchildCount: 0,
+    needsYou: false,
+    summaryThreadId: null,
     ...patch,
   };
 }
@@ -275,7 +279,13 @@ describe("background work rows", () => {
   it("maps every server phase and reason to a word from the vocabulary table", () => {
     const cases: ReadonlyArray<
       readonly [
-        { phase: string; reason?: string; needsYou?: boolean; conclusion?: string | null },
+        {
+          phase: string;
+          reason?: string;
+          needsYou?: boolean;
+          conclusion?: string | null;
+          stale?: boolean;
+        },
         string,
         string,
       ]
@@ -285,7 +295,7 @@ describe("background work rows", () => {
       [{ phase: "在做", reason: "排队中" }, "waiting", "等空位"],
       [{ phase: "在做", reason: "在等你回答" }, "needs_answer", "等你回答"],
       [{ phase: "卡住", reason: "没动静" }, "running", "运行中"],
-      [{ phase: "卡住", reason: "超时" }, "failed", "出错了"],
+      [{ phase: "卡住", reason: "超时" }, "running", "运行中"],
       [{ phase: "卡住", reason: "失败" }, "failed", "出错了"],
       [
         { phase: "卡住", reason: "等你批准：rm -rf dist", needsYou: true },
@@ -295,7 +305,12 @@ describe("background work rows", () => {
       [{ phase: "卡住", reason: "等你批准改文件", needsYou: true }, "needs_approval", "等你批准"],
       [{ phase: "卡住", reason: "等你确认", needsYou: true }, "needs_answer", "等你回答"],
       [{ phase: "卡住", reason: "要重新登录", needsYou: true }, "needs_answer", "等你回答"],
-      [{ phase: "卡住", reason: "执行环境连不上", needsYou: true }, "failed", "出错了"],
+      [
+        { phase: "卡住", reason: "执行环境连不上", needsYou: true, stale: true },
+        "running",
+        "运行中",
+      ],
+      [{ phase: "卡住", reason: "构建脚本退出 1", needsYou: true }, "failed", "出错了"],
       [{ phase: "做完", reason: "已合并", conclusion: "已合并" }, "completed", "已完成"],
       [{ phase: "做完", reason: "没有 PR", conclusion: "没有 PR" }, "completed", "已完成"],
       [{ phase: "做完", reason: "已取消", conclusion: "已取消" }, "cancelled", "已停止"],
@@ -361,7 +376,9 @@ describe("background work rows", () => {
       machine: "dev-a",
       grandchildCount: 2,
     });
-    expect(backgroundWorkElapsedText(built!, NOW)).toBe("1 小时");
+    // updatedAt moves when the pull request changes, so a finished child shows no running time.
+    expect(built?.completedAt).toBeNull();
+    expect(backgroundWorkElapsedText(built!, NOW)).toBeNull();
     expect(
       backgroundWorkSecondLine(built!, NOW)
         ?.map((segment) => segment.text)
@@ -433,21 +450,25 @@ describe("background work section", () => {
 });
 
 describe("background work heading, counts, and repo filter", () => {
-  it("counts only 运行中 and rows that need a person, never finished or queued ones", () => {
+  it("counts needsYou on live rows only: not answers, past failures, queued, or finished rows", () => {
     const rows = [
       row({ id: "1", status: "running" }),
       row({ id: "2", status: "running" }),
       row({ id: "3", status: "waiting" }),
       row({ id: "4", status: "pending" }),
-      row({ id: "5", status: "needs_approval" }),
+      row({ id: "5", status: "needs_approval", needsYou: true }),
       row({ id: "6", status: "needs_answer" }),
       row({ id: "7", status: "failed" }),
+      // A failure the server marked needsYou is history once it ended; it must not stay in the count.
+      row({ id: "7b", status: "failed", needsYou: true }),
       row({ id: "8", status: "completed" }),
       row({ id: "9", status: "cancelled" }),
+      // Unreachable computer: still live, and the server says needsYou.
+      row({ id: "10", status: "running", needsYou: true }),
     ];
     const counts = backgroundWorkCounts(rows);
-    expect(counts).toEqual({ running: 2, attention: 3 });
-    expect(backgroundWorkHeading(counts)).toBe("2 运行中 · 3 等你处理");
+    expect(counts).toEqual({ running: 2, attention: 2 });
+    expect(backgroundWorkHeading(counts)).toBe("2 运行中 · 2 等你处理");
     expect(backgroundWorkHeading(backgroundWorkCounts([]))).toBe("0 运行中 · 0 等你处理");
   });
 
@@ -470,10 +491,11 @@ describe("background work heading, counts, and repo filter", () => {
     ).toEqual(["api", "web"]);
   });
 
-  it("filters rows by repo and ignores a repo that is gone", () => {
+  it("filters rows by repo, keeps rows with no repo, and ignores a repo that is gone", () => {
     const rows = [row({ id: "a", repo: "web" }), row({ id: "b", repo: "api" }), row({ id: "c" })];
     const options = backgroundWorkRepoOptions(rows);
-    expect(filterBackgroundWorkByRepo(rows, "api", options).map((r) => r.id)).toEqual(["b"]);
+    // A row with no repo (c) is never hidden by a choice.
+    expect(filterBackgroundWorkByRepo(rows, "api", options).map((r) => r.id)).toEqual(["b", "c"]);
     expect(filterBackgroundWorkByRepo(rows, null, options)).toHaveLength(3);
     expect(filterBackgroundWorkByRepo(rows, "gone", options)).toHaveLength(3);
     expect(filterBackgroundWorkByRepo(rows, "api", [])).toHaveLength(3);
@@ -493,5 +515,193 @@ describe("background work heading, counts, and repo filter", () => {
     expect(
       backgroundWorkElapsedText({ ...running, status: "completed", startedAt: started }, NOW),
     ).toBeNull();
+  });
+});
+
+describe("child summaries folded into subagent rows", () => {
+  const LOCAL = ThreadId.make("child-local");
+  const REMOTE = ThreadId.make("remote-t");
+
+  function subagentRow(
+    patch: Partial<BackgroundWorkRowInput> & Pick<BackgroundWorkRowInput, "id">,
+  ) {
+    return row({ source: "subagent", status: "waiting", ...patch });
+  }
+
+  const approval = {
+    threadId: LOCAL,
+    title: "清缓存",
+    phase: "卡住",
+    reason: "等你批准：rm -rf dist",
+    needsYou: true,
+    activity: "等你批准：rm -rf dist",
+    grandchildCount: 2,
+  };
+  const remoteRunning = {
+    threadId: REMOTE,
+    title: "改接口",
+    phase: "在做",
+    reason: "在跑",
+    activity: "在改 api.ts",
+    repo: "api",
+    environmentLabel: "dev-a",
+  };
+
+  it("makes one row per session, matched by the local or the other-computer thread id", () => {
+    const rows = [
+      subagentRow({ id: "subagent:a", childThreadId: LOCAL, summaryThreadId: LOCAL }),
+      subagentRow({ id: "subagent:b", status: "running", summaryThreadId: REMOTE }),
+    ];
+    const folded = applyChildSummaries(rows, [approval, remoteRunning]);
+    expect(folded.rows.map((entry) => entry.id)).toEqual(["subagent:a", "subagent:b"]);
+    expect([...folded.used].toSorted()).toEqual(["child-local", "remote-t"]);
+    // Nothing is left over, so no second row is made for either session.
+    expect(backgroundWorkRowsFromChildren([approval, remoteRunning], folded.used)).toEqual([]);
+  });
+
+  it("shows 等你批准 instead of 等空位, counts it, and says how many it delegated", () => {
+    const folded = applyChildSummaries(
+      [
+        subagentRow({ id: "subagent:a", childThreadId: LOCAL, summaryThreadId: LOCAL }),
+        subagentRow({ id: "subagent:b", status: "running", summaryThreadId: REMOTE }),
+      ],
+      [approval, remoteRunning],
+    );
+    const [local, remote] = folded.rows;
+    expect(local).toMatchObject({ status: "needs_approval", needsYou: true, grandchildCount: 2 });
+    expect(backgroundWorkRowStatusWord(local!).label).toBe("等你批准");
+    expect(remote).toMatchObject({ status: "running", repo: "api", machine: "dev-a" });
+    expect(backgroundWorkCounts(folded.rows)).toEqual({ running: 1, attention: 1 });
+    expect(backgroundWorkSecondLineFor(local!, NOW, "等你批准")?.text).toBe(
+      "等你批准：rm -rf dist · 它还派了 2 个",
+    );
+  });
+
+  it("keeps the subagent's title, agent, times, and stop target", () => {
+    const stop = { kind: "subagent" as const, threadId: LOCAL, subagentId: NodeId.make("n") };
+    const [merged] = applyChildSummaries(
+      [
+        subagentRow({
+          id: "subagent:a",
+          title: "子代理标题",
+          agentName: "Claude",
+          startedAt: "2026-11-28T07:00:00.000Z",
+          stop,
+          childThreadId: LOCAL,
+          summaryThreadId: LOCAL,
+        }),
+      ],
+      [{ ...approval, createdAtMs: NOW }],
+    ).rows;
+    expect(merged).toMatchObject({
+      title: "子代理标题",
+      agentName: "Claude",
+      startedAt: "2026-11-28T07:00:00.000Z",
+      stop,
+    });
+  });
+
+  it("lets a subagent that already ended keep its own final status", () => {
+    const [merged] = applyChildSummaries(
+      [
+        subagentRow({
+          id: "subagent:a",
+          status: "failed",
+          childThreadId: LOCAL,
+          summaryThreadId: LOCAL,
+        }),
+      ],
+      [{ ...approval, grandchildCount: 1 }],
+    ).rows;
+    expect(merged).toMatchObject({ status: "failed", needsYou: false, grandchildCount: 1 });
+  });
+
+  it("leaves a subagent with no summary untouched", () => {
+    const lone = subagentRow({ id: "subagent:z", summaryThreadId: ThreadId.make("other") });
+    const folded = applyChildSummaries([lone], [approval]);
+    expect(folded.rows).toEqual([lone]);
+    expect(folded.used.size).toBe(0);
+  });
+
+  it("keeps a timed-out child running and says so on the line", () => {
+    const [built] = backgroundWorkRowsFromChildren(
+      [
+        {
+          threadId: LOCAL,
+          title: "跑测试",
+          phase: "卡住",
+          reason: "超时",
+          activity: "超时",
+          createdAtMs: NOW - 20 * MINUTE,
+        },
+      ],
+      new Set(),
+    );
+    expect(built).toMatchObject({ status: "running", needsYou: false, progress: "超时" });
+    expect(backgroundWorkCounts([built!])).toEqual({ running: 1, attention: 0 });
+  });
+
+  it("writes why an unreachable computer's child is stuck, not the old progress", () => {
+    const [built] = backgroundWorkRowsFromChildren(
+      [
+        {
+          threadId: REMOTE,
+          title: "改接口",
+          phase: "卡住",
+          reason: "执行环境连不上",
+          activity: "在改 api.ts",
+          needsYou: true,
+          stale: true,
+          repo: "api",
+          environmentLabel: "dev-a",
+        },
+      ],
+      new Set(),
+    );
+    expect(built).toMatchObject({
+      status: "running",
+      needsYou: true,
+      progress: "执行环境连不上",
+      errorReason: "执行环境连不上",
+    });
+    expect(backgroundWorkSecondLineFor(built!, NOW, null)?.text).toBe(
+      "api · dev-a · 执行环境连不上",
+    );
+  });
+
+  it("leaves a bare 失败 to the status word instead of repeating it", () => {
+    const [built] = backgroundWorkRowsFromChildren(
+      [{ threadId: LOCAL, title: "迁移", phase: "卡住", reason: "失败", activity: "失败" }],
+      new Set(),
+    );
+    expect(built).toMatchObject({ status: "failed", progress: null });
+    expect(backgroundWorkSecondLineFor(built!, NOW, "出错了")?.text).toBe("出错了");
+  });
+});
+
+describe("second line text", () => {
+  const base = row({ id: "x" });
+
+  it("puts the status word first and joins the rest with a dot", () => {
+    expect(
+      backgroundWorkSecondLineFor({ ...base, progress: "在改 a.ts" }, NOW, "等你回答")?.text,
+    ).toBe("等你回答 · 在改 a.ts");
+    expect(backgroundWorkSecondLineFor(base, NOW, "等空位")?.text).toBe("等空位");
+    expect(backgroundWorkSecondLineFor(base, NOW, null)).toBeNull();
+  });
+
+  it.each([
+    ["本机等回答", { progress: "在等你回答" }, "等你回答", "在等你回答"],
+    [
+      "跨机等批准带电脑名",
+      { progress: "等你批准命令", repo: "api", machine: "dev-a" },
+      "等你批准",
+      "api · dev-a · 等你批准命令",
+    ],
+    ["以词开头的句子", { progress: "等你批准：rm -rf dist" }, "等你批准", "等你批准：rm -rf dist"],
+  ] as const)("does not write the status word twice: %s", (_name, patch, word, expected) => {
+    const line = backgroundWorkSecondLineFor({ ...base, ...patch }, NOW, word);
+    expect(line?.text).toBe(expected);
+    expect(line?.text.split(word).length - 1).toBe(1);
   });
 });
