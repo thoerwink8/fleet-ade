@@ -113,6 +113,20 @@ describe("changed files", () => {
     expect(presentChangedFiles(files, false)).toMatchObject({ overflowCount: 0 });
   });
 
+  it("marks files that share a name, root files included", () => {
+    const model = presentChangedFiles(
+      [
+        file("a/index.ts", 1, 0),
+        file("b/index.ts", 1, 0),
+        file("package.json", 1, 0),
+        file("web/package.json", 1, 0),
+        file("only.ts", 1, 0),
+      ],
+      true,
+    );
+    expect(model.rows.map((row) => row.ambiguous)).toEqual([true, true, true, true, false]);
+  });
+
   it("shows the last two folders so same-named files read apart", () => {
     expect(shortDirectory("a")).toBe("a");
     expect(shortDirectory("a/b")).toBe("a/b");

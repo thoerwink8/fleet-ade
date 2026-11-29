@@ -14,6 +14,8 @@ export interface ChangedFileRow {
   readonly path: string;
   readonly name: string;
   readonly directory: string;
+  /** Another changed file has this name, so the row also says which folder it is in. */
+  readonly ambiguous: boolean;
   readonly additions: number;
   readonly deletions: number;
 }
@@ -46,9 +48,14 @@ export function presentChangedFiles(
   files: ReadonlyArray<ReviewDiffFileStat>,
   expanded: boolean,
 ): ChangedFilesModel {
-  const all: ChangedFileRow[] = files.map((file) => ({
+  const split = files.map((file) => ({ file, ...splitPath(file.path) }));
+  const nameCounts = new Map<string, number>();
+  for (const entry of split) nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
+  const all: ChangedFileRow[] = split.map(({ file, name, directory }) => ({
     path: file.path,
-    ...splitPath(file.path),
+    name,
+    directory,
+    ambiguous: (nameCounts.get(name) ?? 0) > 1,
     additions: file.additions,
     deletions: file.deletions,
   }));

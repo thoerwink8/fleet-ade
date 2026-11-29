@@ -188,29 +188,29 @@ button.ade-details-note {
   min-width: 0;
 }
 
-/* A file label is its name, then the last folders in a quieter 12px. The folders give way first. */
+/* A file label is its name; when another changed file has the same name, the folder sits under it
+   in 12px, so a row is two lines (52px) and the folder is readable without hover. */
 .ade-details-file {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  flex-direction: column;
   min-width: 0;
 }
 
 .ade-details-file__name {
-  flex: 0 1 auto;
-  min-width: 4ch;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .ade-details-file__dir {
-  flex: 0 100 auto;
-  min-width: 0;
   overflow: hidden;
   font-size: 12px;
   line-height: 16px;
   color: var(--fa-fg-muted);
   text-overflow: ellipsis;
+}
+
+.ade-details-row--two {
+  min-height: 52px;
 }
 
 /* The card measures its content to pick a density and leaves these lists out of that, so a long

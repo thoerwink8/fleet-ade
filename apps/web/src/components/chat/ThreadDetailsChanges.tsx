@@ -269,9 +269,11 @@ export function ThreadDetailsChanges(props: {
                   label={
                     <span className="ade-details-file">
                       <span className="ade-details-file__name">{row.name}</span>
-                      {row.directory === "" ? null : (
-                        <span className="ade-details-file__dir">{row.directory}</span>
-                      )}
+                      {row.ambiguous ? (
+                        <span className="ade-details-file__dir">
+                          {row.directory === "" ? "项目根目录" : row.directory}
+                        </span>
+                      ) : null}
                     </span>
                   }
                   value={
@@ -281,6 +283,7 @@ export function ThreadDetailsChanges(props: {
                     </>
                   }
                   tooltip={row.path}
+                  className={row.ambiguous ? "ade-details-row--two" : undefined}
                   ariaLabel={`${row.path}，增 ${row.additions} 行，删 ${row.deletions} 行`}
                   disabled={props.onOpenChanges === undefined}
                   onClick={
