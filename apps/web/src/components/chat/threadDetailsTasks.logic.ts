@@ -15,7 +15,7 @@ import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-lab
 import { resolveModelDisplayName } from "@t3tools/client-runtime/model-display";
 import * as DateTime from "effect/DateTime";
 
-import { subagentHasThread } from "./backgroundTaskDetail.logic";
+import { subagentAcceptsMessages, subagentHasThread } from "./backgroundTaskDetail.logic";
 
 /**
  * Background-work section rows from subagents, provider commands, and child sessions.
@@ -54,6 +54,8 @@ export interface BackgroundWorkDetailSource {
     readonly threadId: ThreadId;
     readonly environmentId: EnvironmentId | null;
   } | null;
+  /** Whether the parent may message the thread: only a delegated child takes one, never a provider's own subagent. */
+  readonly acceptsMessages: boolean;
   /** A child summary row exists, so the server can answer a detail read for this thread. */
   readonly hasSummary: boolean;
   readonly goalSummary: string | null;
@@ -430,6 +432,7 @@ export function backgroundWorkRowsFromSubagents(
               ? null
               : { threadId: subagent.childThreadId, environmentId: null }
           : null,
+        acceptsMessages: subagentAcceptsMessages({ origin: subagent.origin }),
         hasSummary: false,
         goalSummary: null,
         branch: null,
@@ -522,6 +525,7 @@ function childDetailSource(
       threadId: child.threadId,
       environmentId: child.environmentId ?? null,
     },
+    acceptsMessages: base?.acceptsMessages ?? true,
     hasSummary: true,
     goalSummary: child.goalSummary?.trim() || null,
     branch: child.branch ?? null,

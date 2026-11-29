@@ -85,6 +85,16 @@ export function subagentHasThread(input: {
   return NATIVE_SUBAGENT_THREAD_DRIVERS.has(input.driver);
 }
 
+/**
+ * Whether the parent may send a message to a subagent's thread. The server rejects a write to a
+ * provider's own subagent thread (read-only), so only a delegated child takes one.
+ */
+export function subagentAcceptsMessages(input: {
+  readonly origin: "provider_native" | "app_owned";
+}): boolean {
+  return input.origin === "app_owned";
+}
+
 const STOPPED_STATUSES: Readonly<Record<string, true>> = {
   cancelled: true,
   interrupted: true,
@@ -103,13 +113,15 @@ export const CORRECTION_NOTE = "会打断它这一轮";
  */
 export function correctionState(input: {
   readonly hasThread: boolean;
+  /** False for a provider's own subagent: its thread can be read, never written. */
+  readonly acceptsMessages: boolean;
   readonly canOperate: boolean;
   /** The row's own status word source, e.g. `running`, `completed`, `cancelled`. */
   readonly rowStatus: string;
   /** The child thread's runtime status when its shell is known. */
   readonly runtimeStatus?: string | null | undefined;
 }): CorrectionState {
-  if (!input.hasThread) {
+  if (!input.hasThread || !input.acceptsMessages) {
     return { kind: "disabled", reason: "这个智能体不接收消息" };
   }
   if (

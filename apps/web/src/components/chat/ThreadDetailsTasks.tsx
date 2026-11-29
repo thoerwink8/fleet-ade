@@ -549,6 +549,7 @@ export function ThreadDetailsTasks(props: {
               }}
             >
               <BackgroundTaskDetail
+                key={column.row.id}
                 row={column.row}
                 environmentId={props.environmentId}
                 parentThreadId={props.threadId}

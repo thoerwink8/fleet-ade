@@ -840,6 +840,7 @@ describe("detail pane source", () => {
       },
     ]);
     expect(folded.rows[0]?.detail).toEqual({
+      acceptsMessages: true,
       prompt: "先读 README。\n再改登录页。",
       modelName: "Haiku 4.5",
       thread: { threadId: "child-d", environmentId: null },

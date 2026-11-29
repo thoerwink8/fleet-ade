@@ -5,7 +5,10 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronRightIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -59,6 +62,8 @@ function Block(props: {
   );
 }
 
+const ELSEWHERE_TEXT = "在另一台电脑上，打开会话查看";
+
 function Empty(props: { readonly children: ReactNode }) {
   return <p className="ade-task-detail__empty">{props.children}</p>;
 }
@@ -89,7 +94,7 @@ export function BackgroundTaskDetail(props: {
   const detailQuery = useEnvironmentQuery(
     source?.hasSummary === true && thread !== null
       ? orchestrationEnvironment.commandChildDetail({
-          environmentId: threadEnvironmentId,
+          environmentId,
           input: { threadId: thread.threadId },
         })
       : null,
@@ -118,11 +123,14 @@ export function BackgroundTaskDetail(props: {
   const files = detail?.files ?? [];
   const branch = detail?.branch ?? source?.branch ?? null;
   const prNumber = detail?.prNumber ?? null;
+  const elsewhere =
+    thread !== null && threadEnvironmentId !== environmentId && threadStatus !== "live";
   const detailFailed = detailQuery.error !== null;
 
   const canOperate = useEnvironmentScope(threadEnvironmentId, AuthOrchestrationOperateScope);
   const correction = correctionState({
     hasThread: thread !== null,
+    acceptsMessages: source?.acceptsMessages ?? false,
     canOperate,
     rowStatus: row.status,
     runtimeStatus: shell?.runtime?.status,
@@ -154,6 +162,7 @@ export function BackgroundTaskDetail(props: {
     });
     setSending(false);
     if (result._tag === "Failure") {
+      if (isAtomCommandInterrupted(result)) return;
       const failure = squashAtomCommandFailure(result);
       toastManager.add(
         stackedThreadToast({
@@ -224,7 +233,9 @@ export function BackgroundTaskDetail(props: {
               ? "这个智能体没有留下交代原文"
               : threadStatus === "live"
                 ? "没有交代原文"
-                : "正在读取…"}
+                : elsewhere
+                  ? ELSEWHERE_TEXT
+                  : "正在读取…"}
           </Empty>
         ) : (
           <>
@@ -300,7 +311,11 @@ export function BackgroundTaskDetail(props: {
         {detail?.outlook ? (
           <p className="ade-task-detail__text">{detail.outlook}</p>
         ) : (
-          <Empty>摘要：还没有。指挥设置里的摘要开着，它跑出第一步后会写</Empty>
+          <Empty>
+            {source?.hasSummary === true
+              ? "摘要：还没有。指挥设置里的摘要开着，它跑出第一步后会写"
+              : "这个智能体不提供摘要"}
+          </Empty>
         )}
         {detail?.handback ? (
           <p className="ade-task-detail__text">交回核对：{detail.handback}</p>
@@ -324,7 +339,13 @@ export function BackgroundTaskDetail(props: {
             </button>
             {processOpen ? (
               steps.length === 0 ? (
-                <Empty>{threadStatus === "live" ? "还没有步骤" : "正在读取…"}</Empty>
+                <Empty>
+                  {threadStatus === "live"
+                    ? "还没有步骤"
+                    : elsewhere
+                      ? ELSEWHERE_TEXT
+                      : "正在读取…"}
+                </Empty>
               ) : (
                 <ol className="ade-task-detail__steps">
                   {steps.map((step) => (

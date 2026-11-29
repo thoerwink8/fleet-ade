@@ -12,6 +12,7 @@ const fixture = vi.hoisted(() => ({
   sessions: new Map<string, string>(),
   failClose: false,
   shell: null as unknown,
+  envStatus: "live",
   deletes: [] as unknown[],
 }));
 vi.mock("../lib/terminalCloseConfirm", () => ({
@@ -26,7 +27,9 @@ vi.mock("../state/entities", () => ({
   useProject: () => null,
   readThreadShell: () => fixture.shell,
 }));
-vi.mock("../rpc/atomRegistry", () => ({ appAtomRegistry: { get: () => ({ status: "live" }) } }));
+vi.mock("../rpc/atomRegistry", () => ({
+  appAtomRegistry: { get: () => ({ status: fixture.envStatus }) },
+}));
 vi.mock("../state/terminalSessions", () => ({
   useKnownTerminalSessions: () => null,
   readTerminalCloseTargets: () => [],
@@ -68,6 +71,7 @@ function setup() {
   fixture.sessions = new Map();
   fixture.failClose = false;
   fixture.shell = null;
+  fixture.envStatus = "live";
   fixture.deletes = [];
   useRightPanelStore.setState({ byThreadKey: {} });
   useTerminalUiStateStore.setState({ terminalUiStateByThreadKey: {} });
@@ -141,11 +145,13 @@ it.each(["cancel", "revoked"])(
 it.each([
   ["a side chat", { lineage: { sideChat: true } }, 1],
   ["a delegated child session opened in the tab", { lineage: { sideChat: false } }, 0],
+  ["a side chat whose shell cannot be read (environment not live)", null, 1],
 ])(
   "on closing the tab of %s, deletes it only if unused and only if it is a side chat",
   async (_name, shell, deletes) => {
     const { original } = setup();
     fixture.shell = shell;
+    if (shell === null) fixture.envStatus = "connecting";
     useRightPanelStore.getState().openSideChat(original, ThreadId.make("opened"));
     const surface = selectThreadRightPanelState(
       useRightPanelStore.getState().byThreadKey,

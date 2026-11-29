@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import {
@@ -27,6 +28,8 @@ const state = vi.hoisted(() => ({
   subscribed: new Set<string>(),
   subscribeListeners: new Set<() => void>(),
   commandCalls: [] as Array<{ environmentId: string; input: unknown }>,
+  commandResult: "success" as "success" | "failure" | "interrupted",
+  detailEnvironments: [] as string[],
 }));
 
 vi.mock(import("@effect/atom-react"), async (original) => ({
@@ -69,7 +72,10 @@ vi.mock(import("../../state/orchestration"), async (original) => {
       ...real.orchestrationEnvironment,
       stopWorkflow: { permissionAtom: () => "permission" },
       v2: { commandChildrenLive: () => "children" },
-      commandChildDetail: () => "detail",
+      commandChildDetail: (target: { environmentId: string }) => {
+        state.detailEnvironments.push(target.environmentId);
+        return "detail";
+      },
     } as never,
   };
 });
@@ -114,6 +120,12 @@ vi.mock(import("../../state/use-atom-command"), () => ({
 vi.mock(import("../../state/use-orchestration-command"), () => ({
   useOrchestrationCommand: (() => (target: { environmentId: string; input: unknown }) => {
     state.commandCalls.push(target);
+    if (state.commandResult === "failure") {
+      return Promise.resolve(AsyncResult.failure(Cause.fail(new Error("服务端拒绝"))));
+    }
+    if (state.commandResult === "interrupted") {
+      return Promise.resolve(AsyncResult.failure(Cause.interrupt()));
+    }
     return Promise.resolve(AsyncResult.success(undefined));
   }) as never,
 }));
@@ -204,6 +216,8 @@ function setup(input?: {
   readonly shellStatus?: string;
 }) {
   state.commandCalls = [];
+  state.commandResult = "success";
+  state.detailEnvironments = [];
   state.children = [...(input?.children ?? [])];
   state.detail = null;
   state.detailPending = false;
@@ -404,7 +418,7 @@ it("says what a block waits for and what an agent does not provide", async () =>
   const text = detailPane()!.textContent ?? "";
   expect(text).toContain("这个智能体不提供过程");
   expect(text).toContain("这个智能体不提供文件更改");
-  expect(text).toContain("摘要：还没有");
+  expect(text).toContain("这个智能体不提供摘要");
   expect(text).toContain("走偏：还没有");
   // The instruction comes from the roster's prompt, with no thread to read.
   expect(text).toContain("盘点子会话");
@@ -529,4 +543,75 @@ it("leaves a command row as a plain group: no button role, nothing to open", asy
   command.click();
   expect(detailPane()).toBeNull();
   expect(useBackgroundTaskDetailStore.getState().open).toBeNull();
+});
+
+it("does not carry a half-typed message from one row to the next", async () => {
+  setup({
+    children: [
+      childRow,
+      { ...childRow, threadId: "child-b", title: "改注册页", goalSummary: "注册页" },
+    ],
+  });
+  await using screen = await render(<Canvas width={1200} />, { router: "/" });
+  await screen.getByRole("button", { name: "改登录页" }).click();
+  const first = page.getByLabelText("跟它说一句").element() as HTMLInputElement;
+  await userEvent.type(first, "先别动 messages.ts");
+  expect(first.value).toBe("先别动 messages.ts");
+  await screen.getByRole("button", { name: "改注册页" }).click();
+  const second = page.getByLabelText("跟它说一句").element() as HTMLInputElement;
+  expect(second.value).toBe("");
+  await userEvent.type(second, "{Enter}");
+  expect(state.commandCalls).toHaveLength(0);
+});
+
+it("keeps the text, shows the error and lets it be sent again when sending fails; an interrupt shows nothing", async () => {
+  setup({ children: [childRow] });
+  await using screen = await render(<Canvas width={1200} />, { router: "/" });
+  await screen.getByRole("button", { name: "改登录页" }).click();
+  const input = page.getByLabelText("跟它说一句").element() as HTMLInputElement;
+  state.commandResult = "interrupted";
+  await userEvent.type(input, "停一下{Enter}");
+  expect(state.commandCalls).toHaveLength(1);
+  expect(input.value).toBe("停一下");
+  expect(document.body.textContent).not.toContain("无法发送给它");
+  state.commandResult = "failure";
+  await userEvent.type(input, "{Enter}");
+  expect(state.commandCalls).toHaveLength(2);
+  expect(input.value).toBe("停一下");
+  await expect.element(page.getByText("无法发送给它")).toBeVisible();
+  state.commandResult = "success";
+  await userEvent.type(input, "{Enter}");
+  expect(state.commandCalls).toHaveLength(3);
+  expect(input.value).toBe("");
+});
+
+it("does not take a message for a provider's own subagent that has a thread to read", async () => {
+  setup({
+    subagents: [
+      subagent({
+        id: NodeId.make("codex-native"),
+        title: "Codex 子代理",
+        driver: ProviderDriverKind.make("codex"),
+        childThreadId: ThreadId.make("codex-child"),
+      }),
+    ],
+  });
+  await using screen = await render(<Canvas width={1200} />, { router: "/" });
+  await screen.getByRole("button", { name: "Codex 子代理" }).click();
+  expect(state.subscribed.has("codex-child")).toBe(true);
+  expect(detailPane()!.textContent).toContain("这个智能体不接收消息");
+  const input = page.getByLabelText("跟它说一句").element() as HTMLInputElement;
+  expect(input.disabled).toBe(true);
+});
+
+it("reads a child on another computer's detail from the parent's environment, and says where the rest is", async () => {
+  setup({ children: [{ ...childRow, environmentId: "remote" }] });
+  state.threadStatus = "connecting";
+  await using screen = await render(<Canvas width={1200} />, { router: "/" });
+  await screen.getByRole("button", { name: "改登录页" }).click();
+  expect(state.detailEnvironments.length).toBeGreaterThan(0);
+  expect(new Set(state.detailEnvironments)).toEqual(new Set(["environment"]));
+  await page.getByRole("button", { name: "展开过程" }).click();
+  expect(detailPane()!.textContent).toContain("在另一台电脑上，打开会话查看");
+  expect(detailPane()!.textContent).not.toContain("正在读取…");
 });

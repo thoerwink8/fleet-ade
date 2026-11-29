@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   DETAIL_COLUMN_MIN_CHAT_WIDTH,
   correctionState,
+  subagentAcceptsMessages,
   fileDeltaText,
   firstInstructionText,
   openSessionTarget,
@@ -104,8 +105,28 @@ describe("subagentHasThread", () => {
   });
 });
 
+describe("subagentAcceptsMessages", () => {
+  it.each([
+    ["codex own subagent", "provider_native", "codex", false],
+    ["grok own subagent", "provider_native", "grok", false],
+    ["claude own subagent", "provider_native", "claudeAgent", false],
+    ["delegated child session", "app_owned", "codex", true],
+  ] as const)("%s", (_name, origin, driver, expected) => {
+    // Codex and Grok own subagents have a thread to read, but the server never takes a write.
+    expect(subagentAcceptsMessages({ origin })).toBe(expected);
+    if (origin === "provider_native" && (driver === "codex" || driver === "grok")) {
+      expect(subagentHasThread({ origin, driver, childThreadId: "child" })).toBe(true);
+    }
+  });
+});
+
 describe("correctionState", () => {
-  const base = { hasThread: true, canOperate: true, rowStatus: "running" } as const;
+  const base = {
+    hasThread: true,
+    acceptsMessages: true,
+    canOperate: true,
+    rowStatus: "running",
+  } as const;
   it("sends at once and says it interrupts the turn while running", () => {
     expect(correctionState(base)).toEqual({ kind: "ready", note: "会打断它这一轮" });
   });
@@ -131,6 +152,10 @@ describe("correctionState", () => {
 
   it("is disabled with a reason when there is no thread or no write permission", () => {
     expect(correctionState({ ...base, hasThread: false })).toEqual({
+      kind: "disabled",
+      reason: "这个智能体不接收消息",
+    });
+    expect(correctionState({ ...base, acceptsMessages: false })).toEqual({
       kind: "disabled",
       reason: "这个智能体不接收消息",
     });
