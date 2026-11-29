@@ -13,7 +13,7 @@ export const THREAD_DETAILS_ITEMS = [
   { id: "lineage", label: "会话关系", defaultVisible: true },
   { id: "sideChats", label: "侧聊", defaultVisible: true },
   { id: "usage", label: "用量限制", defaultVisible: false },
-  { id: "context", label: "上下文窗口", defaultVisible: false },
+  { id: "context", label: "上下文窗口", defaultVisible: true },
 ] as const;
 
 export type ThreadDetailsItemId = (typeof THREAD_DETAILS_ITEMS)[number]["id"];
@@ -25,11 +25,9 @@ type ThreadDetailsItemSettings = Pick<
   "threadDetailsItems" | "threadDetailsUsageEnabled"
 >;
 
-// People who turned on the retired Labs toggle keep Usage and Context until they change them here.
+// People who turned on the retired Labs toggle keep Usage until they change it here.
 function defaultVisible(item: ThreadDetailsItem, settings: ThreadDetailsItemSettings) {
-  return item.id === "usage" || item.id === "context"
-    ? settings.threadDetailsUsageEnabled
-    : item.defaultVisible;
+  return item.id === "usage" ? settings.threadDetailsUsageEnabled : item.defaultVisible;
 }
 
 export function resolveThreadDetailsVisibility(

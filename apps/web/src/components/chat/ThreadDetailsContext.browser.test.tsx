@@ -78,6 +78,9 @@ it.each([280, 296])(
     );
 
     const legend = bar!.lastElementChild as HTMLElement;
+    // The tick reaches past the track on both sides by the same amount and stops above the legend.
+    expect(trackRect.top - tickRect.top).toBeCloseTo(tickRect.bottom - trackRect.bottom, 1);
+    expect(tickRect.bottom).toBeLessThanOrEqual(legend.getBoundingClientRect().top);
     expect(getComputedStyle(legend).fontSize).toBe("12px");
     expect(getComputedStyle(legend.firstElementChild!).fontSize).toBe("12px");
     expect(bar!.scrollWidth).toBeLessThanOrEqual(bar!.clientWidth);
@@ -90,6 +93,24 @@ it.each([280, 296])(
     expect(bar!.querySelectorAll('[class*="w-px"][aria-hidden]')).toHaveLength(2);
   },
 );
+
+it("keeps every reported part at least 2px wide", async () => {
+  await using screen = await mount(
+    280,
+    snapshot({
+      maxTokens: 1_000_000,
+      usedTokens: 99_366,
+      inputTokens: 98_763,
+      cachedInputTokens: 96_552,
+      outputTokens: 603,
+    }),
+  );
+  const segments = [...screen.container.querySelectorAll<HTMLElement>("[data-segment]")];
+  expect(segments.map((segment) => segment.dataset.segment)).toEqual(["cache", "fresh", "output"]);
+  for (const segment of segments) {
+    expect(segment.getBoundingClientRect().width).toBeGreaterThanOrEqual(2);
+  }
+});
 
 it("keeps the single used bar when the provider reports no split", async () => {
   await using screen = await mount(

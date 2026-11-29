@@ -224,7 +224,11 @@ function ContextBar({ bar }: { readonly bar: ContextBarModel }) {
           <div
             tabIndex={0}
             role="img"
-            aria-label={`上下文分段：${summary}`}
+            aria-label={`上下文分段：${summary}${
+              bar.thresholdTokens !== null
+                ? `，自动压缩 ${formatContextWindowTokens(bar.thresholdTokens)}`
+                : ""
+            }`}
             data-testid="context-bar"
             className="col-span-3 flex cursor-default flex-col gap-1 rounded-lg px-2.5 py-1 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]"
           />
@@ -237,8 +241,9 @@ function ContextBar({ bar }: { readonly bar: ContextBarModel }) {
                 <span
                   key={segment.key}
                   data-segment={segment.key}
-                  className={cn("h-full shrink-0", SEGMENT_TONE[segment.key])}
-                  style={{ width: `${segment.percent}%` }}
+                  // A reported part stays visible: 2px at least, and the larger parts shrink to make room.
+                  className={cn("h-full min-w-[2px]", SEGMENT_TONE[segment.key])}
+                  style={{ flex: `0 1 ${segment.percent}%` }}
                 />
               ) : null,
             )}
@@ -247,7 +252,7 @@ function ContextBar({ bar }: { readonly bar: ContextBarModel }) {
             <span
               aria-hidden
               data-testid="context-bar-tick"
-              className="absolute -top-[3px] h-[16px] w-px -translate-x-1/2 bg-foreground/70"
+              className="absolute -inset-y-0.5 w-px -translate-x-1/2 bg-foreground/70"
               style={{ left: `${bar.tickPercent}%` }}
             />
           ) : null}
