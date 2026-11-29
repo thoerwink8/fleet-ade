@@ -78,6 +78,13 @@ export const ChildSummaryListItem = Schema.Struct({
   stale: Schema.optional(Schema.Boolean),
   staleReason: Schema.optional(Schema.String),
   agent: Schema.optional(ChildSummaryAgent),
+  /**
+   * The pull request this child opened, from the server shell that ran it. Absent when it opened
+   * none, and always absent on a row for a child on another computer, whose pull requests this
+   * server cannot see. Older servers never send it. `state` is the stored text, "unknown" while
+   * the host has not been read.
+   */
+  pr: Schema.optional(Schema.Struct({ number: PositiveInt, state: Schema.String })),
 });
 export type ChildSummaryListItem = typeof ChildSummaryListItem.Type;
 
