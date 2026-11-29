@@ -428,7 +428,7 @@ describe("a step list opened after a steer carries to that steer's fold", () => 
     expect(liveRow).toMatchObject({ runId: steerKey });
 
     // What the user's click on that row opened, the run's own key untouched.
-    const opened = new Set([(liveRow as { runId: never }).runId]);
+    const opened = new Set(liveRow?.kind === "work-live" && liveRow.runId ? [liveRow.runId] : []);
     const rows = deriveMessagesTimelineRows(
       settled(
         [
