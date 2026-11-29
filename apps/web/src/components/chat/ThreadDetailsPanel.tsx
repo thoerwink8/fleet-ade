@@ -35,7 +35,6 @@ import {
 } from "./ThreadDetailsUsage";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
 import { resolveThreadDetailsVisibility, THREAD_DETAILS_ITEMS } from "./threadDetailsItems";
-import { formatHeaderCostUsd } from "./threadHeaderMeta.logic";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useProject, useServerConfigs } from "../../state/entities";
 import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
@@ -188,10 +187,8 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           tasks: visible.tasks && !props.draftId,
           // 更改 also hides itself when it has no file list, no child pull requests and no actions.
           changes: (!props.draftId && visible.changes) || show.gitActions,
-          context:
-            visible.context &&
-            (props.usage.contextWindow != null ||
-              formatHeaderCostUsd(props.usage.sessionCostUsd) !== null),
+          // Always there when shown; with no numbers yet the zone says so.
+          context: visible.context,
           machine:
             show.environment || show.openIn || show.scripts || show.branch || show.pullRequests,
         };

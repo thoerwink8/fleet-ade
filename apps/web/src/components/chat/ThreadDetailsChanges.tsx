@@ -214,12 +214,13 @@ export function ThreadDetailsChanges(props: {
   const childrenQuery = useEnvironmentQuery(
     props.isDraft
       ? null
-      : orchestrationEnvironment.commandChildren({
+      : orchestrationEnvironment.v2.commandChildrenLive({
           environmentId: props.environmentId,
           input: { threadId: props.threadId },
         }),
   );
-  const listedChildren = childrenQuery.data?.children ?? [];
+  // Pushed by the server. null is "no first frame yet" and an empty list is "no children".
+  const listedChildren = childrenQuery.data ?? [];
   const childrenFailed = childrenQuery.error !== null && childrenQuery.error !== undefined;
   const isCommander = listedChildren.length > 0;
 

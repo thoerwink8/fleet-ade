@@ -28,6 +28,7 @@ import {
   type ContextSegmentKey,
 } from "./threadDetailsContext.logic";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
+import { ThreadDetailsZone, ThreadDetailsZoneNote } from "./ThreadDetailsZone";
 
 const PACE_LABEL: Record<LimitPace, string> = {
   ahead: "用量消耗偏快",
@@ -135,14 +136,12 @@ export function ThreadDetailsContext({
     },
     nowMs,
   );
-  if (usage === null && detailRows.length === 0) return null;
   return (
-    <ThreadDetailsSection
-      headingId="thread-details-context-heading"
-      title="上下文窗口"
-      showHeading={false}
-    >
-      <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
+    <ThreadDetailsZone id="context" title="上下文">
+      {usage === null && detailRows.length === 0 ? (
+        <ThreadDetailsZoneNote>还没有用量数据</ThreadDetailsZoneNote>
+      ) : null}
+      <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs empty:hidden">
         {usage !== null && usedTokens !== null ? (
           <UsageRow
             label="上下文"
@@ -198,7 +197,7 @@ export function ThreadDetailsContext({
           />
         ))}
       </div>
-    </ThreadDetailsSection>
+    </ThreadDetailsZone>
   );
 }
 
