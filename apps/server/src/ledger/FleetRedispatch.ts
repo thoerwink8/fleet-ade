@@ -147,12 +147,14 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
     // its own sweep reads that memory and would keep marking rows forever.
     if (snapshot.term > 0 && snapshot.coordinatorId !== fleetId) {
       yield* summary.setAwaitingMachine([]).pipe(Effect.mapError(asFleetClaimsError));
+      yield* summary.setRedispatchCapped([]).pipe(Effect.mapError(asFleetClaimsError));
       return { coordinator: false, assigned: [], awaitingMachine: [] };
     }
     if (!config.enabled) {
       // Not deciding is not being the coordinator either; nothing reads this
       // flag for authority, but a lying one invites the wrong conclusion.
       yield* summary.setAwaitingMachine([]).pipe(Effect.mapError(asFleetClaimsError));
+      yield* summary.setRedispatchCapped([]).pipe(Effect.mapError(asFleetClaimsError));
       return { coordinator: false, assigned: [], awaitingMachine: [] };
     }
 
@@ -231,6 +233,20 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
     const assigned: Array<RedispatchAssignment> = [];
     const awaitingMachine: Array<FleetClaimKey> = [];
 
+    // The cap mark is this loop's memory like the awaiting set: it decides
+    // which terminal rows the sweep may still mark, so it lives and dies with
+    // the feature flag and the term, never with a bare SQL shape.
+    const redispatchCapped: Array<FleetClaimKey> = [];
+    for (const row of scan.rows) {
+      if (
+        row.parent_task_id !== null &&
+        (row.task_status === "failed" || row.task_status === "interrupted") &&
+        row.attempt >= FLEET_TASK_ATTEMPT_CAP
+      ) {
+        redispatchCapped.push({ repo: row.repo, issue: row.issue, taskId: row.task_id });
+      }
+    }
+
     for (const row of scan.rows.toSorted((left, right) =>
       keyOf(left).localeCompare(keyOf(right)),
     )) {
@@ -274,15 +290,17 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
     }
 
     yield* summary.setAwaitingMachine(awaitingMachine).pipe(Effect.mapError(asFleetClaimsError));
+    yield* summary.setRedispatchCapped(redispatchCapped).pipe(Effect.mapError(asFleetClaimsError));
     return { coordinator: true, assigned, awaitingMachine };
   }).pipe(
     // A failed round must not strand the awaiting set either: whatever the
     // sweep reads next reflects this round saw nothing dispatchable. A clear
     // that itself fails must not mask the round's own error.
     Effect.onError(() =>
-      summary.setAwaitingMachine([]).pipe(
+      Effect.all([summary.setAwaitingMachine([]), summary.setRedispatchCapped([])]).pipe(
         Effect.mapError(asFleetClaimsError),
         Effect.orElseSucceed(() => undefined),
+        Effect.asVoid,
       ),
     ),
     Effect.withSpan("FleetRedispatch.tick"),
