@@ -152,7 +152,7 @@ export function ThreadDetailsContext({
             muted
             value={
               maxTokens !== null
-                ? threshold !== null && threshold > 0
+                ? bar === null && threshold !== null && threshold > 0
                   ? `${usedTokens} / 阈值 ${formatContextWindowTokens(threshold)}`
                   : `${usedTokens} / ${formatContextWindowTokens(maxTokens)}`
                 : usedTokens
@@ -267,6 +267,15 @@ function ContextBar({ bar }: { readonly bar: ContextBarModel }) {
               </span>
             </span>
           ))}
+          {bar.thresholdTokens !== null ? (
+            <span className="flex items-center gap-1 whitespace-nowrap">
+              <span aria-hidden className="h-2.5 w-px bg-foreground/70" />
+              <span>自动压缩</span>
+              <span className="font-medium tabular-nums text-foreground/80">
+                {formatContextWindowTokens(bar.thresholdTokens)}
+              </span>
+            </span>
+          ) : null}
         </span>
       </TooltipTrigger>
       <TooltipPopup side="left" sideOffset={16}>
