@@ -67,8 +67,10 @@ test("Paste and send failures anchor to the composer instead of floating toasts"
   await app.screenshot("send-blocked-narrow");
   await browser.setViewport({ width: 1280, height: 800 });
 
-  // Both assertions stay after every capture: the base run must reach the floating-toast
-  // screenshots before it fails here.
-  await expect(pasteBanner).toBeVisible();
+  // Assertions stay after every capture so the base run reaches its floating-toast screenshots.
+  // The send banner is asserted while its draft composer is still open; the paste failure is
+  // scoped to the question thread's composer, so assert it after navigating back to that thread.
   await expect(sendBanner).toBeVisible();
+  await t3.open(questionThread);
+  await expect(pasteBanner).toBeVisible();
 });
