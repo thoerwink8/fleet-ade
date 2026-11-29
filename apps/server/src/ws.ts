@@ -1337,10 +1337,10 @@ export const layerWsRpc = (
       const currentSessionId = currentSession.sessionId;
       const sql = yield* SqlClient.SqlClient;
       const fleetSummary = yield* FleetSummary.FleetSummary;
-      // Binding these two services normally puts them in the layer's inferred
-      // requirements, and the group is at TypeScript's instantiation limit — the
-      // server layer degrades to `any`. server.ts provides both layers around
-      // every build of this one, so the handlers read them untyped from ambient.
+      // Typed binding would push these into the layer's requirements and the
+      // group is at TypeScript's instantiation limit, degrading the server layer
+      // to `any`; the /ws route provides them per connection, so the handlers
+      // read them untyped from ambient.
       const ambient = (yield* Effect.context<never>()) as Context.Context<
         FleetCoordinator.FleetCoordinator | FleetCoordinatorSessions.FleetCoordinatorSessions
       >;
@@ -3306,6 +3306,8 @@ export const layer = Layer.unwrap(
     const peerLinks = yield* PeerLinks.PeerLinks;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const sql = yield* SqlClient.SqlClient;
+    const fleetCoordinatorService = yield* FleetCoordinator.FleetCoordinator;
+    const coordinatorSessionsService = yield* FleetCoordinatorSessions.FleetCoordinatorSessions;
     return HttpRouter.add(
       "GET",
       "/ws",
@@ -3359,6 +3361,15 @@ export const layer = Layer.unwrap(
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
               Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
               Layer.provide(OtlpEndpointCheck.layer),
+              Layer.provide(
+                Layer.succeed(FleetCoordinator.FleetCoordinator, fleetCoordinatorService),
+              ),
+              Layer.provide(
+                Layer.succeed(
+                  FleetCoordinatorSessions.FleetCoordinatorSessions,
+                  coordinatorSessionsService,
+                ),
+              ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
               Layer.provide(
