@@ -351,6 +351,43 @@ export function acpPerTurnPromptUsage(
   };
 }
 
+// Which total a frame sums to says whether its input already contains the cache
+// counters and whether its output already contains reasoning. Readings that
+// disagree, or a total that matches none, return null: the caller stores null
+// rather than guess. Counters the frame omits count as zero.
+function acpPromptUsageByTotals(
+  usage: EffectAcpSchema.Usage | null | undefined,
+): EffectAcpSchema.Usage | null {
+  if (usage == null) return null;
+  const { inputTokens, outputTokens, totalTokens } = usage;
+  if (![inputTokens, outputTokens, totalTokens].every(Number.isFinite)) return null;
+  const thought = usage.thoughtTokens ?? 0;
+  const cached = (usage.cachedReadTokens ?? 0) + (usage.cachedWriteTokens ?? 0);
+  const readings = [
+    { inputIncludesCache: true, outputIncludesThought: true },
+    { inputIncludesCache: true, outputIncludesThought: false },
+    { inputIncludesCache: false, outputIncludesThought: true },
+    { inputIncludesCache: false, outputIncludesThought: false },
+  ]
+    .map((reading) => ({
+      inputTokens: reading.inputIncludesCache ? inputTokens : inputTokens + cached,
+      outputTokens: reading.outputIncludesThought ? outputTokens : outputTokens + thought,
+    }))
+    .filter((reading) => reading.inputTokens + reading.outputTokens === totalTokens);
+  const [agreed] = readings;
+  if (agreed === undefined) return null;
+  if (
+    readings.some(
+      (reading) =>
+        reading.inputTokens !== agreed.inputTokens || reading.outputTokens !== agreed.outputTokens,
+    )
+  ) {
+    return null;
+  }
+  if (agreed.inputTokens === inputTokens && agreed.outputTokens === outputTokens) return usage;
+  return { ...usage, inputTokens: agreed.inputTokens, outputTokens: agreed.outputTokens };
+}
+
 export interface AcpAdapterV2Flavor {
   readonly buildAttachmentPrompt?: (input: {
     readonly text: string;
@@ -608,6 +645,11 @@ export interface AcpAdapterV2Flavor {
   readonly reportsPerTurnPromptUsage?: boolean;
   /** Gemini-style usage: inputTokens leaves out cachedReadTokens, outputTokens leaves out thoughtTokens. */
   readonly geminiPromptUsage?: boolean;
+  /**
+   * Judge each prompt usage sample from its own totals instead of one convention
+   * for the whole agent. Registry agents disagree on whether input contains cache.
+   */
+  readonly detectPromptUsageConvention?: boolean;
   /**
    * Reads provider-specific extras out of a per-turn usage sample: generation duration, cost and
    * per-model splits the ACP shape has no keys for. Absent extras stay absent in the usage rows.
@@ -8863,7 +8905,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               Effect.tap((result) =>
                 Effect.sync(() => {
                   if (flavor.reportsPerTurnPromptUsage === true && !context.finalized) {
-                    context.promptUsage = result.usage ?? undefined;
+                    const reported = result.usage ?? undefined;
+                    context.promptUsage =
+                      flavor.detectPromptUsageConvention === true
+                        ? (acpPromptUsageByTotals(reported) ?? undefined)
+                        : reported;
                   }
                 }).pipe(
                   Effect.andThen(
