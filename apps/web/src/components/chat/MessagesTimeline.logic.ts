@@ -638,8 +638,9 @@ type MessagesTimelineRowContent =
       /** A stretch of steps folded between two messages; its label is that stretch's sentence. */
       inPlace?: true;
       /**
-       * The row the view holds still when this in-place row is clicked: the one just above it,
-       * which stays on screen while the steps open where this row was.
+       * The row the view holds still when this in-place row is clicked: the nearest message above
+       * it, which keeps its id once the steps open where this row was (a step or image row above
+       * is regrouped and renamed then). The fold's top row when no message sits above.
        */
       anchorRowId?: string;
       expanded: boolean;
@@ -2114,7 +2115,10 @@ export function deriveMessagesTimelineRows(input: {
     if (collapsedEntryIds.has(timelineEntry.id)) {
       const inPlace = turnFolds.inPlaceByEntryId.get(timelineEntry.id);
       if (inPlace !== undefined && !foldIsOpen(inPlace.fold)) {
-        const anchorRowId = nextRows.at(-1)?.id;
+        const foldRowId = `turn-fold:${inPlace.fold.runId}`;
+        const anchorRowId =
+          nextRows.findLast((row) => row.kind === "message" || row.id === foldRowId)?.id ??
+          foldRowId;
         nextRows.push({
           kind: "turn-fold",
           id: `turn-fold:${inPlace.fold.runId}:${timelineEntry.id}`,
@@ -2122,7 +2126,7 @@ export function deriveMessagesTimelineRows(input: {
           runId: inPlace.fold.runId,
           label: inPlace.sentence,
           inPlace: true,
-          ...(anchorRowId !== undefined ? { anchorRowId } : {}),
+          anchorRowId,
           expanded: false,
         });
       }
@@ -2328,7 +2332,9 @@ export function deriveMessagesTimelineRows(input: {
             kind: "work-toggle",
             id: `work-toggle:${timelineEntry.id}`,
             createdAt: timelineEntry.createdAt,
-            runId: foldKeyFor(timelineEntry),
+            // The run's own id: the reply's meta row moves below the groups it matches by run.
+            // Toggling a settled group opens no fold, so it needs no fold key.
+            runId: timelineEntry.entry.runId ?? null,
             groupId,
             hiddenCount: visibleGroupedEntries.length,
             expanded,

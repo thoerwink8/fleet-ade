@@ -461,3 +461,125 @@ describe("a step list opened after a steer carries to that steer's fold", () => 
     expect(withoutRunFoldKeys(untouched, "turn-1" as never)).toBe(untouched);
   });
 });
+
+describe("which rows carry a steer segment's fold key", () => {
+  const prompt = {
+    ...userEntry,
+    message: { ...userEntry.message, inputIntent: "turn_start" as const },
+  };
+  const steer = {
+    id: "s1-entry",
+    kind: "message" as const,
+    createdAt: "2026-01-01T00:00:10Z",
+    message: {
+      id: "s1" as never,
+      role: "user" as const,
+      text: "Also run x",
+      runId: "turn-1" as never,
+      inputIntent: "steer" as const,
+      createdAt: "2026-01-01T00:00:10Z",
+      updatedAt: "2026-01-01T00:00:10Z",
+      streaming: false,
+    },
+  };
+  const steerKey = "turn-1:steer:s1-entry";
+  const live = (entries: unknown[], extra = {}) =>
+    deriveMessagesTimelineRows({
+      timelineEntries: entries as never,
+      latestRun: run,
+      isWorking: true,
+      activeTurnStartedAt: "2026-01-01T00:00:00Z",
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      ...extra,
+    });
+
+  it("tags a running step above a later message with the steer segment's key", () => {
+    // The message after the step ends the live tail, so the step's own group carries the row.
+    const rows = live(
+      [
+        prompt,
+        commandEntry("a", "2026-01-01T00:00:02Z", "completed"),
+        steer,
+        commandEntry("x", "2026-01-01T00:00:12Z", "inProgress"),
+        assistant("note", "2026-01-01T00:00:14Z", "Still running x."),
+      ],
+      { semanticWorkStream: true },
+    );
+    const liveRows = rows.filter((row) => row.kind === "work-live");
+    expect(liveRows).toHaveLength(1);
+    expect(liveRows[0]).toMatchObject({ id: "work-live:x-entry", runId: steerKey });
+  });
+
+  it("tags the status line over a failed last step with the steer segment's key", () => {
+    const rows = live([
+      prompt,
+      commandEntry("a", "2026-01-01T00:00:02Z", "completed"),
+      steer,
+      commandEntry("x", "2026-01-01T00:00:12Z", "completed"),
+      commandEntry("y", "2026-01-01T00:00:13Z", "failed"),
+    ]);
+    const status = rows.find((row) => row.kind === "thinking");
+    expect(status).toMatchObject({ groupId: "work-group:x-entry", runId: steerKey });
+  });
+
+  it.each([true, false])(
+    "keeps the reply's meta row below a step group after a steer (show-all %s)",
+    (semanticWorkStream) => {
+      const rows = deriveMessagesTimelineRows(
+        settled(
+          [
+            prompt,
+            commandEntry("a", "2026-01-01T00:00:02Z", "completed"),
+            steer,
+            commandEntry("x", "2026-01-01T00:00:12Z", "completed"),
+            assistant("final", "2026-01-01T00:01:30Z", "完成"),
+            commandEntry("c1", "2026-01-01T00:01:31Z", "completed"),
+            commandEntry("c2", "2026-01-01T00:01:32Z", "completed"),
+          ],
+          {
+            semanticWorkStream,
+            expandedRunIds: new Set(["turn-1", steerKey].map((key) => key as never)),
+          },
+        ),
+      );
+      const shape = rows.flatMap((row) =>
+        row.kind === "message" && row.message.id === ("final" as never)
+          ? [`final meta=${row.showAssistantMeta === true}`]
+          : row.kind === "work-toggle"
+            ? [`work-toggle:${row.runId}`]
+            : row.kind === "assistant-meta"
+              ? ["assistant-meta"]
+              : [],
+      );
+      expect(shape).toEqual(["final meta=false", "work-toggle:turn-1", "assistant-meta"]);
+    },
+  );
+});
+
+describe("an in-place row anchors on a row that survives opening it", () => {
+  it("skips an image row above it, which is renamed once the fold opens", () => {
+    const image = {
+      ...commandEntry("img", "2026-01-01T00:00:04Z", "completed"),
+    };
+    image.entry = { ...image.entry, viewedImagePath: "/repo/docs/shot-a.png" } as never;
+    const entries = [
+      userEntry,
+      commandEntry("a1", "2026-01-01T00:00:02Z", "completed"),
+      commandEntry("a2", "2026-01-01T00:00:03Z", "completed"),
+      image,
+      commandEntry("b1", "2026-01-01T00:00:05Z", "completed"),
+      commandEntry("b2", "2026-01-01T00:00:06Z", "completed"),
+      assistant("final", "2026-01-01T00:01:30Z", "完成"),
+    ];
+    const collapsed = deriveMessagesTimelineRows(settled(entries));
+    const inPlace = collapsed.find((row) => row.kind === "turn-fold" && row.inPlace === true);
+    expect(inPlace).toBeDefined();
+    const anchorRowId = inPlace?.kind === "turn-fold" ? inPlace.anchorRowId : undefined;
+    expect(anchorRowId).toBeDefined();
+    const opened = deriveMessagesTimelineRows(
+      settled(entries, { expandedRunIds: new Set(["turn-1" as never]) }),
+    );
+    expect(opened.map((row) => row.id)).toContain(anchorRowId);
+  });
+});
