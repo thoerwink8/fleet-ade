@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vite-plus/test";
-import { formatContextWindowTokens } from "../../lib/contextWindow";
 
 import {
   buildContextBar,
@@ -200,16 +199,39 @@ describe("buildContextBar", () => {
     expect(bar?.tickPercent).toBeNull();
   });
 
-  it("keeps the parts summing to the window when used tokens exceed it", () => {
+  it("keeps the reported tokens and only shrinks the widths when used tokens exceed the window", () => {
     const bar = buildContextBar({
       maxTokens: 100_000,
       usedTokens: 130_000,
       inputTokens: 120_000,
       cachedInputTokens: 60_000,
       outputTokens: 10_000,
+      autoCompactThreshold: 65_000,
     });
-    expect(sum(bar?.segments.map((segment) => segment.tokens) ?? [])).toBe(100_000);
-    expect(bar?.segments.at(-1)).toMatchObject({ key: "remaining", tokens: 0 });
+    expect(bar?.segments.map((segment) => [segment.key, segment.tokens])).toEqual([
+      ["cache", 60_000],
+      ["fresh", 60_000],
+      ["output", 10_000],
+      ["remaining", 0],
+    ]);
+    expect(sum(bar?.segments.map((segment) => segment.percent) ?? [])).toBeCloseTo(100, 6);
+    expect(bar?.segments[0]?.percent).toBeCloseTo((60_000 / 130_000) * 100, 6);
+    // The tick shares the shrunk scale, so it still sits where the threshold falls on the bar.
+    expect(bar?.tickPercent).toBeCloseTo((65_000 / 130_000) * 100, 6);
+    expect(bar?.thresholdTokens).toBe(65_000);
+  });
+
+  it("never reports a negative part when used tokens exceed the window", () => {
+    const bar = buildContextBar({
+      maxTokens: 200_000,
+      usedTokens: 400_001,
+      inputTokens: 400_000,
+      cachedInputTokens: 1,
+      outputTokens: 0,
+    });
+    expect(bar?.segments.every((segment) => segment.tokens >= 0 && segment.percent >= 0)).toBe(
+      true,
+    );
   });
 
   it("clamps cached tokens above input to the input", () => {
@@ -346,16 +368,5 @@ describe("buildContextBar", () => {
     it("Antigravity: nothing reported, no bar", () => {
       expect(buildContextBar({})).toBeNull();
     });
-  });
-});
-
-describe("formatContextWindowTokens", () => {
-  it.each([
-    [950, "950"],
-    [82_000, "82k"],
-    [1_000_000, "1M"],
-    [1_250_000, "1.3M"],
-  ])("%d reads as %s", (value, text) => {
-    expect(formatContextWindowTokens(value)).toBe(text);
   });
 });

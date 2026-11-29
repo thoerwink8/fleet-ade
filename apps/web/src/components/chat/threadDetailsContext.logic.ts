@@ -24,7 +24,7 @@ export interface ContextSegment {
   readonly key: ContextSegmentKey;
   readonly label: string;
   readonly tokens: number;
-  /** Share of the window, 0 to 100. The shares add up to 100. */
+  /** Drawn width, 0 to 100. The widths add up to 100; tokens are the provider's own numbers. */
   readonly percent: number;
 }
 
@@ -80,35 +80,25 @@ export function buildContextBar(input: ContextBarInput): ContextBarModel | null 
   const parts = [...known];
   if (used > knownSum) parts.push({ key: "other", tokens: used - knownSum });
 
-  // Over a full window the used parts shrink to fit; the last one takes the rounding.
+  // Tokens stay as the provider reported them. Only the drawn widths shrink when the used parts
+  // outgrow the window, so the shares always add up to 100.
   const usedSum = Math.max(used, knownSum);
-  let shown: { key: ContextSegmentKey; tokens: number }[] = parts;
-  if (usedSum > windowTokens) {
-    let assigned = 0;
-    shown = parts.map((part, index) => {
-      const tokens =
-        index === parts.length - 1
-          ? windowTokens - assigned
-          : Math.round((part.tokens / usedSum) * windowTokens);
-      assigned += tokens;
-      return { key: part.key, tokens };
-    });
-  }
-  const remaining = Math.max(0, windowTokens - shown.reduce((sum, part) => sum + part.tokens, 0));
-  shown = [...shown, { key: "remaining", tokens: remaining }];
+  const base = Math.max(usedSum, windowTokens);
+  const remaining = Math.max(0, windowTokens - usedSum);
+  const shown = [...parts, { key: "remaining" as const, tokens: remaining }];
 
   const threshold = finiteNonNegative(input.autoCompactThreshold);
   const hasTick = threshold !== null && threshold > 0 && threshold < windowTokens;
   return {
     windowTokens,
-    usedTokens: Math.min(used, windowTokens),
+    usedTokens: used,
     segments: shown.map((part) => ({
       key: part.key,
       label: SEGMENT_LABEL[part.key],
       tokens: part.tokens,
-      percent: (part.tokens / windowTokens) * 100,
+      percent: (part.tokens / base) * 100,
     })),
-    tickPercent: hasTick ? (threshold / windowTokens) * 100 : null,
+    tickPercent: hasTick ? (threshold / base) * 100 : null,
     thresholdTokens: hasTick ? threshold : null,
   };
 }

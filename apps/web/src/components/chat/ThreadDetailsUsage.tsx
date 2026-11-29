@@ -247,7 +247,7 @@ function ContextBar({ bar }: { readonly bar: ContextBarModel }) {
             <span
               aria-hidden
               data-testid="context-bar-tick"
-              className="absolute -top-[3px] h-[14px] w-px -translate-x-1/2 bg-foreground/70"
+              className="absolute -top-[3px] h-[16px] w-px -translate-x-1/2 bg-foreground/70"
               style={{ left: `${bar.tickPercent}%` }}
             />
           ) : null}
@@ -258,7 +258,7 @@ function ContextBar({ bar }: { readonly bar: ContextBarModel }) {
               {segment.key === "remaining" ? null : (
                 <span
                   aria-hidden
-                  className={cn("size-1.5 rounded-full", SEGMENT_TONE[segment.key])}
+                  className={cn("size-2 rounded-full", SEGMENT_TONE[segment.key])}
                 />
               )}
               <span>{segment.label}</span>
@@ -269,7 +269,7 @@ function ContextBar({ bar }: { readonly bar: ContextBarModel }) {
           ))}
           {bar.thresholdTokens !== null ? (
             <span className="flex items-center gap-1 whitespace-nowrap">
-              <span aria-hidden className="h-2.5 w-px bg-foreground/70" />
+              <span aria-hidden className="h-3 w-px bg-foreground/70" />
               <span>自动压缩</span>
               <span className="font-medium tabular-nums text-foreground/80">
                 {formatContextWindowTokens(bar.thresholdTokens)}

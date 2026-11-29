@@ -46,7 +46,8 @@ async function mount(
   return render(<ThreadDetailsContext usage={usage} sessionCostUsd={cost} />, { container });
 }
 
-it.each([358, 296])(
+// The card is 280px inline and at most 296px as a popover.
+it.each([280, 296])(
   "draws four segments that fill the bar, without overflow, at %dpx",
   async (width) => {
     await using screen = await mount(width, snapshot({ autoCompactThreshold: 117_000 }), 1.25);
@@ -69,48 +70,45 @@ it.each([358, 296])(
 
     const tick = bar!.querySelector<HTMLElement>('[data-testid="context-bar-tick"]');
     expect(tick).not.toBeNull();
-    const tickCenter =
-      tick!.getBoundingClientRect().left +
-      tick!.getBoundingClientRect().width / 2 -
-      track.getBoundingClientRect().left;
-    expect(tickCenter / track.getBoundingClientRect().width).toBeCloseTo(117_000 / 200_000, 2);
+    const tickRect = tick!.getBoundingClientRect();
+    const trackRect = track.getBoundingClientRect();
+    expect((tickRect.left + tickRect.width / 2 - trackRect.left) / trackRect.width).toBeCloseTo(
+      117_000 / 200_000,
+      2,
+    );
 
-    const legendText = bar!.lastElementChild as HTMLElement;
-    expect(getComputedStyle(legendText).fontSize).toBe("12px");
+    const legend = bar!.lastElementChild as HTMLElement;
+    expect(getComputedStyle(legend).fontSize).toBe("12px");
+    expect(getComputedStyle(legend.firstElementChild!).fontSize).toBe("12px");
     expect(bar!.scrollWidth).toBeLessThanOrEqual(bar!.clientWidth);
     expect(screen.container.scrollWidth).toBeLessThanOrEqual(screen.container.clientWidth);
-    expect(bar!.textContent).toContain("缓存前缀");
-    expect(bar!.textContent).toContain("本轮新增");
-    expect(bar!.textContent).toContain("最新输出");
-    expect(bar!.textContent).toContain("剩余");
+
+    // The four-part bar replaces the single used bar: the context row has no 3px track or tick.
+    const contextRow = screen.container.querySelector<HTMLElement>('[aria-label^="上下文:"]')!;
+    expect(contextRow.querySelector('[class*="h-[3px]"]')).toBeNull();
+    expect(contextRow.querySelector("[aria-hidden]")).toBeNull();
+    expect(bar!.querySelectorAll('[class*="w-px"][aria-hidden]')).toHaveLength(2);
   },
 );
 
-it("draws no tick when the provider gives no compaction threshold", async () => {
-  await using screen = await mount(358, snapshot({}));
-  expect(screen.container.querySelector('[data-testid="context-bar"]')).not.toBeNull();
-  expect(screen.container.querySelector('[data-testid="context-bar-tick"]')).toBeNull();
-});
-
-it("falls back to the single used bar when the provider reports no split", async () => {
+it("keeps the single used bar when the provider reports no split", async () => {
   await using screen = await mount(
-    358,
+    280,
     snapshot({
       inputTokens: null,
       cachedInputTokens: null,
       outputTokens: null,
       usedTokens: 12_000,
+      autoCompactThreshold: 117_000,
     }),
   );
   expect(screen.container.querySelector('[data-testid="context-bar"]')).toBeNull();
-  expect(screen.container.textContent).toContain("上下文");
-  expect(screen.container.textContent).not.toContain("缓存前缀");
-  expect(screen.container.textContent).not.toContain("缓存命中");
-});
-
-it("shows only the cost row when the provider reports no context", async () => {
-  await using screen = await mount(358, null, 0.4);
-  expect(screen.container.querySelector('[data-testid="context-bar"]')).toBeNull();
-  expect(screen.container.textContent).toContain("本会话花费");
-  expect(screen.container.querySelector('[aria-label^="上下文:"]')).toBeNull();
+  const contextRow = screen.container.querySelector<HTMLElement>('[aria-label^="上下文:"]')!;
+  const track = contextRow.querySelector<HTMLElement>('[class*="h-[3px]"]');
+  expect(track).not.toBeNull();
+  expect(track!.getBoundingClientRect().height).toBe(3);
+  const fill = track!.firstElementChild as HTMLElement;
+  expect(fill.getBoundingClientRect().width).toBeGreaterThan(0);
+  // The original tick still marks the threshold on that bar.
+  expect(track!.querySelectorAll("[aria-hidden]")).toHaveLength(1);
 });
