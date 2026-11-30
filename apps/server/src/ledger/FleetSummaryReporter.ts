@@ -20,9 +20,11 @@ import {
   isBlockingApproval,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
+  type Project,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -216,29 +218,82 @@ const make = Effect.gen(function* () {
     a.branch === b.branch &&
     a.commit === b.commit;
 
+  // Remote identity is read from git, not stored on the project record. Cache it by
+  // id and updatedAt, and expire it: a remote can change without the record changing.
+  const declaredRepoCache = new Map<
+    string,
+    {
+      readonly updatedAt: string;
+      readonly workspaceRoot: string;
+      readonly repo: string | undefined;
+      readonly expiresAt: number;
+    }
+  >();
+  const RESOLVED_REPO_TTL_MILLIS = 10 * 60 * 1000;
+  const UNRESOLVED_REPO_TTL_MILLIS = 60 * 1000;
+
   // Heartbeats declare the repositories local projects resolve to. A project
   // without owner/name cannot match the coordinator's claim rows, so it declares
-  // nothing; a failed scan declares nothing rather than everything.
+  // nothing; a failed scan declares nothing more than what it had read.
   const declaredRepos = Effect.fn("FleetSummaryReporter.declaredRepos")(function* () {
     if (Option.isNone(projects)) return [];
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const cached = (project: Project) => {
+      const entry = declaredRepoCache.get(project.id);
+      return entry !== undefined &&
+        entry.updatedAt === project.updatedAt &&
+        entry.workspaceRoot === project.workspaceRoot &&
+        entry.expiresAt > now
+        ? entry
+        : undefined;
+    };
     const repos = new Set<string>();
+    const seen = new Set<string>();
+    let complete = true;
     let cursor = 0;
     for (;;) {
       const page = yield* projects.value
-        .listPage({ cursor, limit: 50 })
+        .listPage({
+          cursor,
+          limit: 50,
+          resolveIdentity: (project) => cached(project) === undefined,
+        })
         .pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("fleet heartbeat project scan failed", { error }).pipe(
+          Effect.catch((error) => {
+            complete = false;
+            return Effect.logWarning("fleet heartbeat project scan failed", { error }).pipe(
               Effect.as({ projects: [] as const, nextCursor: null }),
-            ),
-          ),
+            );
+          }),
         );
       for (const project of page.projects) {
-        const identity = project.repositoryIdentity;
-        if (identity?.owner === undefined || identity.name === undefined) continue;
-        repos.add(`${identity.owner}/${identity.name}`);
+        seen.add(project.id);
+        let entry = cached(project);
+        if (entry === undefined) {
+          const identity = project.repositoryIdentity;
+          const repo =
+            identity?.owner === undefined || identity.name === undefined
+              ? undefined
+              : `${identity.owner}/${identity.name}`;
+          entry = {
+            updatedAt: project.updatedAt,
+            workspaceRoot: project.workspaceRoot,
+            repo,
+            expiresAt:
+              now + (repo === undefined ? UNRESOLVED_REPO_TTL_MILLIS : RESOLVED_REPO_TTL_MILLIS),
+          };
+          declaredRepoCache.set(project.id, entry);
+        }
+        if (entry.repo !== undefined) repos.add(entry.repo);
       }
-      if (page.nextCursor === null) return [...repos];
+      if (page.nextCursor === null) {
+        if (complete) {
+          for (const id of declaredRepoCache.keys()) {
+            if (!seen.has(id)) declaredRepoCache.delete(id);
+          }
+        }
+        return [...repos];
+      }
       cursor = page.nextCursor;
     }
   });

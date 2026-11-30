@@ -1879,6 +1879,7 @@ const acceptsReporterEnvironment = Effect.fn("acceptsReporterEnvironment")(funct
   projects: ReadonlyArray<Project>,
   heartbeats: Ref.Ref<Array<FleetClaimHeartbeatInput>>,
   assignments?: Ref.Ref<ReadonlyArray<FleetTaskAssignment>>,
+  gitReads?: Ref.Ref<number>,
 ) {
   const filename = `file:${memoryName}?mode=memory&cache=shared`;
   const context = yield* FleetSummaryReporter.layerForTest(filename).pipe(
@@ -1892,7 +1893,17 @@ const acceptsReporterEnvironment = Effect.fn("acceptsReporterEnvironment")(funct
           listActiveShellIndex: () => Effect.succeed([]),
         }),
         Layer.succeed(ProjectService.ProjectService, {
-          listPage: () => Effect.succeed({ projects, nextCursor: null }),
+          // Pages like the real service; a project the caller does not skip costs one git read.
+          listPage: ({ cursor, limit, resolveIdentity }) =>
+            Effect.gen(function* () {
+              const page = projects.slice(cursor, cursor + limit);
+              const reads = page.filter((project) => resolveIdentity?.(project) !== false).length;
+              if (gitReads !== undefined) yield* Ref.update(gitReads, (count) => count + reads);
+              return {
+                projects: page,
+                nextCursor: cursor + limit < projects.length ? cursor + limit : null,
+              };
+            }),
         } as unknown as ProjectService.ProjectService["Service"]),
         Layer.mock(PeerMcpClient.PeerMcpClient)({
           call: (request) =>
@@ -2017,4 +2028,62 @@ it.effect("an assignment in the heartbeat receipt is recorded as a subtask picku
       expect(finalRows[0]?.taskId).toBe("subtask-a");
     }),
   ),
+);
+
+it.effect(
+  "heartbeats read a project's repository once per updatedAt, and declare projects past the first page",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const heartbeats = yield* Ref.make<Array<FleetClaimHeartbeatInput>>([]);
+        const gitReads = yield* Ref.make(0);
+        const projects = [
+          ...Array.from({ length: 50 }, (_, index) =>
+            acceptsProject(`p${index}`, { owner: "example", name: `repo${index}` }),
+          ),
+          acceptsProject("p-second-page", { owner: "late", name: "page" }),
+        ];
+        const { reporter, sql } = yield* acceptsReporterEnvironment(
+          "accepts-cache",
+          projects,
+          heartbeats,
+          undefined,
+          gitReads,
+        );
+        yield* sql`
+          INSERT INTO fleet_coordinator_terms (fleet_id, term, coordinator_id)
+          VALUES ('fleet', 1, 'coordinator')
+        `.pipe(Effect.orDie);
+        yield* reporter.start();
+        yield* TestClock.adjust("30 seconds");
+        const latest = Effect.map(Ref.get(heartbeats), (sent) => sent.at(-1)?.accepts?.repos);
+        const first = yield* latest;
+        expect(first).toContain("late/page");
+        expect(first).toHaveLength(51);
+        const roundsSoFar = (yield* Ref.get(heartbeats)).length;
+        expect(roundsSoFar).toBeGreaterThan(1);
+        expect(yield* Ref.get(gitReads)).toBe(51);
+
+        // Nothing changed: the next round declares the same repositories without git.
+        yield* TestClock.adjust("30 seconds");
+        expect((yield* Ref.get(heartbeats)).length).toBeGreaterThan(roundsSoFar);
+        expect(yield* latest).toEqual(first);
+        expect(yield* Ref.get(gitReads)).toBe(51);
+
+        // A project that changed is read again, and only that one.
+        projects[0] = {
+          ...acceptsProject("p0", { owner: "moved", name: "repo0" }),
+          updatedAt: "2026-11-17T00:00:00.000Z" as Project["updatedAt"],
+        };
+        yield* TestClock.adjust("30 seconds");
+        const third = yield* latest;
+        expect(third).toContain("moved/repo0");
+        expect(third).not.toContain("example/repo0");
+        expect(yield* Ref.get(gitReads)).toBe(52);
+
+        // An unchanged project is still re-read now and then: a remote can change without an update.
+        yield* TestClock.adjust("11 minutes");
+        expect(yield* Ref.get(gitReads)).toBe(103);
+      }),
+    ),
 );
