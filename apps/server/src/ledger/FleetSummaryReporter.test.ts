@@ -2421,9 +2421,11 @@ it.effect("registrations written before the subtask column finish without a stat
       observer.close();
       const fixture = yield* finishingFixture(filename, threadId);
       const context = yield* fixture.build();
-      const columns = new NodeSqlite.DatabaseSync(filename, { readOnly: true })
+      const columnsObserver = new NodeSqlite.DatabaseSync(filename, { readOnly: true });
+      const columns = columnsObserver
         .prepare("PRAGMA table_info(fleet_summary_registrations)")
         .all() as unknown as ReadonlyArray<{ name: string }>;
+      columnsObserver.close();
       expect(columns.some((column) => column.name === "subtask")).toBe(true);
       expect(columns.some((column) => column.name === "status_reported")).toBe(true);
       const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
