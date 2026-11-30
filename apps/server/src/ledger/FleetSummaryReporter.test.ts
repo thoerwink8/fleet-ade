@@ -2637,3 +2637,81 @@ it.effect.each(["offline", "timeout"] as const)(
       }),
     ),
 );
+
+it.effect("a real peer not-coordinator refusal freezes the subtask deadline", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const claimsContext = yield* claimsLayer.pipe(Layer.build);
+      const terms = Context.get(claimsContext, CoordinatorTerm.CoordinatorTerm);
+      yield* terms.handover(CoordinatorTerm.FLEET_TERM_KEY, "another-coordinator", 0, null);
+      const peer = yield* servePeer(
+        coordinator,
+        McpHttpServer.layerFleetClaimsToolkit.pipe(
+          Layer.provide(Layer.succeedContext(claimsContext)),
+        ),
+      );
+      const peerA = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest)).pipe(
+        Effect.flatMap((server) =>
+          servePeer(
+            nodeA,
+            McpHttpServer.layerFleetClaimsToolkit.pipe(Layer.provide(claimsLayer)),
+          ).pipe(Effect.provideContext(server)),
+        ),
+      );
+      yield* linkTo(peerA.links, peer);
+      yield* linkTo(peer.links, peerA);
+      const refusal = yield* peerA.client
+        .call({
+          environmentId: coordinator.environmentId,
+          tool: "fleet_heartbeat",
+          arguments: { sequence: 1, leases: [] },
+          limits,
+          success: FleetClaimHeartbeatResult,
+        })
+        .pipe(Effect.flip);
+      expect(refusal.message).toMatch(/^fleet-claims:not-coordinator\b/);
+      const filename = "file:wire-refusal?mode=memory&cache=shared";
+      const context = yield* FleetSummaryReporter.layerForTest(filename).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            localReporterDependencies,
+            Scheduler.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: () => Effect.succeed(null),
+              listActiveShellIndex: () => Effect.succeed([]),
+            }),
+            Layer.succeed(PeerMcpClient.PeerMcpClient, peerA.client),
+          ),
+        ),
+        Layer.build,
+      );
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      const sql = Context.get(
+        yield* NodeSqliteClient.layer({ filename }).pipe(Layer.build),
+        SqlClient.SqlClient,
+      );
+      const threadId = ThreadId.make("wire-subtask");
+      yield* reporter.trackTask(
+        threadId,
+        {
+          fleetId: "coordinator",
+          repo: "example/one",
+          issue: 7,
+          taskId: "subtask",
+          attempt: 1,
+          fencing: "1",
+        },
+        { subtask: true },
+      );
+      yield* reporter.handle(fakeEvent(threadId, "run.updated"));
+      yield* reporter.heartbeatNow();
+      yield* TestClock.adjust("40 seconds");
+      yield* reporter.heartbeatNow();
+      yield* TestClock.adjust("81 seconds");
+      expect(
+        yield* sql`SELECT deleting FROM fleet_summary_registrations WHERE thread_id = ${threadId}`,
+      ).toEqual([{ deleting: 0 }]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

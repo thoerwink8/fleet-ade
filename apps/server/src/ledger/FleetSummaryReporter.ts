@@ -227,7 +227,7 @@ const make = Effect.gen(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     yield* Effect.gen(function* () {
       yield* Effect.sleep(Math.max(0, at - now));
-      if (deadlines.get(key) !== deadline || pendingTracks.has(key)) return;
+      if (deadlines.get(key) !== deadline) return;
       const current = (yield* Ref.get(tracked)).get(key);
       if (
         current === undefined ||
@@ -251,7 +251,18 @@ const make = Effect.gen(function* () {
       if (updated.length === 0) return;
       yield* Ref.update(tracked, (items) => {
         const latest = items.get(key);
-        return latest === current ? new Map(items).set(key, { ...current, lost: true }) : items;
+        return latest !== undefined &&
+          latest.subtask === true &&
+          !latest.deleting &&
+          !latest.finishing &&
+          !latest.lost &&
+          latest.repo === entry.repo &&
+          latest.issue === entry.issue &&
+          latest.taskId === entry.taskId &&
+          latest.attempt === entry.attempt &&
+          latest.fencing === entry.fencing
+          ? new Map(items).set(key, { ...latest, lost: true })
+          : items;
       });
       deadlines.delete(key);
     }).pipe(Effect.forkIn(reporterScope));
@@ -940,7 +951,16 @@ const make = Effect.gen(function* () {
               const sentAt = DateTime.toEpochMillis(yield* DateTime.now);
               for (const entry of tasks) {
                 const key = keyFor(entry.threadId, entry.coordinator);
-                if (entry.subtask && !deadlines.has(key))
+                const old = deadlines.get(key);
+                if (
+                  entry.subtask &&
+                  (old === undefined ||
+                    old.entry.repo !== entry.repo ||
+                    old.entry.issue !== entry.issue ||
+                    old.entry.taskId !== entry.taskId ||
+                    old.entry.attempt !== entry.attempt ||
+                    old.entry.fencing !== entry.fencing)
+                )
                   yield* scheduleDeadline(entry, sentAt + 80_000);
               }
               yield* send.pipe(
