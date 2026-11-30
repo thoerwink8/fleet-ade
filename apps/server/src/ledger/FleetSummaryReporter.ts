@@ -1,6 +1,7 @@
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeReads from "./nodeReads.ts";
 import * as LedgerDb from "./LedgerDb.ts";
+import * as Duration from "effect/Duration";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Cause from "effect/Cause";
@@ -109,6 +110,9 @@ interface TrackedTask {
    */
   fencingBaseAt?: number;
 }
+
+/** How often the fencing scanner re-checks when every deadline is still far away. */
+const SUBTASK_SELF_FENCE_SCAN_MS = 30_000;
 
 /** Milliseconds without a successful round before a picked-up subtask stops itself. */
 const SUBTASK_SELF_FENCE_MS = 80_000;
@@ -744,6 +748,37 @@ const make = Effect.gen(function* () {
     yield* stopPickedUpSession(lost);
   });
 
+  const scanFencingDeadlines = Effect.fnUntraced(function* () {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const entries = yield* Ref.get(tracked);
+    let nextWakeMs = SUBTASK_SELF_FENCE_SCAN_MS;
+    for (const [key, entry] of entries) {
+      if (
+        entry.subtaskPickup !== true ||
+        entry.deleting ||
+        entry.lost ||
+        entry.finishing ||
+        entry.kind !== "task"
+      )
+        continue;
+      const base = entry.fencingBaseAt ?? nowMs;
+      const remainingMs = base + SUBTASK_SELF_FENCE_MS - nowMs;
+      // Local fencing for picked-up subtasks: no successful round inside the
+      // deadline is the coordinator-expired shape from this machine's side,
+      // so the session stops before both machines would write.
+      if (remainingMs <= 0) {
+        yield* persistLostAndStop(key, entry);
+        continue;
+      }
+      if (remainingMs < nextWakeMs) nextWakeMs = remainingMs;
+    }
+    return nextWakeMs;
+  });
+
+  const fencingLoop = Effect.forever(
+    Effect.flatMap(scanFencingDeadlines(), (waitMs) => Effect.sleep(Duration.millis(waitMs))),
+  );
+
   const start: FleetSummaryReporter["Service"]["start"] = Effect.fn("FleetSummaryReporter.start")(
     function* () {
       yield* scheduler.register(
@@ -942,28 +977,12 @@ const make = Effect.gen(function* () {
                 },
                 { discard: true, concurrency: "unbounded" },
               );
-              // Local fencing for picked-up subtasks: no successful round inside
-              // the deadline is the coordinator-expired shape from this machine's
-              // side, so the session stops before both machines would write.
-              const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-              const allTracked = yield* Ref.get(tracked);
-              for (const [key, current] of allTracked) {
-                if (
-                  current.subtaskPickup !== true ||
-                  current.deleting ||
-                  current.lost ||
-                  current.finishing ||
-                  current.kind !== "task"
-                )
-                  continue;
-                const base = current.fencingBaseAt ?? roundStartedAt;
-                if (nowMs - base < SUBTASK_SELF_FENCE_MS) continue;
-                yield* persistLostAndStop(key, current);
-              }
+              return undefined;
             }),
           )
           .pipe(Effect.andThen(Effect.sleep("30 seconds")), Effect.forever),
       );
+      yield* forkParked(fencingLoop);
       yield* forkParked(
         Stream.runForEach(engine.streamDomainEvents, handle).pipe(
           Effect.catchCause((cause) =>
