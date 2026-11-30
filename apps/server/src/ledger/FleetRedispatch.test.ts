@@ -828,9 +828,7 @@ it.effect("竞态：两个写入者拿同一份过期快照，只落一个新 at
       // Both writers read the same expired snapshot and write one after the
       // other: the guard makes the second one lose inside its own transaction.
       const rows = yield* sql<FleetTasks.ClaimRow>`
-        SELECT repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
-          fencing, state, parent_task_id, task_status, picked_up
-        FROM node_claims WHERE task_id = 'child-a'
+        SELECT * FROM node_claims WHERE task_id = 'child-a'
       `;
       const snapshot = rows[0];
       assert.notStrictEqual(snapshot, undefined);

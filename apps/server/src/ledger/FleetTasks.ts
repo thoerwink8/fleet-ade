@@ -35,25 +35,33 @@ export const MACHINE_ACTIVE_LEASE_CAP = 4;
 /** A freshly assigned attempt gets this lease before the target machine starts renewing it. */
 const ASSIGNMENT_LEASE_TTL_MS = 90_000;
 
+/** Every column of one `node_claims` row, so the write guard can compare the snapshot in full. */
 export interface ClaimRow {
+  readonly fleet_id: string;
   readonly repo: string;
   readonly issue: number;
   readonly task_id: string;
   readonly claimed_by: string;
   readonly holder_environment: string | null;
   readonly lease_until: string;
-  readonly attempt: number;
-  readonly fencing: string | null;
+  readonly executor: string | null;
   readonly state: string | null;
+  readonly fencing: string | null;
+  readonly attempt: number;
+  readonly claim_idempotency_key: string | null;
+  readonly renew_idempotency_key: string | null;
+  readonly renew_lease_until: string | null;
+  readonly release_idempotency_key: string | null;
   readonly parent_task_id: string | null;
   readonly task_status: FleetTaskStatus;
   readonly picked_up: number;
 }
 
 /**
- * Write one new attempt over the snapshot. The WHERE clause re-verifies the
- * exact snapshot inside the write transaction, so a racing round cannot
- * produce a second attempt; a still-held lease is never assigned over.
+ * Write one new attempt over the snapshot. The WHERE clause re-verifies every
+ * column of the row inside the write transaction, so a racing write of any
+ * kind — even one invisible to the decision rules — cannot be overwritten;
+ * a still-held lease is never assigned over.
  */
 export const writeAssignmentAttempt = Effect.fn("FleetTasks.writeAssignmentAttempt")(function* (
   sql: SqlClient.SqlClient,
@@ -79,6 +87,11 @@ export const writeAssignmentAttempt = Effect.fn("FleetTasks.writeAssignmentAttem
       AND task_status = ${row.task_status}
       AND parent_task_id IS ${row.parent_task_id}
       AND fencing IS ${row.fencing} AND picked_up = ${row.picked_up}
+      AND fleet_id = ${row.fleet_id} AND executor IS ${row.executor}
+      AND claim_idempotency_key IS ${row.claim_idempotency_key}
+      AND renew_idempotency_key IS ${row.renew_idempotency_key}
+      AND renew_lease_until IS ${row.renew_lease_until}
+      AND release_idempotency_key IS ${row.release_idempotency_key}
       AND NOT (state = 'running' AND lease_until > ${nowIso})
     RETURNING attempt
   `;

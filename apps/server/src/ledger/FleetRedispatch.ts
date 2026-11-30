@@ -101,9 +101,7 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
     }
 
     const rows = yield* sql<FleetTasks.ClaimRow>`
-      SELECT repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
-        fencing, state, parent_task_id, task_status, picked_up
-      FROM node_claims
+      SELECT * FROM node_claims
     `.pipe(Effect.mapError(storageError));
 
     const rowsByKey = new Map(rows.map((row) => [keyOf(row), row]));

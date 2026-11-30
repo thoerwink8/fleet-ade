@@ -44,9 +44,7 @@ const seedExpiredSubtask = Effect.gen(function* () {
   yield* claims.claim(caller("machine-a"), claimInput("child", "claim-child", "root"));
   yield* sql`UPDATE node_claims SET lease_until = '1970-01-01T00:00:00.000Z' WHERE task_id = 'child'`;
   return (yield* sql<FleetTasks.ClaimRow>`
-    SELECT repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
-      fencing, state, parent_task_id, task_status, picked_up
-    FROM node_claims WHERE task_id = 'child'
+    SELECT * FROM node_claims WHERE task_id = 'child'
   `)[0]!;
 });
 
@@ -123,7 +121,7 @@ it.effect("两个写入方拿同一份快照：一个派出去，另一个回 st
   }).pipe(Effect.provide(ledgerLayer)),
 );
 
-it.effect("快照的 fencing 或 picked_up 变化后不能覆盖", () =>
+it.effect("快照任何一列变化后都不能覆盖，包括不参与决策的列", () =>
   Effect.gen(function* () {
     const snapshot = yield* seedExpiredSubtask;
     const sql = yield* SqlClient.SqlClient;
@@ -131,6 +129,11 @@ it.effect("快照的 fencing 或 picked_up 变化后不能覆盖", () =>
     yield* sql`UPDATE node_claims SET picked_up = 1 WHERE task_id = 'child'`;
     assert.strictEqual((yield* assign(snapshot, { activeLeaseCap: 4 })).outcome, "stale");
     yield* sql`UPDATE node_claims SET picked_up = 0, fencing = 'changed' WHERE task_id = 'child'`;
+    assert.strictEqual((yield* assign(snapshot, { activeLeaseCap: 4 })).outcome, "stale");
+    // A write the decision rules never read — a renewal in flight — is still
+    // part of the snapshot, so the assignment must lose rather than erase it.
+    yield* sql`UPDATE node_claims SET fencing = ${snapshot.fencing}, renew_idempotency_key = 'racing-renew'
+      WHERE task_id = 'child'`;
     assert.strictEqual((yield* assign(snapshot, { activeLeaseCap: 4 })).outcome, "stale");
   }).pipe(Effect.provide(ledgerLayer)),
 );
