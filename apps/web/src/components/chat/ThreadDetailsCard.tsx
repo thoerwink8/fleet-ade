@@ -96,15 +96,16 @@ export function ThreadDetailsCard({
       } else if (mode === "popover" && inlineOpen && detailOpen) {
         store.setThreadPanelOpen(threadRef, "popover", true);
       }
-      return;
+    } else {
+      if (mode === "inline" && popoverOpen) store.setThreadPanelOpen(threadRef, "popover", false);
+      const showing = mode === "inline" ? inlineOpen : popoverOpen;
+      if (!showing) useBackgroundTaskDetailStore.getState().close(threadKey);
     }
-    if (mode === "inline" && popoverOpen) store.setThreadPanelOpen(threadRef, "popover", false);
-    const showing = mode === "inline" ? inlineOpen : popoverOpen;
-    if (!showing) {
-      const details = useBackgroundTaskDetailStore.getState();
-      details.close(threadKey);
-      // A header-count request nothing answered must not wait for a later mount to take the focus.
-      details.takeReveal(threadKey);
+    // A header-count request lives one commit: the section's layout effect runs first and takes it
+    // if it can; what is left is dropped, so no later mount takes the focus. The open drawer is the
+    // exception, its content mounts one commit later; closing it or a mode change drops the request.
+    if (!(mode === "popover" && popoverOpen)) {
+      useBackgroundTaskDetailStore.getState().takeReveal(threadKey);
     }
   }, [mode, inlineOpen, popoverOpen, detailOpen, threadRef, threadKey]);
   // Switching sessions drops the open detail, with the card kept mounted across the switch.

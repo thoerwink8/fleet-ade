@@ -344,7 +344,7 @@ export function ThreadDetailsTasks(props: {
   }, [rowGone, closeDetail, threadKey]);
   const revealRequested = useBackgroundTaskDetailStore((state) => state.reveal === threadKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- answers the header count's request to bring this section into view, which may be made before the section mounts
-  useEffect(() => {
+  useLayoutEffect(() => {
     const headingElement = headingRef.current;
     if (!revealRequested || !loaded || headingElement === null) return;
     if (!useBackgroundTaskDetailStore.getState().takeReveal(threadKey)) return;
