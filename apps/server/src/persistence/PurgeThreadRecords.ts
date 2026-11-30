@@ -7,7 +7,7 @@ export const purgeThreadRecords = Effect.fn("PurgeThreadRecords.purgeThreadRecor
 ) {
   yield* sql`
     DELETE FROM orchestration_v2_projection_context_transfers
-    WHERE source_thread_id = ${threadId} OR target_thread_id = ${threadId}
+    WHERE source_thread_id = ${threadId}
   `;
   yield* sql`
     DELETE FROM orchestration_v2_projection_context_handoffs WHERE thread_id = ${threadId}
@@ -31,13 +31,6 @@ export const purgeThreadRecords = Effect.fn("PurgeThreadRecords.purgeThreadRecor
   yield* sql`
     DELETE FROM orchestration_v2_projection_provider_threads
     WHERE thread_id = ${threadId}
-      OR owner_node_id IN (
-        SELECT node_id FROM orchestration_v2_projection_nodes WHERE thread_id = ${threadId}
-      )
-      OR provider_thread_id IN (
-        SELECT provider_thread_id FROM orchestration_v2_projection_subagents
-        WHERE thread_id = ${threadId} AND provider_thread_id IS NOT NULL
-      )
   `;
   yield* sql`
     DELETE FROM orchestration_v2_projection_provider_sessions
@@ -81,7 +74,7 @@ export const purgeThreadRecords = Effect.fn("PurgeThreadRecords.purgeThreadRecor
   yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId}`;
   yield* sql`
     DELETE FROM child_session_summary
-    WHERE thread_id = ${threadId} OR parent_thread_id = ${threadId}
+    WHERE thread_id = ${threadId}
   `;
   yield* sql`DELETE FROM command_assist_state WHERE thread_id = ${threadId}`;
   yield* sql`DELETE FROM mcp_app_model_context WHERE thread_id = ${threadId}`;

@@ -48,6 +48,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -96,7 +97,7 @@ import * as TerminalManager from "../terminal/Manager.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const layerPlatformTest = Layer.merge(
   Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
@@ -443,6 +444,96 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(layerPlatformTest),
 );
+
+const layerProjectDeletionInterruptTest = (interruptCount: Ref.Ref<number>) => {
+  const adapter = ProviderAdapter.ProviderAdapterV2.of({
+    ...orchestrationAdapter,
+    openSession: (input) =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        return {
+          instanceId: modelSelection.instanceId,
+          driver,
+          providerSessionId: input.providerSessionId,
+          providerSession: {
+            id: input.providerSessionId,
+            driver,
+            providerInstanceId: modelSelection.instanceId,
+            status: "ready",
+            cwd: input.runtimePolicy.cwd ?? process.cwd(),
+            model: input.modelSelection.model,
+            capabilities: CodexProviderCapabilitiesV2,
+            createdAt: now,
+            updatedAt: now,
+            lastError: null,
+          },
+          events: Stream.never,
+          ensureThread: () => Effect.die("unused"),
+          resumeThread: (request) => Effect.succeed(request.providerThread),
+          startTurn: () => Effect.void,
+          steerTurn: () => Effect.void,
+          interruptTurn: () => Ref.update(interruptCount, (count) => count + 1),
+          unloadThread: () => Effect.void,
+          respondToRuntimeRequest: () => Effect.void,
+          readThreadSnapshot: () => Effect.die("unused"),
+          rollbackThread: () => Effect.die("unused"),
+          forkThread: () => Effect.die("unused"),
+        } satisfies ProviderAdapter.ProviderAdapterV2SessionRuntime;
+      }),
+  });
+  const instance = {
+    ...providerInstance,
+    orchestrationAdapter: adapter,
+  } satisfies ProviderInstance;
+  const registry = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+    getInstance: (instanceId: ProviderInstanceId) =>
+      Effect.succeed(instanceId === instance.instanceId ? instance : undefined),
+    listInstances: Effect.succeed([instance]),
+    listUnavailable: Effect.succeed([]),
+    streamChanges: Stream.empty,
+    subscribeChanges: Effect.never,
+  });
+  return Layer.mergeAll(
+    RuntimeLayer.layer.pipe(Layer.provide(RuntimeLayer.layerProjectService)),
+    RuntimeLayer.layerProjectService,
+    RuntimeLayer.layerEventSink,
+    ThreadCommandExecutor.layer,
+  ).pipe(
+    Layer.provide(
+      Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({
+        peek: () =>
+          Effect.succeed({
+            repositoryIdentity: null,
+            faviconPath: null,
+            repositoryIdentityResolved: false,
+          }),
+        getAvailable: () =>
+          Effect.succeed({
+            repositoryIdentity: null,
+            faviconPath: null,
+            repositoryIdentityResolved: false,
+          }),
+        invalidate: () => Effect.void,
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(WorkspacePaths.WorkspacePaths)({
+        normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
+      }),
+    ),
+    Layer.provideMerge(layerResourceCleanupTest),
+    Layer.provide(McpSessionRegistryTestkit.layer),
+    Layer.provide(McpProviderSessions.layer),
+    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provide(layerCheckpointStoreTest),
+    Layer.provide(layerServerConfig),
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(ServerEnvironmentTestkit.layerTestIdentity("environment-runtime-layer")),
+    Layer.provide(registry),
+    Layer.provide(layerGitWorkflowTest),
+    Layer.provide(layerPlatformTest),
+  );
+};
 
 it.layer(layerProjectDeletionTest)("project deletion during thread commands", (it) => {
   it.effect.each(["thread", "project"] as const)(
@@ -898,6 +989,121 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
     }),
   );
 });
+
+it.effect(
+  "force deleting a project interrupts every running turn after purge projection cleanup",
+  () =>
+    Effect.gen(function* () {
+      const interruptCount = yield* Ref.make(0);
+      yield* Effect.gen(function* () {
+        const projects = yield* ProjectService.ProjectService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const workspaceRoot = process.cwd();
+        const projectId = ProjectId.make("project:delete-interrupts-running-turns");
+        const threadId = ThreadId.make("thread:delete-interrupts-running-turns");
+        const providerSessionId = ProviderSessionId.make("session:delete-interrupts-running-turns");
+        yield* projects.create({
+          commandId: CommandId.make("project:create-delete-interrupts-running-turns"),
+          projectId,
+          title: "Delete running turns",
+          workspaceRoot,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("thread:create-delete-interrupts-running-turns"),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          projectId,
+          title: "Delete running turns",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: workspaceRoot,
+        });
+        yield* sessions.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: workspaceRoot,
+          },
+        });
+        const now = yield* DateTime.now;
+        const providerThreads = [0, 1].map((index) => ({
+          id: ProviderThreadId.make(`provider-thread:delete-interrupt:${index}`),
+          driver,
+          providerInstanceId: modelSelection.instanceId,
+          providerSessionId,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "active" as const,
+          firstRunOrdinal: index + 1,
+          lastRunOrdinal: index + 1,
+          handoffIds: [],
+          forkedFrom: null,
+          pendingBackgroundTasks: [],
+          completedBackgroundTasks: [],
+          contextUsage: null,
+          nativeMetadata: null,
+          goal: null,
+          createdAt: now,
+          updatedAt: now,
+        }));
+        yield* eventSink.write({
+          events: providerThreads.flatMap((providerThread, index) => [
+            {
+              id: EventId.make(`event:delete-interrupt:thread:${index}`),
+              type: "provider-thread.updated" as const,
+              threadId,
+              driver,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: providerThread,
+            },
+            {
+              id: EventId.make(`event:delete-interrupt:turn:${index}`),
+              type: "provider-turn.updated" as const,
+              threadId,
+              nodeId: NodeId.make(`node:delete-interrupt:${index}`),
+              driver,
+              occurredAt: now,
+              payload: {
+                id: ProviderTurnId.make(`provider-turn:delete-interrupt:${index}`),
+                providerThreadId: providerThread.id,
+                nodeId: NodeId.make(`node:delete-interrupt:${index}`),
+                runAttemptId: null,
+                nativeTurnRef: null,
+                ordinal: index + 1,
+                status: "running" as const,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+          ]),
+        });
+
+        yield* projects.delete({
+          commandId: CommandId.make("project:delete-interrupts-running-turns"),
+          projectId,
+          force: true,
+        });
+        assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).providerTurns, []);
+
+        yield* worker.drain();
+
+        assert.equal(yield* Ref.get(interruptCount), 2);
+      }).pipe(Effect.provide(layerProjectDeletionInterruptTest(interruptCount)));
+    }),
+);
 
 const layerSharedApplicationDataPlaneTest = Layer.mergeAll(
   layerProjectionReplayTest,

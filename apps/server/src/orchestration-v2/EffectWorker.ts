@@ -132,6 +132,9 @@ export const layerExecutor: Layer.Layer<
               .detach({
                 providerSessionId: effect.request.providerSessionId,
                 threadId: effect.threadId,
+                ...(effect.request.projection === undefined
+                  ? {}
+                  : { projection: effect.request.projection }),
                 ...(effect.request.detail === undefined ? {} : { detail: effect.request.detail }),
                 ...(effect.request.revokeMcpCredential === undefined
                   ? {}
