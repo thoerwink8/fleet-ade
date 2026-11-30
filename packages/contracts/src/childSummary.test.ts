@@ -32,4 +32,29 @@ describe("ChildSummaryListItem", () => {
       }).agent,
     ).toEqual({ provider: "Codex", model: "GPT-6 Astra" });
   });
+
+  it("decodes a pull request row written before url, title, and isDraft existed", () => {
+    const decoded = decode({ ...legacyRow, pr: { number: 461, state: "open" } });
+    expect(decoded.pr).toEqual({ number: 461, state: "open" });
+  });
+
+  it("carries the pull request's url, title, and isDraft when the server sends them", () => {
+    const decoded = decode({
+      ...legacyRow,
+      pr: {
+        number: 461,
+        state: "open",
+        url: "https://github.com/thoerwink8/fleet-ade/pull/461",
+        title: "child session pull request rows",
+        isDraft: true,
+      },
+    });
+    expect(decoded.pr).toEqual({
+      number: 461,
+      state: "open",
+      url: "https://github.com/thoerwink8/fleet-ade/pull/461",
+      title: "child session pull request rows",
+      isDraft: true,
+    });
+  });
 });

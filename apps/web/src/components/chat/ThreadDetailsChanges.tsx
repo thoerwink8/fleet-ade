@@ -2,13 +2,10 @@ import type {
   ChildSummaryListItem,
   EnvironmentId,
   ScopedThreadRef,
-  RepositoryIdentity,
   ThreadId,
 } from "@t3tools/contracts";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
-import { projectChangeRequestUrl } from "@t3tools/client-runtime/change-request-links";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { FileDiffIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -46,25 +43,27 @@ import {
 
 function ChildPullRequestRowView({
   row,
-  url,
   threadRef,
 }: {
   row: ChildPullRequestRow;
-  /** The host's page for the pull request; null when the project's repository is not known. */
-  url: string | null;
   threadRef: ScopedThreadRef;
 }) {
   const openPrLink = useOpenPrLink(threadRef);
+  // Bound once so the narrowing survives into the click closure.
+  const url = row.url;
   const state =
-    row.state === null ? null : resolvePullRequestState({ state: row.state, isDraft: false });
-  const label = `#${row.number}${row.childTitle === null ? "" : ` ${row.childTitle}`}`;
+    row.state === null ? null : resolvePullRequestState({ state: row.state, isDraft: row.isDraft });
+  // A row that names the pull request's own title shows it; a row from an older server has none
+  // and keeps naming the child that opened it, as it always did.
+  const shownTitle = row.title ?? row.childTitle;
+  const label = `#${row.number}${shownTitle === null ? "" : ` ${shownTitle}`}`;
   return (
     <ThreadDetailsZoneRow
       icon={
         row.state === null ? (
           <PullRequestGlyph.pullRequest />
         ) : (
-          <ChangeRequestStatusIcon state={row.state} isDraft={false} />
+          <ChangeRequestStatusIcon state={row.state} isDraft={row.isDraft} />
         )
       }
       label={label}
@@ -81,12 +80,10 @@ function ChildPullRequests({
   environmentId,
   listed,
   threadRef,
-  repositoryIdentity,
 }: {
   environmentId: EnvironmentId;
   listed: ReadonlyArray<ChildSummaryListItem>;
   threadRef: ScopedThreadRef;
-  repositoryIdentity: RepositoryIdentity | null;
 }) {
   const summary = summarizeChildPullRequests(
     listed.map((child): ChildSessionRow => ({
@@ -96,7 +93,6 @@ function ChildPullRequests({
       crossMachine: child.environmentId !== undefined && child.environmentId !== environmentId,
     })),
   );
-  const repository = sourceControlClients.repositorySelector(repositoryIdentity);
   return (
     <>
       <ThreadDetailsZoneSubhead>子会话开的 PR</ThreadDetailsZoneSubhead>
@@ -111,15 +107,7 @@ function ChildPullRequests({
           <div role="list" aria-label="子会话开的 PR" data-child-pull-requests>
             {summary.rows.map((row) => (
               <div role="listitem" key={row.key}>
-                <ChildPullRequestRowView
-                  row={row}
-                  url={
-                    repository === null
-                      ? null
-                      : projectChangeRequestUrl(repositoryIdentity, repository, row.number)
-                  }
-                  threadRef={threadRef}
-                />
+                <ChildPullRequestRowView row={row} threadRef={threadRef} />
               </div>
             ))}
           </div>
@@ -150,8 +138,6 @@ export function ThreadDetailsChanges(props: {
   onOpenChanges?: (() => void) | undefined;
   /** True when `children` will render a row, so a session without file changes still shows. */
   hasExtras: boolean;
-  /** The project's repository, to build a pull request's page address. */
-  repositoryIdentity: RepositoryIdentity | null;
   children?: ReactNode;
 }) {
   const threadRef = scopeThreadRef(props.environmentId, props.threadId);
@@ -315,7 +301,6 @@ export function ThreadDetailsChanges(props: {
           environmentId={props.environmentId}
           listed={listedChildren}
           threadRef={threadRef}
-          repositoryIdentity={props.repositoryIdentity}
         />
       ) : null}
       {childrenFailed && !isCommander ? (
