@@ -150,6 +150,43 @@ it("reports a rejected merge and stays on the fork", async () => {
   expect(screen.router?.state.location.pathname).toBe("/environment/fork");
 });
 
+it.each([
+  ["merge", "无法合并回去", "合并回原会话"],
+  ["disconnect", "无法断开智能体会话", "断开智能体会话"],
+])("clears the previous %s error after a successful retry", async (action, title, item) => {
+  setup();
+  if (action === "disconnect") {
+    const projection = state.projection as {
+      thread: { activeProviderThreadId: string };
+      providerThreads: unknown[];
+      providerSessions: unknown[];
+    };
+    projection.thread.activeProviderThreadId = "pt";
+    projection.providerThreads = [{ id: "pt", appThreadId: threadId, providerSessionId: "ps" }];
+    projection.providerSessions = [{ id: "ps", status: "ready" }];
+  }
+  await using screen = await render(header(), { router: "/environment/fork" });
+
+  const runAction = async () => {
+    await screen.getByRole("button", { name: "会话关系" }).click();
+    await page.getByRole("menuitem", { name: item }).click();
+  };
+
+  await runAction();
+  await expect.element(page.getByText(title, { exact: true })).toBeVisible();
+  expect(screen.router?.state.location.pathname).toBe("/environment/fork");
+
+  state.commandSucceeds = true;
+  await runAction();
+
+  await expect.element(page.getByText(title, { exact: true })).not.toBeInTheDocument();
+  await vi.waitFor(() => {
+    expect(screen.router?.state.location.pathname).toBe(
+      action === "merge" ? "/environment/source" : "/environment/fork",
+    );
+  });
+});
+
 it("disables merging and says why while the fork has no run", async () => {
   setup();
   (state.projection as { runs: unknown[] }).runs = [];

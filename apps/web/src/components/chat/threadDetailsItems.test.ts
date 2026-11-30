@@ -1,3 +1,5 @@
+import { ClientSettingsSchema } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -6,6 +8,7 @@ import {
   THREAD_DETAILS_ITEMS,
 } from "./threadDetailsItems";
 
+const decodeClientSettings = Schema.decodeSync(ClientSettingsSchema);
 const usage = THREAD_DETAILS_ITEMS.find((item) => item.id === "usage")!;
 const automations = THREAD_DETAILS_ITEMS.find((item) => item.id === "automations")!;
 
@@ -35,4 +38,18 @@ describe("thread details items", () => {
     const hidden = { threadDetailsItems: { automations: false }, threadDetailsUsageEnabled: false };
     expect(setThreadDetailsItem(hidden, automations, true)).toEqual({});
   });
+
+  it.each([true, false])(
+    "decodes settings saved with the retired lineage item (%s) and ignores it",
+    (saved) => {
+      const settings = decodeClientSettings({
+        threadDetailsItems: { lineage: saved, usage: true },
+      });
+      expect(settings.threadDetailsItems).toEqual({ lineage: saved, usage: true });
+      const visibility = resolveThreadDetailsVisibility(settings);
+      expect(Object.keys(visibility)).not.toContain("lineage");
+      expect(visibility.usage).toBe(true);
+      expect(THREAD_DETAILS_ITEMS.map((item) => item.id)).not.toContain("lineage");
+    },
+  );
 });
