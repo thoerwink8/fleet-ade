@@ -1176,10 +1176,13 @@ it.effect("a failed refresh reports the failure and the next refresh retries and
 
 it.effect("refresh with the activity row switched off calls nothing and answers off", () => {
   const calls = { complete: 0 };
-  const { database, assist } = refreshAssistLayer({}, () => {
-    calls.complete += 1;
-    return Effect.succeed("{}");
-  });
+  const { database, assist } = refreshAssistLayer(
+    { commandAssist: { drift: { enabled: true, modelSelection: null } } },
+    () => {
+      calls.complete += 1;
+      return Effect.succeed("{}");
+    },
+  );
   return Effect.gen(function* () {
     const internal = yield* ChildSessionSummaryInternal;
     const summary = yield* ChildSessionSummary;

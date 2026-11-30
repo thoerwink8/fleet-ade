@@ -1143,6 +1143,7 @@ export class ChildSessionSummary extends Context.Service<
               projectId: yield* projectIdOf(row.threadId),
             })),
           };
+          if (detail.summaryState === "off") return detail;
           yield* scheduleAssist({
             facts: {
               threadId: row.threadId,
