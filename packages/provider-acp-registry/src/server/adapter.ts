@@ -137,6 +137,9 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
   const flavor: AcpAdapterV2Flavor = {
     driver: ACP_REGISTRY_PROVIDER,
     capabilities: AcpProviderCapabilitiesV2,
+    // Totals say, per frame, whether input contains cache. No one convention fits every agent.
+    reportsPerTurnPromptUsage: true,
+    detectPromptUsageConvention: true,
     customModels: readCustomModelEntries(options.settings.customModels).map((entry) => entry.slug),
     ...(isOmp && options.settings.stdioMcpServers.length > 0
       ? {

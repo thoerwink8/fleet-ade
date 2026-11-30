@@ -1,4 +1,5 @@
 import { shouldShowOpenInPicker } from "./chat/OpenInPicker.logic";
+import { summarizeTurnWork } from "./chat/workStepSentence.logic";
 import {
   boundAttachmentIds,
   buildExpiredTerminalContextToastCopy,
@@ -7,6 +8,7 @@ import {
   snapshotComposerSend,
   withMessageContext,
   deriveAvailableRevertTurnCounts,
+  deriveBackgroundWorkIndex,
   deriveThreadPendingBackgroundTasks,
 } from "./ChatView.logic";
 import {
@@ -1816,5 +1818,83 @@ describe("threadErrorIsServerRuntime", () => {
         runtimeError: "E",
       }),
     ).toBe(false);
+  });
+});
+
+describe("deriveBackgroundWorkIndex", () => {
+  const base = makeThreadProjectionFixture();
+  const claudeProjection = (rosterStatus: string | null, turnItemStatus = "completed") =>
+    ({
+      ...base,
+      runs: [{ id: RunId.make("run-1"), ordinal: 1, status: "completed", completedAt: null }],
+      providerThreads: [
+        {
+          id: "provider-thread-1",
+          providerInstanceId: base.thread.providerInstanceId,
+          pendingBackgroundTasks:
+            rosterStatus === null
+              ? []
+              : [
+                  {
+                    taskId: "bg-task-1",
+                    kind: "command",
+                    nativeItemId: "toolu-bg",
+                    status: rosterStatus,
+                  },
+                ],
+          completedBackgroundTasks: [],
+        },
+      ],
+      // Claude answers the Bash call at once, so its command item reads completed while it runs.
+      turnItems: [
+        {
+          id: TurnItemId.make("item-bg"),
+          type: "command_execution",
+          status: turnItemStatus,
+          title: null,
+          runId: RunId.make("run-1"),
+          nativeItemRef: { nativeId: "toolu-bg" },
+          input: "pnpm dev",
+        },
+      ],
+    }) as unknown as ReturnType<typeof makeThreadProjectionFixture>;
+  const bgCommand = {
+    id: "item-bg",
+    itemType: "command_execution",
+    toolLifecycleStatus: "completed",
+    structuredPayload: {
+      type: "command_execution",
+      id: "item-bg",
+      nativeItemRef: { nativeId: "toolu-bg" },
+    },
+  } as never;
+
+  it("reports a Claude background Bash that is still on the roster as still running", () => {
+    const index = deriveBackgroundWorkIndex(claudeProjection("running"));
+    expect(summarizeTurnWork([bgCommand], index)).toBe("1 个后台任务仍在运行");
+  });
+
+  it.each([
+    ["pending", "1 个后台任务仍在运行"],
+    ["waiting", "1 个后台任务仍在运行"],
+    ["completed", "完成 1 个后台任务"],
+    ["failed", "1 个后台任务无法完成"],
+    ["cancelled", "1 个后台任务无法完成"],
+    ["interrupted", "1 个后台任务无法完成"],
+  ])("reads a roster status of %s as 「%s」", (status, sentence) => {
+    expect(
+      summarizeTurnWork([bgCommand], deriveBackgroundWorkIndex(claudeProjection(status))),
+    ).toBe(sentence);
+  });
+
+  it("keeps a running task listed by the task area even when the roster does not name it", () => {
+    const withoutRoster = claudeProjection(null, "running");
+    expect(summarizeTurnWork([bgCommand], deriveBackgroundWorkIndex(withoutRoster))).toBe(
+      "1 个后台任务仍在运行",
+    );
+  });
+
+  it("is undefined without a projection", () => {
+    expect(deriveBackgroundWorkIndex(null)).toBeUndefined();
   });
 });

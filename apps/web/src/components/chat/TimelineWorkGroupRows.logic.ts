@@ -26,8 +26,8 @@ export function formatAgentOutputSilence(silenceSinceIso: string, nowMs: number)
   if (!Number.isFinite(startedAtMs)) return null;
   const silentMs = nowMs - startedAtMs;
   if (silentMs < AGENT_OUTPUT_SILENCE_MS) return null;
-  const seconds = Math.floor(silentMs / 1000);
-  return `智能体 ${seconds} 秒没有输出。可能连不上网，检查 设置→通用→网络。`;
+  // Whole minutes, so the line changes once a minute and never claims the agent is stuck.
+  return `已 ${Math.floor(silentMs / 60_000)} 分钟无输出`;
 }
 
 export function agentOutputSilenceSince(input: {

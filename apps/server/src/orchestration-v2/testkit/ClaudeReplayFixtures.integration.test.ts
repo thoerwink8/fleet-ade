@@ -154,6 +154,11 @@ describe("Claude Agent SDK replay fixtures", () => {
                   JSON.stringify(item.input).includes("SUB_DONE_1"),
               );
             assert.exists(command);
+            // The agent's own description of the command rides on the item, not in its title.
+            assert.equal(
+              command.type === "command_execution" ? command.description : undefined,
+              "Sleep 3 seconds then echo SUB_DONE_1",
+            );
             const streamed = result.commandOutput?.get(command.id);
             assert.exists(streamed, "the subagent's command must stream its output");
             assert.include(streamed.output.text, "SUB_DONE_1");

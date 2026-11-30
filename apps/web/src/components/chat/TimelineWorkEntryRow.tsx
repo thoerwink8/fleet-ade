@@ -51,6 +51,7 @@ import {
   workEntryReadOutput,
 } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
+import { describeWorkStep } from "./workStepSentence.logic";
 import { classifyProviderError } from "./providerErrorClassification";
 import { ErrorDetailsDisclosure } from "./ErrorDetailsDisclosure";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
@@ -431,7 +432,14 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const previewText = isReasoning
     ? reasoningSummaryLine ||
       (workEntry.toolLifecycleStatus === "inProgress" ? "正在思考" : "已思考")
-    : questionHeading || (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot));
+    : questionHeading ||
+      (displayLabel ??
+        (workLogEntryIsToolLike(workEntry) && workEntry.tone === "tool"
+          ? describeWorkStep(workEntry, {
+              active: false,
+              fallbackLabel: workEntryDisplayLabel(workEntry, workspaceRoot),
+            })
+          : workEntryDisplayLabel(workEntry, workspaceRoot)));
   const answerPreview =
     workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
       ? getQuestionAnswerPreview(workEntry.questionAnswer)
@@ -562,7 +570,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                 "min-w-0",
                 "truncate",
                 headingClass,
-                isCommandEntry && "chat-command-text font-mono",
+                isCommandEntry &&
+                  previewText === (workEntry.command ?? "").trim() &&
+                  "chat-command-text font-mono",
               )}
             >
               {isReasoning ? (
