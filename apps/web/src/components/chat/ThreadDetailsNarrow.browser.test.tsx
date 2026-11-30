@@ -97,6 +97,10 @@ function commanderWithChildren(name: string, count = 8) {
     prNumber: null,
     outlook: null,
     handback: null,
+    summaryState: "off",
+    activityNote: null,
+    drift: null,
+    summaryFailure: null,
   };
   return {
     thread: {

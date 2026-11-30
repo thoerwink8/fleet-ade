@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { ChildSummaryListItem } from "./childSummary.ts";
+import { ChildSummaryDetail, ChildSummaryListItem } from "./childSummary.ts";
 
 const decode = Schema.decodeUnknownSync(ChildSummaryListItem);
+const decodeDetail = Schema.decodeUnknownSync(ChildSummaryDetail);
 
 const legacyRow = {
   threadId: "thread:child",
@@ -56,5 +57,24 @@ describe("ChildSummaryListItem", () => {
       title: "child session pull request rows",
       isDraft: true,
     });
+  });
+});
+
+describe("ChildSummaryDetail", () => {
+  it("decodes a detail from a server that sends no assist state", () => {
+    const decoded = decodeDetail({
+      ...legacyRow,
+      goal: "把登录改好",
+      avoid: "没有写别碰",
+      files: [],
+      latestCommand: null,
+      branch: null,
+      prNumber: null,
+      outlook: null,
+    });
+    expect(decoded.summaryState).toBe("unknown");
+    expect(decoded.activityNote).toBeNull();
+    expect(decoded.drift).toBeNull();
+    expect(decoded.summaryFailure).toBeNull();
   });
 });
