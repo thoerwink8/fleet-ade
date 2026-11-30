@@ -95,7 +95,20 @@ export const ChildSummaryListItem = Schema.Struct({
 });
 export type ChildSummaryListItem = typeof ChildSummaryListItem.Type;
 
-/** Hover payload. CommandAssist fills `outlook`; null while the row is off, the call failed, or nothing ran yet. */
+export const ChildSummaryState = Schema.Literals(["unknown", "off", "none", "ready", "failed"]);
+export type ChildSummaryState = typeof ChildSummaryState.Type;
+
+/** Why the last summary call did not land; the values `CommandAssistRunResult.failed.reason` takes. */
+export const ChildSummaryFailure = Schema.Literals(["调用失败", "超时"]);
+export type ChildSummaryFailure = typeof ChildSummaryFailure.Type;
+
+const nullOnOldServers = <S extends Schema.Top>(schema: S) =>
+  Schema.NullOr(schema).pipe(Schema.withDecodingDefault(Effect.succeed(null)));
+
+/**
+ * Detail payload. CommandAssist fills the assist fields; a row that is off sends them null and
+ * `summaryState: "off"`. A server that predates them decodes as "unknown" with nulls.
+ */
 export const ChildSummaryDetail = Schema.Struct({
   ...ChildSummaryListItem.fields,
   goal: Schema.String,
@@ -108,6 +121,14 @@ export const ChildSummaryDetail = Schema.Struct({
   outlook: Schema.NullOr(Schema.String),
   /** Written by hand-back. Null until that check runs. */
   handback: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  summaryState: ChildSummaryState.pipe(
+    Schema.withDecodingDefault(Effect.succeed("unknown" as const)),
+  ),
+  /** The one sentence the model wrote about what the child is doing. */
+  activityNote: nullOnOldServers(Schema.String),
+  /** Why the child looks off goal; null when none, when marked a false positive, or when the row is off. */
+  drift: nullOnOldServers(Schema.String),
+  summaryFailure: nullOnOldServers(ChildSummaryFailure),
 });
 export type ChildSummaryDetail = typeof ChildSummaryDetail.Type;
 

@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CHILD_SUMMARY_PAGE_SIZE,
+  DEFAULT_SERVER_SETTINGS,
   ChildSummaryCursorError,
   CommandId,
   EnvironmentId,
@@ -14,6 +15,7 @@ import {
   RunId,
   ThreadId,
   type ChildSummaryStreamEvent,
+  type ServerSettings,
   type OrchestrationV2DomainEvent,
   type ServerProvider,
   type OrchestrationV2StoredEvent,
@@ -753,36 +755,6 @@ it.effect("worker keeps completion newer than a blocked startup scan", () =>
   }),
 );
 
-it.effect("reads outlook from command assist and leaves the child phase alone", () => {
-  const database = SqlitePersistence.layerMemory;
-  return Effect.gen(function* () {
-    const internal = yield* ChildSessionSummaryInternal;
-    const summary = yield* ChildSessionSummary;
-    const sql = yield* SqlClient.SqlClient;
-    const parent = ThreadId.make("thread:outlook-parent");
-    const child = ThreadId.make("thread:outlook-child");
-    yield* internal.note(factsFor(child, parent, 0));
-    const before = yield* summary.detail({ threadId: child });
-    assert.ok(before !== null);
-    assert.strictEqual(before.outlook, null);
-    yield* sql`
-      INSERT INTO command_assist_state (thread_id, state_json, updated_at)
-      VALUES (
-        ${child},
-        ${JSON.stringify({ outlook: "会改 parser.ts，加 3 行" })},
-        ${"2026-11-23T00:00:00.000Z"}
-      )
-    `;
-    const after = yield* summary.detail({ threadId: child });
-    assert.ok(after !== null);
-    assert.strictEqual(after.outlook, "会改 parser.ts，加 3 行");
-    assert.strictEqual(after.phase, before.phase);
-    assert.strictEqual(after.reason, before.reason);
-  }).pipe(
-    Effect.provide(Layer.merge(ChildSessionSummary.layer.pipe(Layer.provide(database)), database)),
-  );
-});
-
 const assistProjectId = ProjectId.make("project:mcp-test");
 
 const seedAssistWorkspace = (threadId: ThreadId, parentThreadId: ThreadId) =>
@@ -1034,6 +1006,15 @@ it.effect("detail triggers one observe with the row opened when activity is on",
       tidy: () => Effect.die("tidy is not part of this test"),
       considerPatrol: () => Effect.die("patrol is not part of this test"),
       read: () => Effect.die("read is not part of this test"),
+      readDetail: () =>
+        Effect.succeed({
+          summaryState: "none",
+          activityNote: null,
+          outlook: null,
+          drift: null,
+          handback: null,
+          summaryFailure: null,
+        }),
       activityOrDriftEnabled: () => Effect.succeed(gate.enabled),
       patrolEnabled: () => Effect.succeed(false),
     }),
@@ -1343,6 +1324,12 @@ it.effect(
           assert.strictEqual(detail.branch, "local/118-fleet-row");
           assert.strictEqual(detail.commit, "deadbeef1234");
           assert.strictEqual(detail.goal, "Run parser suite on Linux Box");
+          assert.strictEqual(detail.summaryState, "off");
+          assert.strictEqual(detail.activityNote, null);
+          assert.strictEqual(detail.outlook, null);
+          assert.strictEqual(detail.drift, null);
+          assert.strictEqual(detail.handback, null);
+          assert.strictEqual(detail.summaryFailure, null);
         }).pipe(Effect.provide(appLayer));
       }),
     ),
@@ -1793,4 +1780,245 @@ it.effect(
         }).pipe(Effect.provide(fullLayer));
       }),
     ),
+);
+
+const detailReply = JSON.stringify({
+  activity: "在改 a.ts",
+  drift: "碰了不该碰的",
+  outlook: "会改 1 个文件",
+});
+
+const assistRows = (activity: boolean, drift: boolean, handback = false) => ({
+  ...DEFAULT_SERVER_SETTINGS.commandAssist,
+  activity: { enabled: activity, modelSelection: null },
+  drift: { enabled: drift, modelSelection: null },
+  handback: { enabled: handback, modelSelection: null },
+});
+
+const detailStack = (
+  complete: CommandAssist.CommandAssistModel["Service"]["complete"],
+  overrides: Parameters<typeof ServerSettingsService.layerTest>[0],
+  options: { readonly noModel?: boolean } = {},
+) => {
+  const database = SqlitePersistence.layerMemory;
+  const live = ServerSettingsService.layerTest(overrides);
+  // The test settings refuse a null text-generation model, so the missing model is shown at read time.
+  const settings = options.noModel
+    ? Layer.effect(
+        ServerSettingsService.ServerSettingsService,
+        Effect.gen(function* () {
+          const real = yield* ServerSettingsService.ServerSettingsService;
+          return ServerSettingsService.ServerSettingsService.of({
+            ...real,
+            getSettings: real.getSettings.pipe(
+              Effect.map(
+                (all) =>
+                  ({ ...all, textGenerationModelSelection: null }) as unknown as ServerSettings,
+              ),
+            ),
+          });
+        }),
+      ).pipe(Layer.provide(live))
+    : live;
+  const assist = CommandAssist.layer.pipe(
+    Layer.provide(Layer.succeed(CommandAssist.CommandAssistModel, { complete })),
+    Layer.provide(settings),
+    Layer.provide(database),
+  );
+  const services = Layer.mergeAll(assist, database, settings);
+  return Layer.merge(ChildSessionSummary.layer.pipe(Layer.provide(services)), services);
+};
+
+// Same facts the detail read hands to observe, so its own call lands on the cached key and writes nothing.
+const seedDetailChild = (child: ThreadId, parent: ThreadId) =>
+  Effect.gen(function* () {
+    const internal = yield* ChildSessionSummaryInternal;
+    const summary = yield* ChildSessionSummary;
+    const assist = yield* CommandAssist.CommandAssist;
+    yield* assistSeeds(child, parent, "detail-run");
+    yield* internal.note(factsFor(child, parent, 0));
+    yield* assist.rememberDispatch({
+      threadId: child,
+      goal: "修好解析",
+      avoid: null,
+      testCommands: null,
+    });
+    const row = (yield* summary.list({ threadId: parent })).children[0];
+    assert.ok(row !== undefined);
+    return (patch: Partial<CommandAssist.CommandAssistFacts> = {}) =>
+      assist.observe({
+        threadId: child,
+        projectId: assistProjectId,
+        cwd: "/work/child-repo",
+        runId: "detail-run",
+        opened: true,
+        stepCount: 0,
+        silence: false,
+        goal: "修好解析",
+        avoid: "",
+        activity: row.activity,
+        files: [],
+        latestCommand: null,
+        additions: 0,
+        deletions: 0,
+        childPhase: "在跑",
+        ...patch,
+      });
+  });
+
+it.effect(
+  "detail carries the summary while the activity row is on and drops it when it is off",
+  () =>
+    Effect.gen(function* () {
+      const summary = yield* ChildSessionSummary;
+      const settings = yield* ServerSettingsService.ServerSettingsService;
+      const parent = ThreadId.make("thread:detail-a-parent");
+      const child = ThreadId.make("thread:detail-a-child");
+      const observe = yield* seedDetailChild(child, parent);
+      const empty = yield* summary.detail({ threadId: child });
+      assert.strictEqual(empty?.summaryState, "none");
+      yield* observe();
+      const on = yield* summary.detail({ threadId: child });
+      assert.ok(on !== null);
+      assert.strictEqual(on.summaryState, "ready");
+      assert.strictEqual(on.activityNote, "在改 a.ts");
+      assert.strictEqual(on.outlook, "会改 1 个文件");
+      assert.strictEqual(on.summaryFailure, null);
+      yield* settings.updateSettings({ commandAssist: assistRows(false, false) });
+      const off = yield* summary.detail({ threadId: child });
+      assert.ok(off !== null);
+      assert.strictEqual(off.summaryState, "off");
+      assert.strictEqual(off.activityNote, null);
+      assert.strictEqual(off.outlook, null);
+      assert.strictEqual(off.summaryFailure, null);
+      assert.strictEqual(off.phase, on.phase);
+      assert.strictEqual(off.reason, on.reason);
+      assert.strictEqual(off.revision, on.revision);
+      assert.strictEqual(empty?.phase, on.phase);
+    }).pipe(
+      Effect.provide(
+        detailStack(() => Effect.succeed(detailReply), { commandAssist: assistRows(true, false) }),
+      ),
+    ),
+);
+
+it.effect("detail reads the switches of the project the child belongs to", () =>
+  Effect.gen(function* () {
+    const summary = yield* ChildSessionSummary;
+    const parent = ThreadId.make("thread:detail-project-parent");
+    const child = ThreadId.make("thread:detail-project-child");
+    const observe = yield* seedDetailChild(child, parent);
+    yield* observe();
+    const detail = yield* summary.detail({ threadId: child });
+    assert.strictEqual(detail?.summaryState, "off");
+    assert.strictEqual(detail?.activityNote, null);
+    assert.strictEqual(detail?.drift, null);
+  }).pipe(
+    Effect.provide(
+      detailStack(() => Effect.succeed(detailReply), {
+        commandAssist: assistRows(true, true),
+        projectSettingsOverrides: {
+          [assistProjectId]: { commandAssist: assistRows(false, false) },
+        },
+      }),
+    ),
+  ),
+);
+
+it.effect(
+  "detail gives the drift reason only while the drift row is on and the input is not marked",
+  () =>
+    Effect.gen(function* () {
+      const summary = yield* ChildSessionSummary;
+      const settings = yield* ServerSettingsService.ServerSettingsService;
+      const assist = yield* CommandAssist.CommandAssist;
+      const parent = ThreadId.make("thread:detail-b-parent");
+      const child = ThreadId.make("thread:detail-b-child");
+      const observe = yield* seedDetailChild(child, parent);
+      yield* observe();
+      const on = yield* summary.detail({ threadId: child });
+      assert.strictEqual(on?.drift, "碰了不该碰的");
+      yield* settings.updateSettings({ commandAssist: assistRows(true, false) });
+      assert.strictEqual((yield* summary.detail({ threadId: child }))?.drift, null);
+      yield* settings.updateSettings({ commandAssist: assistRows(true, true) });
+      yield* summary.markDriftFalsePositive({ threadId: child });
+      // Twenty more steps ask again on the same input, so the drift comes back under the marked key.
+      yield* observe({ stepCount: 20 });
+      assert.strictEqual((yield* assist.read(child)).drift, "碰了不该碰的");
+      assert.strictEqual((yield* summary.detail({ threadId: child }))?.drift, null);
+    }).pipe(
+      Effect.provide(
+        detailStack(() => Effect.succeed(detailReply), { commandAssist: assistRows(true, true) }),
+      ),
+    ),
+);
+
+it.effect(
+  "detail hides the hand-back line when its row is off, and keeps the query half without a model",
+  () =>
+    Effect.gen(function* () {
+      const summary = yield* ChildSessionSummary;
+      const settings = yield* ServerSettingsService.ServerSettingsService;
+      const assist = yield* CommandAssist.CommandAssist;
+      const parent = ThreadId.make("thread:detail-c-parent");
+      const child = ThreadId.make("thread:detail-c-child");
+      yield* seedDetailChild(child, parent);
+      yield* assist.handback({
+        threadId: child,
+        projectId: assistProjectId,
+        cwd: "/work/child-repo",
+        prExists: false,
+        headOnBranch: null,
+        report: "做完了",
+        childPhase: "做完",
+      });
+      const noModel = yield* summary.detail({ threadId: child });
+      assert.ok(noModel?.handback?.includes("没有给测试基准"));
+      yield* settings.updateSettings({ commandAssist: assistRows(false, false, false) });
+      const off = yield* summary.detail({ threadId: child });
+      assert.strictEqual(off?.handback, null);
+    }).pipe(
+      Effect.provide(
+        detailStack(
+          () => Effect.die("no model is configured"),
+          { commandAssist: assistRows(false, false, true) },
+          { noModel: true },
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "detail says failed with the reason and the old sentence, then ready once a call lands",
+  () => {
+    const model = { fail: false };
+    return Effect.gen(function* () {
+      const summary = yield* ChildSessionSummary;
+      const parent = ThreadId.make("thread:detail-d-parent");
+      const child = ThreadId.make("thread:detail-d-child");
+      const observe = yield* seedDetailChild(child, parent);
+      yield* observe();
+      model.fail = true;
+      yield* observe({ stepCount: 20 });
+      const failed = yield* summary.detail({ threadId: child });
+      assert.ok(failed !== null);
+      assert.strictEqual(failed.summaryState, "failed");
+      assert.strictEqual(failed.summaryFailure, "调用失败");
+      assert.strictEqual(failed.activityNote, "在改 a.ts");
+      assert.strictEqual(failed.outlook, null);
+      model.fail = false;
+      yield* observe();
+      const ready = yield* summary.detail({ threadId: child });
+      assert.strictEqual(ready?.summaryState, "ready");
+      assert.strictEqual(ready?.summaryFailure, null);
+      assert.strictEqual(ready?.activityNote, "在改 a.ts");
+    }).pipe(
+      Effect.provide(
+        detailStack(
+          () => (model.fail ? Effect.fail({ reason: "调用失败" }) : Effect.succeed(detailReply)),
+          { commandAssist: assistRows(true, false) },
+        ),
+      ),
+    );
+  },
 );

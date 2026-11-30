@@ -395,6 +395,10 @@ export function deriveChildSummary(facts: SummaryFacts, nowMs: number): DerivedC
       prNumber: facts.pr?.number ?? null,
       outlook: null,
       handback: null,
+      summaryState: "off",
+      activityNote: null,
+      drift: null,
+      summaryFailure: null,
     },
     idleEligible: idleEligible && phase === "在做",
   };
@@ -577,6 +581,10 @@ export function deriveRemoteChildSummary(facts: RemoteSummaryFacts): DerivedChil
       prNumber: null,
       outlook: null,
       handback: null,
+      summaryState: "off",
+      activityNote: null,
+      drift: null,
+      summaryFailure: null,
     },
     idleEligible: false,
   };

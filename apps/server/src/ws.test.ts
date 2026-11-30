@@ -213,6 +213,7 @@ const layerWsRpc = (...args: Parameters<typeof makeLayerWsRpc>) =>
           tidy: () => Effect.die("unused"),
           considerPatrol: () => Effect.die("unused"),
           read: () => Effect.die("unused"),
+          readDetail: () => Effect.die("unused"),
           activityOrDriftEnabled: () => Effect.die("unused"),
           patrolEnabled: () => Effect.die("unused"),
         }),
