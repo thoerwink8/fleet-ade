@@ -351,10 +351,10 @@ export function acpPerTurnPromptUsage(
   };
 }
 
-// Which total a frame sums to says whether its input already contains the cache
-// counters and whether its output already contains reasoning. Readings that
-// disagree, or a total that matches none, return null: the caller stores null
-// rather than guess. Counters the frame omits count as zero.
+// Which total a frame sums to says where its cache and thought counters live,
+// but only among readings whose own premise holds: cache inside input must fit
+// inside input, thought inside output must fit inside output. Readings that
+// disagree, or a total that matches none, return null rather than guess.
 function acpPromptUsageByTotals(
   usage: EffectAcpSchema.Usage | null | undefined,
 ): EffectAcpSchema.Usage | null {
@@ -363,17 +363,38 @@ function acpPromptUsageByTotals(
   if (![inputTokens, outputTokens, totalTokens].every(Number.isFinite)) return null;
   const thought = usage.thoughtTokens ?? 0;
   const cached = (usage.cachedReadTokens ?? 0) + (usage.cachedWriteTokens ?? 0);
+  const cacheFitsInsideInput = cached <= inputTokens;
+  const thoughtFitsInsideOutput = thought <= outputTokens;
   const readings = [
-    { inputIncludesCache: true, outputIncludesThought: true },
-    { inputIncludesCache: true, outputIncludesThought: false },
-    { inputIncludesCache: false, outputIncludesThought: true },
-    { inputIncludesCache: false, outputIncludesThought: false },
-  ]
-    .map((reading) => ({
-      inputTokens: reading.inputIncludesCache ? inputTokens : inputTokens + cached,
-      outputTokens: reading.outputIncludesThought ? outputTokens : outputTokens + thought,
-    }))
-    .filter((reading) => reading.inputTokens + reading.outputTokens === totalTokens);
+    ...(cacheFitsInsideInput
+      ? [
+          {
+            inputTokens,
+            outputTokens: outputTokens + thought,
+            comparedTokens: inputTokens + outputTokens + thought,
+          },
+          {
+            inputTokens,
+            outputTokens: outputTokens + thought,
+            comparedTokens: inputTokens + outputTokens,
+          },
+        ]
+      : []),
+    ...(thoughtFitsInsideOutput
+      ? [
+          {
+            inputTokens: inputTokens + cached,
+            outputTokens,
+            comparedTokens: inputTokens + cached + outputTokens,
+          },
+          {
+            inputTokens: inputTokens + cached,
+            outputTokens: outputTokens + thought,
+            comparedTokens: inputTokens + cached + outputTokens + thought,
+          },
+        ]
+      : []),
+  ].filter((reading) => reading.comparedTokens === totalTokens);
   const [agreed] = readings;
   if (agreed === undefined) return null;
   if (

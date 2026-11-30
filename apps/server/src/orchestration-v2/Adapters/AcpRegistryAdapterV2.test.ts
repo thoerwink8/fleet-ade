@@ -486,7 +486,7 @@ describe("AcpRegistryAdapterV2", () => {
       assert.equal(row.uncachedInputTokens, 65);
       assert.equal(row.cachedInputTokens, 30);
       assert.equal(row.cacheCreationTokens, 5);
-      assert.equal(row.outputTokens, 40);
+      assert.equal(row.outputTokens, 50);
       assert.equal(row.reasoningTokens, 10);
       assert.isNull(row.durationMs);
       assert.isNull(row.reportedCostUsd);
@@ -494,6 +494,7 @@ describe("AcpRegistryAdapterV2", () => {
       assert.equal(snapshot?.cachedInputTokens, 30);
       assert.equal(snapshot?.cacheCreationTokens, 5);
       assert.equal(snapshot?.reasoningTokens, 10);
+      assert.equal(snapshot?.outputTokens, 50);
       assertTurnTokenUsageMatchesRow({ row, snapshot });
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
@@ -669,11 +670,65 @@ describe("AcpRegistryAdapterV2", () => {
       assert.equal(row.uncachedInputTokens, 200);
       assert.equal(row.cachedInputTokens, 800);
       assert.isNull(row.cacheCreationTokens);
-      assert.equal(row.outputTokens, 50);
+      assert.equal(row.outputTokens, 80);
       assert.equal(row.reasoningTokens, 30);
       assert.equal(snapshot?.inputTokens, 1000);
-      assert.equal(snapshot?.outputTokens, 50);
+      assert.equal(snapshot?.outputTokens, 80);
       assertTurnTokenUsageMatchesRow({ row, snapshot });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // A thinking frame whose thoughts exceed its candidates cannot be one where
+  // output already contains them, so the stored output gains the thought share.
+  const thinkingGeminiCliUsage = {
+    totalTokens: 12200,
+    inputTokens: 12000,
+    outputTokens: 200,
+    thoughtTokens: 1500,
+    cachedReadTokens: 8000,
+  } satisfies Usage;
+  // cached=0 makes input+output identical for cache-inside and cache-outside
+  // readings while their stored outputs differ, so nothing may be guessed.
+  const thoughtInsideOutsideCollisionUsage = {
+    totalTokens: 1050,
+    inputTokens: 1000,
+    outputTokens: 50,
+    thoughtTokens: 30,
+  } satisfies Usage;
+  // Cache counters larger than input can only fit inside it, so no cache-inside
+  // reading may compete and input+output=403 matches nothing.
+  const cacheExceedsInputUsage = {
+    totalTokens: 403,
+    inputTokens: 3,
+    outputTokens: 400,
+    cachedReadTokens: 50000,
+    cachedWriteTokens: 2000,
+  } satisfies Usage;
+
+  it.effect("counts thoughts inside output when they exceed the frame's output", () =>
+    Effect.gen(function* () {
+      const { row, snapshot } = yield* recordedPromptUsage(thinkingGeminiCliUsage);
+      assert.equal(row.uncachedInputTokens, 4000);
+      assert.equal(row.cachedInputTokens, 8000);
+      assert.isNull(row.cacheCreationTokens);
+      assert.equal(row.outputTokens, 1700);
+      assert.equal(row.reasoningTokens, 1500);
+      assert.equal(snapshot?.inputTokens, 12000);
+      assert.equal(snapshot?.outputTokens, 1700);
+      assert.equal(snapshot?.reasoningTokens, 1500);
+      assertTurnTokenUsageMatchesRow({ row, snapshot });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stores a frame readable as thought inside or outside output as null", () =>
+    Effect.gen(function* () {
+      assertNoUsablePromptUsage(yield* recordedPromptUsage(thoughtInsideOutsideCollisionUsage));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stores a frame whose cache counters exceed input as null", () =>
+    Effect.gen(function* () {
+      assertNoUsablePromptUsage(yield* recordedPromptUsage(cacheExceedsInputUsage));
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
