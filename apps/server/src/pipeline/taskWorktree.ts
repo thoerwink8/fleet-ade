@@ -42,12 +42,14 @@ export const prepareTaskWorktree = Effect.fn("taskWorktree.prepare")(function* <
     readonly remoteBranches: ReadonlyArray<string>;
     readonly checkouts: ReadonlyMap<string, WorktreeCheckout>;
     readonly divergence: "keep" | "reject";
+    /** Reject mode only: the `<prefix>/<issue>` branch to fall back to when the task branch was never pushed. */
+    readonly rootBranch?: string | null;
     readonly onRemoteReadable: Effect.Effect<void, E, R>;
   },
 ) {
   const { cwd, branch, existing, remoteBranches, checkouts } = input;
   const occupied = checkouts.get(branch);
-  if (occupied !== undefined && !occupied.prunable) {
+  if (occupied !== undefined && !occupied.prunable && input.divergence === "keep") {
     return { kind: "reused" as const, path: occupied.path };
   }
   if (occupied !== undefined) {
@@ -71,6 +73,56 @@ export const prepareTaskWorktree = Effect.fn("taskWorktree.prepare")(function* <
   }
   yield* input.onRemoteReadable;
   const remoteHead = remoteHeadExit.value;
+  let rejectBase: { readonly commitSha: string; readonly remoteRefName: string } | null =
+    remoteHead;
+  if (input.divergence === "reject") {
+    if (remoteHead === null) {
+      // The task branch was never pushed: fall back to the root branch, then main.
+      // A candidate that is listed but unreadable fails closed rather than falling further.
+      const candidates = [input.rootBranch ?? null, "main"].filter(
+        (name): name is string => name !== null && name !== branch,
+      );
+      for (const name of candidates) {
+        const exit = yield* git.fetchWorktreeBaseCommit({ cwd, refName: name }).pipe(Effect.exit);
+        if (Exit.isFailure(exit)) return { kind: "unreadable" as const };
+        if (exit.value === null) {
+          if (remoteBranches.includes(name)) return { kind: "unreadable" as const };
+          continue;
+        }
+        rejectBase = exit.value;
+        break;
+      }
+      if (rejectBase === null) return { kind: "unreadable" as const };
+      // Local work on a branch the remote has never seen is not a baseline.
+      if (existing.includes(branch) && occupied === undefined) {
+        return { kind: "diverged" as const };
+      }
+    }
+    if (occupied !== undefined && !occupied.prunable && rejectBase !== null) {
+      const head = yield* driver
+        .execute({
+          operation: "DispatchSession.occupiedCheckoutHead",
+          cwd,
+          args: ["rev-parse", "--verify", `refs/heads/${branch}`],
+          allowNonZeroExit: true,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      const sha = head !== null && head.exitCode === 0 ? head.stdout.trim() : "";
+      const inChain =
+        sha.length > 0
+          ? yield* driver
+              .execute({
+                operation: "DispatchSession.occupiedCheckoutAncestor",
+                cwd,
+                args: ["merge-base", "--is-ancestor", sha, rejectBase.commitSha],
+                allowNonZeroExit: true,
+              })
+              .pipe(Effect.orElseSucceed(() => null))
+          : null;
+      if (inChain === null || inChain.exitCode !== 0) return { kind: "diverged" as const };
+      return { kind: "reused" as const, path: occupied.path };
+    }
+  }
   if (existing.includes(branch)) {
     if (remoteHead !== null) {
       const localSha = yield* driver
@@ -127,7 +179,7 @@ export const prepareTaskWorktree = Effect.fn("taskWorktree.prepare")(function* <
     return { kind: "created" as const, path: created.value.worktree.path };
   }
   const base =
-    remoteHead ??
+    rejectBase ??
     (yield* git
       .fetchWorktreeBaseCommit({ cwd, refName: "main" })
       .pipe(Effect.orElseSucceed(() => null)));

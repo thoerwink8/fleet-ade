@@ -24,10 +24,11 @@ import { PullRequestAdditions, layer as budgetLayer } from "./budget.ts";
 import * as ClaimLease from "./claimLease.ts";
 import * as FleetSummaryReporter from "../ledger/FleetSummaryReporter.ts";
 import * as DispatchSession from "./DispatchSession.ts";
+import * as SessionOpening from "./sessionOpening.ts";
 import { ELIGIBLE_LABEL, layer as issuesLayer, PipelineGitHubIssues } from "./GitHubIssues.ts";
 import { layerPortsDefault } from "./intakeGates.ts";
 import { PipelineRuns, PipelineUsage, layer as runsLayer } from "./PipelineRuns.ts";
-import { LOCAL_LABEL } from "./repoAllowlist.ts";
+import { LOCAL_LABEL, subtaskBranch } from "./repoAllowlist.ts";
 import { layer as inboxLayer } from "./SessionEndInbox.ts";
 
 const decodeSettings = Schema.decodeUnknownSync(ServerSettingsSchema);
@@ -288,7 +289,7 @@ describe("repo allowlist", () => {
       },
       listLocalBranchNames: () => Effect.succeed([]),
     } as unknown as GitWorkflowService.GitWorkflowService["Service"]);
-    const opener = Layer.succeed(DispatchSession.SessionOpener, {
+    const opener = Layer.succeed(SessionOpening.SessionOpener, {
       open: () =>
         Effect.sync(() => {
           created.opened += 1;
@@ -436,7 +437,7 @@ describe("repo allowlist", () => {
       },
       listLocalBranchNames: () => Effect.succeed([]),
     } as unknown as GitWorkflowService.GitWorkflowService["Service"]);
-    const opener = Layer.succeed(DispatchSession.SessionOpener, {
+    const opener = Layer.succeed(SessionOpening.SessionOpener, {
       open: (session) =>
         Effect.sync(() => {
           if (session.branch.startsWith("local/")) {
@@ -566,7 +567,7 @@ describe("repo allowlist", () => {
       },
       listLocalBranchNames: () => Effect.succeed([]),
     } as unknown as GitWorkflowService.GitWorkflowService["Service"]);
-    const opener = Layer.succeed(DispatchSession.SessionOpener, {
+    const opener = Layer.succeed(SessionOpening.SessionOpener, {
       open: () =>
         Effect.sync(() => {
           created.opened += 1;
@@ -638,5 +639,30 @@ describe("repo allowlist", () => {
       assert.match(run?.detail ?? "", /租约被接管/);
       assert.equal(run?.stuckReason, "会话失败");
     }).pipe(Effect.provide(session));
+  });
+});
+
+describe("subtaskBranch", () => {
+  const cases: ReadonlyArray<readonly [string, string, number, string, string]> = [
+    ["default repo", "thoerwink8/fleet-ade", 105, "s1", "pipeline/105.s1"],
+    ["other repo", "someone/else", 7, "build-2", "local/7.build-2"],
+    ["max length taskId", "someone/else", 7, "a".repeat(40), "local/7." + "a".repeat(40)],
+  ];
+  it.each(cases)("names the branch: %s", (_name, repo, issue, taskId, expected) => {
+    assert.strictEqual(subtaskBranch(repo, issue, taskId), expected);
+  });
+
+  const rejected: ReadonlyArray<readonly [string, string]> = [
+    ["empty", ""],
+    ["uppercase", "S1"],
+    ["underscore", "a_b"],
+    ["dot", "a.b"],
+    ["slash", "a/b"],
+    ["space", "a b"],
+    ["41 chars", "a".repeat(41)],
+    ["newline suffix", "s1\n"],
+  ];
+  it.each(rejected)("rejects taskId: %s", (_name, taskId) => {
+    assert.throws(() => subtaskBranch("someone/else", 7, taskId), /invalid subtask taskId/);
   });
 });

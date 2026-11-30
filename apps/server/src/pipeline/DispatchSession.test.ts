@@ -20,6 +20,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { PullRequestAdditions, layer as budgetLayer } from "./budget.ts";
 import * as DispatchSession from "./DispatchSession.ts";
+import * as SessionOpening from "./sessionOpening.ts";
 import { PipelineGitHubIssues, type PipelineIssue } from "./GitHubIssues.ts";
 import * as ClaimLease from "./claimLease.ts";
 import { PipelineRuns, PipelineUsage, layer as runsLayer } from "./PipelineRuns.ts";
@@ -82,7 +83,7 @@ interface PipelinePatch {
 }
 
 interface Handles {
-  readonly opened: Ref.Ref<ReadonlyArray<DispatchSession.DispatchedSession>>;
+  readonly opened: Ref.Ref<ReadonlyArray<SessionOpening.DispatchedSession>>;
   readonly created: Ref.Ref<ReadonlyArray<string>>;
   readonly visible: Ref.Ref<ReadonlyArray<PipelineIssue>>;
   readonly git: FakeWorktreeGit;
@@ -91,7 +92,7 @@ interface Handles {
 const sessionLayer = (
   patch: PipelinePatch,
   visible: Ref.Ref<ReadonlyArray<PipelineIssue>>,
-  opened: Ref.Ref<ReadonlyArray<DispatchSession.DispatchedSession>>,
+  opened: Ref.Ref<ReadonlyArray<SessionOpening.DispatchedSession>>,
   created: Ref.Ref<ReadonlyArray<string>>,
   fake: FakeWorktreeGit,
   options?: {
@@ -130,8 +131,8 @@ const sessionLayer = (
   );
   const settings = ServerSettings.layerTest(patch);
   const opener = Layer.succeed(
-    DispatchSession.SessionOpener,
-    DispatchSession.SessionOpener.of({
+    SessionOpening.SessionOpener,
+    SessionOpening.SessionOpener.of({
       open: (session) => Ref.update(opened, (current) => [...current, session]),
     }),
   );
@@ -175,7 +176,7 @@ const run = <E, R>(
   options?: Parameters<typeof sessionLayer>[5],
 ) =>
   Effect.gen(function* () {
-    const opened = yield* Ref.make<ReadonlyArray<DispatchSession.DispatchedSession>>([]);
+    const opened = yield* Ref.make<ReadonlyArray<SessionOpening.DispatchedSession>>([]);
     const created = yield* Ref.make<ReadonlyArray<string>>([]);
     const visible = yield* Ref.make(issues);
     const git: FakeWorktreeGit = makeFakeWorktreeGit();
