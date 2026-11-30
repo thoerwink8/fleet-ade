@@ -24,6 +24,7 @@ import { PullRequestAdditions, layer as budgetLayer } from "./budget.ts";
 import * as ClaimLease from "./claimLease.ts";
 import * as FleetSummaryReporter from "../ledger/FleetSummaryReporter.ts";
 import * as DispatchSession from "./DispatchSession.ts";
+import * as SessionOpening from "./sessionOpening.ts";
 import { ELIGIBLE_LABEL, layer as issuesLayer, PipelineGitHubIssues } from "./GitHubIssues.ts";
 import { layerPortsDefault } from "./intakeGates.ts";
 import { PipelineRuns, PipelineUsage, layer as runsLayer } from "./PipelineRuns.ts";
@@ -288,7 +289,7 @@ describe("repo allowlist", () => {
       },
       listLocalBranchNames: () => Effect.succeed([]),
     } as unknown as GitWorkflowService.GitWorkflowService["Service"]);
-    const opener = Layer.succeed(DispatchSession.SessionOpener, {
+    const opener = Layer.succeed(SessionOpening.SessionOpener, {
       open: () =>
         Effect.sync(() => {
           created.opened += 1;
@@ -436,7 +437,7 @@ describe("repo allowlist", () => {
       },
       listLocalBranchNames: () => Effect.succeed([]),
     } as unknown as GitWorkflowService.GitWorkflowService["Service"]);
-    const opener = Layer.succeed(DispatchSession.SessionOpener, {
+    const opener = Layer.succeed(SessionOpening.SessionOpener, {
       open: (session) =>
         Effect.sync(() => {
           if (session.branch.startsWith("local/")) {
@@ -566,7 +567,7 @@ describe("repo allowlist", () => {
       },
       listLocalBranchNames: () => Effect.succeed([]),
     } as unknown as GitWorkflowService.GitWorkflowService["Service"]);
-    const opener = Layer.succeed(DispatchSession.SessionOpener, {
+    const opener = Layer.succeed(SessionOpening.SessionOpener, {
       open: () =>
         Effect.sync(() => {
           created.opened += 1;
