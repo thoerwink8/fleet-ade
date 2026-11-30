@@ -41,7 +41,35 @@ export type BackgroundWorkSource = "subagent" | "command" | "child";
 
 export type BackgroundWorkStopTarget =
   | { readonly kind: "subagent"; readonly threadId: ThreadId; readonly subagentId: NodeId }
-  | { readonly kind: "workflow"; readonly threadId: ThreadId; readonly subagentId: NodeId };
+  | { readonly kind: "workflow"; readonly threadId: ThreadId; readonly subagentId: NodeId }
+  /** A child session no subagent row stands for: its own thread is interrupted, on its own computer. */
+  | {
+      readonly kind: "thread";
+      readonly threadId: ThreadId;
+      readonly environmentId: EnvironmentId | null;
+    };
+
+/**
+ * What a row's stop control does right now. `none`: no control. `needs-write`: shown, greyed, and
+ * says the write permission is what is missing. A row that is not active has no control at all.
+ */
+export type BackgroundWorkStopState =
+  | { readonly kind: "none" }
+  | { readonly kind: "ready" }
+  | { readonly kind: "stopping" }
+  | { readonly kind: "needs-write"; readonly reason: string };
+
+export const STOP_NEEDS_WRITE_REASON = "没有写权限，不能停止它";
+
+export function backgroundWorkStopState(
+  row: Pick<BackgroundWorkRowInput, "status" | "stop">,
+  input: { readonly stopping: boolean; readonly canOperate: boolean },
+): BackgroundWorkStopState {
+  if (row.stop === null || !isActiveBackgroundWork(row.status)) return { kind: "none" };
+  if (input.stopping) return { kind: "stopping" };
+  if (!input.canOperate) return { kind: "needs-write", reason: STOP_NEEDS_WRITE_REASON };
+  return { kind: "ready" };
+}
 
 /** What the detail pane reads beyond the row itself. */
 export interface BackgroundWorkDetailSource {
@@ -685,7 +713,15 @@ export function backgroundWorkRowsFromChildren(
       agentName: child.agent?.provider ?? null,
       startedAt: createdAtIso(child),
       completedAt: null,
-      stop: null,
+      // A child on a computer whose link is down cannot be reached from here; no dead control.
+      stop:
+        child.stale === true
+          ? null
+          : {
+              kind: "thread" as const,
+              threadId: child.threadId,
+              environmentId: child.environmentId ?? null,
+            },
       childThreadId: child.threadId,
       summaryThreadId: child.threadId,
       detail: childDetailSource(child),

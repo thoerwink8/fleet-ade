@@ -517,3 +517,17 @@ it("derives remote child rows from FleetSummary and marks unreachable rows stuck
   assert.strictEqual(offline.detail.branch, "local/118-fleet-row");
   assert.strictEqual(offline.detail.commit, "deadbeef1234");
 });
+
+it("names a local child's row by its thread title, live or finished, and leaves a blank title off", () => {
+  const live = deriveChildSummary(base({ title: "整理发票脚本" }), 0);
+  assert.strictEqual(live.list.title, "整理发票脚本");
+  assert.strictEqual(live.detail.title, "整理发票脚本");
+  for (const status of ["completed", "failed", "cancelled"]) {
+    assert.strictEqual(
+      deriveChildSummary(base({ title: "整理发票脚本", status }), 0).list.title,
+      "整理发票脚本",
+    );
+  }
+  assert.strictEqual(deriveChildSummary(base({ title: "  " }), 0).list.title, undefined);
+  assert.strictEqual(deriveChildSummary(base({ title: null }), 0).list.title, undefined);
+});

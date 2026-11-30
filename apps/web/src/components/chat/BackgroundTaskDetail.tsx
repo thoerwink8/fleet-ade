@@ -16,7 +16,12 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { newMessageId } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { useThreadShell, useThreadStatus, useThreadVisibleTurnItems } from "../../state/entities";
+import {
+  useQuietThreadProjection,
+  useThreadShell,
+  useThreadStatus,
+  useThreadVisibleTurnItems,
+} from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
@@ -116,6 +121,19 @@ export function BackgroundTaskDetail(props: {
   const items = useThreadVisibleTurnItems(threadRef);
   const threadStatus = useThreadStatus(threadRef);
   const shell = useThreadShell(threadRef);
+  // The child's own provider session says whether a message folds into its turn or restarts it.
+  const childProjection = useQuietThreadProjection(threadRef)?.projection ?? null;
+  const childSession =
+    childProjection === null
+      ? undefined
+      : (childProjection.providerSessions.find(
+          (entry) =>
+            entry.id ===
+            childProjection.providerThreads.find(
+              (providerThread) =>
+                providerThread.id === childProjection.thread.activeProviderThreadId,
+            )?.providerSessionId,
+        ) ?? childProjection.providerSessions.at(-1));
   const steps = processStepLines(items);
   const instruction = source?.prompt ?? firstInstructionText(items);
   const goal = detail?.goal.trim() || source?.goalSummary || null;
@@ -137,6 +155,7 @@ export function BackgroundTaskDetail(props: {
     canOperate,
     rowStatus: row.status,
     runtimeStatus: shell?.runtime?.status,
+    supportsActiveSteering: childSession?.capabilities.turns.supportsActiveSteering,
   });
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const [message, setMessage] = useState("");
@@ -189,9 +208,14 @@ export function BackgroundTaskDetail(props: {
       });
       return;
     }
-    useRightPanelStore
-      .getState()
-      .openSideChat(scopeThreadRef(environmentId, parentThreadId), thread.threadId);
+    const parent = scopeThreadRef(environmentId, parentThreadId);
+    const rightPanel = useRightPanelStore.getState();
+    rightPanel.openSideChat(parent, thread.threadId);
+    // The side chat takes room beside the chat and can turn the overview into the right drawer.
+    // That drawer, or a detail covering it, left open would hide the session just opened; the
+    // store only closes the drawer when the panel was closed before, not on a second child.
+    rightPanel.setThreadPanelOpen(parent, "popover", false);
+    if (props.placement !== "column") props.onClose();
   };
 
   const covers = props.placement !== "column";
@@ -332,7 +356,7 @@ export function BackgroundTaskDetail(props: {
         <p className="ade-task-detail__line">{prNumber === null ? "无 PR" : `PR #${prNumber}`}</p>
       </Block>
 
-      <Block name="summary" label="摘要和走偏">
+      <Block name="summary" label="摘要">
         {detail?.outlook ? (
           <p className="ade-task-detail__text">{detail.outlook}</p>
         ) : (
@@ -345,7 +369,6 @@ export function BackgroundTaskDetail(props: {
         {detail?.handback ? (
           <p className="ade-task-detail__text">交回核对：{detail.handback}</p>
         ) : null}
-        <Empty>走偏：还没有。等后台服务把走偏判断随详情一起给出</Empty>
       </Block>
 
       <Block name="process" label="过程" trailing={processTrailing}>

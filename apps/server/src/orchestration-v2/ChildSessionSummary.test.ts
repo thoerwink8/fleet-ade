@@ -280,6 +280,36 @@ it.layer(layerTest)("child session summaries", (it) => {
     }),
   );
 
+  it.effect("stores the thread's title on a local child row, finished or not", () =>
+    Effect.gen(function* () {
+      const internal = yield* ChildSessionSummaryInternal;
+      const service = yield* ChildSessionSummary;
+      const parent = ThreadId.make("thread:title-parent");
+      const lineage = {
+        parentThreadId: parent,
+        rootThreadId: parent,
+        relationshipToParent: "subagent" as const,
+      };
+      const live = ThreadId.make("thread:title-live");
+      const done = ThreadId.make("thread:title-done");
+      yield* internal.recompute(live, { ...liveThreadShell(live), title: "整理发票脚本", lineage });
+      yield* internal.recompute(done, {
+        ...liveThreadShell(done),
+        title: "归档上月账单",
+        status: "completed",
+        lineage,
+      });
+      const page = yield* service.list({ threadId: parent });
+      assert.deepStrictEqual(
+        page.children.map((entry) => [entry.threadId, entry.title]),
+        [
+          [done, "归档上月账单"],
+          [live, "整理发票脚本"],
+        ],
+      );
+    }),
+  );
+
   it.effect("sends an empty snapshot first when the parent has no children", () =>
     Effect.gen(function* () {
       const service = yield* ChildSessionSummary;

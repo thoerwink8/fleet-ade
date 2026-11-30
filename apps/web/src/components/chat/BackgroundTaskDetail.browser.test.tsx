@@ -130,7 +130,7 @@ vi.mock(import("../../state/use-orchestration-command"), () => ({
   }) as never,
 }));
 
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useRightPanelStore, selectThreadRightPanelState } from "../../rightPanelStore";
 import { fakeTimers, render } from "../../../test/render";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
@@ -344,7 +344,8 @@ it("opens in a column beside the card, with the blocks in order, and closes by b
   expect(text).toContain("feat/login");
   expect(text).toContain("PR #42");
   expect(text).toContain("会改 2 个文件，约 16 行");
-  expect(text).toContain("走偏：还没有");
+  // 走偏 has no data source yet: no line, no placeholder, even with 摘要 and 交回核对 present.
+  expect(text).not.toContain("走偏");
 
   // The instruction is 15px/24px, folded past six lines, and opens in full on request.
   const prompt = column.querySelector<HTMLElement>(".ade-task-detail__prompt")!;
@@ -428,7 +429,7 @@ it("says what a block waits for and what an agent does not provide", async () =>
   expect(text).toContain("这个智能体不提供过程");
   expect(text).toContain("这个智能体不提供文件更改");
   expect(text).toContain("这个智能体不提供摘要");
-  expect(text).toContain("走偏：还没有");
+  expect(text).not.toContain("走偏");
   // The instruction comes from the roster's prompt, with no thread to read.
   expect(text).toContain("盘点子会话");
   expect(state.subscribed.size).toBe(0);
@@ -510,6 +511,26 @@ it.each([
   expect(input.value).toBe("");
 });
 
+it.each([
+  ["folds into the turn", true, "会并进它正在做的这一轮"],
+  ["restarts the turn", false, "会打断它这一轮"],
+])("tells what 跟它说一句 does by the provider's steering: %s", async (_name, active, note) => {
+  setup({ children: [childRow] });
+  const projection = state.projection as {
+    providerSessions: unknown[];
+    providerThreads: unknown[];
+    thread: { activeProviderThreadId: unknown };
+  };
+  projection.thread = { ...projection.thread, activeProviderThreadId: "pt-1" };
+  projection.providerThreads = [{ id: "pt-1", providerSessionId: "ps-1" }];
+  projection.providerSessions = [
+    { id: "ps-1", capabilities: { turns: { supportsActiveSteering: active } } },
+  ];
+  await using screen = await render(<Canvas width={1200} />, { router: "/" });
+  await screen.getByRole("button", { name: "改登录页" }).click();
+  expect(detailPane()!.textContent).toContain(note);
+});
+
 it("opens the child session in the side chat tab", async () => {
   setup({ children: [childRow] });
   await using screen = await render(<Canvas width={1200} />, { router: "/" });
@@ -521,6 +542,24 @@ it("opens the child session in the side chat tab", async () => {
     parent,
   ).surfaces;
   expect(surfaces.map((surface) => surface.id)).toEqual(["side-chat:child-a"]);
+});
+
+it("leaves no drawer or covering detail over a second child session's side chat", async () => {
+  setup({ children: [childRow] });
+  const parent = scopeThreadRef(environmentId, threadId);
+  // A first child is already open in the panel, and the overview drawer is open too.
+  useRightPanelStore.getState().openSideChat(parent, ThreadId.make("child-b"));
+  useRightPanelStore.getState().setThreadPanelOpen(parent, "popover", true);
+  await using screen = await render(<Canvas width={1000} />, { router: "/" });
+  await screen.getByRole("button", { name: "改登录页" }).click();
+  expect(detailPane()).not.toBeNull();
+  await page.getByRole("button", { name: "打开会话" }).click();
+
+  expect(detailPane()).toBeNull();
+  expect(useBackgroundTaskDetailStore.getState().open).toBeNull();
+  const visibility =
+    useRightPanelStore.getState().threadPanelVisibilityByThreadKey[scopedThreadKey(parent)];
+  expect(visibility?.popoverOpen ?? false).toBe(false);
 });
 
 it("leaves a command row as a plain group: no button role, nothing to open", async () => {

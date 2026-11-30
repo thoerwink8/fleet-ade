@@ -77,6 +77,8 @@ export interface SummaryFacts {
   readonly waitingForAnswer: boolean;
   readonly items: readonly SummaryItem[];
   readonly goal: string | null;
+  /** The thread's own title: the row's name, which the list reads. */
+  readonly title?: string | null;
   readonly taskText: string | null;
   readonly branch: string | null;
   readonly pr: {
@@ -278,6 +280,10 @@ function attachAgent(
   return { ...list, agent };
 }
 
+function localTitle(title: string | null | undefined): string {
+  return clip(title ?? "", CHILD_SUMMARY_GOAL_LIMIT);
+}
+
 export function deriveChildSummary(facts: SummaryFacts, nowMs: number): DerivedChildSummary {
   const goal = goalText(facts);
   const goalSummary = Array.from(goal).slice(0, CHILD_SUMMARY_GOAL_LIMIT).join("");
@@ -354,6 +360,7 @@ export function deriveChildSummary(facts: SummaryFacts, nowMs: number): DerivedC
       grandchildNote,
       createdAtMs: facts.createdAtMs,
       ...(facts.branch === null ? {} : { branch: facts.branch }),
+      ...(localTitle(facts.title) === "" ? {} : { title: localTitle(facts.title) }),
     },
     facts,
     facts.providers,

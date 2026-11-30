@@ -128,8 +128,19 @@ describe("correctionState", () => {
     canOperate: true,
     rowStatus: "running",
   } as const;
-  it("sends at once and says it interrupts the turn while running", () => {
+  it("says it interrupts the turn when the provider can only stop and restart", () => {
+    expect(correctionState({ ...base, supportsActiveSteering: false })).toEqual({
+      kind: "ready",
+      note: "会打断它这一轮",
+    });
     expect(correctionState(base)).toEqual({ kind: "ready", note: "会打断它这一轮" });
+  });
+
+  it("says it folds into the running turn when the provider supports active steering", () => {
+    expect(correctionState({ ...base, supportsActiveSteering: true })).toEqual({
+      kind: "ready",
+      note: "会并进它正在做的这一轮",
+    });
   });
 
   it.each(["completed", "failed", "needs_answer", "needs_approval"])(

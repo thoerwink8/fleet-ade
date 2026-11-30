@@ -21,7 +21,10 @@ import {
   applyChildSummaries,
 } from "./threadDetailsTasks.logic";
 
-/** Reads a child summary row into the shape the section model wants. */
+/**
+ * Reads a child summary row into the shape the section model wants. The server names every row,
+ * local or remote, finished or not, so the title is read as it comes.
+ */
 function childSessionOf(item: ChildSummaryListItem) {
   return {
     threadId: item.threadId,
