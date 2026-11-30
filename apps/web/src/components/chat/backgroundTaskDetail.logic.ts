@@ -121,7 +121,10 @@ export type CorrectionState =
   | { readonly kind: "ready"; readonly note: string }
   | { readonly kind: "disabled"; readonly reason: string };
 
-export const CORRECTION_NOTE = "会打断它这一轮";
+/** A provider that folds the message into the running turn (`supportsActiveSteering`). */
+export const CORRECTION_NOTE_MERGE = "会并进它正在做的这一轮";
+/** A provider that can only stop the turn and start it again with the message. */
+export const CORRECTION_NOTE_INTERRUPT = "会打断它这一轮";
 
 /**
  * 跟它说一句 sends at once. A finished or failed session still takes it (it starts again); one
@@ -136,6 +139,11 @@ export function correctionState(input: {
   readonly rowStatus: string;
   /** The child thread's runtime status when its shell is known. */
   readonly runtimeStatus?: string | null | undefined;
+  /**
+   * The child's provider `turns.supportsActiveSteering`, which the command policy prefers when it
+   * is set. Unknown (no session read yet) is told as the interrupting case.
+   */
+  readonly supportsActiveSteering?: boolean | null | undefined;
 }): CorrectionState {
   if (!input.hasThread || !input.acceptsMessages) {
     return { kind: "disabled", reason: "这个智能体不接收消息" };
@@ -149,7 +157,10 @@ export function correctionState(input: {
   if (!input.canOperate) {
     return { kind: "disabled", reason: "没有这条子会话的写权限" };
   }
-  return { kind: "ready", note: CORRECTION_NOTE };
+  return {
+    kind: "ready",
+    note: input.supportsActiveSteering === true ? CORRECTION_NOTE_MERGE : CORRECTION_NOTE_INTERRUPT,
+  };
 }
 
 export interface ProcessStepLine {

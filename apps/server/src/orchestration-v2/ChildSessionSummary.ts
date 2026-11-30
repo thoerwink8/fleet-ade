@@ -648,7 +648,7 @@ export class ChildSessionSummary extends Context.Service<
                 thread_id, parent_thread_id, revision, phase, reason, conclusion, needs_you,
                 activity, goal_summary, goal, avoid, files_json, latest_command, branch,
                 pr_number, pr_state, grandchild_count, grandchild_note,
-                agent_provider, agent_model,
+                agent_provider, agent_model, title,
                 created_at_ms, activity_at_ms, idle_eligible, updated_at
               ) VALUES (
                 ${facts.threadId}, ${facts.parentThreadId}, ${revision}, ${derived.list.phase},
@@ -659,6 +659,7 @@ export class ChildSessionSummary extends Context.Service<
                 ${derived.detail.prNumber}, ${facts.pr?.state ?? null},
                 ${derived.list.grandchildCount}, ${derived.list.grandchildNote},
                 ${derived.list.agent?.provider ?? null}, ${derived.list.agent?.model ?? null},
+                ${derived.list.title ?? null},
                 ${facts.createdAtMs}, ${facts.activityAtMs}, ${derived.idleEligible ? 1 : 0},
                 ${updatedAt}
               )
@@ -682,6 +683,7 @@ export class ChildSessionSummary extends Context.Service<
                 grandchild_note = excluded.grandchild_note,
                 agent_provider = excluded.agent_provider,
                 agent_model = excluded.agent_model,
+                title = excluded.title,
                 created_at_ms = excluded.created_at_ms,
                 activity_at_ms = excluded.activity_at_ms,
                 idle_eligible = excluded.idle_eligible,
@@ -935,6 +937,7 @@ export class ChildSessionSummary extends Context.Service<
           waitingForAnswer,
           items: summaryItems,
           goal: shell.goal?.objective ?? shell.title ?? lastUser[0]?.text ?? null,
+          title: shell.title,
           taskText: lastUser[0]?.text ?? null,
           branch: shell.branch ?? null,
           pr: pr === null ? null : { number: pr.number, state: pr.snapshot?.state ?? "unknown" },

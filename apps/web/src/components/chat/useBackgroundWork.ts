@@ -22,13 +22,13 @@ import {
 } from "./threadDetailsTasks.logic";
 
 /**
- * Reads a child summary row into the shape the section model wants. A local child's summary row
- * carries no `title`, so the row is named by its thread's own title.
+ * Reads a child summary row into the shape the section model wants. The server names every row,
+ * local or remote, finished or not, so the title is read as it comes.
  */
-function childSessionOf(item: ChildSummaryListItem, threadTitle: string | null) {
+function childSessionOf(item: ChildSummaryListItem) {
   return {
     threadId: item.threadId,
-    title: item.title ?? threadTitle,
+    title: item.title ?? null,
     phase: item.phase,
     activity: item.activity,
     needsYou: item.needsYou,
@@ -103,16 +103,7 @@ export function useBackgroundWork(environmentId: EnvironmentId, threadId: Thread
           ?.models,
       }),
   });
-  const childSessions = children.map((item) =>
-    childSessionOf(
-      item,
-      item.environmentId === undefined
-        ? (shells.find(
-            (entry) => entry.environmentId === environmentId && entry.id === item.threadId,
-          )?.title ?? null)
-        : null,
-    ),
-  );
+  const childSessions = children.map(childSessionOf);
   const folded = applyChildSummaries(subagentRows, childSessions);
   const finishedCommandTasks =
     projection === null

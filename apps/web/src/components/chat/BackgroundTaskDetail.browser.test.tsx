@@ -511,6 +511,26 @@ it.each([
   expect(input.value).toBe("");
 });
 
+it.each([
+  ["folds into the turn", true, "会并进它正在做的这一轮"],
+  ["restarts the turn", false, "会打断它这一轮"],
+])("tells what 跟它说一句 does by the provider's steering: %s", async (_name, active, note) => {
+  setup({ children: [childRow] });
+  const projection = state.projection as {
+    providerSessions: unknown[];
+    providerThreads: unknown[];
+    thread: { activeProviderThreadId: unknown };
+  };
+  projection.thread = { ...projection.thread, activeProviderThreadId: "pt-1" };
+  projection.providerThreads = [{ id: "pt-1", providerSessionId: "ps-1" }];
+  projection.providerSessions = [
+    { id: "ps-1", capabilities: { turns: { supportsActiveSteering: active } } },
+  ];
+  await using screen = await render(<Canvas width={1200} />, { router: "/" });
+  await screen.getByRole("button", { name: "改登录页" }).click();
+  expect(detailPane()!.textContent).toContain(note);
+});
+
 it("opens the child session in the side chat tab", async () => {
   setup({ children: [childRow] });
   await using screen = await render(<Canvas width={1200} />, { router: "/" });

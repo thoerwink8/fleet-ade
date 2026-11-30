@@ -16,7 +16,12 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { newMessageId } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { useThreadShell, useThreadStatus, useThreadVisibleTurnItems } from "../../state/entities";
+import {
+  useQuietThreadProjection,
+  useThreadShell,
+  useThreadStatus,
+  useThreadVisibleTurnItems,
+} from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
@@ -116,6 +121,19 @@ export function BackgroundTaskDetail(props: {
   const items = useThreadVisibleTurnItems(threadRef);
   const threadStatus = useThreadStatus(threadRef);
   const shell = useThreadShell(threadRef);
+  // The child's own provider session says whether a message folds into its turn or restarts it.
+  const childProjection = useQuietThreadProjection(threadRef)?.projection ?? null;
+  const childSession =
+    childProjection === null
+      ? undefined
+      : (childProjection.providerSessions.find(
+          (entry) =>
+            entry.id ===
+            childProjection.providerThreads.find(
+              (providerThread) =>
+                providerThread.id === childProjection.thread.activeProviderThreadId,
+            )?.providerSessionId,
+        ) ?? childProjection.providerSessions.at(-1));
   const steps = processStepLines(items);
   const instruction = source?.prompt ?? firstInstructionText(items);
   const goal = detail?.goal.trim() || source?.goalSummary || null;
@@ -137,6 +155,7 @@ export function BackgroundTaskDetail(props: {
     canOperate,
     rowStatus: row.status,
     runtimeStatus: shell?.runtime?.status,
+    supportsActiveSteering: childSession?.capabilities.turns.supportsActiveSteering,
   });
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const [message, setMessage] = useState("");

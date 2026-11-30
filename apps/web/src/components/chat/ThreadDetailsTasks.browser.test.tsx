@@ -842,27 +842,6 @@ it("counts local repos for the filter from each child's project", async () => {
   expect(rows[0]!.textContent).toContain("本机改页面");
 });
 
-it("names a local child by its thread's title when the summary row has none, and leaves another computer's untitled", async () => {
-  setup([], {
-    shells: [{ environmentId, id: "l-title", projectId: "p", title: "整理发票脚本" }],
-    children: [
-      child("l-title", { phase: "在做", title: undefined }),
-      child("r-title", {
-        phase: "在做",
-        title: undefined,
-        environmentId: EnvironmentId.make("other-computer"),
-        environmentLabel: "dev-a",
-      }),
-    ],
-  });
-  await using screen = await render(<Section />);
-
-  const names = [...screen.container.querySelectorAll("[data-background-task]")].map((row) =>
-    row.getAttribute("aria-label"),
-  );
-  expect(names).toEqual(["整理发票脚本", "后台任务"]);
-});
-
 /** Hands the section a new list as the subscription would, then lets it re-render. */
 function pushChildren(next: ReadonlyArray<unknown>) {
   state.children = [...next];
