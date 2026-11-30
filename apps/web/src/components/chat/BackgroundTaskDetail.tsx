@@ -189,9 +189,14 @@ export function BackgroundTaskDetail(props: {
       });
       return;
     }
-    useRightPanelStore
-      .getState()
-      .openSideChat(scopeThreadRef(environmentId, parentThreadId), thread.threadId);
+    const parent = scopeThreadRef(environmentId, parentThreadId);
+    const rightPanel = useRightPanelStore.getState();
+    rightPanel.openSideChat(parent, thread.threadId);
+    // The side chat takes room beside the chat and can turn the overview into the right drawer.
+    // That drawer, or a detail covering it, left open would hide the session just opened; the
+    // store only closes the drawer when the panel was closed before, not on a second child.
+    rightPanel.setThreadPanelOpen(parent, "popover", false);
+    if (props.placement !== "column") props.onClose();
   };
 
   const covers = props.placement !== "column";

@@ -130,7 +130,7 @@ vi.mock(import("../../state/use-orchestration-command"), () => ({
   }) as never,
 }));
 
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useRightPanelStore, selectThreadRightPanelState } from "../../rightPanelStore";
 import { fakeTimers, render } from "../../../test/render";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
@@ -522,6 +522,24 @@ it("opens the child session in the side chat tab", async () => {
     parent,
   ).surfaces;
   expect(surfaces.map((surface) => surface.id)).toEqual(["side-chat:child-a"]);
+});
+
+it("leaves no drawer or covering detail over a second child session's side chat", async () => {
+  setup({ children: [childRow] });
+  const parent = scopeThreadRef(environmentId, threadId);
+  // A first child is already open in the panel, and the overview drawer is open too.
+  useRightPanelStore.getState().openSideChat(parent, ThreadId.make("child-b"));
+  useRightPanelStore.getState().setThreadPanelOpen(parent, "popover", true);
+  await using screen = await render(<Canvas width={1000} />, { router: "/" });
+  await screen.getByRole("button", { name: "改登录页" }).click();
+  expect(detailPane()).not.toBeNull();
+  await page.getByRole("button", { name: "打开会话" }).click();
+
+  expect(detailPane()).toBeNull();
+  expect(useBackgroundTaskDetailStore.getState().open).toBeNull();
+  const visibility =
+    useRightPanelStore.getState().threadPanelVisibilityByThreadKey[scopedThreadKey(parent)];
+  expect(visibility?.popoverOpen ?? false).toBe(false);
 });
 
 it("leaves a command row as a plain group: no button role, nothing to open", async () => {
