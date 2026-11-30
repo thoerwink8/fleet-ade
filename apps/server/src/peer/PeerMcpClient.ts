@@ -284,11 +284,7 @@ const make = Effect.gen(function* () {
       if (response.status === 503) {
         const text = yield* response.text;
         const identityUnavailable = decodeIdentityFailure(text)._tag === "Some";
-        if (
-          identityUnavailable &&
-          input.tool === "t3_thread_launch" &&
-          input.arguments.fleetTask === undefined
-        ) {
+        if (identityUnavailable && input.tool === "t3_thread_launch") {
           response = yield* callOnce(sessionId, true);
         } else if (identityUnavailable || decodeIdentityConflict(text)._tag === "Some") {
           return yield* new OrchestratorMcpFailure({

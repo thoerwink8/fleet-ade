@@ -153,12 +153,6 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
-    /** JSON lease reference from fleet_claim, for the linked coordinator. */
-    fleetTask: Schema.optional(
-      Schema.String.annotate({
-        description: "fleet_claim JSON: repo, issue, taskId, attempt, fencing; linked only.",
-      }),
-    ),
   }),
   success: Schema.Struct({
     threadId: ThreadId,

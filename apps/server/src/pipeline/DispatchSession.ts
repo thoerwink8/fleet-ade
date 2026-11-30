@@ -1,13 +1,9 @@
 import {
-  CommandId,
-  MessageId,
   FleetClaimsError,
   PipelineRunsError,
   ServerSettingsError,
   ThreadId,
   type ModelSelection,
-  type OrchestrationV2Command,
-  type ProjectId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -24,7 +20,6 @@ import * as SqlError from "effect/sql/SqlError";
 import { forkParked } from "../serverActivation.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { PipelineGitHubIssues, type PipelineIssue } from "./GitHubIssues.ts";
@@ -36,6 +31,7 @@ import { SessionEndInbox, type SessionEndEntry } from "./SessionEndInbox.ts";
 import * as FleetSummaryReporter from "../ledger/FleetSummaryReporter.ts";
 import * as ClaimLease from "./claimLease.ts";
 import { orderedCandidates, pickRouteCandidate } from "./routeCandidates.ts";
+import { liveOpener, projectForRepository, SessionOpener } from "./sessionOpening.ts";
 import { parseWorktreeCheckouts, prepareTaskWorktree } from "./taskWorktree.ts";
 
 const STUCK_SESSION_FAILED = "会话失败";
@@ -71,37 +67,7 @@ const OpenRunRow = Schema.Struct({
   controllerThreadId: Schema.NullOr(Schema.String),
 });
 
-export interface DispatchedSession {
-  readonly threadId: ThreadId;
-  readonly projectId: ProjectId;
-  readonly branch: string;
-  readonly worktreePath: string;
-  readonly modelSelection: ModelSelection;
-  readonly text: string;
-}
-
-/**
- * What opening a session does. The live one dispatches `thread.create` then one
- * `message.dispatch` carrying the issue body. Tests replace it and count calls.
- */
-interface SessionOpenerShape {
-  readonly open: (
-    session: DispatchedSession,
-  ) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
-}
-
-export class SessionOpener extends Context.Service<SessionOpener, SessionOpenerShape>()(
-  "t3/pipeline/DispatchSession/SessionOpener",
-) {}
-
 const decodeOpenRuns = Schema.decodeUnknownEffect(Schema.Array(OpenRunRow));
-
-const matchesRepository = (
-  owner: string | undefined,
-  name: string | undefined,
-  expectedOwner: string,
-  expectedName: string,
-): boolean => owner === expectedOwner && name === expectedName;
 
 const minutesSince = (startedAt: string, now: DateTime.DateTime): number | undefined => {
   const started = Date.parse(startedAt);
@@ -174,30 +140,6 @@ const make = Effect.gen(function* () {
       ),
     );
   });
-  const projectForRepository = Effect.fn("DispatchSession.projectForRepository")(function* (
-    owner: string,
-    name: string,
-  ) {
-    let cursor = 0;
-    for (;;) {
-      const page = yield* projects.listPage({ cursor, limit: 50 });
-      const match = page.projects.find(
-        (project) =>
-          project.repositoryIdentity !== null &&
-          project.repositoryIdentity !== undefined &&
-          matchesRepository(
-            project.repositoryIdentity.owner,
-            project.repositoryIdentity.name,
-            owner,
-            name,
-          ),
-      );
-      if (match !== undefined) return match;
-      if (page.nextCursor === null) return undefined;
-      cursor = page.nextCursor;
-    }
-  });
-
   const stick = (issueNumber: number, note: PipelineRunNote, repository: string) =>
     note.status === "stuck" && note.stuckReason != null
       ? budget.settle(
@@ -289,7 +231,7 @@ const make = Effect.gen(function* () {
         .addLabel(run.issueNumber, LOCAL_LABEL, repo)
         .pipe(Effect.mapError((cause) => new PipelineRunsError({ cause })));
     }
-    const project = yield* projectForRepository(repo.owner, repo.name);
+    const project = yield* projectForRepository(projects, repo.owner, repo.name);
     if (project === undefined) return yield* failed("no project for this repository");
     const cwd = project.workspaceRoot;
     const listed = yield* driver
@@ -465,44 +407,6 @@ const make = Effect.gen(function* () {
 export class DispatchSession extends Context.Service<DispatchSession, DispatchSessionShape>()(
   "t3/pipeline/DispatchSession",
 ) {}
-
-const liveOpener = Layer.effect(
-  SessionOpener,
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const open = Effect.fn("DispatchSession.open")(function* (session: DispatchedSession) {
-      const create: OrchestrationV2Command = {
-        type: "thread.create",
-        commandId: CommandId.make(`pipeline:create:${session.threadId}`),
-        threadId: session.threadId,
-        projectId: session.projectId,
-        title: session.branch,
-        modelSelection: session.modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: session.branch,
-        worktreePath: session.worktreePath,
-        createdBy: "system",
-        creationSource: "server",
-      };
-      yield* orchestrator.dispatch(create);
-      const message: OrchestrationV2Command = {
-        type: "message.dispatch",
-        commandId: CommandId.make(`pipeline:message:${session.threadId}`),
-        threadId: session.threadId,
-        messageId: MessageId.make(`pipeline:message:${session.threadId}`),
-        text: session.text,
-        attachments: [],
-        modelSelection: session.modelSelection,
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "system",
-        creationSource: "server",
-      };
-      yield* orchestrator.dispatch(message);
-    });
-    return SessionOpener.of({ open });
-  }),
-);
 
 export const layer = Layer.effect(DispatchSession, make);
 

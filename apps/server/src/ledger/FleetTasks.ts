@@ -12,6 +12,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as CoordinatorTerm from "./coordinatorTerm.ts";
+
 /** Holder identity of a redispatched attempt. It must differ from every environment id: renewals match holder_environment, and equality would flip them to session scope. */
 export const REDISPATCH_HOLDER = "redispatch";
 
@@ -237,4 +239,160 @@ export const assignmentsFor = Effect.fn("FleetTasks.assignmentsFor")(function* (
     });
   }
   return assignments;
+});
+
+/** Same pattern the claim ledger documents for task ids; a stricter subset is safe on both sides. */
+const TASK_ID = /^[a-z0-9-]{1,40}$/;
+const encodeModelSelection = Schema.encodeSync(Schema.fromJsonString(ModelSelection));
+
+/** Server-side input of `create`; the wire contract is a later slice. */
+export interface FleetTaskCreateInput {
+  readonly repo: string;
+  readonly issue: number;
+  readonly taskId: string;
+  readonly parentTaskId: string;
+  readonly title: string;
+  readonly message: string;
+  readonly modelSelection?: ModelSelection;
+  readonly activeLeaseCap?: number;
+}
+
+export type FleetTaskCreateRefusal =
+  | "invalid-task-id"
+  | "invalid-spec"
+  | "not-coordinator"
+  | "parent-not-found"
+  | "parent-ended"
+  | "task-exists"
+  | "spec-mismatch";
+
+/** What the first call did; an idempotent hit reports the row as it stands now. */
+export type FleetTaskCreateState =
+  | { readonly dispatch: "assigned"; readonly environmentId: string; readonly attempt: number }
+  | { readonly dispatch: "no-machine" };
+
+export type FleetTaskCreateResult =
+  | ({ readonly outcome: "created" } & FleetTaskCreateState)
+  | ({ readonly outcome: "existing" } & FleetTaskCreateState)
+  | { readonly outcome: "refused"; readonly reason: FleetTaskCreateRefusal };
+
+const refused = (reason: FleetTaskCreateRefusal) => ({ outcome: "refused", reason }) as const;
+
+const isTerminal = (status: FleetTaskStatus) => status === "completed" || status === "cancelled";
+
+/**
+ * Store the spec, insert attempt 0 and `assign` it in one transaction. The
+ * (repo, issue, taskId) key is the idempotency key: same message returns the
+ * stored state, a different message writes nothing.
+ */
+export const create = Effect.fn("FleetTasks.create")(function* (
+  sql: SqlClient.SqlClient,
+  requireCoordinator: Effect.Effect<void, FleetClaimsError>,
+  fleetId: string,
+  input: FleetTaskCreateInput,
+) {
+  if (!TASK_ID.test(input.taskId)) return refused("invalid-task-id");
+  if (input.title.trim() === "" || input.message.trim() === "") return refused("invalid-spec");
+  const terms = yield* CoordinatorTerm.CoordinatorTerm;
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      // Term 0 means nobody holds the fleet, which `requireCoordinator` lets through.
+      const snapshot = yield* terms.read(CoordinatorTerm.FLEET_TERM_KEY);
+      if (snapshot.term === 0) return refused("not-coordinator");
+      const coordinator = yield* requireCoordinator.pipe(
+        Effect.as(true),
+        Effect.catchIf(
+          (error) => error.reason === "not-coordinator",
+          () => Effect.succeed(false),
+        ),
+      );
+      if (!coordinator) return refused("not-coordinator");
+
+      const rows = yield* sql<ClaimRow>`
+        SELECT * FROM node_claims WHERE lower(repo) = lower(${input.repo}) AND issue = ${input.issue}
+      `;
+      const byTask = new Map(rows.map((row) => [row.task_id, row]));
+      const parent = byTask.get(input.parentTaskId);
+      if (parent === undefined) return refused("parent-not-found");
+      const repo = parent.repo;
+
+      const existing = (yield* sql<{ readonly message: string }>`
+        SELECT message FROM fleet_task_specs
+        WHERE repo = ${repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
+      `)[0];
+      const current = byTask.get(input.taskId);
+      if (existing !== undefined) {
+        if (existing.message !== input.message) return refused("spec-mismatch");
+        if (current === undefined) return refused("task-exists");
+        return {
+          outcome: "existing",
+          ...(current.holder_environment !== null && current.attempt > 0
+            ? {
+                dispatch: "assigned",
+                environmentId: current.holder_environment,
+                attempt: current.attempt,
+              }
+            : { dispatch: "no-machine" }),
+        } as FleetTaskCreateResult;
+      }
+      if (current !== undefined) return refused("task-exists");
+
+      // The new task would hang off an ended line: a missing, finished or cyclic ancestor.
+      const visited = new Set<string>();
+      for (
+        let ancestor: ClaimRow | undefined = parent;
+        ancestor !== undefined;
+        ancestor =
+          ancestor.parent_task_id === null ? undefined : byTask.get(ancestor.parent_task_id)
+      ) {
+        if (isTerminal(ancestor.task_status) || !visited.add(ancestor.task_id)) {
+          return refused("parent-ended");
+        }
+        if (ancestor.parent_task_id !== null && !byTask.has(ancestor.parent_task_id)) {
+          return refused("parent-ended");
+        }
+      }
+
+      const createdAt = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`
+        INSERT INTO fleet_task_specs (
+          repo, issue, task_id, parent_task_id, title, message, model_selection_json, created_at
+        ) VALUES (
+          ${repo}, ${input.issue}, ${input.taskId}, ${input.parentTaskId}, ${input.title},
+          ${input.message},
+          ${input.modelSelection === undefined ? null : encodeModelSelection(input.modelSelection)},
+          ${createdAt}
+        )
+      `;
+      yield* sql`
+        INSERT INTO node_claims (
+          fleet_id, repo, issue, task_id, claimed_by, holder_environment, lease_until, executor,
+          state, fencing, attempt, claim_idempotency_key, renew_idempotency_key,
+          renew_lease_until, release_idempotency_key, parent_task_id, task_status, picked_up
+        ) VALUES (
+          ${fleetId}, ${repo}, ${input.issue}, ${input.taskId}, ${REDISPATCH_HOLDER}, NULL,
+          '1970-01-01T00:00:00.000Z', 'fleet', 'released', '0', 0, NULL, NULL, NULL, NULL,
+          ${input.parentTaskId}, 'working', 0
+        )
+      `;
+      const attemptZero = (yield* sql<ClaimRow>`
+        SELECT * FROM node_claims
+        WHERE repo = ${repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
+      `)[0]!;
+      const assigned = yield* assign(sql, requireCoordinator, fleetId, attemptZero, {
+        activeLeaseCap: input.activeLeaseCap ?? MACHINE_ACTIVE_LEASE_CAP,
+      });
+      if (assigned.outcome === "assigned") {
+        return {
+          outcome: "created",
+          dispatch: "assigned",
+          environmentId: assigned.environmentId,
+          attempt: assigned.attempt,
+        } as FleetTaskCreateResult;
+      }
+      // A stale snapshot cannot happen inside the transaction that just inserted
+      // the row; treat it like waiting for a machine rather than inventing a state.
+      return { outcome: "created", dispatch: "no-machine" } as FleetTaskCreateResult;
+    }),
+  );
 });
