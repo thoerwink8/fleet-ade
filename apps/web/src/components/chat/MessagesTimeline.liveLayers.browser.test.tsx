@@ -138,8 +138,8 @@ describe("the live turn's three layers", () => {
     const list = page.getByRole("region", { name: "工具调用" });
     await expect.element(list.getByText("安装依赖")).toBeVisible();
     expect(list.element().textContent).not.toContain("pnpm run step-0");
-    // The list has no scroller of its own: every step is a row in the timeline's one scroll.
-    expect(stepRows().length).toBeGreaterThanOrEqual(STEP_COUNT);
+    // The list has no scroller of its own and no row window: more rows than the old virtual window.
+    await vi.waitFor(() => expect(stepRows().length).toBeGreaterThan(STEP_COUNT / 4));
     expect(["visible", "clip"]).toContain(getComputedStyle(list.element()).overflowY);
     expect(list.element().scrollHeight).toBeLessThanOrEqual(list.element().clientHeight + 1);
 

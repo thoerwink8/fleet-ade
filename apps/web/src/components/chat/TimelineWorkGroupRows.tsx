@@ -4,7 +4,7 @@ import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { type ToolActivityIcon } from "@t3tools/contracts";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
-import { memo, use, type ReactNode } from "react";
+import { memo, use, useEffect, useState, type ReactNode } from "react";
 import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChevronRightIcon, Minimize2Icon, XIcon } from "lucide-react";
@@ -161,6 +161,9 @@ function LiveStatusTrailing({
   );
 }
 
+const FIRST_PAINT_STEP_COUNT = 20;
+const STEP_CHUNK_SIZE = 12;
+
 function ExpandedWorkGroupEntries({
   disclosureAnchorKey,
   entries,
@@ -182,6 +185,16 @@ function ExpandedWorkGroupEntries({
     onContentReady: (entryId: string) => onWorkEntryContentReady?.(disclosureAnchorKey, entryId),
   };
 
+  // The first rows paint at once and the rest follow in chunks, so opening a group of hundreds of
+  // steps never runs as one long task.
+  const [shownCount, setShownCount] = useState(FIRST_PAINT_STEP_COUNT);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- paces a long group's rows into chunks so opening it never blocks input
+  useEffect(() => {
+    if (shownCount >= entries.length) return;
+    const timer = setTimeout(() => setShownCount((count) => count + STEP_CHUNK_SIZE), 0);
+    return () => clearTimeout(timer);
+  }, [shownCount, entries.length]);
+  const shownEntries = shownCount >= entries.length ? entries : entries.slice(0, shownCount);
   // The group's rows join the timeline's own scroll: no inner scroller, so a phone has one scroll.
   return (
     <WorkGroupViewCtx value={groupView}>
@@ -192,7 +205,7 @@ function ExpandedWorkGroupEntries({
           data-tool-group-list
           className="flex flex-col gap-rhythm-seam"
         >
-          {entries.map((entry) => (
+          {shownEntries.map((entry) => (
             <SimpleWorkEntryRow key={entry.id} workEntry={entry} workspaceRoot={workspaceRoot} />
           ))}
         </section>
@@ -573,6 +586,7 @@ function CollapsedFailedSteps({
             key={step.id}
             workEntry={step}
             workspaceRoot={workspaceRoot}
+            wrapLabel
             onToggleEntry={(collapsed) => onToggleWorkEntry(groupId, collapsed, step.id)}
             onContentReady={() => onWorkEntryContentReady?.(groupId, step.id)}
           />
