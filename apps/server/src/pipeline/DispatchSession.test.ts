@@ -93,6 +93,7 @@ interface FakeGit {
   readonly forceAdvances: Array<{ readonly branch: string; readonly sha: string }>;
   /** branches whose remote-head read fails instead of answering. */
   readonly unreadable: Set<string>;
+  readonly missingRemote: Set<string>;
   readonly creations: Array<{
     readonly refName: string;
     readonly newRefName?: string;
@@ -164,6 +165,7 @@ const sessionLayer = (
       if (fake.unreadable.has(input.refName)) {
         return Effect.fail(new FakeWorktreeError({ detail: "remote read failed" }));
       }
+      if (fake.missingRemote.has(input.refName)) return Effect.succeed(null);
       if (input.refName === "main") {
         return Effect.succeed({ commitSha: "base", remoteRefName: "origin/main" });
       }
@@ -338,6 +340,7 @@ const run = <E, R>(
       ancestorPairs: new Set(),
       forceAdvances: [],
       unreadable: new Set(),
+      missingRemote: new Set(),
       creations: [],
     };
     yield* body({ opened, created, visible, git }).pipe(
@@ -792,6 +795,28 @@ describe("DispatchSession", () => {
         ]);
         const recovered = (yield* (yield* PipelineRuns).list).runs;
         assert.strictEqual(recovered[0]?.detail, null);
+      }),
+    ),
+  );
+
+  it.effect("远端列表有分支但取头为空时等待，不从 main 建树", () =>
+    run(enabled, [issue(5)], ({ created, opened, git }) =>
+      Effect.gen(function* () {
+        const branch = worktreeBranch("thoerwink8/fleet-ade", 5);
+        git.remoteHeads.set(branch, "6a9f1db4e5e4ff5ae2d135f8b378e7ea9c862c15");
+        git.missingRemote.add(branch);
+        yield* (yield* PipelineRuns).tick;
+        yield* (yield* DispatchSession.DispatchSession).tick;
+        assert.deepStrictEqual(git.creations, []);
+        assert.deepStrictEqual(yield* Ref.get(created), []);
+        assert.deepStrictEqual(yield* Ref.get(opened), []);
+        assert.strictEqual(
+          (yield* (yield* PipelineRuns).list).runs[0]?.detail,
+          "读不到远端分支头，下一轮重试",
+        );
+        git.missingRemote.delete(branch);
+        yield* (yield* DispatchSession.DispatchSession).tick;
+        assert.strictEqual(git.creations[0]?.refName, "6a9f1db4e5e4ff5ae2d135f8b378e7ea9c862c15");
       }),
     ),
   );
