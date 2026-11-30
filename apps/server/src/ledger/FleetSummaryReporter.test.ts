@@ -1925,3 +1925,94 @@ it.effect("picked-up leases stop their own sessions on each negative heartbeat r
     }).pipe(Effect.provide(NodeServices.layer)),
   ),
 );
+
+it.effect("picked-up completion persists reported status before release across restart", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-status-restart-" });
+      const filename = path.join(directory, "ledger.sqlite");
+      const thread = ThreadId.make("picked-up-finish");
+      const status = yield* Ref.make<OrchestrationV2ThreadShell["status"]>("running");
+      const sent = yield* Deferred.make<void>();
+      const failRelease = yield* Ref.make(true);
+      const calls = yield* Ref.make<Array<string>>([]);
+      const deps = Layer.mergeAll(
+        localReporterDependencies,
+        Scheduler.layer,
+        Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: () => Effect.map(Ref.get(status), (value) => shell(thread, value)),
+          listActiveShellIndex: () => Effect.succeed([]),
+        }),
+        Layer.mock(PeerMcpClient.PeerMcpClient)({
+          call: (request) =>
+            Effect.gen(function* () {
+              yield* Ref.update(calls, (items) => [...items, request.tool]);
+              if (request.tool === "fleet_report_status")
+                return yield* decodeLeaseResult(request.success, "recorded").pipe(Effect.orDie);
+              if (request.tool === "fleet_release") {
+                if (yield* Ref.get(failRelease))
+                  return yield* new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "offline",
+                  });
+                return yield* decodeLeaseResult(request.success, "released").pipe(Effect.orDie);
+              }
+              yield* Deferred.succeed(sent, undefined);
+              return yield* decodePeerResult(request.success, { revision: 1, changed: true }).pipe(
+                Effect.orDie,
+              );
+            }),
+        }),
+      );
+      const build = () =>
+        FleetSummaryReporter.layerForTest(filename).pipe(
+          Layer.provide(deps),
+          Layer.fresh,
+          Layer.build,
+        );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const reporter = Context.get(yield* build(), FleetSummaryReporter.FleetSummaryReporter);
+          yield* reporter.trackTask(
+            thread,
+            {
+              fleetId: "remote",
+              repo: "example/one",
+              issue: 7,
+              taskId: "child",
+              attempt: 1,
+              fencing: "1",
+            },
+            { subtaskPickup: true },
+          );
+          yield* Deferred.await(sent);
+          yield* Ref.set(status, "completed");
+          yield* reporter.handle(fakeEvent(thread, "run.updated"));
+        }),
+      );
+      expect(yield* Ref.get(calls)).toEqual([
+        "fleet_summary_report",
+        "fleet_report_status",
+        "fleet_release",
+      ]);
+      yield* Ref.set(failRelease, false);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const reporter = Context.get(yield* build(), FleetSummaryReporter.FleetSummaryReporter);
+          yield* reporter.handle(fakeEvent(thread, "run.updated"));
+          yield* reporter.handle(fakeEvent(thread, "run.updated"));
+        }),
+      );
+      expect(yield* Ref.get(calls)).toEqual([
+        "fleet_summary_report",
+        "fleet_report_status",
+        "fleet_release",
+        "fleet_release",
+        "fleet_summary_report",
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
