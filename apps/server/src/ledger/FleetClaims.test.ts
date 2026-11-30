@@ -13,7 +13,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as NodeClaims from "./nodeClaims.ts";
 import * as FleetClaims from "./FleetClaims.ts";
-import * as FleetRedispatch from "./FleetRedispatch.ts";
+import * as FleetTasks from "./FleetTasks.ts";
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
 
 const ledgerLayer = Layer.effectDiscard(
@@ -1101,13 +1101,11 @@ const assignChild = Effect.gen(function* () {
   yield* claims.claim(caller("node-a"), claimInput("root", "claim-root"));
   yield* claims.claim(caller("node-a"), claimInput("child", "claim-child", "root"));
   yield* sql`UPDATE node_claims SET lease_until = '1970-01-01T00:00:00.000Z' WHERE task_id = 'child'`;
-  const snapshot = (yield* sql<FleetRedispatch.ClaimRow>`
-    SELECT repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
-      fencing, state, parent_task_id, task_status, picked_up
-    FROM node_claims WHERE task_id = 'child'
+  const snapshot = (yield* sql<FleetTasks.ClaimRow>`
+    SELECT * FROM node_claims WHERE task_id = 'child'
   `)[0]!;
   const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-  const attempt = yield* FleetRedispatch.writeAssignmentAttempt(
+  const attempt = yield* FleetTasks.writeAssignmentAttempt(
     sql,
     snapshot,
     "node-b",

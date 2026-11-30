@@ -20,10 +20,6 @@ import * as FleetTasks from "./FleetTasks.ts";
 import * as NodeReads from "./nodeReads.ts";
 import * as LedgerDb from "./LedgerDb.ts";
 
-/** Mirrors the lease write side: a heartbeat older than this means the machine is gone. */
-const ENVIRONMENT_ONLINE_TTL_MS = 90_000;
-/** Active leases one machine may hold before redispatch treats it as full. */
-const MACHINE_ACTIVE_LEASE_CAP = 4;
 export interface FleetRedispatchConfig {
   readonly enabled: boolean;
 }
@@ -33,21 +29,6 @@ export class FleetRedispatchConfigService extends Context.Service<
   FleetRedispatchConfigService,
   FleetRedispatchConfig
 >()("t3/ledger/FleetRedispatch/FleetRedispatchConfigService") {}
-
-export interface ClaimRow {
-  readonly repo: string;
-  readonly issue: number;
-  readonly task_id: string;
-  readonly claimed_by: string;
-  readonly holder_environment: string | null;
-  readonly lease_until: string;
-  readonly attempt: number;
-  readonly fencing: string | null;
-  readonly state: string | null;
-  readonly parent_task_id: string | null;
-  readonly task_status: FleetTaskStatus;
-  readonly picked_up: number;
-}
 
 export interface RedispatchAssignment {
   readonly repo: string;
@@ -75,45 +56,11 @@ export class FleetRedispatch extends Context.Service<
 const keyOf = (row: { readonly repo: string; readonly issue: number; readonly task_id: string }) =>
   `${row.repo}\n${row.issue}\n${row.task_id}`;
 
-const leaseHeld = (row: ClaimRow, nowMs: number) =>
+const leaseHeld = (row: FleetTasks.ClaimRow, nowMs: number) =>
   row.state === "running" && Date.parse(row.lease_until) > nowMs;
 
 /** Terminal per-attempt truth: completed and cancelled never re-enter dispatch. */
 const terminal = (status: FleetTaskStatus) => status === "completed" || status === "cancelled";
-
-// Exported so a test can drive two writers over one expired snapshot
-// deterministically: the WHERE clause re-verifies the exact snapshot inside
-// the write transaction, so a racing round cannot produce a second attempt.
-export const writeAssignmentAttempt = Effect.fn("FleetRedispatch.writeAssignmentAttempt")(
-  function* (
-    sql: SqlClient.SqlClient,
-    row: ClaimRow,
-    target: string,
-    nowIso: string,
-    leaseUntil: string,
-  ) {
-    const attempt = row.attempt + 1;
-    const updated = yield* sql<{ readonly attempt: number }>`
-      UPDATE node_claims SET
-        claimed_by = ${FleetTasks.REDISPATCH_HOLDER}, holder_environment = ${target},
-        lease_until = ${leaseUntil}, executor = 'fleet', state = 'running',
-        fencing = ${String(attempt)}, attempt = ${attempt},
-        claim_idempotency_key = ${`redispatch\n${row.repo}\n${row.issue}\n${row.task_id}\n${row.attempt}`},
-        renew_idempotency_key = NULL, renew_lease_until = NULL,
-        release_idempotency_key = NULL, task_status = 'working', picked_up = 0
-      WHERE repo = ${row.repo} AND issue = ${row.issue} AND task_id = ${row.task_id}
-        AND attempt = ${row.attempt} AND state IS ${row.state}
-        AND claimed_by = ${row.claimed_by}
-        AND holder_environment IS ${row.holder_environment}
-        AND lease_until = ${row.lease_until}
-        AND task_status = ${row.task_status}
-        AND parent_task_id IS ${row.parent_task_id}
-        AND NOT (state = 'running' AND lease_until > ${nowIso})
-      RETURNING attempt
-    `;
-    return updated[0]?.attempt === attempt ? attempt : null;
-  },
-);
 
 const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number) {
   const sql = yield* SqlClient.SqlClient;
@@ -139,18 +86,13 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
   // no reusable call site to name. The span keeps the trace boundary.
   const tick = Effect.gen(function* () {
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
     const snapshot = yield* terms
       .read(CoordinatorTerm.FLEET_TERM_KEY)
       .pipe(Effect.mapError(storageError));
     // A machine that no longer decides must not keep its stale awaiting set:
     // its own sweep reads that memory and would keep marking rows forever.
-    if (snapshot.term > 0 && snapshot.coordinatorId !== fleetId) {
-      yield* summary.setAwaitingMachine([]).pipe(Effect.mapError(asFleetClaimsError));
-      yield* summary.setRedispatchCapped([]).pipe(Effect.mapError(asFleetClaimsError));
-      return { coordinator: false, assigned: [], awaitingMachine: [] };
-    }
-    if (!config.enabled) {
+    // Term 0 means nobody holds the fleet, so this machine is not deciding either.
+    if (snapshot.term === 0 || snapshot.coordinatorId !== fleetId || !config.enabled) {
       // Not deciding is not being the coordinator either; nothing reads this
       // flag for authority, but a lying one invites the wrong conclusion.
       yield* summary.setAwaitingMachine([]).pipe(Effect.mapError(asFleetClaimsError));
@@ -158,34 +100,15 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
       return { coordinator: false, assigned: [], awaitingMachine: [] };
     }
 
-    const scan = yield* sql
-      .withTransaction(
-        Effect.gen(function* () {
-          const rows = yield* sql<ClaimRow>`
-            SELECT repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
-              fencing, state, parent_task_id, task_status, picked_up
-            FROM node_claims
-          `;
-          const heartbeatCutoff = DateTime.formatIso(
-            DateTime.makeUnsafe(nowMs - ENVIRONMENT_ONLINE_TTL_MS),
-          );
-          const heartbeats = yield* sql<{
-            readonly environment_id: string;
-            readonly accepts_json: string | null;
-          }>`
-            SELECT environment_id, accepts_json FROM fleet_environment_heartbeats
-            WHERE last_seen > ${heartbeatCutoff}
-          `;
-          return { rows, heartbeats };
-        }),
-      )
-      .pipe(Effect.mapError(storageError));
+    const rows = yield* sql<FleetTasks.ClaimRow>`
+      SELECT * FROM node_claims
+    `.pipe(Effect.mapError(storageError));
 
-    const rowsByKey = new Map(scan.rows.map((row) => [keyOf(row), row]));
+    const rowsByKey = new Map(rows.map((row) => [keyOf(row), row]));
     // Walk up the chain: a completed, cancelled, missing or cyclic parent ends
     // the line, so its subtasks never re-enter dispatch. An expired or released
     // parent does not end it; that is the parent's own takeover problem.
-    const parentEnded = (row: ClaimRow) => {
+    const parentEnded = (row: FleetTasks.ClaimRow) => {
       const visited = new Set<string>([keyOf(row)]);
       let parentId = row.parent_task_id;
       while (parentId !== null) {
@@ -198,37 +121,6 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
       return false;
     };
 
-    // Candidates are machines the fleet can still hear that declared the row's
-    // repository; the coordinator counts only through its own declared heartbeat.
-    // Capacity is the machine's active leases, the only load the coordinator sees.
-    const online = scan.heartbeats.map((row) => ({
-      environmentId: row.environment_id,
-      accepts: FleetTasks.parseAccepts(row.accepts_json),
-    }));
-    // Assignments inside this round count toward load immediately, or one round
-    // would pile every expired subtask onto the same least-loaded machine.
-    const loads = new Map<string, number>();
-    for (const row of scan.rows) {
-      if (row.holder_environment !== null && leaseHeld(row, nowMs)) {
-        loads.set(row.holder_environment, (loads.get(row.holder_environment) ?? 0) + 1);
-      }
-    }
-    const selectMachine = (repo: string) => {
-      // Load decides first; on ties a dedicated executor beats the coordinator,
-      // which already carries the control plane.
-      const candidates = online
-        .filter((machine) => FleetTasks.acceptsRepo(machine.accepts, repo))
-        .map(({ environmentId }) => ({ environmentId, load: loads.get(environmentId) ?? 0 }))
-        .filter((candidate) => candidate.load < activeLeaseCap)
-        .toSorted(
-          (left, right) =>
-            left.load - right.load ||
-            Number(left.environmentId === fleetId) - Number(right.environmentId === fleetId) ||
-            left.environmentId.localeCompare(right.environmentId),
-        );
-      return candidates[0]?.environmentId;
-    };
-    const leaseUntil = DateTime.formatIso(DateTime.makeUnsafe(nowMs + 90_000));
     const assigned: Array<RedispatchAssignment> = [];
     const awaitingMachine: Array<FleetClaimKey> = [];
 
@@ -236,7 +128,7 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
     // which rows the sweep may still mark, so it lives and dies with the feature
     // flag and the term, never with a bare SQL shape.
     const redispatchCapped: Array<FleetClaimKey> = [];
-    for (const row of scan.rows) {
+    for (const row of rows) {
       if (
         row.parent_task_id !== null &&
         row.attempt >= FLEET_TASK_ATTEMPT_CAP &&
@@ -248,9 +140,7 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
       }
     }
 
-    for (const row of scan.rows.toSorted((left, right) =>
-      keyOf(left).localeCompare(keyOf(right)),
-    )) {
+    for (const row of rows.toSorted((left, right) => keyOf(left).localeCompare(keyOf(right)))) {
       if (row.parent_task_id === null) continue;
       if (terminal(row.task_status)) continue;
       if (leaseHeld(row, nowMs)) continue;
@@ -268,31 +158,26 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
         continue;
       }
       if (parentEnded(row)) continue;
-      const target = selectMachine(row.repo);
-      if (target === undefined) {
-        awaitingMachine.push({ repo: row.repo, issue: row.issue, taskId: row.task_id });
-        continue;
-      }
-      const attempt = yield* sql
+      const outcome = yield* sql
         .withTransaction(
-          Effect.gen(function* () {
-            yield* fleetClaims.requireCoordinator;
-            return yield* writeAssignmentAttempt(sql, row, target, nowIso, leaseUntil);
+          FleetTasks.assign(sql, fleetClaims.requireCoordinator, fleetId, row, {
+            activeLeaseCap,
           }),
         )
         .pipe(Effect.mapError(asFleetClaimsError));
-      if (attempt !== null) {
-        // A machine back online is a valid takeover target for a row it dropped;
-        // fencing, not machine identity, rejects the old attempt.
-        loads.set(target, (loads.get(target) ?? 0) + 1);
+      if (outcome.outcome === "assigned") {
         assigned.push({
           repo: row.repo,
           issue: row.issue,
           taskId: row.task_id,
-          environmentId: target,
-          attempt,
+          environmentId: outcome.environmentId,
+          attempt: outcome.attempt,
         });
+      } else if (outcome.outcome === "no-machine") {
+        awaitingMachine.push({ repo: row.repo, issue: row.issue, taskId: row.task_id });
       }
+      // A stale snapshot leaves the row for a later round: the racing writer
+      // already moved it, so this round records neither assignment nor waiting.
     }
 
     yield* summary.setAwaitingMachine(awaitingMachine).pipe(Effect.mapError(asFleetClaimsError));
@@ -315,14 +200,14 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
   return FleetRedispatch.of({ tick });
 });
 
-export const layer = Layer.effect(FleetRedispatch, make(MACHINE_ACTIVE_LEASE_CAP)).pipe(
+export const layer = Layer.effect(FleetRedispatch, make(FleetTasks.MACHINE_ACTIVE_LEASE_CAP)).pipe(
   Layer.provide(LedgerDb.layer),
 );
 
 export const layerForTest = (
   filename = ":memory:",
   fleetId = "coordinator",
-  activeLeaseCap = MACHINE_ACTIVE_LEASE_CAP,
+  activeLeaseCap = FleetTasks.MACHINE_ACTIVE_LEASE_CAP,
   config: FleetRedispatchConfig = { enabled: true },
 ) =>
   Layer.effect(FleetRedispatch, make(activeLeaseCap)).pipe(
