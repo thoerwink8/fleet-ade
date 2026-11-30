@@ -67,7 +67,16 @@
    * tooltip, and toolbar controls cannot quietly drift apart.
    */
   --control-radius: 0.5rem;
-  --sidebar-content-inset: 0.5rem;
+  /*
+   * Vertical rhythm for the sidebar top, the message stream, the step list and the composer.
+   * Those four reference these and write no pixel value of their own.
+   */
+  --ade-space-seam: var(--fa-space-row-seam);
+  --ade-space-tight: var(--fa-space-1);
+  --ade-space-block: var(--fa-space-2);
+  --ade-space-group: var(--fa-space-3);
+  --ade-space-section: var(--fa-space-4);
+  --sidebar-content-inset: var(--ade-space-block);
   --sidebar-control-gap: 0.5rem;
   --sidebar-icon-color: color-mix(
     in srgb,
@@ -221,6 +230,12 @@
      by the composer and its context strip. */
   --shadow-composer: 0 1px 2px rgb(0 0 0 / 5%);
   --shadow-composer-dark: 0 14px 32px -18px rgb(0 0 0 / 75%);
+  /* The vertical rhythm from :root, as spacing utilities such as pb-rhythm-block. */
+  --spacing-rhythm-seam: var(--ade-space-seam);
+  --spacing-rhythm-tight: var(--ade-space-tight);
+  --spacing-rhythm-block: var(--ade-space-block);
+  --spacing-rhythm-group: var(--ade-space-group);
+  --spacing-rhythm-section: var(--ade-space-section);
   /* Overlap the lower toolbar backdrop by one pixel to cover the composer seam. */
   --spacing-composer-seam: calc(var(--spacing) * 4 - 1px);
   /* Dark-mode shade on the context strip under the composer: 10px of shadow

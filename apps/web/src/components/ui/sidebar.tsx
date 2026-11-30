@@ -894,7 +894,7 @@ function SidebarContent({
   );
 }
 
-// `header` is the search strip under the topbar: 12px sides, flush to the topbar, 12px below.
+// `header` is the search strip under the topbar: the same block gap above, below and at the sides.
 function SidebarGroup({
   className,
   size = "default",
@@ -904,7 +904,9 @@ function SidebarGroup({
     <div
       className={cn(
         "relative flex w-full min-w-0 flex-col",
-        size === "header" ? "px-3 pt-0 pb-3" : "p-[var(--sidebar-content-inset)]",
+        size === "header"
+          ? "px-[var(--sidebar-content-inset)] pt-rhythm-block pb-rhythm-block"
+          : "p-[var(--sidebar-content-inset)]",
         className,
       )}
       data-sidebar="group"

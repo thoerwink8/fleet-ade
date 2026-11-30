@@ -79,6 +79,11 @@ import {
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { agentOutputSilenceSince } from "./TimelineWorkGroupRows.logic";
 import {
+  failedActionSteps,
+  orderStepsByStart,
+  summarizeWorkStepGroup,
+} from "./workStepGroups.logic";
+import {
   describeWorkStep,
   summarizeTurnWork,
   type BackgroundWorkIndex,
@@ -353,33 +358,6 @@ export const TIMELINE_MINIMAP_TARGET_OFFSET = 24;
 const TIMELINE_MINIMAP_MAX_HEIGHT_CSS = "max(4rem, calc(100% - 14.75rem))";
 const TIMELINE_MINIMAP_PERSISTENT_GUTTER = 48;
 
-export interface WorkGroupScrollAnchor {
-  readonly entryId: string;
-  readonly offset: number;
-}
-
-export function resolveWorkGroupScrollIndex(
-  entries: ReadonlyArray<{ readonly id: string }>,
-  anchor: WorkGroupScrollAnchor | undefined,
-): { index: number; viewOffset: number } | undefined {
-  if (!anchor) return undefined;
-  const index = entries.findIndex((entry) => entry.id === anchor.entryId);
-  return index < 0 ? undefined : { index, viewOffset: -anchor.offset };
-}
-
-export function shouldFollowWorkGroupAppend(
-  previous: ReadonlyArray<{ readonly id: string }>,
-  entries: ReadonlyArray<{ readonly id: string }>,
-  distanceFromEnd: number,
-): boolean {
-  return (
-    previous.length > 0 &&
-    entries.length > previous.length &&
-    distanceFromEnd <= 1 &&
-    previous.every((entry, index) => entry.id === entries[index]?.id)
-  );
-}
-
 interface TimelineEndState {
   readonly isAtEnd?: boolean;
   readonly isNearEnd?: boolean;
@@ -582,6 +560,8 @@ type MessagesTimelineRowContent =
       createdAt: string;
       entry: WorkLogEntry;
       groupedEntries: WorkLogEntry[];
+      /** Failed steps in the group, shown on their own lines while the group is collapsed. */
+      failedSteps: ReadonlyArray<WorkLogEntry>;
       runId?: RunId | null;
       groupId: string;
       expanded: boolean;
@@ -618,6 +598,8 @@ type MessagesTimelineRowContent =
       toolSurface?: WorkLogEntry["toolSurface"];
       toolIcon?: WorkLogEntry["toolIcon"];
       hasFailure: boolean;
+      /** Failed steps in the group, shown on their own lines while the group is collapsed. */
+      failedSteps: ReadonlyArray<WorkLogEntry>;
     }
   | {
       /** Images the agent opened in the tool group above, kept visible while the group is collapsed. */
@@ -1155,6 +1137,11 @@ function stepKeepsOwnRow(entry: WorkLogEntry): boolean {
   );
 }
 
+/** A failed step joins its group; a declined or stopped one still keeps a row of its own. */
+function stepFailureJoinsGroup(entry: WorkLogEntry): boolean {
+  return entry.toolLifecycleStatus !== "declined" && entry.toolLifecycleStatus !== "stopped";
+}
+
 function deriveTurnFolds(input: {
   timelineEntries: ReadonlyArray<TimelineEntry>;
   terminalAssistantMessageIds: ReadonlySet<string>;
@@ -1377,19 +1364,32 @@ function deriveTurnFolds(input: {
       if (!input.semanticWork || entries.length === 0) return;
       let seenVisible = false;
       let stretch: Array<TimelineEntry> = [];
+      // Failed steps stay visible in the stream but belong to the stretch they interrupt.
+      let failedInStretch: Array<WorkLogEntry> = [];
       const flush = () => {
         const first = stretch[0];
         if (first !== undefined && seenVisible) {
           const steps = stretch.flatMap((entry) => (entry.kind === "work" ? [entry.entry] : []));
           if (steps.length > 0) {
-            inPlaceByEntryId.set(first.id, { fold, sentence: summarizeToolGroup(steps).summary });
+            inPlaceByEntryId.set(first.id, {
+              fold,
+              sentence: summarizeWorkStepGroup([...steps, ...failedInStretch]).title,
+            });
           }
         }
         stretch = [];
+        failedInStretch = [];
       };
       for (const entry of entries) {
         if (hiddenEntryIds.has(entry.id)) {
           stretch.push(entry);
+        } else if (
+          stretch.length > 0 &&
+          entry.kind === "work" &&
+          stepKeepsOwnRow(entry.entry) &&
+          stepFailureJoinsGroup(entry.entry)
+        ) {
+          failedInStretch.push(entry.entry);
         } else {
           flush();
           seenVisible = true;
@@ -1860,11 +1860,8 @@ export function deriveMessagesTimelineRows(input: {
 
   // While the turn runs, finished steps and thinking since the last message join the live group.
   // A failed, declined or stopped step stays out: it keeps its own row beside one status line.
-  const semanticTailEntryJoinsLiveGroup = (entry: WorkLogEntry) =>
-    entry.toolLifecycleStatus !== "failed" &&
-    entry.toolLifecycleStatus !== "declined" &&
-    entry.toolLifecycleStatus !== "stopped" &&
-    !workEntryDisplayIndicatesToolFailure(entry) &&
+  const semanticTailEntryJoinsLiveGroup = (entry: WorkLogEntry, isLastStep: boolean) =>
+    (!stepKeepsOwnRow(entry) || (!isLastStep && stepFailureJoinsGroup(entry))) &&
     (entry.itemType === "reasoning" ||
       entry.tone === "thinking" ||
       workEntryIsInActiveRun(entry) ||
@@ -1890,7 +1887,8 @@ export function deriveMessagesTimelineRows(input: {
         collapsedSupersededEntryIds.has(entry.id) ||
         foldsByAnchorEntryId.has(entry.id) ||
         supersededFoldsByAnchorEntryId.has(entry.id) ||
-        (input.semanticWorkStream === true && !semanticTailEntryJoinsLiveGroup(entry.entry))
+        (input.semanticWorkStream === true &&
+          !semanticTailEntryJoinsLiveGroup(entry.entry, activeToolEntries.length === 0))
       ) {
         break;
       }
@@ -1934,13 +1932,22 @@ export function deriveMessagesTimelineRows(input: {
               : `work-live:${activeWorkAnchor.id}`,
             createdAt: activeWorkAnchor.createdAt,
             entry: (latestRunningToolEntry ?? latestVisibleToolEntry).entry,
-            groupedEntries: visibleActiveToolEntries.map((entry) => entry.entry),
+            groupedEntries: orderStepsByStart(visibleActiveToolEntries.map((entry) => entry.entry)),
+            failedSteps: failedActionSteps(visibleActiveToolEntries.map((entry) => entry.entry)),
             runId: foldKeyFor(latestVisibleToolEntry),
             groupId,
             expanded: input.expandedWorkGroupIds?.has(groupId) ?? false,
             active: latestToolKeepsActivityLive,
           };
         })()
+      : null;
+  // The step a running turn just failed on keeps a row of its own beside the one status line.
+  const lastTimelineEntry = timelineEntries.at(-1);
+  const liveTailFailedStepId =
+    input.isWorking &&
+    lastTimelineEntry?.kind === "work" &&
+    stepKeepsOwnRow(lastTimelineEntry.entry)
+      ? lastTimelineEntry.entry.id
       : null;
   const activeWorkEntryIds = new Set(
     activeWorkRow !== null || latestToolFailed ? activeToolEntries.map((entry) => entry.id) : [],
@@ -2222,7 +2229,9 @@ export function deriveMessagesTimelineRows(input: {
       const groupedEntries = [timelineEntry.entry];
       let cursor = index + 1;
       const standalone = (entry: WorkLogEntry) =>
-        input.semanticWorkStream === true && stepKeepsOwnRow(entry);
+        input.semanticWorkStream === true &&
+        stepKeepsOwnRow(entry) &&
+        (entry.id === liveTailFailedStepId || !stepFailureJoinsGroup(entry));
       if (!standalone(timelineEntry.entry)) {
         while (cursor < timelineEntries.length) {
           const nextEntry = timelineEntries[cursor];
@@ -2254,8 +2263,10 @@ export function deriveMessagesTimelineRows(input: {
           cursor += 1;
         }
       }
-      const visibleGroupedEntries = groupedEntries.filter((entry) =>
-        workEntryIsVisibleInGroup(entry, workEntryIsInActiveRun(entry)),
+      const visibleGroupedEntries = orderStepsByStart(
+        groupedEntries.filter((entry) =>
+          workEntryIsVisibleInGroup(entry, workEntryIsInActiveRun(entry)),
+        ),
       );
       if (visibleGroupedEntries.length > 0) {
         const activeInProgressToolEntries = visibleGroupedEntries.filter(workEntryIsInActiveRun);
@@ -2269,6 +2280,7 @@ export function deriveMessagesTimelineRows(input: {
             createdAt: timelineEntry.createdAt,
             entry: latestActiveToolEntry,
             groupedEntries: visibleGroupedEntries,
+            failedSteps: failedActionSteps(visibleGroupedEntries),
             runId: foldKeyFor(timelineEntry),
             groupId,
             expanded,
@@ -2328,6 +2340,7 @@ export function deriveMessagesTimelineRows(input: {
           const latestToolEntry = visibleGroupedEntries.findLast(workLogEntryIsToolLike);
           const singleEntry =
             visibleGroupedEntries.length === 1 ? (visibleGroupedEntries[0] ?? null) : null;
+          const groupSummary = summarizeWorkStepGroup(visibleGroupedEntries);
           nextRows.push({
             kind: "work-toggle",
             id: `work-toggle:${timelineEntry.id}`,
@@ -2341,13 +2354,14 @@ export function deriveMessagesTimelineRows(input: {
             summary:
               singleEntry !== null && !workLogEntryIsToolLike(singleEntry)
                 ? singleEntry.label
-                : summarizeToolGroup(visibleGroupedEntries).summary,
+                : groupSummary.title,
             summaryKind,
             ...(groupToolSurface ? { toolSurface: groupToolSurface } : {}),
             ...(groupToolIcon ? { toolIcon: groupToolIcon } : {}),
             hasFailure:
               latestToolEntry !== undefined &&
               workEntryDisplayIndicatesToolFailure(latestToolEntry),
+            failedSteps: groupSummary.failedSteps,
           });
           if (expanded) {
             nextRows.push(
@@ -3055,7 +3069,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.expanded === bw.expanded &&
         a.active === bw.active &&
         Equal.equals(a.entry, bw.entry) &&
-        Equal.equals(a.groupedEntries, bw.groupedEntries)
+        Equal.equals(a.groupedEntries, bw.groupedEntries) &&
+        Equal.equals(a.failedSteps, bw.failedSteps)
       );
     }
 
@@ -3071,7 +3086,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.summaryKind === bw.summaryKind &&
         a.toolSurface === bw.toolSurface &&
         Equal.equals(a.toolIcon, bw.toolIcon) &&
-        a.hasFailure === bw.hasFailure
+        a.hasFailure === bw.hasFailure &&
+        Equal.equals(a.failedSteps, bw.failedSteps)
       );
     }
 

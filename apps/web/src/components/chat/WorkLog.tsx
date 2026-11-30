@@ -26,8 +26,8 @@ export function WorkLogBlock({
         continues || layout === "group-header"
           ? "pb-0"
           : layout === "group-content"
-            ? "pb-1"
-            : "pb-2"
+            ? "pb-rhythm-tight"
+            : "pb-rhythm-block"
       }
     >
       {children}

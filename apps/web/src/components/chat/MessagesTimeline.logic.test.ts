@@ -2887,7 +2887,11 @@ describe("deriveMessagesTimelineRows", () => {
         hiddenCount: statuses.some((status) => status === "error") ? 2 : 3,
         summary: statuses.some((status) => status === "error")
           ? "收到了 1 条更新，调用了 1 个工具"
-          : "调用了 2 个工具，收到了 1 条更新",
+          : `调用了 2 个工具，收到了 1 条更新${
+              (statuses as readonly string[]).includes("failed")
+                ? `，${statuses.filter((status) => status === "failed").length} 条失败`
+                : ""
+            }`,
         hasFailure,
       });
       if (statuses.some((status) => status === "error")) {

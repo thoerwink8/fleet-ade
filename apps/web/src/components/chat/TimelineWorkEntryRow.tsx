@@ -157,6 +157,8 @@ type WorkEntryRowProps = {
   workEntry: TimelineWorkEntry;
   workspaceRoot: string | undefined;
   displayLabel?: string | undefined;
+  /** Wrap a long label instead of cutting it; steps in an open group always wrap. */
+  wrapLabel?: boolean | undefined;
   onToggleEntry?: ((collapsed: boolean) => void) | undefined;
   onContentReady?: (() => void) | undefined;
 };
@@ -308,6 +310,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? notificationChildThreadId(workEntry.projectedItem.item.source)
       : undefined;
   const groupView = use(WorkGroupViewCtx);
+  const wrapLabel = props.wrapLabel ?? groupView !== null;
   const [expanded, setExpanded] = useState(
     () => groupView?.state.expandedEntries.has(workEntry.id) ?? false,
   );
@@ -547,6 +550,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       data-work-entry-id={workEntry.id}
       data-v2-item-type={workEntry.projectedItem?.item.type}
       data-v2-item-visibility={workEntry.projectedItem?.visibility}
+      wrapLabel={wrapLabel}
       {...rowToggleProps}
       icon={
         <span
@@ -568,7 +572,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             <span
               className={cn(
                 "min-w-0",
-                "truncate",
+                // A step in an open group wraps, so a long command stays inside a narrow screen.
+                wrapLabel ? "break-words whitespace-normal" : "truncate",
                 headingClass,
                 isCommandEntry &&
                   previewText === (workEntry.command ?? "").trim() &&

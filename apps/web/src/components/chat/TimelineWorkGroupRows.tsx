@@ -2,21 +2,15 @@ import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogButton, WorkLogList, WorkLogRow } from "./WorkLog";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { type ToolActivityIcon } from "@t3tools/contracts";
-import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
-import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
-import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { LegendList, type LegendListRef } from "@legendapp/list/react";
+import { memo, use, useEffect, useState, type ReactNode } from "react";
 import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChevronRightIcon, Minimize2Icon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
-import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import {
   liveWorkEntryLabel,
-  resolveWorkGroupScrollIndex,
-  shouldFollowWorkGroupAppend,
   workEntryIsVisibleInGroup,
   type MessagesTimelineRow,
 } from "./MessagesTimeline.logic";
@@ -92,7 +86,6 @@ export const WorkGroupSection = memo(function WorkGroupSection({
     return (
       <ExpandedWorkGroupEntries
         key={`${routeThreadKey}:${anchorKey}`}
-        anchorKey={anchorKey}
         disclosureAnchorKey={disclosureAnchorKey}
         entries={nonEmptyEntries}
         workspaceRoot={workspaceRoot}
@@ -168,15 +161,14 @@ function LiveStatusTrailing({
   );
 }
 
-const compactWorkEntryHeight = 24;
+const FIRST_PAINT_STEP_COUNT = 20;
+const STEP_CHUNK_SIZE = 12;
 
 function ExpandedWorkGroupEntries({
-  anchorKey,
   disclosureAnchorKey,
   entries,
   workspaceRoot,
 }: {
-  anchorKey: string;
   disclosureAnchorKey: string;
   entries: TimelineWorkEntry[];
   workspaceRoot: string | undefined;
@@ -186,148 +178,41 @@ function ExpandedWorkGroupEntries({
     onToggleWorkEntry,
     onWorkEntryContentReady,
   } = use(TimelineRowCtx);
-  const [initialScrollIndex] = useState(() =>
-    resolveWorkGroupScrollIndex(entries, viewState.scrollPositions.get(anchorKey)),
-  );
-  const [restoringPosition, setRestoringPosition] = useState(initialScrollIndex !== undefined);
-  const listRef = useRef<LegendListRef>(null);
-  const [expandedContentHeight, setExpandedContentHeight] = useState(0);
-  const [fades, setFades] = useState({ top: false, bottom: false, viewportHeight: 0 });
-  const [appendState, setAppendState] = useState({ entries, follow: false });
-  // Capture the pre-change edge once per incoming array, before new layout
-  // metrics arrive. Edge/viewport changes never turn a status update into a follow.
-  if (appendState.entries !== entries) {
-    setAppendState({
-      entries,
-      follow:
-        fades.viewportHeight > 0 &&
-        shouldFollowWorkGroupAppend(appendState.entries, entries, fades.bottom ? Infinity : 0),
-    });
-  }
-
   const groupView = {
     state: viewState,
     onToggleEntry: (collapsed: boolean, entryId: string) =>
       onToggleWorkEntry(disclosureAnchorKey, collapsed, entryId),
     onContentReady: (entryId: string) => onWorkEntryContentReady?.(disclosureAnchorKey, entryId),
   };
-  const updateScrollFades = () => {
-    const element = listRef.current?.getScrollableNode();
-    if (!element) return;
-    const distanceFromEnd = element.scrollHeight - element.clientHeight - element.scrollTop;
-    const viewportHeight = element.clientHeight;
-    const top = element.scrollTop > 1;
-    const bottom = distanceFromEnd > 1;
-    setFades((previous) =>
-      previous.top === top &&
-      previous.bottom === bottom &&
-      previous.viewportHeight === viewportHeight
-        ? previous
-        : { top, bottom, viewportHeight },
-    );
-  };
 
-  const handleScroll = () => {
-    const state = listRef.current?.getState();
-    const position = state && resolveWorkGroupScrollAnchor(state);
-    if (position) {
-      viewState.scrollPositions.set(anchorKey, {
-        entryId: position.rowId,
-        offset: position.offsetWithinRow,
-      });
-    }
-    updateScrollFades();
-  };
-
-  const handleLoad = () => {
-    const list = listRef.current;
-    const element = list?.getScrollableNode();
-    if (initialScrollIndex && list && element) {
-      // Bootstrap can report the restored target before the DOM has applied it.
-      // Reconcile once at load, before releasing the measured anchor row.
-      const offset = Math.max(
-        0,
-        Math.min(list.getState().scroll, element.scrollHeight - element.clientHeight),
-      );
-      if (Math.abs(element.scrollTop - offset) > 1) {
-        void list.scrollToOffset({ offset, animated: false });
-      }
-    }
-    setRestoringPosition(false);
-  };
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the list scroller and its content with ResizeObserver to update scroll fades
-  useLayoutEffect(() => {
-    const element = listRef.current?.getScrollableNode();
-    if (!element) return;
-    updateScrollFades();
-    const content = element.firstElementChild;
-    return observeResize(content ? [element, content] : element, updateScrollFades);
-  }, [updateScrollFades]);
-
-  const renderEntry = ({ item }: { item: TimelineWorkEntry }) => (
-    <SimpleWorkEntryRow key={item.id} workEntry={item} workspaceRoot={workspaceRoot} />
-  );
-
-  const updateExpandedContentHeight = () => {
-    const state = listRef.current?.getState();
-    let height = 0;
-    for (const entryId of viewState.expandedEntries) {
-      if (state?.indexByKey(entryId) === undefined) continue;
-      height += Math.max(
-        0,
-        (state.sizes.get(entryId) ?? compactWorkEntryHeight) - compactWorkEntryHeight,
-      );
-    }
-    setExpandedContentHeight(height);
-  };
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads expanded row sizes from LegendList's measured state after layout
-  useLayoutEffect(updateExpandedContentHeight, [entries, updateExpandedContentHeight]);
-
+  // The first rows paint at once and the rest follow in chunks, so opening a group of hundreds of
+  // steps never runs as one long task.
+  const [shownCount, setShownCount] = useState(FIRST_PAINT_STEP_COUNT);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- paces a long group's rows into chunks so opening it never blocks input
+  useEffect(() => {
+    if (shownCount >= entries.length) return;
+    const timer = setTimeout(() => setShownCount((count) => count + STEP_CHUNK_SIZE), 0);
+    return () => clearTimeout(timer);
+  }, [shownCount, entries.length]);
+  const shownEntries = shownCount >= entries.length ? entries : entries.slice(0, shownCount);
+  // The group's rows join the timeline's own scroll: no inner scroller, so a phone has one scroll.
   return (
     <WorkGroupViewCtx value={groupView}>
       <WorkLogList>
-        <LegendList
-          ref={listRef}
-          data={entries}
-          extraData={workspaceRoot}
-          keyExtractor={workEntryKey}
-          renderItem={renderEntry}
-          estimatedItemSize={compactWorkEntryHeight}
-          drawDistance={240}
-          recycleItems
-          {...(initialScrollIndex ? { initialScrollIndex } : {})}
-          maintainScrollAtEnd={
-            appendState.follow ? { animated: false, on: { dataChange: true } } : false
-          }
-          maintainScrollAtEndThreshold={1 / Math.max(1, fades.viewportHeight)}
-          // Measure the restored row even when an intra-row offset puts its
-          // estimated bounds outside the list's small bootstrap render window.
-          {...(restoringPosition && initialScrollIndex
-            ? { alwaysRender: { indices: [initialScrollIndex.index] } }
-            : {})}
-          maintainVisibleContentPosition
-          onLoad={handleLoad}
-          onScroll={handleScroll}
-          onLayout={updateScrollFades}
-          onItemSizeChanged={updateExpandedContentHeight}
-          tabIndex={0}
+        <section
           role="region"
           aria-label="工具调用"
-          data-tool-group-scroll
-          style={{ maxHeight: `calc(min(18rem, 50dvh) + ${expandedContentHeight}px)` }}
-          className={cn(
-            "scrollbar-gutter-stable scroll-py-6 overflow-x-hidden rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-            getVirtualizedScrollFadeClassName(fades),
-          )}
-        />
+          data-tool-group-list
+          className="flex flex-col gap-rhythm-seam"
+        >
+          {shownEntries.map((entry) => (
+            <SimpleWorkEntryRow key={entry.id} workEntry={entry} workspaceRoot={workspaceRoot} />
+          ))}
+        </section>
       </WorkLogList>
     </WorkGroupViewCtx>
   );
 }
-
-const workEntryKey = (entry: TimelineWorkEntry) => entry.id;
 
 export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
   const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
@@ -624,57 +509,90 @@ export function LiveWorkEntryTimelineRow({
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
 
   return (
-    <button
-      type="button"
-      className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-      aria-label={failed ? `${threadLabel?.text ?? label}，工具调用失败` : undefined}
-      aria-expanded={row.expanded}
-      onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id, row.runId)}
-    >
-      <span className="flex min-w-0 flex-1 flex-col items-start justify-center">
-        <LiveActivityRow
-          label={
-            row.entry.itemType === "reasoning" ? (
-              <ChatMarkdown
-                inline
-                text={(row.entry.detail ?? label).slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH)}
-                cwd={ctx.markdownCwd}
-                parseRawHtml={false}
-                extraRemarkPlugins={row.active ? THINKING_PREVIEW_PLUGINS : THOUGHT_PREVIEW_PLUGINS}
-              />
-            ) : threadLabel ? (
-              <ThreadReadLabel
-                label={threadLabel}
-                environmentId={ctx.activeThreadEnvironmentId}
-                linked={false}
-              />
-            ) : (
-              label
-            )
-          }
-          iconName={workEntryIconName(row.entry)}
-          toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon}
-          failed={failed}
-          active={row.active}
-        />
-      </span>
-      {/* A finished-but-not-live step leaves the status line to the thinking row below it. */}
-      {row.active ? (
-        <LiveStatusTrailing
-          startIso={turnStartedAt ?? row.createdAt}
-          expanded={row.expanded}
-          expandable
-        />
-      ) : (
-        <ChevronRightIcon
-          aria-hidden
-          className={cn(
-            "size-3.5 shrink-0 text-muted-foreground opacity-75",
-            row.expanded && "rotate-90",
-          )}
-        />
-      )}
-    </button>
+    <>
+      <button
+        type="button"
+        className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        aria-label={failed ? `${threadLabel?.text ?? label}，工具调用失败` : undefined}
+        aria-expanded={row.expanded}
+        onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id, row.runId)}
+      >
+        <span className="flex min-w-0 flex-1 flex-col items-start justify-center">
+          <LiveActivityRow
+            label={
+              row.entry.itemType === "reasoning" ? (
+                <ChatMarkdown
+                  inline
+                  text={(row.entry.detail ?? label).slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH)}
+                  cwd={ctx.markdownCwd}
+                  parseRawHtml={false}
+                  extraRemarkPlugins={
+                    row.active ? THINKING_PREVIEW_PLUGINS : THOUGHT_PREVIEW_PLUGINS
+                  }
+                />
+              ) : threadLabel ? (
+                <ThreadReadLabel
+                  label={threadLabel}
+                  environmentId={ctx.activeThreadEnvironmentId}
+                  linked={false}
+                />
+              ) : (
+                label
+              )
+            }
+            iconName={workEntryIconName(row.entry)}
+            toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon}
+            failed={failed}
+            active={row.active}
+          />
+        </span>
+        {/* A finished-but-not-live step leaves the status line to the thinking row below it. */}
+        {row.active ? (
+          <LiveStatusTrailing
+            startIso={turnStartedAt ?? row.createdAt}
+            expanded={row.expanded}
+            expandable
+          />
+        ) : (
+          <ChevronRightIcon
+            aria-hidden
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground opacity-75",
+              row.expanded && "rotate-90",
+            )}
+          />
+        )}
+      </button>
+      {row.expanded ? null : <CollapsedFailedSteps steps={row.failedSteps} groupId={row.groupId} />}
+    </>
+  );
+}
+
+/** Failed steps keep a line of their own while their group is collapsed. */
+function CollapsedFailedSteps({
+  steps,
+  groupId,
+}: {
+  steps: ReadonlyArray<TimelineWorkEntry>;
+  groupId: string;
+}) {
+  const { workspaceRoot, onToggleWorkEntry, onWorkEntryContentReady } = use(TimelineRowCtx);
+  if (steps.length === 0) return null;
+  return (
+    <WorkLogList>
+      <section aria-label="失败的步骤" data-failed-steps className="flex flex-col gap-rhythm-seam">
+        {steps.map((step) => (
+          <SimpleWorkEntryRow
+            key={step.id}
+            workEntry={step}
+            workspaceRoot={workspaceRoot}
+            wrapLabel
+            onToggleEntry={(collapsed) => onToggleWorkEntry(groupId, collapsed, step.id)}
+            onContentReady={() => onWorkEntryContentReady?.(groupId, step.id)}
+          />
+        ))}
+      </section>
+    </WorkLogList>
   );
 }
 
@@ -685,16 +603,19 @@ export function WorkGroupToggleTimelineRow({
 }) {
   const ctx = use(TimelineRowCtx);
   return (
-    <WorkGroupHeader
-      label={row.summary}
-      iconName={row.toolSurface ?? toolGroupSummaryIconName(row.summaryKind)}
-      toolIcon={row.toolIcon}
-      failed={row.hasFailure}
-      expanded={row.expanded}
-      createdAt={row.createdAt}
-      timestampFormat={ctx.timestampFormat}
-      onToggle={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
-    />
+    <>
+      <WorkGroupHeader
+        label={row.summary}
+        iconName={row.toolSurface ?? toolGroupSummaryIconName(row.summaryKind)}
+        toolIcon={row.toolIcon}
+        failed={row.hasFailure}
+        expanded={row.expanded}
+        createdAt={row.createdAt}
+        timestampFormat={ctx.timestampFormat}
+        onToggle={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
+      />
+      {row.expanded ? null : <CollapsedFailedSteps steps={row.failedSteps} groupId={row.groupId} />}
+    </>
   );
 }
 

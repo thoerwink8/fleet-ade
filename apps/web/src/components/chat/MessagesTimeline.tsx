@@ -179,7 +179,6 @@ function timelineListStateFor(identity: string): {
     identity,
     rememberedPosition,
     workGroupViewState: rememberedPosition?.disclosures?.workGroupState ?? {
-      scrollPositions: new Map(),
       expandedEntries: new Set(),
     },
   };
@@ -1880,9 +1879,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
           : row.kind === "working" && row.statusMerged
             ? undefined
             : row.kind === "turn-fold" || row.kind === "working"
-              ? "pb-1.5"
+              ? "pb-rhythm-block"
               : row.kind === "message" && row.groupedWithNext
-                ? "pb-1"
+                ? "pb-rhythm-tight"
                 : (row.kind === "message" &&
                       row.message.role === "assistant" &&
                       !row.showAssistantMeta) ||
@@ -1892,8 +1891,8 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                     row.kind === "html-render" ||
                     row.kind === "mcp-app" ||
                     row.kind === "viewed-images"
-                  ? "pb-2"
-                  : "pb-4",
+                  ? "pb-rhythm-block"
+                  : "pb-rhythm-section",
         (row.kind === "message" && row.message.role === "assistant") ||
           row.kind === "assistant-meta"
           ? "group/assistant"
