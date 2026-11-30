@@ -663,3 +663,23 @@ it("reads a child on another computer's detail from the parent's environment, an
   expect(detailPane()!.textContent).toContain("在另一台电脑上，打开会话查看");
   expect(detailPane()!.textContent).not.toContain("正在读取…");
 });
+
+it("leaves the 摘要 block out when the row's summary is off, and shows 走偏 text only when present", async () => {
+  using _timers = fakeTimers();
+  vi.setSystemTime(NOW);
+  setup({ subagents: [claudeNative()], children: [childRow] });
+  state.detail = {
+    ...detailFixture,
+    summaryState: "off",
+    activityNote: null,
+    drift: null,
+    summaryFailure: null,
+    outlook: null,
+  };
+  await using screen = await render(<Canvas width={1200} />, { router: "/" });
+  await screen.getByRole("button", { name: "改登录页" }).click();
+  const column = document.querySelector("[data-background-task-detail-column]")!;
+  await vi.waitFor(() => expect(column.textContent).toContain("2 个文件 +16 −3"));
+  expect(column.querySelector('[data-detail-block="summary"]')).toBeNull();
+  expect(column.textContent).not.toContain("摘要");
+});

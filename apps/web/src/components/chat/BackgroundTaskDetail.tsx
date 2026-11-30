@@ -42,6 +42,7 @@ import {
   openSessionTarget,
   processStepLines,
   promptNeedsFold,
+  resolveSummaryBlock,
   totalDeltaText,
 } from "./backgroundTaskDetail.logic";
 import {
@@ -142,6 +143,14 @@ export function BackgroundTaskDetail(props: {
   const folds = instruction !== null && promptNeedsFold(instruction);
 
   const files = detail?.files ?? [];
+  const summaryView = resolveSummaryBlock({
+    summaryState: detail?.summaryState ?? "unknown",
+    activityNote: detail?.activityNote ?? null,
+    outlook: detail?.outlook ?? null,
+    drift: detail?.drift ?? null,
+    handback: detail?.handback ?? null,
+    hasSummary: source?.hasSummary === true,
+  });
   const branch = detail?.branch ?? source?.branch ?? null;
   const prNumber = detail?.prNumber ?? null;
   const elsewhere =
@@ -356,20 +365,27 @@ export function BackgroundTaskDetail(props: {
         <p className="ade-task-detail__line">{prNumber === null ? "无 PR" : `PR #${prNumber}`}</p>
       </Block>
 
-      <Block name="summary" label="摘要">
-        {detail?.outlook ? (
-          <p className="ade-task-detail__text">{detail.outlook}</p>
-        ) : (
-          <Empty>
-            {source?.hasSummary === true
-              ? "摘要：还没有。指挥设置里的摘要开着，它跑出第一步后会写"
-              : "这个智能体不提供摘要"}
-          </Empty>
-        )}
-        {detail?.handback ? (
-          <p className="ade-task-detail__text">交回核对：{detail.handback}</p>
-        ) : null}
-      </Block>
+      {summaryView === null ? null : (
+        <Block name="summary" label="摘要">
+          {summaryView.lines.map((line) =>
+            line.key === "empty" ? (
+              <Empty key={line.key}>{line.text}</Empty>
+            ) : (
+              <p key={line.key} className="ade-task-detail__text" data-summary-line={line.key}>
+                {line.text}
+              </p>
+            ),
+          )}
+          {summaryView.drift === null ? null : (
+            <p className="ade-task-detail__text" data-summary-line="drift">
+              走偏：{summaryView.drift}
+            </p>
+          )}
+          {summaryView.handback === null ? null : (
+            <p className="ade-task-detail__text">交回核对：{summaryView.handback}</p>
+          )}
+        </Block>
+      )}
 
       <Block name="process" label="过程" trailing={processTrailing}>
         {thread === null ? (
