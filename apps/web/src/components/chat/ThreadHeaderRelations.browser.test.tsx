@@ -1,0 +1,139 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
+import { cdp, page } from "vite-plus/test/browser";
+
+import "~/index.css";
+
+const state = vi.hoisted(() => ({
+  projection: null as unknown,
+  commandSucceeds: false,
+  mergeCalls: [] as unknown[],
+}));
+
+vi.mock(import("../../state/entities"), () => ({
+  useThreadProjection: ((ref: unknown) =>
+    ref === null ? null : { projection: state.projection }) as never,
+  useThreadRelationshipShells: (() => [{ id: "source", title: "Source" }]) as never,
+  useHiddenThreadKeys: (() => new Set()) as never,
+}));
+vi.mock(import("../../state/use-atom-command"), () => ({
+  useAtomCommand: (() => async (input: unknown) => {
+    state.mergeCalls.push(input);
+    return state.commandSucceeds
+      ? AsyncResult.success(undefined)
+      : AsyncResult.failure(Cause.fail(new Error("Connection lost")));
+  }) as never,
+}));
+
+import { render } from "../../../test/render";
+import { ToastProvider } from "../ui/toast";
+import { ThreadHeaderRelations } from "./ThreadHeaderRelations";
+
+const environmentId = EnvironmentId.make("environment");
+const threadId = ThreadId.make("fork");
+
+function setup() {
+  state.commandSucceeds = false;
+  state.mergeCalls = [];
+  state.projection = {
+    thread: {
+      id: threadId,
+      lineage: { parentThreadId: ThreadId.make("source"), relationshipToParent: "fork" },
+      forkedFrom: null,
+    },
+    runs: [{ id: "run", ordinal: 1, status: "completed" }],
+  };
+}
+
+const header = () => (
+  <ToastProvider timeout={0}>
+    <ThreadHeaderRelations environmentId={environmentId} threadId={threadId} />
+  </ToastProvider>
+);
+
+it("keeps a 44px touch hit area on the button at 390px", async () => {
+  setup();
+  const prev = { width: window.innerWidth, height: window.innerHeight };
+  const session = cdp();
+  await page.viewport(390, 844);
+  await session.send("Emulation.setDeviceMetricsOverride", {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 2,
+    mobile: true,
+  });
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  await session.send("Emulation.setEmulatedMedia", {
+    features: [
+      { name: "pointer", value: "coarse" },
+      { name: "hover", value: "none" },
+    ],
+  });
+  await using _pointer = {
+    async [Symbol.asyncDispose]() {
+      await session.send("Emulation.setEmulatedMedia", { features: [] });
+      await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await session.send("Emulation.clearDeviceMetricsOverride");
+      await page.viewport(prev.width, prev.height);
+    },
+  };
+  await using screen = await render(header());
+  await vi.waitFor(() => expect(window.matchMedia("(pointer: coarse)").matches).toBe(true));
+
+  const button = screen.getByRole("button", { name: "会话关系" });
+  await expect.element(button).toBeVisible();
+  const element = button.element() as HTMLButtonElement;
+  await vi.waitFor(() => {
+    expect(element.getBoundingClientRect().right).toBeLessThanOrEqual(390);
+    expect(
+      Number.parseFloat(getComputedStyle(element, "::after").minHeight),
+    ).toBeGreaterThanOrEqual(44);
+  });
+  // Under 768px only the icon shows.
+  expect(getComputedStyle(element.querySelector("span")!).display).toBe("none");
+});
+
+it("offers the original session and merges back with the run it resolved", async () => {
+  setup();
+  state.commandSucceeds = true;
+  await using screen = await render(header(), { router: "/environment/fork" });
+
+  await screen.getByRole("button", { name: "会话关系" }).click();
+  await expect.element(page.getByRole("menuitem", { name: "原会话：Source" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "合并回原会话" }).click();
+
+  await vi.waitFor(() => {
+    expect(screen.router?.state.location.pathname).toBe("/environment/source");
+  });
+  expect(state.mergeCalls).toEqual([
+    {
+      environmentId,
+      input: { sourceThreadId: "fork", targetThreadId: "source", runId: "run" },
+    },
+  ]);
+});
+
+it("reports a rejected merge and stays on the fork", async () => {
+  setup();
+  await using screen = await render(header(), { router: "/environment/fork" });
+
+  await screen.getByRole("button", { name: "会话关系" }).click();
+  await page.getByRole("menuitem", { name: "合并回原会话" }).click();
+
+  await expect.element(page.getByText("无法合并回去", { exact: true })).toBeVisible();
+  expect(screen.router?.state.location.pathname).toBe("/environment/fork");
+});
+
+it("disables merging and says why while the fork has no run", async () => {
+  setup();
+  (state.projection as { runs: unknown[] }).runs = [];
+  await using screen = await render(header());
+
+  await screen.getByRole("button", { name: "会话关系" }).click();
+  await expect
+    .element(page.getByRole("menuitem", { name: "合并回原会话" }))
+    .toHaveAttribute("aria-disabled", "true");
+  await expect.element(page.getByText("请先在这个分叉中完成一次运行，再合并回去")).toBeVisible();
+});
