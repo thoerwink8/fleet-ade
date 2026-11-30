@@ -387,11 +387,6 @@ function acpPromptUsageByTotals(
             outputTokens,
             comparedTokens: inputTokens + cached + outputTokens,
           },
-          {
-            inputTokens: inputTokens + cached,
-            outputTokens: outputTokens + thought,
-            comparedTokens: inputTokens + cached + outputTokens + thought,
-          },
         ]
       : []),
   ].filter((reading) => reading.comparedTokens === totalTokens);

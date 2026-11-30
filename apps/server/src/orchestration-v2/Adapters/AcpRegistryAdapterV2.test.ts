@@ -608,20 +608,9 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("reconstructs input and output when a frame's total excludes cache and reasoning", () =>
+  it.effect("stores a frame counting thought in its total but not its output as null", () =>
     Effect.gen(function* () {
-      const { row, snapshot } = yield* recordedPromptUsage(cacheAndReasoningSeparateUsage);
-      assert.equal(row.uncachedInputTokens, 20);
-      assert.equal(row.cachedInputTokens, 80);
-      assert.isNull(row.cacheCreationTokens);
-      assert.equal(row.outputTokens, 15);
-      assert.equal(row.reasoningTokens, 5);
-      assert.equal(snapshot?.inputTokens, 100);
-      assert.equal(snapshot?.outputTokens, 15);
-      assert.equal(snapshot?.cachedInputTokens, 80);
-      assert.equal(snapshot?.reasoningTokens, 5);
-      assert.notProperty(snapshot, "cacheCreationTokens");
-      assertTurnTokenUsageMatchesRow({ row, snapshot });
+      assertNoUsablePromptUsage(yield* recordedPromptUsage(cacheAndReasoningSeparateUsage));
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -729,6 +718,30 @@ describe("AcpRegistryAdapterV2", () => {
   it.effect("stores a frame whose cache counters exceed input as null", () =>
     Effect.gen(function* () {
       assertNoUsablePromptUsage(yield* recordedPromptUsage(cacheExceedsInputUsage));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // No cache counters at all: only the input-includes-cache readings compete, and
+  // without the thought premise the input-excludes-cache reading would match too.
+  const cachelessThoughtfulUsage = {
+    totalTokens: 15,
+    inputTokens: 10,
+    outputTokens: 5,
+    thoughtTokens: 20,
+  } satisfies Usage;
+
+  it.effect("counts thoughts inside output for a frame without cache counters", () =>
+    Effect.gen(function* () {
+      const { row, snapshot } = yield* recordedPromptUsage(cachelessThoughtfulUsage);
+      assert.equal(row.uncachedInputTokens, 10);
+      assert.isNull(row.cachedInputTokens);
+      assert.isNull(row.cacheCreationTokens);
+      assert.equal(row.outputTokens, 25);
+      assert.equal(row.reasoningTokens, 20);
+      assert.equal(snapshot?.inputTokens, 10);
+      assert.equal(snapshot?.outputTokens, 25);
+      assert.equal(snapshot?.reasoningTokens, 20);
+      assertTurnTokenUsageMatchesRow({ row, snapshot });
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
