@@ -38,6 +38,10 @@ library's density table and type scale (`--fa-ctrl-*`, `--fa-row-*`, `.fa-captio
   here, since growing the control to 44px would change the desktop metrics. Text inputs are the exception: below 768px the box is 36px, on the 4px
   grid and taller than the library's 32px field, with 16px type, because iOS Safari zooms the
   page on focus when a field's type is under 16px.
+- The sidebar top, the message stream, the step list, and the composer take their vertical spacing
+  from one scale, `--ade-space-*` in [`index.css`](../../apps/web/src/index.css): seam 2, tight 4,
+  block 8, group 12, section 16px. Utilities read it as `pb-rhythm-block`, `gap-rhythm-seam`, and so
+  on. A gap in those four areas picks a step of the scale and writes no pixel value of its own.
 - A clickable list row is 32, 52, or 72px for one, two, or three lines (`--fa-row-1`, `--fa-row-2`,
   `--fa-row-3`). A row you cannot click is 24px. A table body row is 40px.
 - Sizes and spacing are multiples of 4. A clickable row keeps a 2px transparent seam

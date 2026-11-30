@@ -4005,7 +4005,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 };
               }}
               data-chat-composer-body="true"
-              className={cn("relative px-4 pb-2", "pt-3", isComposerCollapsedMobile && "hidden")}
+              className={cn(
+                "relative px-rhythm-section pb-rhythm-block",
+                "pt-rhythm-group",
+                isComposerCollapsedMobile && "hidden",
+              )}
             >
               {isStashMenuOpen && !composerMenuOpen && (
                 <ComposerCommandMenuLayer anchor={composerMenuAnchor}>
@@ -4206,7 +4210,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 role="status"
                 aria-live="polite"
                 data-chat-composer-readiness="true"
-                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border/60 px-4 py-2 text-xs text-muted-foreground"
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border/60 px-rhythm-section py-rhythm-block text-xs text-muted-foreground"
               >
                 <span className="min-w-0 [overflow-wrap:anywhere]">
                   {composerReadiness.block.reason}
@@ -4256,7 +4260,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 role="status"
                 aria-live="polite"
                 data-chat-composer-pending-send-cancelled="true"
-                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border/60 px-4 py-2 text-xs text-muted-foreground"
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border/60 px-rhythm-section py-rhythm-block text-xs text-muted-foreground"
               >
                 <span className="flex min-w-0 items-center gap-1.5 [overflow-wrap:anywhere]">
                   <Clock3Icon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -4277,7 +4281,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div
                 data-chat-composer-footer="true"
                 className={cn(
-                  "flex min-w-0 flex-nowrap items-center overflow-visible px-4 pb-2",
+                  "flex min-w-0 flex-nowrap items-center overflow-visible px-rhythm-section pb-rhythm-block",
                   pendingUserInputs.length > 0 && "pt-2",
                   showMobilePendingAnswerActions && "hidden sm:flex",
                 )}

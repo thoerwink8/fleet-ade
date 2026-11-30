@@ -547,6 +547,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       data-work-entry-id={workEntry.id}
       data-v2-item-type={workEntry.projectedItem?.item.type}
       data-v2-item-visibility={workEntry.projectedItem?.visibility}
+      wrapLabel={groupView !== null}
       {...rowToggleProps}
       icon={
         <span
@@ -568,7 +569,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             <span
               className={cn(
                 "min-w-0",
-                "truncate",
+                // A step in an open group wraps, so a long command stays inside a narrow screen.
+                groupView !== null ? "break-words whitespace-normal" : "truncate",
                 headingClass,
                 isCommandEntry &&
                   previewText === (workEntry.command ?? "").trim() &&
