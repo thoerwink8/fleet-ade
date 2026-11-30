@@ -3,7 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   DETAIL_COLUMN_MIN_CHAT_WIDTH,
+  classifyRefreshFailure,
   correctionState,
+  refreshStatusFromDetail,
+  shouldRefreshSummaryOnOpen,
   subagentAcceptsMessages,
   fileDeltaText,
   firstInstructionText,
@@ -12,6 +15,7 @@ import {
   promptNeedsFold,
   resolveDetailColumnLayout,
   resolveDetailPresentation,
+  resolveSummaryBlock,
   subagentHasThread,
   totalDeltaText,
 } from "./backgroundTaskDetail.logic";
@@ -262,5 +266,245 @@ describe("resolveDetailPresentation", () => {
     expect(tierAt(1012)).toBe("merged");
     expect(tierAt(1183)).toBe("merged");
     expect(tierAt(1184)).toBe("column");
+  });
+});
+
+describe("resolveSummaryBlock", () => {
+  const base = {
+    summaryState: "ready" as const,
+    activityNote: "在改登录页",
+    outlook: "会改 2 个文件，约 16 行",
+    drift: null,
+    handback: null,
+    hasSummary: true,
+  };
+
+  it("hides the whole block when the row is off, even if stale text is still present", () => {
+    expect(
+      resolveSummaryBlock({ ...base, summaryState: "off", drift: "跑题了", handback: "核对" }),
+    ).toBeNull();
+  });
+
+  it("ready shows the note first, then the outlook", () => {
+    expect(resolveSummaryBlock(base)?.lines).toEqual([
+      { key: "note", text: "在改登录页" },
+      { key: "outlook", text: "会改 2 个文件，约 16 行" },
+    ]);
+  });
+
+  it("ready writes whichever of the two exists", () => {
+    expect(resolveSummaryBlock({ ...base, outlook: null })?.lines).toEqual([
+      { key: "note", text: "在改登录页" },
+    ]);
+    expect(resolveSummaryBlock({ ...base, activityNote: null })?.lines).toEqual([
+      { key: "outlook", text: "会改 2 个文件，约 16 行" },
+    ]);
+  });
+
+  it("ready with neither says there is no summary yet", () => {
+    expect(resolveSummaryBlock({ ...base, activityNote: null, outlook: null })?.lines).toEqual([
+      { key: "empty", text: "还没有摘要" },
+    ]);
+  });
+
+  it("failed says it was not written and keeps the old note below", () => {
+    expect(resolveSummaryBlock({ ...base, summaryState: "failed", outlook: null })?.lines).toEqual([
+      { key: "failure", text: "摘要没写成" },
+      { key: "note", text: "在改登录页" },
+    ]);
+    expect(
+      resolveSummaryBlock({ ...base, summaryState: "failed", activityNote: null, outlook: null })
+        ?.lines,
+    ).toEqual([{ key: "failure", text: "摘要没写成" }]);
+  });
+
+  it("none writes an honest empty state without pointing at settings", () => {
+    const lines = resolveSummaryBlock({
+      ...base,
+      summaryState: "none",
+      activityNote: null,
+      outlook: null,
+    })?.lines;
+    expect(lines).toEqual([{ key: "empty", text: "还没有摘要" }]);
+  });
+
+  it("unknown keeps the old display: outlook only, old empty text otherwise", () => {
+    expect(resolveSummaryBlock({ ...base, summaryState: "unknown" })?.lines).toEqual([
+      { key: "outlook", text: "会改 2 个文件，约 16 行" },
+    ]);
+    expect(
+      resolveSummaryBlock({ ...base, summaryState: "unknown", outlook: null })?.lines[0]?.text,
+    ).toBe("摘要：还没有。指挥设置里的摘要开着，它跑出第一步后会写");
+    expect(
+      resolveSummaryBlock({
+        ...base,
+        summaryState: "unknown",
+        outlook: null,
+        hasSummary: false,
+      })?.lines[0]?.text,
+    ).toBe("这个智能体不提供摘要");
+  });
+
+  it("drift appears only when it has a value", () => {
+    expect(resolveSummaryBlock(base)?.drift).toBeNull();
+    expect(resolveSummaryBlock({ ...base, drift: "  " })?.drift).toBeNull();
+    expect(resolveSummaryBlock({ ...base, drift: "在改无关的配置" })?.drift).toBe("在改无关的配置");
+  });
+
+  it("handback shows only when not null", () => {
+    expect(resolveSummaryBlock(base)?.handback).toBeNull();
+    expect(resolveSummaryBlock({ ...base, handback: "已核对" })?.handback).toBe("已核对");
+  });
+});
+
+describe("shouldRefreshSummaryOnOpen", () => {
+  const open = { canRefresh: true, hasSummary: true, threadId: "t1", requestedFor: null };
+
+  it("refreshes once when the pane opens with write permission", () => {
+    expect(shouldRefreshSummaryOnOpen(open)).toBe(true);
+  });
+
+  it("does not refresh again for the same thread, however often the revision moves", () => {
+    expect(shouldRefreshSummaryOnOpen({ ...open, requestedFor: "t1" })).toBe(false);
+  });
+
+  it("refreshes for a different thread in the same pane", () => {
+    expect(shouldRefreshSummaryOnOpen({ ...open, requestedFor: "t0" })).toBe(true);
+  });
+
+  it("does not refresh without write permission", () => {
+    expect(shouldRefreshSummaryOnOpen({ ...open, canRefresh: false })).toBe(false);
+  });
+
+  it("does not refresh a row with no summary source or no thread", () => {
+    expect(shouldRefreshSummaryOnOpen({ ...open, hasSummary: false })).toBe(false);
+    expect(shouldRefreshSummaryOnOpen({ ...open, threadId: null })).toBe(false);
+  });
+});
+
+describe("classifyRefreshFailure", () => {
+  it("reads an RPC defect as a server that does not know the method", () => {
+    expect(
+      classifyRefreshFailure({ _tag: "RpcClientError", reason: { _tag: "RpcClientDefect" } }),
+    ).toBe("unsupported");
+  });
+
+  it("reads every other error as a failed write", () => {
+    expect(classifyRefreshFailure(new Error("boom"))).toBe("failed");
+    expect(
+      classifyRefreshFailure({ _tag: "RpcClientError", reason: { _tag: "RpcClientTimeout" } }),
+    ).toBe("failed");
+    expect(classifyRefreshFailure(null)).toBe("failed");
+  });
+});
+
+describe("refreshStatusFromDetail", () => {
+  it("a returned detail in the failed state is a failed refresh", () => {
+    expect(refreshStatusFromDetail({ summaryState: "failed" })).toBe("failed");
+  });
+
+  it("any other returned detail, or none, settles the refresh", () => {
+    expect(refreshStatusFromDetail({ summaryState: "ready" })).toBe("idle");
+    expect(refreshStatusFromDetail({ summaryState: "none" })).toBe("idle");
+    expect(refreshStatusFromDetail(null)).toBe("idle");
+  });
+});
+
+describe("resolveSummaryBlock while refreshing", () => {
+  const base = {
+    summaryState: "none" as const,
+    activityNote: null,
+    outlook: null,
+    drift: null,
+    handback: null,
+    hasSummary: true,
+    canRetry: true,
+  };
+
+  it("pending writes 正在写摘要 in place of the empty text and offers no retry", () => {
+    const view = resolveSummaryBlock({ ...base, refresh: "pending" });
+    expect(view?.lines).toEqual([{ key: "writing", text: "正在写摘要" }]);
+    expect(view?.retry).toBe(false);
+  });
+
+  it("pending keeps the stored note and outlook below the waiting line", () => {
+    const view = resolveSummaryBlock({
+      ...base,
+      summaryState: "ready",
+      activityNote: "在改登录页",
+      outlook: "会改 2 个文件",
+      refresh: "pending",
+    });
+    expect(view?.lines).toEqual([
+      { key: "writing", text: "正在写摘要" },
+      { key: "note", text: "在改登录页" },
+      { key: "outlook", text: "会改 2 个文件" },
+    ]);
+  });
+
+  it("pending replaces a stored failure line", () => {
+    const view = resolveSummaryBlock({ ...base, summaryState: "failed", refresh: "pending" });
+    expect(view?.lines).toEqual([{ key: "writing", text: "正在写摘要" }]);
+  });
+
+  it("a failed call writes 摘要没写成 with a retry, whatever the stored state", () => {
+    const view = resolveSummaryBlock({ ...base, summaryState: "ready", refresh: "failed" });
+    expect(view?.lines).toEqual([{ key: "failure", text: "摘要没写成" }]);
+    expect(view?.retry).toBe(true);
+  });
+
+  it("a stored failed state offers a retry", () => {
+    expect(resolveSummaryBlock({ ...base, summaryState: "failed", refresh: "idle" })?.retry).toBe(
+      true,
+    );
+  });
+
+  it("no write permission shows the failure but no retry", () => {
+    const view = resolveSummaryBlock({
+      ...base,
+      summaryState: "failed",
+      refresh: "idle",
+      canRetry: false,
+    });
+    expect(view?.lines).toEqual([{ key: "failure", text: "摘要没写成" }]);
+    expect(view?.retry).toBe(false);
+    expect(resolveSummaryBlock({ ...base, refresh: "failed", canRetry: false })?.retry).toBe(false);
+  });
+
+  it("no write permission and nothing pending shows the stored content only", () => {
+    const view = resolveSummaryBlock({
+      ...base,
+      summaryState: "ready",
+      activityNote: "在改登录页",
+      refresh: "idle",
+      canRetry: false,
+    });
+    expect(view?.lines).toEqual([{ key: "note", text: "在改登录页" }]);
+    expect(view?.retry).toBe(false);
+  });
+
+  it("an old server that does not know the RPC shows the stored content with no failure or retry", () => {
+    const view = resolveSummaryBlock({
+      ...base,
+      summaryState: "ready",
+      activityNote: "在改登录页",
+      refresh: "unsupported",
+    });
+    expect(view?.lines).toEqual([{ key: "note", text: "在改登录页" }]);
+    expect(view?.retry).toBe(false);
+    expect(
+      resolveSummaryBlock({ ...base, summaryState: "unknown", refresh: "unsupported" })?.lines[0]
+        ?.key,
+    ).toBe("empty");
+  });
+
+  it("a row that is off stays hidden whatever the refresh did", () => {
+    expect(resolveSummaryBlock({ ...base, summaryState: "off", refresh: "pending" })).toBeNull();
+    expect(resolveSummaryBlock({ ...base, summaryState: "off", refresh: "failed" })).toBeNull();
+  });
+
+  it("without refresh input the old results stay", () => {
+    const { canRetry: _drop, ...old } = base;
+    expect(resolveSummaryBlock(old)?.retry).toBe(false);
   });
 });

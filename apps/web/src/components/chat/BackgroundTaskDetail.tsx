@@ -4,6 +4,7 @@ import {
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
@@ -41,7 +42,12 @@ import {
   firstInstructionText,
   openSessionTarget,
   processStepLines,
+  classifyRefreshFailure,
   promptNeedsFold,
+  refreshStatusFromDetail,
+  resolveSummaryBlock,
+  shouldRefreshSummaryOnOpen,
+  type SummaryRefreshStatus,
   totalDeltaText,
 } from "./backgroundTaskDetail.logic";
 import {
@@ -107,7 +113,6 @@ export function BackgroundTaskDetail(props: {
         })
       : null,
   );
-  const detail: ChildSummaryDetail | null = detailQuery.data;
   const { refresh } = detailQuery;
   const revision = source?.revision ?? null;
   const readRevision = useRef(revision);
@@ -117,6 +122,69 @@ export function BackgroundTaskDetail(props: {
     readRevision.current = revision;
     refresh();
   }, [revision, refresh]);
+
+  // Opening the pane asks the server to write the summary once; reading the detail never does.
+  const canRefresh = useAtomValue(
+    orchestrationEnvironment.refreshChildSummary.permissionAtom(environmentId),
+  );
+  const refreshSummary = useOrchestrationCommand(orchestrationEnvironment.refreshChildSummary, {
+    reportFailure: false,
+  });
+  const [refreshed, setRefreshed] = useState<{
+    readonly threadId: ThreadId | null;
+    readonly status: SummaryRefreshStatus;
+    readonly detail: ChildSummaryDetail | null;
+    /** The detail read this answer came after; a newer read replaces the answer. */
+    readonly readStamp: number;
+  }>({ threadId: null, status: "idle", detail: null, readStamp: 0 });
+  const requestedFor = useRef<ThreadId | null>(null);
+  const currentThreadId = useRef<ThreadId | null>(null);
+  const refreshThreadId = thread?.threadId ?? null;
+  const readStamp = detailQuery.dataUpdatedAt;
+  const startRefresh = async (threadId: ThreadId) => {
+    requestedFor.current = threadId;
+    setRefreshed({ threadId, status: "pending", detail: null, readStamp });
+    const result = await refreshSummary({ environmentId, input: { threadId } });
+    if (currentThreadId.current !== threadId) return;
+    if (result._tag === "Failure") {
+      setRefreshed({
+        threadId,
+        status: isAtomCommandInterrupted(result)
+          ? "idle"
+          : classifyRefreshFailure(squashAtomCommandFailure(result)),
+        detail: null,
+        readStamp,
+      });
+      return;
+    }
+    const next = result.value ?? null;
+    setRefreshed({ threadId, status: refreshStatusFromDetail(next), detail: next, readStamp });
+  };
+  const hasSummarySource = source?.hasSummary === true;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one call when the pane opens on a thread; shouldRefreshSummaryOnOpen keeps later revisions and re-renders from asking again
+  useEffect(() => {
+    currentThreadId.current = refreshThreadId;
+    if (
+      refreshThreadId !== null &&
+      shouldRefreshSummaryOnOpen({
+        canRefresh,
+        hasSummary: hasSummarySource,
+        threadId: refreshThreadId,
+        requestedFor: requestedFor.current,
+      })
+    ) {
+      void startRefresh(refreshThreadId);
+    }
+  }, [canRefresh, hasSummarySource, refreshThreadId, startRefresh]);
+  const refreshStatus: SummaryRefreshStatus =
+    refreshed.threadId === refreshThreadId ? refreshed.status : "idle";
+  // A refresh answer stands until the detail is read again after it.
+  const detail: ChildSummaryDetail | null =
+    refreshed.threadId === refreshThreadId &&
+    refreshed.detail !== null &&
+    refreshed.readStamp === detailQuery.dataUpdatedAt
+      ? refreshed.detail
+      : detailQuery.data;
 
   const items = useThreadVisibleTurnItems(threadRef);
   const threadStatus = useThreadStatus(threadRef);
@@ -142,6 +210,16 @@ export function BackgroundTaskDetail(props: {
   const folds = instruction !== null && promptNeedsFold(instruction);
 
   const files = detail?.files ?? [];
+  const summaryView = resolveSummaryBlock({
+    summaryState: detail?.summaryState ?? "unknown",
+    activityNote: detail?.activityNote ?? null,
+    outlook: detail?.outlook ?? null,
+    drift: detail?.drift ?? null,
+    handback: detail?.handback ?? null,
+    hasSummary: source?.hasSummary === true,
+    refresh: refreshStatus,
+    canRetry: canRefresh,
+  });
   const branch = detail?.branch ?? source?.branch ?? null;
   const prNumber = detail?.prNumber ?? null;
   const elsewhere =
@@ -356,20 +434,43 @@ export function BackgroundTaskDetail(props: {
         <p className="ade-task-detail__line">{prNumber === null ? "无 PR" : `PR #${prNumber}`}</p>
       </Block>
 
-      <Block name="summary" label="摘要">
-        {detail?.outlook ? (
-          <p className="ade-task-detail__text">{detail.outlook}</p>
-        ) : (
-          <Empty>
-            {source?.hasSummary === true
-              ? "摘要：还没有。指挥设置里的摘要开着，它跑出第一步后会写"
-              : "这个智能体不提供摘要"}
-          </Empty>
-        )}
-        {detail?.handback ? (
-          <p className="ade-task-detail__text">交回核对：{detail.handback}</p>
-        ) : null}
-      </Block>
+      {summaryView === null ? null : (
+        <Block name="summary" label="摘要">
+          {summaryView.lines.map((line) =>
+            line.key === "empty" ? (
+              <Empty key={line.key}>{line.text}</Empty>
+            ) : line.key === "failure" ? (
+              <div key={line.key} className="ade-task-detail__failure">
+                <p className="ade-task-detail__text" data-summary-line="failure">
+                  {line.text}
+                </p>
+                {summaryView.retry && thread !== null ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-background-task-summary-retry
+                    onClick={() => void startRefresh(thread.threadId)}
+                  >
+                    重试
+                  </Button>
+                ) : null}
+              </div>
+            ) : (
+              <p key={line.key} className="ade-task-detail__text" data-summary-line={line.key}>
+                {line.text}
+              </p>
+            ),
+          )}
+          {summaryView.drift === null ? null : (
+            <p className="ade-task-detail__text" data-summary-line="drift">
+              走偏：{summaryView.drift}
+            </p>
+          )}
+          {summaryView.handback === null ? null : (
+            <p className="ade-task-detail__text">交回核对：{summaryView.handback}</p>
+          )}
+        </Block>
+      )}
 
       <Block name="process" label="过程" trailing={processTrailing}>
         {thread === null ? (
