@@ -234,6 +234,7 @@ import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as FleetSummary from "./ledger/FleetSummary.ts";
 import * as FleetCoordinator from "./ledger/FleetCoordinator.ts";
 import * as FleetCoordinatorSessions from "./ledger/FleetCoordinatorSessions.ts";
+import * as FleetTaskControl from "./ledger/FleetTaskControl.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import { listLinkedPullRequestThreads } from "./pullRequest/linkedThreads.ts";
 import { pullRequestSyncKey } from "./pullRequest/pullRequestSyncKey.ts";
@@ -1342,13 +1343,16 @@ export const layerWsRpc = (
       // to `any`; the /ws route provides them per connection, so the handlers
       // read them untyped from ambient.
       const ambient = (yield* Effect.context<never>()) as Context.Context<
-        FleetCoordinator.FleetCoordinator | FleetCoordinatorSessions.FleetCoordinatorSessions
+        | FleetCoordinator.FleetCoordinator
+        | FleetCoordinatorSessions.FleetCoordinatorSessions
+        | FleetTaskControl.FleetTaskControl
       >;
       const fleetCoordinator = Context.get(ambient, FleetCoordinator.FleetCoordinator);
       const coordinatorSessions = Context.get(
         ambient,
         FleetCoordinatorSessions.FleetCoordinatorSessions,
       );
+      const fleetTaskControl = Context.get(ambient, FleetTaskControl.FleetTaskControl);
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
@@ -3285,6 +3289,8 @@ export const layerWsRpc = (
         [WS_METHODS.fleetCoordinatorTakeover]: (input) =>
           fleetCoordinator.takeover({ force: input.force }),
         [WS_METHODS.fleetSummarySubscribe]: (input) => Stream.unwrap(fleetSummary.subscribe(input)),
+        [WS_METHODS.fleetTaskStop]: (input) => fleetTaskControl.stop(input),
+        [WS_METHODS.fleetTaskRedispatch]: (input) => fleetTaskControl.redispatch(input),
       });
       const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
       const otherHandlers: Pick<typeof handlers, Exclude<ServerWsRpc, SplitWsRpc>["_tag"]> =
@@ -3311,6 +3317,7 @@ export const layer = Layer.unwrap(
     const sql = yield* SqlClient.SqlClient;
     const fleetCoordinatorService = yield* FleetCoordinator.FleetCoordinator;
     const coordinatorSessionsService = yield* FleetCoordinatorSessions.FleetCoordinatorSessions;
+    const fleetTaskControlService = yield* FleetTaskControl.FleetTaskControl;
     return HttpRouter.add(
       "GET",
       "/ws",
@@ -3372,6 +3379,9 @@ export const layer = Layer.unwrap(
                   FleetCoordinatorSessions.FleetCoordinatorSessions,
                   coordinatorSessionsService,
                 ),
+              ),
+              Layer.provide(
+                Layer.succeed(FleetTaskControl.FleetTaskControl, fleetTaskControlService),
               ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),

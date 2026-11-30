@@ -369,12 +369,16 @@ import {
   FleetCoordinatorState,
   FleetTermTakeoverResult,
 } from "./fleetCoordinator.ts";
+import { FleetTaskControlInput, FleetTaskControlResult } from "./fleetTaskControl.ts";
+import { FleetClaimsError } from "./fleetClaims.ts";
 
 export const WS_METHODS = {
   fleetSummarySubscribe: "fleetSummary.subscribe",
   fleetCoordinatorSubscribe: "fleetCoordinator.subscribe",
   fleetCoordinatorHandover: "fleetCoordinator.handover",
   fleetCoordinatorTakeover: "fleetCoordinator.takeover",
+  fleetTaskStop: "fleetTask.stop",
+  fleetTaskRedispatch: "fleetTask.redispatch",
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -1705,6 +1709,18 @@ const WsFleetCoordinatorTakeoverRpc = Rpc.make(WS_METHODS.fleetCoordinatorTakeov
   error: Schema.Union([FleetCoordinatorError, EnvironmentAuthorizationError]),
 });
 
+const WsFleetTaskStopRpc = Rpc.make(WS_METHODS.fleetTaskStop, {
+  payload: FleetTaskControlInput,
+  success: FleetTaskControlResult,
+  error: Schema.Union([FleetClaimsError, EnvironmentAuthorizationError]),
+});
+
+const WsFleetTaskRedispatchRpc = Rpc.make(WS_METHODS.fleetTaskRedispatch, {
+  payload: FleetTaskControlInput,
+  success: FleetTaskControlResult,
+  error: Schema.Union([FleetClaimsError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2CommandChildrenRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.commandChildren, {
   payload: OrchestrationV2RpcSchemas.commandChildren.input,
   success: OrchestrationV2RpcSchemas.commandChildren.output,
@@ -1894,6 +1910,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsFleetCoordinatorSubscribeRpc,
   WsFleetCoordinatorHandoverRpc,
   WsFleetCoordinatorTakeoverRpc,
+  WsFleetTaskStopRpc,
+  WsFleetTaskRedispatchRpc,
   WsServerProbeRpc,
   WsServerNetworkRpc,
   WsServerGetConfigRpc,

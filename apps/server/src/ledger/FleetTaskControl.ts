@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as FleetClaims from "./FleetClaims.ts";
+import * as LedgerDb from "./LedgerDb.ts";
 import * as FleetTasks from "./FleetTasks.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 
@@ -163,6 +164,11 @@ const make = Effect.fn("FleetTaskControl.make")(function* (activeLeaseCap: numbe
 
   return FleetTaskControl.of({ stop, redispatch });
 });
+
+export const layer = Layer.effect(FleetTaskControl, make(FleetTasks.MACHINE_ACTIVE_LEASE_CAP)).pipe(
+  Layer.provideMerge(FleetClaims.layer),
+  Layer.provide(LedgerDb.layer),
+);
 
 export const layerForTest = (
   filename = ":memory:",

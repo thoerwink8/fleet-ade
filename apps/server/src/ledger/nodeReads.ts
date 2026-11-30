@@ -174,9 +174,21 @@ export const migrate = Effect.gen(function* () {
       deleting INTEGER NOT NULL DEFAULT 0,
       attempt INTEGER,
       fencing TEXT,
+      subtask INTEGER NOT NULL DEFAULT 0,
+      status_reported INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (thread_id, coordinator)
     )
   `;
+        const postRegistrationColumns =
+          (yield* sql`PRAGMA table_info(fleet_summary_registrations)`) as readonly {
+            readonly name: string;
+          }[];
+        if (!postRegistrationColumns.some((column) => column.name === "subtask")) {
+          yield* sql`ALTER TABLE fleet_summary_registrations ADD COLUMN subtask INTEGER NOT NULL DEFAULT 0`;
+        }
+        if (!postRegistrationColumns.some((column) => column.name === "status_reported")) {
+          yield* sql`ALTER TABLE fleet_summary_registrations ADD COLUMN status_reported INTEGER NOT NULL DEFAULT 0`;
+        }
         const registrationBackup =
           (yield* sql`PRAGMA table_info(fleet_summary_registrations_before_fleet)`) as readonly {
             readonly name: string;
