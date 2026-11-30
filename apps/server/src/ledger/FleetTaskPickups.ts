@@ -12,7 +12,7 @@ const decodeSpec = Schema.decodeUnknownOption(Schema.fromJsonString(FleetTaskSpe
  * One subtask assignment this machine was handed in a heartbeat receipt and has
  * not picked up yet. The row is only a record: nothing here starts work, and a
  * repeated or lost receipt upserts the same `(repo, issue, task_id)` key, so the
- * newest attempt replaces its predecessors.
+ * newest attempt replaces its predecessors and an older one never replaces it.
  */
 export interface FleetTaskPickup {
   readonly coordinator: string;
@@ -46,7 +46,11 @@ export const migrate = Effect.gen(function* () {
   `;
 });
 
-/** Attempts only grow for one claim row, so a plain upsert is the idempotent write. */
+/**
+ * Attempts only grow for one claim row, so the upsert is idempotent: the same or a
+ * newer attempt replaces the row, and a receipt that arrives late for an older
+ * attempt leaves the newer record alone.
+ */
 export const record = Effect.fn("FleetTaskPickups.record")(function* (
   sql: SqlClient.SqlClient,
   coordinator: string,
@@ -72,6 +76,7 @@ export const record = Effect.fn("FleetTaskPickups.record")(function* (
       lease_until = excluded.lease_until,
       spec_json = excluded.spec_json,
       received_at = excluded.received_at
+    WHERE excluded.attempt >= fleet_task_pickups.attempt
   `;
 });
 

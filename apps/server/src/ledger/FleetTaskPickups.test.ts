@@ -62,6 +62,22 @@ it.effect(
         parentTaskId: null,
         spec: null,
       });
+
+      // A late receipt of an older attempt must not displace the newer record.
+      yield* FleetTaskPickups.record(sql, "stale-coordinator", {
+        ...assignment.value,
+        attempt: 1,
+        fencing: "1",
+      });
+      const afterStale = yield* FleetTaskPickups.list(sql);
+      expect(afterStale).toHaveLength(1);
+      expect(afterStale[0]).toMatchObject({
+        coordinator: "coordinator",
+        attempt: 3,
+        fencing: "3",
+        parentTaskId: null,
+        spec: null,
+      });
     }).pipe(Effect.provide(Layer.fresh(NodeSqliteClient.layer({ filename: ":memory:" })))),
 );
 
