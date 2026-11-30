@@ -978,65 +978,223 @@ it.effect("a failed assist leaves outlook null and the child row untouched", () 
   });
 });
 
-it.effect("detail triggers one observe with the row opened when activity is on", () => {
-  const gate: { enabled: boolean; queue: Queue.Queue<boolean> | undefined } = {
-    enabled: false,
-    queue: undefined,
-  };
-  const quiet = {
-    called: false,
-    activity: null,
-    drift: null,
-    outlook: null,
-    childPhase: "在跑",
-  };
+it.effect(
+  "refresh triggers one observe with the row opened when activity is on, detail none",
+  () => {
+    const gate: { enabled: boolean; queue: Queue.Queue<boolean> | undefined } = {
+      enabled: false,
+      queue: undefined,
+    };
+    const quiet = {
+      called: false,
+      activity: null,
+      drift: null,
+      outlook: null,
+      childPhase: "在跑",
+    };
+    const database = SqlitePersistence.layerMemory;
+    const assist = Layer.succeed(
+      CommandAssist.CommandAssist,
+      CommandAssist.CommandAssist.of({
+        run: () => Effect.die("run is not part of this test"),
+        observe: (input) => {
+          const queue = gate.queue;
+          if (queue === undefined) return Effect.die("observe queue was not ready");
+          return Queue.offer(queue, input.opened).pipe(Effect.as(quiet));
+        },
+        markDriftFalsePositive: () => Effect.void,
+        rememberDispatch: () => Effect.void,
+        handback: () => Effect.die("handback is not part of this test"),
+        tidy: () => Effect.die("tidy is not part of this test"),
+        considerPatrol: () => Effect.die("patrol is not part of this test"),
+        read: () => Effect.die("read is not part of this test"),
+        readDetail: () =>
+          Effect.succeed({
+            summaryState: "none",
+            activityNote: null,
+            outlook: null,
+            drift: null,
+            handback: null,
+            summaryFailure: null,
+          }),
+        activityOrDriftEnabled: () => Effect.succeed(gate.enabled),
+        patrolEnabled: () => Effect.succeed(false),
+      }),
+    );
+    return Effect.gen(function* () {
+      const queue = yield* Queue.unbounded<boolean>();
+      gate.queue = queue;
+      const internal = yield* ChildSessionSummaryInternal;
+      const summary = yield* ChildSessionSummary;
+      const parent = ThreadId.make("thread:opened-parent");
+      const child = ThreadId.make("thread:opened-child");
+      yield* seedAssistWorkspace(child, parent);
+      yield* internal.note(factsFor(child, parent, 0));
+      yield* TestClock.adjust(0);
+      assert.strictEqual(Option.isNone(yield* Queue.poll(queue)), true);
+      gate.enabled = true;
+      const refreshed = yield* summary.refreshDetail({ threadId: child });
+      assert.ok(refreshed !== null);
+      const opened = yield* Queue.take(queue);
+      assert.strictEqual(opened, true);
+      yield* TestClock.adjust(0);
+      assert.strictEqual(Option.isNone(yield* Queue.poll(queue)), true);
+      const detail = yield* summary.detail({ threadId: child });
+      assert.ok(detail !== null);
+      yield* TestClock.adjust(0);
+      assert.strictEqual(Option.isNone(yield* Queue.poll(queue)), true);
+    }).pipe(Effect.provide(assistStack(assist, database)));
+  },
+);
+
+it.effect("reading the detail repeatedly never calls the model", () => {
+  const calls = { complete: 0 };
   const database = SqlitePersistence.layerMemory;
-  const assist = Layer.succeed(
-    CommandAssist.CommandAssist,
-    CommandAssist.CommandAssist.of({
-      run: () => Effect.die("run is not part of this test"),
-      observe: (input) => {
-        const queue = gate.queue;
-        if (queue === undefined) return Effect.die("observe queue was not ready");
-        return Queue.offer(queue, input.opened).pipe(Effect.as(quiet));
-      },
-      markDriftFalsePositive: () => Effect.void,
-      rememberDispatch: () => Effect.void,
-      handback: () => Effect.die("handback is not part of this test"),
-      tidy: () => Effect.die("tidy is not part of this test"),
-      considerPatrol: () => Effect.die("patrol is not part of this test"),
-      read: () => Effect.die("read is not part of this test"),
-      readDetail: () =>
-        Effect.succeed({
-          summaryState: "none",
-          activityNote: null,
-          outlook: null,
-          drift: null,
-          handback: null,
-          summaryFailure: null,
-        }),
-      activityOrDriftEnabled: () => Effect.succeed(gate.enabled),
-      patrolEnabled: () => Effect.succeed(false),
-    }),
+  const assist = CommandAssist.layer.pipe(
+    Layer.provide(
+      Layer.succeed(CommandAssist.CommandAssistModel, {
+        complete: () => {
+          calls.complete += 1;
+          return Effect.succeed(JSON.stringify({ activity: "在改 parser.ts" }));
+        },
+      }),
+    ),
+    Layer.provide(
+      ServerSettingsService.layerTest({
+        commandAssist: { activity: { enabled: true, modelSelection: null } },
+      }),
+    ),
+    Layer.provide(database),
   );
   return Effect.gen(function* () {
-    const queue = yield* Queue.unbounded<boolean>();
-    gate.queue = queue;
     const internal = yield* ChildSessionSummaryInternal;
     const summary = yield* ChildSessionSummary;
-    const parent = ThreadId.make("thread:opened-parent");
-    const child = ThreadId.make("thread:opened-child");
+    const sql = yield* SqlClient.SqlClient;
+    const parent = ThreadId.make("thread:read-only-parent");
+    const child = ThreadId.make("thread:read-only-child");
     yield* seedAssistWorkspace(child, parent);
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+      VALUES (${"read-only-run"}, ${child}, 1, ${"codex"}, ${"running"}, ${"2026-01-01T00:00:00.000Z"}, ${"{}"})
+    `;
     yield* internal.note(factsFor(child, parent, 0));
+    for (const _ of [1, 2, 3]) {
+      const detail = yield* summary.detail({ threadId: child });
+      assert.ok(detail !== null);
+    }
     yield* TestClock.adjust(0);
-    assert.strictEqual(Option.isNone(yield* Queue.poll(queue)), true);
-    gate.enabled = true;
-    const detail = yield* summary.detail({ threadId: child });
-    assert.ok(detail !== null);
-    const opened = yield* Queue.take(queue);
-    assert.strictEqual(opened, true);
-    yield* TestClock.adjust(0);
-    assert.strictEqual(Option.isNone(yield* Queue.poll(queue)), true);
+    assert.strictEqual(calls.complete, 0);
+  }).pipe(Effect.provide(assistStack(assist, database)));
+});
+const refreshRunSeed = Effect.fn("refreshRunSeed")(function* (child: ThreadId, runId: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+    VALUES (${runId}, ${child}, 1, ${"codex"}, ${"running"}, ${"2026-01-01T00:00:00.000Z"}, ${"{}"})
+  `.pipe(Effect.orDie);
+});
+
+const refreshAssistLayer = (
+  settings: Parameters<typeof ServerSettingsService.layerTest>[0],
+  complete: CommandAssist.CommandAssistModel["Service"]["complete"],
+) => {
+  const database = SqlitePersistence.layerMemory;
+  const assist = CommandAssist.layer.pipe(
+    Layer.provide(Layer.succeed(CommandAssist.CommandAssistModel, { complete })),
+    Layer.provide(ServerSettingsService.layerTest(settings)),
+    Layer.provide(database),
+  );
+  return { database, assist };
+};
+
+it.effect("one refresh calls the model once and answers ready with the new sentence", () => {
+  const calls = { complete: 0 };
+  const { database, assist } = refreshAssistLayer(
+    { commandAssist: { activity: { enabled: true, modelSelection: null } } },
+    () => {
+      calls.complete += 1;
+      return Effect.succeed(JSON.stringify({ activity: "在改 parser.ts" }));
+    },
+  );
+  return Effect.gen(function* () {
+    const internal = yield* ChildSessionSummaryInternal;
+    const summary = yield* ChildSessionSummary;
+    const parent = ThreadId.make("thread:refresh-parent");
+    const child = ThreadId.make("thread:refresh-child");
+    yield* seedAssistWorkspace(child, parent);
+    yield* refreshRunSeed(child, "refresh-run");
+    yield* internal.note(factsFor(child, parent, 0));
+    const refreshed = yield* summary.refreshDetail({ threadId: child });
+    assert.ok(refreshed !== null);
+    assert.strictEqual(calls.complete, 1);
+    assert.strictEqual(refreshed.summaryState, "ready");
+    assert.strictEqual(refreshed.activityNote, "在改 parser.ts");
+    assert.strictEqual(refreshed.summaryFailure, null);
+    // The same facts are cached, so a second refresh does not pay again.
+    yield* summary.refreshDetail({ threadId: child });
+    assert.strictEqual(calls.complete, 1);
+  }).pipe(Effect.provide(assistStack(assist, database)));
+});
+
+it.effect("a failed refresh reports the failure and the next refresh retries and clears it", () => {
+  const gate = { fail: true };
+  const calls = { complete: 0 };
+  const { database, assist } = refreshAssistLayer(
+    { commandAssist: { activity: { enabled: true, modelSelection: null } } },
+    () => {
+      calls.complete += 1;
+      return gate.fail
+        ? Effect.fail({ reason: "调用失败" })
+        : Effect.succeed(JSON.stringify({ activity: "在改 parser.ts" }));
+    },
+  );
+  return Effect.gen(function* () {
+    const internal = yield* ChildSessionSummaryInternal;
+    const summary = yield* ChildSessionSummary;
+    const parent = ThreadId.make("thread:retry-parent");
+    const child = ThreadId.make("thread:retry-child");
+    yield* seedAssistWorkspace(child, parent);
+    yield* refreshRunSeed(child, "retry-run");
+    yield* internal.note(factsFor(child, parent, 0));
+    const failedOnce = yield* summary.refreshDetail({ threadId: child });
+    assert.ok(failedOnce !== null);
+    assert.strictEqual(failedOnce.summaryState, "failed");
+    assert.strictEqual(failedOnce.summaryFailure, "调用失败");
+    assert.strictEqual(calls.complete, 1);
+    // The key stayed unbooked, so the same facts pay again.
+    yield* summary.refreshDetail({ threadId: child });
+    assert.strictEqual(calls.complete, 2);
+    gate.fail = false;
+    const recovered = yield* summary.refreshDetail({ threadId: child });
+    assert.ok(recovered !== null);
+    assert.strictEqual(calls.complete, 3);
+    assert.strictEqual(recovered.summaryState, "ready");
+    assert.strictEqual(recovered.summaryFailure, null);
+    assert.strictEqual(recovered.activityNote, "在改 parser.ts");
+  }).pipe(Effect.provide(assistStack(assist, database)));
+});
+
+it.effect("refresh with the activity row switched off calls nothing and answers off", () => {
+  const calls = { complete: 0 };
+  const { database, assist } = refreshAssistLayer(
+    { commandAssist: { drift: { enabled: true, modelSelection: null } } },
+    () => {
+      calls.complete += 1;
+      return Effect.succeed("{}");
+    },
+  );
+  return Effect.gen(function* () {
+    const internal = yield* ChildSessionSummaryInternal;
+    const summary = yield* ChildSessionSummary;
+    const parent = ThreadId.make("thread:refresh-off-parent");
+    const child = ThreadId.make("thread:refresh-off-child");
+    yield* seedAssistWorkspace(child, parent);
+    yield* refreshRunSeed(child, "refresh-off-run");
+    yield* internal.note(factsFor(child, parent, 0));
+    const refreshed = yield* summary.refreshDetail({ threadId: child });
+    assert.ok(refreshed !== null);
+    assert.strictEqual(calls.complete, 0);
+    assert.strictEqual(refreshed.summaryState, "off");
   }).pipe(Effect.provide(assistStack(assist, database)));
 });
 
