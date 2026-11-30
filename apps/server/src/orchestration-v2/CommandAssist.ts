@@ -6,6 +6,8 @@ import {
   HAND_BACK_FAILED,
   HAND_BACK_NO_BASELINE,
   HAND_BACK_NO_GOAL,
+  type ChildSummaryFailure,
+  type ChildSummaryState,
   type CommandAssistLookup,
   type CommandAssistRunResult,
   type CommandAssistSpeech,
@@ -112,6 +114,16 @@ export interface CommandAssistObservation {
   readonly childPhase: string;
 }
 
+/** What a child detail may show of the stored assist state, after the project's switches. */
+export interface CommandAssistDetail {
+  readonly summaryState: ChildSummaryState;
+  readonly activityNote: string | null;
+  readonly outlook: string | null;
+  readonly drift: string | null;
+  readonly handback: string | null;
+  readonly summaryFailure: ChildSummaryFailure | null;
+}
+
 export interface CommandAssistPatrol {
   readonly sent: boolean;
   readonly text: string | null;
@@ -127,6 +139,8 @@ const StoredAssistSchema = Schema.Struct({
   drift: nullableText,
   outlook: nullableText,
   falsePositiveKey: nullableText,
+  /** Reason code of the last activity call that did not land; cleared by the next one that does. */
+  activityFailure: nullableText,
   handback: nullableText,
   speechGoal: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   speechDone: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
@@ -347,6 +361,14 @@ function enabledSomewhere(settings: Parameters<typeof resolveCommandAssist>[0]):
   return false;
 }
 
+function failedKey(previous: string | null, key: string): string | null {
+  return previous === key ? null : previous;
+}
+
+function failureCode(result: CommandAssistRunResult): string {
+  return result._tag === "failed" && result.reason === "超时" ? "超时" : "调用失败";
+}
+
 function handbackSentence(text: string): string {
   const record = parseRecord(text);
   const answer = record?.answer;
@@ -415,6 +437,10 @@ export class CommandAssist extends Context.Service<
       readonly block: AssistBlock;
     }) => Effect.Effect<CommandAssistPatrol>;
     readonly read: (threadId: ThreadId) => Effect.Effect<StoredAssist>;
+    readonly readDetail: (input: {
+      readonly threadId: ThreadId;
+      readonly projectId: ProjectId | null;
+    }) => Effect.Effect<CommandAssistDetail>;
     readonly activityOrDriftEnabled: (input: {
       readonly projectId: ProjectId | null;
       readonly anywhere: boolean;
@@ -599,6 +625,7 @@ const make = Effect.gen(function* () {
         const stepsAt = runChanged ? 0 : state.stepsAtLastCall;
         const silenceSeen = runChanged ? false : state.silenceSeen;
         const cached = !runChanged && state.cacheKey === key;
+        const previousKey = state.cacheKey;
         const shouldCall =
           (input.opened && !cached) ||
           input.stepCount - stepsAt >= COMMAND_ASSIST_STEP_BURST ||
@@ -617,7 +644,7 @@ const make = Effect.gen(function* () {
           booked.cacheKey === state.cacheKey;
         return [
           unchanged ? state : booked,
-          { call: shouldCall, silenceSeen: booked.silenceSeen },
+          { call: shouldCall, silenceSeen: booked.silenceSeen, previousKey },
         ] as const;
       });
       if (!decision.call) return show(yield* current(), false);
@@ -628,23 +655,32 @@ const make = Effect.gen(function* () {
       });
       const merged = yield* update(input.threadId, (state) => {
         const book = {
-          cacheKey: key,
           runId: input.runId,
           stepsAtLastCall: input.stepCount,
           silenceSeen: state.silenceSeen || decision.silenceSeen,
         };
         if (result._tag !== "completed") {
-          const next = { ...state, ...book, outlook: asks.outlook ? null : state.outlook };
+          // The key stays unbooked so the same input is asked again; the booking made before the call is undone.
+          const next = {
+            ...state,
+            ...book,
+            cacheKey:
+              state.cacheKey === key ? failedKey(decision.previousKey, key) : state.cacheKey,
+            outlook: asks.outlook ? null : state.outlook,
+            activityFailure: asks.activity ? failureCode(result) : state.activityFailure,
+          };
           return [next, next] as const;
         }
         const parsed = parseActivity(result.text);
         if (parsed === null) {
-          const next = { ...state, ...book };
+          const next = { ...state, ...book, cacheKey: key };
           return [next, next] as const;
         }
         const next: StoredAssist = {
           ...state,
           ...book,
+          cacheKey: key,
+          activityFailure: asks.activity ? null : state.activityFailure,
           activity:
             asks.activity && parsed.activity !== undefined ? parsed.activity : state.activity,
           drift: asks.drift && parsed.drift !== undefined ? parsed.drift : state.drift,
@@ -657,6 +693,48 @@ const make = Effect.gen(function* () {
         return [next, next] as const;
       });
       return show(merged, true);
+    },
+  );
+
+  const readDetail: CommandAssist["Service"]["readDetail"] = Effect.fn("CommandAssist.readDetail")(
+    function* (input) {
+      const settings = yield* settingsService.getSettings.pipe(Effect.orElseSucceed(() => null));
+      const state = yield* load(input.threadId);
+      const resolved = settings === null ? null : resolveCommandAssist(settings, input.projectId);
+      const lookup = (step: string) =>
+        resolved === null
+          ? ({ _tag: "skipped", reason: "off" } as const)
+          : lookupCommandAssistRow(resolved.rows, step, resolved.textGeneration);
+      const text = (value: string | null) => (value !== null && value.length > 0 ? value : null);
+      const activityOn = lookup("activity")._tag === "ready";
+      const driftOn = lookup("drift")._tag === "ready";
+      // Only a switched-off hand-back row hides the line; a missing model still leaves the query half.
+      const handbackRow = lookup("handback");
+      const activityNote = activityOn ? text(state.activity) : null;
+      const outlook = activityOn ? text(state.outlook) : null;
+      const summaryFailure: ChildSummaryFailure | null =
+        activityOn && state.activityFailure !== null
+          ? state.activityFailure === "超时"
+            ? "超时"
+            : "调用失败"
+          : null;
+      return {
+        summaryState: !activityOn
+          ? "off"
+          : summaryFailure !== null
+            ? "failed"
+            : activityNote !== null || outlook !== null
+              ? "ready"
+              : "none",
+        activityNote,
+        outlook,
+        drift: driftOn ? text(visibleDrift(state, state.cacheKey)) : null,
+        handback:
+          handbackRow._tag === "skipped" && handbackRow.reason !== "no-model"
+            ? null
+            : text(state.handback),
+        summaryFailure,
+      };
     },
   );
 
@@ -781,6 +859,7 @@ const make = Effect.gen(function* () {
     read: Effect.fn("CommandAssist.read")(function* (threadId: ThreadId) {
       return yield* load(threadId);
     }),
+    readDetail,
     activityOrDriftEnabled,
     patrolEnabled,
   });

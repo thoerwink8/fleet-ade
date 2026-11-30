@@ -454,6 +454,7 @@ it.effect(
       assert.strictEqual(failed.childPhase, "在跑");
       assert.strictEqual(yield* Ref.get(childPhase), "在跑");
       assert.strictEqual((yield* assist.read(thread)).outlook, null);
+      assert.strictEqual((yield* assist.read(thread)).activityFailure, "超时");
     }).pipe(
       Effect.provide(
         harness(
@@ -469,6 +470,45 @@ it.effect(
         ),
       ),
     );
+  },
+);
+
+it.effect(
+  "a failed activity call is recorded, keeps the old sentence, and the same input calls again",
+  () => {
+    const settings = ServerSettingsService.layerTest({ commandAssist: rows(true, true) });
+    const failNext = { on: false };
+    const model = countingModel(() =>
+      failNext.on ? Effect.fail({ reason: "调用失败" }) : Effect.succeed(reply),
+    );
+    return Effect.gen(function* () {
+      const assist = yield* CommandAssist.CommandAssist;
+      const thread = ThreadId.make("thread-retry");
+      const input = facts({ opened: true, threadId: thread, goal: "再换一个目标", stepCount: 7 });
+      yield* assist.observe(facts({ opened: true, threadId: thread }));
+      assert.strictEqual(model.calls.complete, 1);
+      failNext.on = true;
+      const failed = yield* assist.observe(input);
+      assert.strictEqual(failed.called, true);
+      assert.strictEqual(model.calls.complete, 2);
+      const stored = yield* assist.read(thread);
+      assert.strictEqual(stored.activityFailure, "调用失败");
+      assert.strictEqual(stored.activity, "在改 a.ts");
+      assert.strictEqual(stored.stepsAtLastCall, 7);
+      const again = yield* assist.observe(input);
+      assert.strictEqual(again.called, true);
+      assert.strictEqual(model.calls.complete, 3);
+      failNext.on = false;
+      const recovered = yield* assist.observe(input);
+      assert.strictEqual(recovered.called, true);
+      assert.strictEqual(model.calls.complete, 4);
+      const healed = yield* assist.read(thread);
+      assert.strictEqual(healed.activityFailure, null);
+      assert.strictEqual(healed.cacheKey !== null, true);
+      const cached = yield* assist.observe(input);
+      assert.strictEqual(cached.called, false);
+      assert.strictEqual(model.calls.complete, 4);
+    }).pipe(Effect.provide(harness(model.model, settings)));
   },
 );
 
