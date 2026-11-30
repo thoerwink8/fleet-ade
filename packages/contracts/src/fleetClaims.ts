@@ -2,7 +2,6 @@ import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { FleetTaskAssignment } from "./fleetTasks.ts";
 
-
 export const FleetTaskStatus = Schema.Literals([
   "working",
   "completed",
@@ -99,7 +98,6 @@ export const FleetHeartbeatAccepts = Schema.Struct({
   repos: Schema.Array(TrimmedNonEmptyString),
 });
 export type FleetHeartbeatAccepts = typeof FleetHeartbeatAccepts.Type;
-
 
 export const FleetClaimHeartbeatInput = Schema.Struct({
   sequence: Schema.Int.check(Schema.isGreaterThan(0)),

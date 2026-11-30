@@ -130,9 +130,7 @@ const presence = (
   claims.heartbeat(environmentId, {
     sequence,
     leases: [],
-    ...(accepts === undefined || accepts === null
-      ? {}
-      : { accepts: { repos: [...accepts] } }),
+    ...(accepts === undefined || accepts === null ? {} : { accepts: { repos: [...accepts] } }),
   });
 
 const presenceNoAccepts = (
@@ -298,10 +296,7 @@ it.effect("决策 tick：失败或中断的子任务到期后照常重派，到�
       const result = yield* redispatch.tick;
       // Interrupted never re-enters dispatch on its own: only failed work does.
       // The interrupted row stays exactly where the executor left it.
-      assert.deepEqual(
-        result.assigned.map((entry) => entry.taskId).toSorted(),
-        ["child-failed"],
-      );
+      assert.deepEqual(result.assigned.map((entry) => entry.taskId).toSorted(), ["child-failed"]);
       assert.strictEqual((yield* snapshotOf(sql, "child-failed")).attempt, 2);
       assert.strictEqual((yield* snapshotOf(sql, "child-interrupted")).attempt, 1);
       assert.strictEqual((yield* snapshotOf(sql, "child-interrupted")).status, "interrupted");
@@ -1092,9 +1087,7 @@ it.effect("接过的活过期照旧重派：picked_up 不挡住第二次接管",
       const pickup = yield* claims.heartbeat("machine-b", {
         sequence: 3,
         accepts: { repos: ["example/one"] },
-        leases: [
-          { repo: "example/one", issue: 7, taskId: "child-a", attempt: 2, fencing: "2" },
-        ],
+        leases: [{ repo: "example/one", issue: 7, taskId: "child-a", attempt: 2, fencing: "2" }],
       });
       assert.strictEqual(pickup.results[0]?.outcome, "renewed");
       const pickedUp = yield* sql<{ readonly picked_up: number }>`

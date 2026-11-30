@@ -70,9 +70,10 @@ export const migrate = Effect.gen(function* () {
     )
   `;
       {
-        const heartbeatColumns = (yield* sql`PRAGMA table_info(fleet_environment_heartbeats)`) as readonly {
-          readonly name: string;
-        }[];
+        const heartbeatColumns =
+          (yield* sql`PRAGMA table_info(fleet_environment_heartbeats)`) as readonly {
+            readonly name: string;
+          }[];
         if (!heartbeatColumns.some((column) => column.name === "accepts_json")) {
           yield* sql`ALTER TABLE fleet_environment_heartbeats ADD COLUMN accepts_json TEXT`;
         }
@@ -197,9 +198,10 @@ export const migrate = Effect.gen(function* () {
           yield* sql`DROP TABLE fleet_summary_registrations_before_fleet`;
         }
         {
-          const registered = (yield* sql`PRAGMA table_info(fleet_summary_registrations)`) as readonly {
-            readonly name: string;
-          }[];
+          const registered =
+            (yield* sql`PRAGMA table_info(fleet_summary_registrations)`) as readonly {
+              readonly name: string;
+            }[];
           if (!registered.some((column) => column.name === "subtask")) {
             yield* sql`ALTER TABLE fleet_summary_registrations ADD COLUMN subtask INTEGER NOT NULL DEFAULT 0`;
           }

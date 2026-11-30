@@ -38,7 +38,6 @@ export class FleetRedispatchConfigService extends Context.Service<
 export type ClaimRow = FleetTasks.AssignmentRow;
 const decodeAccepts = Schema.decodeUnknownOption(Schema.fromJsonString(FleetHeartbeatAccepts));
 
-
 export interface RedispatchAssignment {
   readonly repo: string;
   readonly issue: number;
@@ -70,7 +69,6 @@ const leaseHeld = (row: ClaimRow, nowMs: number) =>
 
 /** Terminal per-attempt truth: completed and cancelled never re-enter dispatch. */
 const terminal = (status: FleetTaskStatus) => status === "completed" || status === "cancelled";
-
 
 const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number) {
   const sql = yield* SqlClient.SqlClient;
