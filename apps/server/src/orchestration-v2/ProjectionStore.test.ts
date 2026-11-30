@@ -2186,6 +2186,176 @@ const threadTrashLifecycle = Effect.gen(function* () {
     payload: { ...restored, updatedAt: laterDeletedAt, deletedAt: null },
   });
   yield* remove(purged, deletedAt, "purged-deleted");
+  const purgeRunId = RunId.make("run:trash:purged");
+  const purgeNodeId = NodeId.make("node:trash:purged");
+  const purgeProviderSessionId = ProviderSessionId.make("session:trash:purged");
+  const orphanProviderSessionId = ProviderSessionId.make("session:trash:orphan");
+  const sharedProviderSessionId = ProviderSessionId.make("session:trash:shared");
+  const purgeProviderThreadId = ProviderThreadId.make("provider-thread:trash:purged");
+  const childOwnedProviderThreadId = ProviderThreadId.make("provider-thread:trash:child-owned");
+  const childReferencedProviderThreadId = ProviderThreadId.make(
+    "provider-thread:trash:child-referenced",
+  );
+  const purgeProviderTurnId = ProviderTurnId.make("provider-turn:trash:purged");
+  const createdAtIso = DateTime.formatIso(createdAt);
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_runs
+      (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+    VALUES (${purgeRunId}, ${purged.id}, 1, 'codex', 'completed', ${createdAtIso}, '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_run_attempts
+      (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider,
+       provider_thread_id, status, payload_json)
+    VALUES ('attempt:trash:purged', ${purged.id}, ${purgeRunId}, 1, ${purgeNodeId}, 'codex',
+      ${purgeProviderThreadId}, 'completed', '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_nodes
+      (node_id, thread_id, run_id, root_node_id, kind, status, payload_json)
+    VALUES (${purgeNodeId}, ${purged.id}, ${purgeRunId}, ${purgeNodeId}, 'root_turn',
+      'completed', '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_subagents
+      (subagent_id, thread_id, run_id, parent_node_id, provider_thread_id, provider, origin,
+       status, updated_at, payload_json)
+    VALUES ('subagent:trash:purged', ${purged.id}, ${purgeRunId}, ${purgeNodeId},
+      ${childReferencedProviderThreadId}, 'codex', 'provider_native', 'completed',
+      ${createdAtIso}, '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_provider_sessions
+      (provider_session_id, thread_id, provider, status, updated_at, payload_json)
+    VALUES
+      (${purgeProviderSessionId}, ${purged.id}, 'codex', 'stopped', ${createdAtIso}, '{}'),
+      (${orphanProviderSessionId}, ${purged.id}, 'codex', 'stopped', ${createdAtIso}, '{}'),
+      (${sharedProviderSessionId}, ${purged.id}, 'codex', 'stopped', ${createdAtIso}, '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_provider_session_bindings
+      (provider_session_id, thread_id)
+    VALUES
+      (${purgeProviderSessionId}, ${purged.id}),
+      (${sharedProviderSessionId}, ${purged.id}),
+      (${sharedProviderSessionId}, ${root.id})
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_provider_threads
+      (provider_thread_id, thread_id, owner_node_id, provider, provider_session_id, status,
+       updated_at, payload_json)
+    VALUES
+      (${purgeProviderThreadId}, ${purged.id}, NULL, 'codex', ${purgeProviderSessionId},
+       'completed', ${createdAtIso}, '{}'),
+      (${childOwnedProviderThreadId}, ${child.id}, ${purgeNodeId}, 'codex', NULL,
+       'active', ${createdAtIso}, '{}'),
+      (${childReferencedProviderThreadId}, ${child.id}, NULL, 'codex', NULL,
+       'active', ${createdAtIso}, '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_provider_turns
+      (provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, started_at,
+       completed_at, payload_json)
+    VALUES (${purgeProviderTurnId}, ${purged.id}, ${purgeProviderThreadId}, ${purgeNodeId}, 1,
+      'completed', ${createdAtIso}, ${createdAtIso}, '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_turn_usage
+      (thread_id, provider_turn_id, driver, turn_ordinal, invocation_index, granularity,
+       ended_at)
+    VALUES (${purged.id}, ${purgeProviderTurnId}, 'codex', 1, 0, 'turn', ${createdAtIso})
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_runtime_requests
+      (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+    VALUES ('request:trash:purged', ${purged.id}, ${purgeNodeId}, 'approval', 'resolved',
+      ${createdAtIso}, '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_plans
+      (plan_id, thread_id, run_id, node_id, kind, status, payload_json)
+    VALUES ('plan:trash:purged', ${purged.id}, ${purgeRunId}, ${purgeNodeId}, 'implementation',
+      'completed', '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_turn_items
+      (turn_item_id, thread_id, run_id, node_id, ordinal, type, status, updated_at, payload_json)
+    VALUES ('item:trash:purged', ${purged.id}, ${purgeRunId}, ${purgeNodeId}, 1,
+      'assistant_message', 'completed', ${createdAtIso}, '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
+    VALUES (${purged.id}, 'item:trash:purged', 1)
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_checkpoint_scopes
+      (scope_id, thread_id, run_id, node_id, kind, ordinal_within_parent,
+       advances_app_run_count, created_at, payload_json)
+    VALUES ('scope:trash:purged', ${purged.id}, ${purgeRunId}, ${purgeNodeId}, 'thread', 1, 1,
+      ${createdAtIso}, '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_checkpoints
+      (checkpoint_id, thread_id, scope_id, run_id, node_id, ordinal_within_scope, status,
+       captured_at, payload_json)
+    VALUES ('checkpoint:trash:purged', ${purged.id}, 'scope:trash:purged', ${purgeRunId},
+      ${purgeNodeId}, 1, 'ready', ${createdAtIso}, '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_context_handoffs
+      (context_handoff_id, thread_id, target_run_id, to_provider_thread_id, strategy, status,
+       updated_at, payload_json)
+    VALUES ('handoff:trash:purged', ${purged.id}, ${purgeRunId}, ${purgeProviderThreadId},
+      'summary', 'completed', ${createdAtIso}, '{}')
+  `;
+  yield* sql`
+    INSERT INTO orchestration_v2_projection_context_transfers
+      (context_transfer_id, source_thread_id, target_thread_id, type, status, updated_at,
+       payload_json)
+    VALUES
+      ('transfer:trash:purged-source', ${purged.id}, ${root.id}, 'fork', 'completed',
+       ${createdAtIso}, '{}'),
+      ('transfer:trash:purged-target', ${root.id}, ${purged.id}, 'fork', 'completed',
+       ${createdAtIso}, '{}')
+  `;
+  yield* sql`
+    INSERT INTO child_session_summary (
+      thread_id, parent_thread_id, revision, phase, reason, needs_you, activity,
+      goal_summary, goal, avoid, created_at_ms, activity_at_ms, updated_at
+    ) VALUES
+      (
+        ${purged.id}, ${root.id}, 1, 'working', 'active', 0, 'Purged work',
+        'Purged goal', 'Purged goal', '', 1, 1, ${createdAtIso}
+      ),
+      (
+        ${child.id}, ${purged.id}, 1, 'working', 'active', 0, 'Child work',
+        'Child goal', 'Child goal', '', 1, 1, ${createdAtIso}
+      )
+  `;
+  yield* sql`
+    INSERT INTO command_assist_state (thread_id, state_json, updated_at)
+    VALUES (${purged.id}, '{}', ${createdAtIso})
+  `;
+  yield* sql`
+    INSERT INTO mcp_app_model_context (thread_id, item_id, server, tool, text, updated_at)
+    VALUES (${purged.id}, 'item:trash:purged', 'server', 'tool', 'private context',
+      ${createdAtIso})
+  `;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS checkpoint_diff_blobs (
+      thread_id TEXT NOT NULL,
+      from_turn_count INTEGER NOT NULL,
+      to_turn_count INTEGER NOT NULL,
+      diff TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE (thread_id, from_turn_count, to_turn_count)
+    )
+  `;
+  yield* sql`
+    INSERT INTO checkpoint_diff_blobs
+      (thread_id, from_turn_count, to_turn_count, diff, created_at)
+    VALUES (${purged.id}, 0, 1, 'private diff', ${createdAtIso})
+  `;
   const { statements, tracer } = traceSqlStatements();
   const beforeRestoreAndPurge = yield* store.getRecentlyDeleted().pipe(Effect.withTracer(tracer));
   assert.equal(statements.length, 3);
@@ -2222,6 +2392,120 @@ const threadTrashLifecycle = Effect.gen(function* () {
     occurredAt: laterDeletedAt,
     payload: { ...purged, updatedAt: laterDeletedAt, deletedAt },
   });
+
+  const purgedProjectionCounts = yield* sql<{ readonly name: string; readonly count: number }>`
+    SELECT 'runs' AS name, COUNT(*) AS count FROM orchestration_v2_projection_runs
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'run_attempts', COUNT(*) FROM orchestration_v2_projection_run_attempts
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'nodes', COUNT(*) FROM orchestration_v2_projection_nodes
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'subagents', COUNT(*) FROM orchestration_v2_projection_subagents
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'provider_threads', COUNT(*) FROM orchestration_v2_projection_provider_threads
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'provider_turns', COUNT(*) FROM orchestration_v2_projection_provider_turns
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'turn_usage', COUNT(*) FROM orchestration_v2_projection_turn_usage
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'runtime_requests', COUNT(*) FROM orchestration_v2_projection_runtime_requests
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'messages', COUNT(*) FROM orchestration_v2_projection_messages
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'plans', COUNT(*) FROM orchestration_v2_projection_plans
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'turn_items', COUNT(*) FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'turn_item_counts', COUNT(*)
+      FROM orchestration_v2_projection_turn_item_counts WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'turn_item_positions', COUNT(*) FROM orchestration_v2_turn_item_positions
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'checkpoint_scopes', COUNT(*)
+      FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'checkpoints', COUNT(*) FROM orchestration_v2_projection_checkpoints
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'context_handoffs', COUNT(*)
+      FROM orchestration_v2_projection_context_handoffs WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'context_transfers', COUNT(*)
+      FROM orchestration_v2_projection_context_transfers
+      WHERE source_thread_id = ${purged.id}
+    UNION ALL SELECT 'provider_session_bindings', COUNT(*)
+      FROM orchestration_v2_projection_provider_session_bindings WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'child_session_summary', COUNT(*) FROM child_session_summary
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'command_assist_state', COUNT(*) FROM command_assist_state
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'mcp_app_model_context', COUNT(*) FROM mcp_app_model_context
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'checkpoint_diff_blobs', COUNT(*) FROM checkpoint_diff_blobs
+      WHERE thread_id = ${purged.id}
+  `;
+  assert.deepEqual(Object.fromEntries(purgedProjectionCounts.map((row) => [row.name, row.count])), {
+    runs: 0,
+    run_attempts: 0,
+    nodes: 0,
+    subagents: 0,
+    provider_threads: 0,
+    provider_turns: 0,
+    turn_usage: 0,
+    runtime_requests: 0,
+    messages: 0,
+    plans: 0,
+    turn_items: 0,
+    turn_item_counts: 0,
+    turn_item_positions: 0,
+    checkpoint_scopes: 0,
+    checkpoints: 0,
+    context_handoffs: 0,
+    context_transfers: 0,
+    provider_session_bindings: 0,
+    child_session_summary: 0,
+    command_assist_state: 0,
+    mcp_app_model_context: 0,
+    checkpoint_diff_blobs: 0,
+  });
+  assert.deepEqual(
+    yield* sql`
+      SELECT provider_thread_id FROM orchestration_v2_projection_provider_threads
+      WHERE thread_id = ${child.id}
+      ORDER BY provider_thread_id
+    `,
+    [
+      { provider_thread_id: childOwnedProviderThreadId },
+      { provider_thread_id: childReferencedProviderThreadId },
+    ],
+  );
+  assert.deepEqual(
+    yield* sql`
+      SELECT context_transfer_id, source_thread_id, target_thread_id
+      FROM orchestration_v2_projection_context_transfers
+      WHERE target_thread_id = ${purged.id}
+    `,
+    [
+      {
+        context_transfer_id: "transfer:trash:purged-target",
+        source_thread_id: root.id,
+        target_thread_id: purged.id,
+      },
+    ],
+  );
+  assert.deepEqual(
+    yield* sql`
+      SELECT thread_id, parent_thread_id FROM child_session_summary
+      WHERE thread_id = ${child.id}
+    `,
+    [{ thread_id: child.id, parent_thread_id: purged.id }],
+  );
+  assert.deepEqual(
+    yield* sql`
+      SELECT provider_session_id, thread_id FROM orchestration_v2_projection_provider_sessions
+      WHERE provider_session_id IN (
+        ${purgeProviderSessionId}, ${orphanProviderSessionId}, ${sharedProviderSessionId}
+      )
+      ORDER BY provider_session_id
+    `,
+    [{ provider_session_id: sharedProviderSessionId, thread_id: root.id }],
+  );
 
   assert.isTrue(yield* store.isThreadInTrash(child.id));
   assert.isFalse(yield* store.isThreadInTrash(restored.id));

@@ -7,6 +7,8 @@ import {
   NodeId,
   NonNegativeInt,
   ProviderSessionId,
+  OrchestrationV2ProviderThreadJson,
+  OrchestrationV2ProviderTurnJson,
   RunAttemptId,
   ProviderApprovalDecision,
   ProviderUserInputAnswers,
@@ -39,6 +41,12 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("provider-session.detach"),
     providerSessionId: ProviderSessionId,
+    projection: Schema.optional(
+      Schema.Struct({
+        providerThreads: Schema.Array(OrchestrationV2ProviderThreadJson),
+        providerTurns: Schema.Array(OrchestrationV2ProviderTurnJson),
+      }),
+    ),
     detail: Schema.optional(Schema.String),
     revokeMcpCredential: Schema.optional(Schema.Boolean),
   }),

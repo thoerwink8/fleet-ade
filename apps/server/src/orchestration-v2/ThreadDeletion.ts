@@ -24,7 +24,15 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
   readonly command: Extract<OrchestrationV2Command, { readonly type: "thread.delete" }>;
   readonly projection: Pick<
     OrchestrationV2ThreadProjection,
-    "thread" | "runs" | "attempts" | "nodes" | "runtimeRequests" | "subagents" | "providerSessions"
+    | "thread"
+    | "runs"
+    | "attempts"
+    | "nodes"
+    | "runtimeRequests"
+    | "subagents"
+    | "providerSessions"
+    | "providerThreads"
+    | "providerTurns"
   >;
   readonly cascadeRootId?: ThreadId;
   readonly attachmentIds?: ReadonlyArray<string>;
@@ -215,6 +223,20 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       request: {
         type: "provider-session.detach",
         providerSessionId: session.id,
+        projection: {
+          providerThreads: projection.providerThreads.filter(
+            (providerThread) => providerThread.providerSessionId === session.id,
+          ),
+          providerTurns: projection.providerTurns.filter(
+            (providerTurn) =>
+              providerTurn.status === "running" &&
+              projection.providerThreads.some(
+                (providerThread) =>
+                  providerThread.id === providerTurn.providerThreadId &&
+                  providerThread.providerSessionId === session.id,
+              ),
+          ),
+        },
         detail: "Thread deleted.",
         revokeMcpCredential: true,
       },

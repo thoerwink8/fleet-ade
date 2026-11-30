@@ -11,6 +11,7 @@ import {
   OrchestrationV2ProviderSession,
   type OrchestrationV2PromptSuggestion,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
@@ -253,6 +254,10 @@ export interface ProviderSessionManagerV2Shape {
   readonly detach: (input: {
     readonly providerSessionId: ProviderSessionId;
     readonly threadId: ThreadId;
+    readonly projection?: {
+      readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
+      readonly providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+    };
     readonly detail?: string;
     readonly revokeMcpCredential?: boolean;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
@@ -3410,12 +3415,15 @@ export const layerWithOptions = (
             const currentEntry = (yield* Ref.get(sessions)).get(key);
             let detachedProviderThreads: ReadonlyArray<OrchestrationV2ProviderThread> = [];
             if (currentEntry?.supportsMultipleProviderThreads === true) {
-              const projection = yield* Effect.option(
-                projectionStore.getThreadRecords(input.threadId, [
-                  "providerThreads",
-                  "providerTurns",
-                ]),
-              );
+              const projection =
+                input.projection === undefined
+                  ? yield* Effect.option(
+                      projectionStore.getThreadRecords(input.threadId, [
+                        "providerThreads",
+                        "providerTurns",
+                      ]),
+                    )
+                  : Option.some(input.projection);
               if (Option.isSome(projection)) {
                 const providerThreads = new Map(
                   projection.value.providerThreads
