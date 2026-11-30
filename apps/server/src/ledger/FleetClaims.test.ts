@@ -1187,6 +1187,12 @@ it.effect("在 leases 里的指派续期置 picked_up 且下轮回执不再重�
       attempt: 2,
       fencing: "2",
     };
+    const oldClient = yield* claims.heartbeat("node-b", { sequence: 1, leases: [lease] });
+    assert.notStrictEqual(oldClient.results[0]?.outcome, "renewed");
+    const unpicked = yield* sql<{ readonly picked_up: number }>`
+      SELECT picked_up FROM node_claims WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-1'
+    `;
+    assert.strictEqual(unpicked[0]?.picked_up, 0);
     const renewed = yield* claims.heartbeat("node-b", {
       sequence: 1,
       leases: [lease],

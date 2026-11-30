@@ -52,6 +52,7 @@ interface ClaimRow {
   readonly release_idempotency_key: string | null;
   readonly parent_task_id: string | null;
   readonly task_status: FleetTaskStatus;
+  readonly picked_up: number;
 }
 
 /** Session is who called. Environment is the machine, and renewal trusts only that. */
@@ -165,7 +166,7 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
     sql<ClaimRow>`
       SELECT fleet_id, repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
         fencing, state, claim_idempotency_key, renew_idempotency_key, renew_lease_until,
-        release_idempotency_key, parent_task_id, task_status
+        release_idempotency_key, parent_task_id, task_status, picked_up
       FROM node_claims
       WHERE repo = ${key.repo} AND issue = ${key.issue} AND task_id = ${key.taskId}
     `.pipe(Effect.mapError(storageError));
@@ -544,6 +545,14 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
             }
             if (Date.parse(current.lease_until) <= now) {
               decided.push(itemResult(item, "expired", null));
+              continue;
+            }
+            if (
+              current.claimed_by === FleetTasks.REDISPATCH_HOLDER &&
+              current.picked_up === 0 &&
+              !input.accepts?.repos.includes(repo)
+            ) {
+              decided.push(itemResult(item, "not-owned", null));
               continue;
             }
             const extendedLeaseUntil =
