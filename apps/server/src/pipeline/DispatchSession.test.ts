@@ -93,6 +93,8 @@ interface FakeGit {
   readonly forceAdvances: Array<{ readonly branch: string; readonly sha: string }>;
   /** branches whose remote-head read fails instead of answering. */
   readonly unreadable: Set<string>;
+  /** branches ls-remote lists but whose head read answers null, as a driver without a matching remote does. */
+  readonly headMissing: Set<string>;
   readonly creations: Array<{
     readonly refName: string;
     readonly newRefName?: string;
@@ -164,6 +166,7 @@ const sessionLayer = (
       if (fake.unreadable.has(input.refName)) {
         return Effect.fail(new FakeWorktreeError({ detail: "remote read failed" }));
       }
+      if (fake.headMissing.has(input.refName)) return Effect.succeed(null);
       if (input.refName === "main") {
         return Effect.succeed({ commitSha: "base", remoteRefName: "origin/main" });
       }
@@ -338,6 +341,7 @@ const run = <E, R>(
       ancestorPairs: new Set(),
       forceAdvances: [],
       unreadable: new Set(),
+      headMissing: new Set(),
       creations: [],
     };
     yield* body({ opened, created, visible, git }).pipe(
@@ -751,12 +755,18 @@ describe("DispatchSession", () => {
     ),
   );
 
-  it.effect("远端分支头读不到时拒绝派发：不建树、不推、不消耗续期，读得到就接上", () =>
+  // The pushed sha is a real `git ls-remote --heads origin` value, so the fake's
+  // listing line has the exact `<sha>\trefs/heads/<branch>` shape git prints.
+  const pushedSha = "e02f4d147eac462e561f60c47c7d1b1e222acb89";
+  it.effect.each([
+    { name: "读取报错", unreadable: (git: FakeGit) => git.unreadable },
+    { name: "ls-remote 列出了分支、取头却为空", unreadable: (git: FakeGit) => git.headMissing },
+  ])("远端分支头读不到（$name）时拒绝派发：不建树、不推、不消耗续期，读得到就接上", (row) =>
     run(enabled, [issue(5)], ({ created, opened, git }) =>
       Effect.gen(function* () {
         const branch = worktreeBranch("thoerwink8/fleet-ade", 5);
-        git.remoteHeads.set(branch, "pushed-sha");
-        git.unreadable.add(branch);
+        git.remoteHeads.set(branch, pushedSha);
+        row.unreadable(git).add(branch);
         yield* (yield* PipelineRuns).tick;
         yield* (yield* DispatchSession.DispatchSession).tick;
 
@@ -779,13 +789,13 @@ describe("DispatchSession", () => {
         assert.strictEqual(stillWaiting[0]?.renewedOnce, false);
 
         // 远端读得到之后照常从推送的头建树接上，失败轮的原因一并清掉。
-        git.unreadable.delete(branch);
+        row.unreadable(git).delete(branch);
         yield* (yield* DispatchSession.DispatchSession).tick;
         const session = (yield* Ref.get(opened))[0];
         assert.strictEqual(session?.branch, branch);
         assert.deepStrictEqual(git.creations, [
           {
-            refName: "pushed-sha",
+            refName: pushedSha,
             newRefName: branch,
             baseRefName: `refs/remotes/origin/${branch}`,
           },

@@ -66,7 +66,28 @@ export const migrate = Effect.gen(function* () {
       yield* sql`
     CREATE TABLE IF NOT EXISTS fleet_environment_heartbeats (
       environment_id TEXT PRIMARY KEY,
-      last_seen TEXT NOT NULL
+      last_seen TEXT NOT NULL,
+      accepts_json TEXT
+    )
+  `;
+      const heartbeatColumns =
+        (yield* sql`PRAGMA table_info(fleet_environment_heartbeats)`) as readonly {
+          readonly name: string;
+        }[];
+      if (!heartbeatColumns.some((column) => column.name === "accepts_json")) {
+        yield* sql`ALTER TABLE fleet_environment_heartbeats ADD COLUMN accepts_json TEXT`;
+      }
+      yield* sql`
+    CREATE TABLE IF NOT EXISTS fleet_task_specs (
+      repo TEXT NOT NULL,
+      issue INTEGER NOT NULL,
+      task_id TEXT NOT NULL,
+      parent_task_id TEXT,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      model_selection_json TEXT,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (repo, issue, task_id)
     )
   `;
       yield* sql`
@@ -223,6 +244,7 @@ export const migrate = Effect.gen(function* () {
           release_idempotency_key TEXT,
           parent_task_id TEXT,
           task_status TEXT NOT NULL DEFAULT 'working',
+          picked_up INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY (repo, issue, task_id)
         )
       `;
@@ -292,6 +314,11 @@ export const migrate = Effect.gen(function* () {
         }
         if (!migrated.some((column) => column.name === "task_status")) {
           yield* sql`ALTER TABLE node_claims ADD COLUMN task_status TEXT NOT NULL DEFAULT 'working'`;
+        }
+        // Existing rows read as not picked up. Only redispatch-held rows consult
+        // it, and before this column nothing could pick those up.
+        if (!migrated.some((column) => column.name === "picked_up")) {
+          yield* sql`ALTER TABLE node_claims ADD COLUMN picked_up INTEGER NOT NULL DEFAULT 0`;
         }
       }
     }),
