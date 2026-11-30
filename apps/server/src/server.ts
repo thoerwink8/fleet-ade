@@ -551,10 +551,16 @@ export const layerFleetSummaryReporter = FleetSummaryReporter.layer.pipe(
   Layer.provide(FleetClaims.layer),
   Layer.provide(layerServerEnvironment),
 );
+// One instance feeds the redispatch scheduler and the task pickup executor, so
+// the same switch gates both loops.
+const layerFleetRedispatchConfig = Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, {
+  enabled: process.env.T3CODE_FLEET_REDISPATCH === "1",
+});
 const layerFleetTaskExecutor = FleetTaskExecutor.layerWorker.pipe(
   Layer.provideMerge(FleetTaskExecutor.layer),
   Layer.provide(liveOpener),
   Layer.provide(LedgerDb.layer),
+  Layer.provide(layerFleetRedispatchConfig),
   Layer.provideMerge(layerFleetSummaryReporter),
 );
 const layerDispatchSession = DispatchSession.layerWorker.pipe(
@@ -640,13 +646,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   fleetSchedulerSources.layerFleetScheduler.pipe(
     Layer.provide(Scheduler.layer),
-    // Redispatch is off until the executor side exists; the env switch opts in
-    // for development. The config service mirrors the heartbeat config pattern.
-    Layer.provide(
-      Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, {
-        enabled: process.env.T3CODE_FLEET_REDISPATCH === "1",
-      }),
-    ),
+    // Redispatch is off by default; the env switch opts in for development.
+    Layer.provide(layerFleetRedispatchConfig),
   ),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,

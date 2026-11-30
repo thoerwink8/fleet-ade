@@ -4,12 +4,12 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
-import * as Schedule from "effect/Schedule";
 import * as SqlError from "effect/sql/SqlError";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as FleetSummaryReporter from "./FleetSummaryReporter.ts";
 import * as FleetTaskPickups from "./FleetTaskPickups.ts";
+import * as FleetRedispatch from "./FleetRedispatch.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -182,18 +182,21 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(FleetTaskExecutor, make);
 
-const POLL_INTERVAL = "5 seconds";
+const POLL_INTERVAL = "10 seconds";
 
 export const layerWorker = Layer.effectDiscard(
   Effect.gen(function* () {
+    const config = yield* FleetRedispatch.FleetRedispatchConfigService;
+    if (!config.enabled) return;
     const executor = yield* FleetTaskExecutor;
-    yield* forkParked(
-      executor.poll().pipe(
+    const once = executor
+      .poll()
+      .pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("fleet.executor.poll-failed", { cause: Cause.pretty(cause) }),
         ),
-        Effect.repeat(Schedule.spaced(POLL_INTERVAL)),
-      ),
-    );
+      );
+    // Sleep first so interruption lands in the sleep, not inside a poll.
+    yield* forkParked(Effect.sleep(POLL_INTERVAL).pipe(Effect.andThen(once), Effect.forever));
   }),
 );

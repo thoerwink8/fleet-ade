@@ -1,15 +1,18 @@
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 
 import * as FleetSummaryReporter from "./FleetSummaryReporter.ts";
 import * as FleetTaskExecutor from "./FleetTaskExecutor.ts";
+import * as FleetRedispatch from "./FleetRedispatch.ts";
 import * as FleetTaskPickups from "./FleetTaskPickups.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -252,5 +255,45 @@ it.effect("a diverged worktree counts a try with its reason and never opens a se
       const after = yield* FleetTaskPickups.list(sql);
       expect(after[0]).toMatchObject({ tries: 2 });
     }).pipe(Effect.provide(executorLayer(":memory:", events, fake)));
+  }),
+);
+
+const workerExecutorLayer = (polls: Ref.Ref<number>) =>
+  Layer.mergeAll(
+    Layer.succeed(FleetTaskExecutor.FleetTaskExecutor, {
+      poll: () => Ref.update(polls, (count) => count + 1),
+    } as unknown as FleetTaskExecutor.FleetTaskExecutor["Service"]),
+    Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true }),
+  );
+
+it.effect("the polling worker never runs while the redispatch switch is off", () =>
+  Effect.gen(function* () {
+    const polls = yield* Ref.make(0);
+    const deps = Layer.mergeAll(
+      Layer.succeed(FleetTaskExecutor.FleetTaskExecutor, {
+        poll: () => Ref.update(polls, (count) => count + 1),
+      } as unknown as FleetTaskExecutor.FleetTaskExecutor["Service"]),
+      Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: false }),
+    );
+    yield* Layer.build(FleetTaskExecutor.layerWorker.pipe(Layer.provide(deps)));
+    yield* TestClock.adjust("61 seconds");
+    expect(yield* Ref.get(polls)).toBe(0);
+  }),
+);
+
+it.effect("the polling worker polls at the configured interval while the switch is on", () =>
+  Effect.gen(function* () {
+    const polls = yield* Ref.make(0);
+    yield* Layer.build(
+      FleetTaskExecutor.layerWorker.pipe(Layer.provide(workerExecutorLayer(polls))),
+    );
+    yield* TestClock.adjust("11 seconds");
+    expect(yield* Ref.get(polls)).toBe(1);
+    // Ten more seconds crosses exactly one interval tick.
+    yield* TestClock.adjust("10 seconds");
+    expect(yield* Ref.get(polls)).toBe(2);
+    // No poll runs faster than the interval: just before the next tick nothing new ran.
+    yield* TestClock.adjust("8 seconds");
+    expect(yield* Ref.get(polls)).toBe(2);
   }),
 );
