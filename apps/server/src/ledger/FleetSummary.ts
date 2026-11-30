@@ -13,6 +13,7 @@ import {
   FleetSummarySubscribeInput,
   FleetSummaryTombstoneKey,
   FleetSummaryWriteResult,
+  FleetTaskStatus,
   phaseFromSessionRun,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -28,6 +29,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import * as FleetTasks from "./FleetTasks.ts";
 import * as NodeClaims from "./nodeClaims.ts";
 import * as NodeReads from "./nodeReads.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -57,6 +59,9 @@ interface RowRecord {
   readonly stale: number;
   readonly stale_reason: string | null;
   readonly revision: number;
+  readonly attempt?: number | null;
+  readonly task_status?: FleetTaskStatus | null;
+  readonly parent_task_id?: string | null;
 }
 
 interface MetaRecord {
@@ -155,6 +160,43 @@ const toRow = (record: RowRecord): FleetSummaryRow => ({
   stale: record.stale === 1,
   ...(record.stale_reason === null ? {} : { staleReason: record.stale_reason }),
   revision: record.revision,
+  ...(record.attempt == null ? {} : { attempt: record.attempt }),
+  ...(record.task_status == null ? {} : { taskStatus: record.task_status }),
+  ...(record.parent_task_id == null ? {} : { parentTaskId: record.parent_task_id }),
+});
+
+interface PendingAssignment {
+  readonly holder_environment: string;
+  readonly repo: string;
+  readonly issue: number;
+  readonly task_id: string;
+  readonly parent_task_id: string;
+  readonly task_status: FleetTaskStatus;
+  readonly attempt: number;
+  readonly spec_title: string | null;
+}
+
+/** Read-time only: the new holder has not reported yet, so nothing is stored for it. */
+const synthesizeRow = (
+  assignment: PendingAssignment,
+  now: string,
+  revision: number,
+): FleetSummaryRow => ({
+  environmentId: assignment.holder_environment,
+  repo: assignment.repo,
+  issue: assignment.issue,
+  taskId: assignment.task_id,
+  title: assignment.spec_title ?? assignment.task_id,
+  phase: "working",
+  reason: "awaiting pickup",
+  needsYou: false,
+  lastProgress: "",
+  updatedAt: now,
+  stale: false,
+  revision,
+  attempt: assignment.attempt,
+  taskStatus: assignment.task_status,
+  parentTaskId: assignment.parent_task_id,
 });
 
 const keyOfRow = (row: FleetSummaryRow): FleetSummaryTombstoneKey => ({
@@ -239,6 +281,27 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
     return `${registered.owner}/${registered.name}`;
   });
 
+  /** Subtask claims lend their status and parent; root rows keep the new fields empty. */
+  const joinedColumns = sql`
+    summary.row_id, summary.environment_id, summary.kind, summary.repo, summary.issue,
+    summary.task_id, summary.thread_id, summary.title, summary.phase, summary.reason,
+    summary.needs_you, summary.last_progress, summary.branch, summary.commit_sha,
+    summary.updated_at, summary.stale, summary.stale_reason, summary.revision,
+    CASE WHEN claim.parent_task_id IS NOT NULL THEN COALESCE(summary.attempt, claim.attempt)
+      ELSE summary.attempt END AS attempt,
+    CASE WHEN claim.parent_task_id IS NOT NULL THEN claim.task_status END AS task_status,
+    claim.parent_task_id AS parent_task_id`;
+  const claimJoin = sql`
+    LEFT JOIN node_claims AS claim
+      ON claim.repo = summary.repo AND claim.issue = summary.issue
+      AND claim.task_id = summary.task_id
+      AND (summary.attempt IS NULL OR claim.attempt = summary.attempt)`;
+  const supersedingClaim = sql`
+    SELECT 1 FROM node_claims AS newer
+    WHERE newer.repo = summary.repo AND newer.issue = summary.issue
+      AND newer.task_id = summary.task_id
+      AND summary.attempt IS NOT NULL AND newer.attempt > summary.attempt`;
+
   const hub = yield* PubSub.unbounded<FleetSummaryChangeEvent>();
   const publishLock = yield* Semaphore.make(1);
   const awaitingMachine = yield* Ref.make<ReadonlySet<string>>(new Set());
@@ -262,12 +325,35 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
       .withTransaction(
         Effect.gen(function* () {
           const current = yield* meta;
-          const rows = yield* sql<RowRecord>`
-            SELECT row_id, environment_id, kind, repo, issue, task_id, thread_id, title, phase,
-              reason, needs_you, last_progress, branch, commit_sha, updated_at, stale, stale_reason, revision
-            FROM fleet_summary_rows ORDER BY row_id
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const stored = yield* sql<RowRecord>`
+            SELECT ${joinedColumns}
+            FROM fleet_summary_rows AS summary ${claimJoin}
+            WHERE NOT EXISTS (${supersedingClaim})
+            ORDER BY summary.row_id
           `;
-          return { revision: current.revision, rows: rows.map(toRow) };
+          const pending = yield* sql<PendingAssignment>`
+            SELECT claim.holder_environment, claim.repo, claim.issue, claim.task_id,
+              claim.parent_task_id, claim.task_status, claim.attempt, spec.title AS spec_title
+            FROM node_claims AS claim
+            LEFT JOIN fleet_task_specs AS spec
+              ON spec.repo = claim.repo AND spec.issue = claim.issue AND spec.task_id = claim.task_id
+            WHERE claim.claimed_by = ${FleetTasks.REDISPATCH_HOLDER} AND claim.picked_up = 0
+              AND claim.state = 'running' AND claim.lease_until > ${now}
+              AND claim.holder_environment IS NOT NULL AND claim.parent_task_id IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM fleet_summary_rows AS reported
+                WHERE reported.environment_id = claim.holder_environment
+                  AND reported.repo = claim.repo AND reported.issue = claim.issue
+                  AND reported.task_id = claim.task_id
+                  AND (reported.attempt IS NULL OR reported.attempt = claim.attempt)
+              )
+          `;
+          const rows = [
+            ...stored.map(toRow),
+            ...pending.map((assignment) => synthesizeRow(assignment, now, current.revision)),
+          ].toSorted((left, right) => (rowIdOfRow(left) < rowIdOfRow(right) ? -1 : 1));
+          return { revision: current.revision, rows };
         }),
       )
       .pipe(Effect.mapError(storageError));
@@ -479,9 +565,16 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
         const result = yield* sql
           .withTransaction(
             Effect.gen(function* () {
+              let held:
+                | {
+                    readonly attempt: number;
+                    readonly parent_task_id: string | null;
+                    readonly task_status: FleetTaskStatus;
+                  }
+                | undefined;
               if (canonical.type === "upsert-task") {
-                const lease = yield* sql`
-        SELECT 1 AS held FROM node_claims AS claim
+                const lease = yield* sql<NonNullable<typeof held>>`
+        SELECT claim.attempt, claim.parent_task_id, claim.task_status FROM node_claims AS claim
         WHERE claim.repo = ${canonical.repo} AND claim.issue = ${canonical.issue} AND claim.task_id = ${canonical.taskId}
           AND claim.holder_environment = ${callerEnvironmentId}
           AND (${canonical.attempt ?? null} IS NULL OR claim.attempt = ${canonical.attempt ?? null})
@@ -504,6 +597,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
                     message: "The caller does not hold this task lease.",
                   });
                 }
+                held = lease[0];
               }
               const existing = yield* rowById(rowId);
               const reportedAttempt =
@@ -567,6 +661,15 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
                   ? { staleReason: existing.staleReason }
                   : {}),
                 revision: 0,
+                ...(held?.parent_task_id != null
+                  ? {
+                      attempt: reportedAttempt ?? held.attempt,
+                      taskStatus: held.task_status,
+                      parentTaskId: held.parent_task_id,
+                    }
+                  : reportedAttempt === null
+                    ? {}
+                    : { attempt: reportedAttempt }),
               };
               if (
                 existing !== undefined &&
@@ -628,7 +731,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
                 readonly offline: number;
               }
             >`
-              SELECT summary.*, EXISTS (
+              SELECT ${joinedColumns}, EXISTS (
                 SELECT 1 FROM node_claims AS claim
                 WHERE claim.repo = summary.repo AND claim.issue = summary.issue
                   AND claim.task_id = summary.task_id
@@ -645,7 +748,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
                 FROM fleet_environment_heartbeats AS heartbeat
                 WHERE heartbeat.environment_id = summary.environment_id
               ), summary.updated_at <= ${heartbeatCutoff}) AS offline
-              FROM fleet_summary_rows AS summary ORDER BY summary.row_id
+              FROM fleet_summary_rows AS summary ${claimJoin} ORDER BY summary.row_id
             `;
             const changes: Array<FleetSummaryChangeEvent> = [];
             for (const record of rows) {

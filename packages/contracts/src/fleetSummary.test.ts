@@ -87,3 +87,31 @@ describe("FleetSummaryRow branch and commit fields", () => {
     });
   });
 });
+
+describe("FleetSummaryRow subtask fields", () => {
+  const base = {
+    environmentId: "env-box",
+    threadId: "thread-1",
+    title: "Subtask",
+    phase: "working",
+    reason: "running",
+    needsYou: false,
+    lastProgress: "",
+    updatedAt: "2026-11-24T00:00:00.000Z",
+    stale: false,
+    revision: 1,
+  } as const;
+
+  it("decodes the old shape with the new fields absent and round-trips the new shape", () => {
+    const decode = Schema.decodeUnknownSync(FleetSummaryRow);
+    const encode = Schema.encodeSync(FleetSummaryRow);
+    const old = decode(base);
+    expect(old.attempt).toBeUndefined();
+    expect(old.taskStatus).toBeUndefined();
+    expect(old.parentTaskId).toBeUndefined();
+
+    const next = decode({ ...base, attempt: 2, taskStatus: "working", parentTaskId: "root" });
+    expect(next).toMatchObject({ attempt: 2, taskStatus: "working", parentTaskId: "root" });
+    expect(decode(encode(next))).toEqual(next);
+  });
+});
