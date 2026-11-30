@@ -1894,7 +1894,15 @@ const acceptsReporterEnvironment = Effect.fn("acceptsReporterEnvironment")(funct
         }),
         Layer.succeed(ProjectService.ProjectService, {
           // Pages like the real service; a project the caller does not skip costs one git read.
-          listPage: ({ cursor, limit, resolveIdentity }) =>
+          listPage: ({
+            cursor,
+            limit,
+            resolveIdentity,
+          }: {
+            cursor: number;
+            limit: number;
+            resolveIdentity?: (project: Project) => boolean;
+          }) =>
             Effect.gen(function* () {
               const page = projects.slice(cursor, cursor + limit);
               const reads = page.filter((project) => resolveIdentity?.(project) !== false).length;
