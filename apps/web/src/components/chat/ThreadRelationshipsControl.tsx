@@ -427,7 +427,6 @@ export function ThreadRelationshipsPanel(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly showLineage: boolean;
-  readonly showSideChats: boolean;
 }) {
   const ref = scopeThreadRef(props.environmentId, props.threadId);
   const projection = useThreadProjection(ref)?.projection ?? null;
@@ -623,10 +622,8 @@ export function ThreadRelationshipsPanel(props: {
       delegatedFrom !== undefined ||
       // Disconnect lives in this heading, so a thread with only side chats still shows it.
       (canDetach && sideChats.length > 0));
-  const sideChatsVisible = props.showSideChats && sideChats.length > 0;
-  const runningSideChats = sideChats.filter(({ edge }) => edge.status === "running").length;
 
-  if (!lineageVisible && !sideChatsVisible) {
+  if (!lineageVisible) {
     return null;
   }
 
@@ -1028,22 +1025,6 @@ export function ThreadRelationshipsPanel(props: {
               }
             </ThreadLineageGroup>
           ))}
-        </ThreadDetailsSection>
-      ) : null}
-      {sideChatsVisible ? (
-        <ThreadDetailsSection
-          headingId="thread-details-side-chats-heading"
-          title={runningSideChats > 0 ? `侧聊 · ${runningSideChats} 个运行中` : "侧聊"}
-          data-thread-side-chats-panel
-        >
-          <ThreadLineageGroup
-            key={`${scopedThreadKey(ref)}:side-chats`}
-            label={null}
-            rows={sideChats}
-            expanded
-          >
-            {(visibleRows) => visibleRows.map(renderRelationshipRow)}
-          </ThreadLineageGroup>
         </ThreadDetailsSection>
       ) : null}
     </>

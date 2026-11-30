@@ -27,6 +27,7 @@ import { ThreadDetailsMachine } from "./ThreadDetailsMachine";
 import { resolveThreadDetailsZones, type ThreadDetailsZoneId } from "./threadDetailsZones.logic";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
 import { ThreadDetailsScheduled } from "./ThreadDetailsScheduled";
+import { ThreadDetailsSideChats } from "./ThreadDetailsSideChats";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import {
   ThreadDetailsContext,
@@ -193,7 +194,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           gitActions: offersGit && props.activeProjectName !== undefined && visible.gitActions,
         };
         const zones = {
-          tasks: (visible.tasks || visible.automations) && !props.draftId,
+          tasks: (visible.tasks || visible.automations || visible.sideChats) && !props.draftId,
           // 更改 also hides itself when it has no file list, no child pull requests and no actions.
           changes: (!props.draftId && visible.changes) || show.gitActions,
           // Always there when shown; with no numbers yet the zone says so.
@@ -209,6 +210,12 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               ) : null}
               {visible.automations ? (
                 <ThreadDetailsScheduled
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                />
+              ) : null}
+              {visible.sideChats ? (
+                <ThreadDetailsSideChats
                   environmentId={props.environmentId}
                   threadId={props.threadId}
                 />
@@ -318,12 +325,11 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 <Fragment key={zone}>{zoneNodes[zone]}</Fragment>
               ))}
 
-              {density === "full" && !props.draftId && (visible.lineage || visible.sideChats) ? (
+              {density === "full" && !props.draftId && visible.lineage ? (
                 <ThreadRelationshipsPanel
                   environmentId={props.environmentId}
                   threadId={props.threadId}
                   showLineage={visible.lineage}
-                  showSideChats={visible.sideChats}
                 />
               ) : null}
 
