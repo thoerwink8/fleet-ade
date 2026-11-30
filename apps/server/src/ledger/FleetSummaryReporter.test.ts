@@ -2536,3 +2536,104 @@ it.effect("reportStatus targets the requested coordinator for a reused thread ID
     }),
   ),
 );
+
+it.effect("heartbeatNow sends another round without waiting for the periodic interval", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const heartbeats = yield* Ref.make<Array<FleetClaimHeartbeatInput>>([]);
+      const { reporter, sql } = yield* acceptsReporterEnvironment("heartbeat-now", [], heartbeats);
+      yield* sql`INSERT INTO fleet_coordinator_terms (fleet_id, term, coordinator_id)
+        VALUES ('fleet', 1, 'coordinator')`.pipe(Effect.orDie);
+      yield* reporter.start();
+      yield* TestClock.adjust("1 second");
+      const before = yield* Ref.get(heartbeats);
+      expect(before).toHaveLength(1);
+      yield* reporter.heartbeatNow();
+      const after = yield* Ref.get(heartbeats);
+      expect(after).toHaveLength(2);
+      expect(after[1]?.sequence).toBe(before[0]!.sequence + 1);
+    }),
+  ),
+);
+
+it.effect.each(["offline", "timeout"] as const)(
+  "subtask expires at the request-based deadline after %s, but root does not",
+  (failure) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const filename = `file:deadline-${failure}?mode=memory&cache=shared`;
+        const calls = yield* Ref.make(0);
+        const context = yield* FleetSummaryReporter.layerForTest(filename).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              localReporterDependencies,
+              Scheduler.layer,
+              Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                getThreadShell: (id) => Effect.succeed(shell(id, "running")),
+                listActiveShellIndex: () => Effect.succeed([]),
+              }),
+              Layer.mock(PeerMcpClient.PeerMcpClient)({
+                call: (request) => {
+                  if (request.tool !== "fleet_heartbeat")
+                    return decodePeerResult(request.success, { revision: 1, changed: true }).pipe(
+                      Effect.orDie,
+                    );
+                  return Effect.gen(function* () {
+                    const count = yield* Ref.updateAndGet(calls, (n) => n + 1);
+                    if (count > 1) {
+                      if (failure === "timeout") return yield* Effect.never;
+                      return yield* new OrchestratorMcpFailure({
+                        code: "orchestration_error",
+                        message: "offline",
+                      });
+                    }
+                    const leases = request.arguments.leases as FleetClaimHeartbeatInput["leases"];
+                    return yield* decodeHeartbeat({
+                      sequence: request.arguments.sequence,
+                      results: leases.map((lease) => ({
+                        ...lease,
+                        outcome: "renewed",
+                        claim: null,
+                      })),
+                    }).pipe(Effect.orDie);
+                  });
+                },
+              }),
+            ),
+          ),
+          Layer.build,
+        );
+        const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+        const sql = Context.get(
+          yield* NodeSqliteClient.layer({ filename }).pipe(Layer.build),
+          SqlClient.SqlClient,
+        );
+        for (const taskId of ["subtask", "root"]) {
+          const id = ThreadId.make(taskId);
+          yield* reporter.trackTask(
+            id,
+            { fleetId: "remote", repo: "example/one", issue: 7, taskId, attempt: 1, fencing: "1" },
+            taskId === "subtask" ? { subtask: true } : undefined,
+          );
+          yield* reporter.handle(fakeEvent(id, "run.updated"));
+        }
+        yield* reporter.start();
+        yield* TestClock.adjust("79 seconds");
+        const states = () =>
+          sql<{
+            thread_id: string;
+            deleting: number;
+          }>`SELECT thread_id, deleting FROM fleet_summary_registrations ORDER BY thread_id`;
+        expect(yield* states()).toEqual([
+          { thread_id: "root", deleting: 0 },
+          { thread_id: "subtask", deleting: 0 },
+        ]);
+        yield* TestClock.adjust("1 second");
+        expect(yield* states()).toEqual([
+          { thread_id: "root", deleting: 0 },
+          { thread_id: "subtask", deleting: 2 },
+        ]);
+      }),
+    ),
+);

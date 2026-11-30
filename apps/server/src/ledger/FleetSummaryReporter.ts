@@ -130,6 +130,7 @@ export class FleetSummaryReporter extends Context.Service<
     /** Send tombstones to every coordinator; forget a registration once acknowledged. */
     readonly untrack: (threadId: ThreadId) => Effect.Effect<void>;
     readonly handle: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
+    readonly heartbeatNow: () => Effect.Effect<void>;
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
   }
 >()("t3/ledger/FleetSummaryReporter") {}
@@ -212,6 +213,49 @@ const make = Effect.gen(function* () {
   `.pipe(Effect.orDie);
   const pendingTracks = new Map<string, { version: symbol; kind: "task" | "adhoc" }>();
   const sendLane = yield* Semaphore.make(1);
+  const reporterScope = yield* Scope.Scope;
+  const deadlines = new Map<string, { readonly entry: TrackedTask; readonly at: number }>();
+
+  const scheduleDeadline = Effect.fn("FleetSummaryReporter.scheduleDeadline")(function* (
+    entry: TrackedTask,
+    at: number,
+  ) {
+    if (entry.subtask !== true) return;
+    const key = keyFor(entry.threadId, entry.coordinator);
+    const deadline = { entry, at };
+    deadlines.set(key, deadline);
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    yield* Effect.gen(function* () {
+      yield* Effect.sleep(Math.max(0, at - now));
+      if (deadlines.get(key) !== deadline || pendingTracks.has(key)) return;
+      const current = (yield* Ref.get(tracked)).get(key);
+      if (
+        current === undefined ||
+        current.subtask !== true ||
+        current.deleting ||
+        current.lost ||
+        current.finishing ||
+        current.attempt !== entry.attempt ||
+        current.fencing !== entry.fencing ||
+        current.repo !== entry.repo ||
+        current.issue !== entry.issue ||
+        current.taskId !== entry.taskId
+      )
+        return;
+      const updated = yield* sql`UPDATE fleet_summary_registrations SET deleting = 2
+        WHERE thread_id = ${entry.threadId} AND coordinator = ${entry.coordinator}
+          AND subtask = 1 AND deleting = 0 AND attempt IS ${entry.attempt ?? null}
+          AND fencing IS ${entry.fencing ?? null} AND repo IS ${entry.repo ?? null}
+          AND issue IS ${entry.issue ?? null} AND task_id IS ${entry.taskId ?? null}
+        RETURNING thread_id`.pipe(Effect.orDie);
+      if (updated.length === 0) return;
+      yield* Ref.update(tracked, (items) => {
+        const latest = items.get(key);
+        return latest === current ? new Map(items).set(key, { ...current, lost: true }) : items;
+      });
+      deadlines.delete(key);
+    }).pipe(Effect.forkIn(reporterScope));
+  });
 
   // Terminal status the executor reports for a session that will not resume:
   // what the run ended as, mapped onto the coordinator's per-attempt states.
@@ -814,6 +858,200 @@ const make = Effect.gen(function* () {
     }
   });
 
+  let sequence = 0;
+  const heartbeatNow = () =>
+    sendLane.withPermits(1)(
+      Effect.gen(function* () {
+        const entries = [...(yield* Ref.get(tracked)).values()];
+        const coordinators = new Map<EnvironmentId, Array<TrackedTask>>();
+        for (const entry of entries) {
+          if (entry.deleting === true || entry.lost === true || entry.finishing === true) continue;
+          const list = coordinators.get(entry.coordinator) ?? [];
+          list.push(entry);
+          coordinators.set(entry.coordinator, list);
+        }
+        sequence += 1;
+        // Read once per round: the newest term this machine knows rides every
+        // heartbeat so the coordinator can refuse renewals it lost the term for.
+        const termSnapshot = yield* coordinatorTerms.read(CoordinatorTerm.FLEET_TERM_KEY).pipe(
+          // A term-read failure must not stop renewals: the coordinator still
+          // fences its own writes, and an older client never carried a term.
+          Effect.catch((error) =>
+            Effect.logWarning("fleet heartbeat term read failed", {
+              message: error.message,
+            }).pipe(Effect.as(undefined)),
+          ),
+        );
+        const term = termSnapshot?.term;
+        // The fleet coordinator gets a heartbeat even with nothing tracked:
+        // the accepts declaration is the only way it can hand this machine
+        // a subtask. Term 0 has no coordinator yet, so nobody is told.
+        if (
+          termSnapshot !== undefined &&
+          termSnapshot.term > 0 &&
+          termSnapshot.coordinatorId !== null &&
+          !coordinators.has(EnvironmentId.make(termSnapshot.coordinatorId))
+        ) {
+          coordinators.set(EnvironmentId.make(termSnapshot.coordinatorId), []);
+        }
+        const accepts = {
+          repos: coordinators.size === 0 ? [] : yield* declaredRepos(),
+        };
+        yield* Effect.forEach(
+          coordinators,
+          ([environmentId, tasks]) => {
+            const leases = tasks.flatMap((entry) =>
+              entry.repo !== undefined &&
+              entry.issue !== undefined &&
+              entry.taskId !== undefined &&
+              entry.attempt !== undefined &&
+              entry.fencing !== undefined
+                ? [
+                    {
+                      repo: entry.repo,
+                      issue: entry.issue,
+                      taskId: entry.taskId,
+                      attempt: entry.attempt,
+                      fencing: entry.fencing,
+                    },
+                  ]
+                : [],
+            );
+            const input = {
+              sequence,
+              leases,
+              accepts,
+              ...(term === undefined ? {} : { term }),
+            };
+            const send: Effect.Effect<
+              FleetClaimHeartbeatResult,
+              FleetClaimsError | OrchestratorMcpFailure
+            > =
+              environmentId === selfId
+                ? fleetClaims.heartbeat(selfId, input)
+                : peers.call({
+                    environmentId,
+                    tool: "fleet_heartbeat",
+                    arguments: input,
+                    limits: { runtimeMode: "auto", interactionMode: "default" },
+                    success: FleetClaimHeartbeatResult,
+                  });
+            return Effect.gen(function* () {
+              const sentAt = DateTime.toEpochMillis(yield* DateTime.now);
+              for (const entry of tasks) {
+                const key = keyFor(entry.threadId, entry.coordinator);
+                if (entry.subtask && !deadlines.has(key))
+                  yield* scheduleDeadline(entry, sentAt + 80_000);
+              }
+              yield* send.pipe(
+                Effect.timeout("20 seconds"),
+                Effect.tap((result) =>
+                  Effect.gen(function* () {
+                    for (const assignment of result.assignments ?? []) {
+                      yield* FleetTaskPickups.record(sql, environmentId, assignment).pipe(
+                        // A record failure stays pending: the same assignment
+                        // rides the next receipt while this lease is live.
+                        Effect.catch((error) =>
+                          Effect.logWarning("fleet pickup record failed", {
+                            environmentId,
+                            repo: assignment.repo,
+                            issue: assignment.issue,
+                            taskId: assignment.taskId,
+                            error,
+                          }),
+                        ),
+                      );
+                    }
+                    yield* Effect.forEach(
+                      result.results,
+                      (item) => {
+                        if (item.outcome === "renewed") {
+                          const entry = tasks.find(
+                            (task) =>
+                              task.repo === item.repo &&
+                              task.issue === item.issue &&
+                              task.taskId === item.taskId &&
+                              task.attempt === item.attempt,
+                          );
+                          if (entry === undefined || entry.subtask !== true) return Effect.void;
+                          return Effect.gen(function* () {
+                            const key = keyFor(entry.threadId, entry.coordinator);
+                            const current = (yield* Ref.get(tracked)).get(key);
+                            if (
+                              current !== undefined &&
+                              !current.lost &&
+                              !current.deleting &&
+                              !current.finishing &&
+                              current.attempt === entry.attempt &&
+                              current.fencing === entry.fencing
+                            )
+                              yield* scheduleDeadline(current, sentAt + 80_000);
+                          });
+                        }
+                        const entry = tasks.find(
+                          (task) =>
+                            task.repo === item.repo &&
+                            task.issue === item.issue &&
+                            task.taskId === item.taskId &&
+                            task.attempt === item.attempt,
+                        );
+                        if (entry === undefined) return Effect.void;
+                        return Effect.gen(function* () {
+                          const key = keyFor(entry.threadId, entry.coordinator);
+                          if (pendingTracks.has(key)) return;
+                          const current = (yield* Ref.get(tracked)).get(key);
+                          if (
+                            current === undefined ||
+                            current.deleting ||
+                            current.lost ||
+                            current.finishing ||
+                            current.kind !== entry.kind ||
+                            current.repo !== entry.repo ||
+                            current.issue !== entry.issue ||
+                            current.taskId !== entry.taskId ||
+                            current.attempt !== entry.attempt ||
+                            current.fencing !== entry.fencing
+                          )
+                            return;
+                          const lost = { ...current, lost: true };
+                          yield* persist(lost);
+                          yield* Ref.update(tracked, (items) => new Map(items).set(key, lost));
+                        });
+                      },
+                      { discard: true },
+                    );
+                  }),
+                ),
+                Effect.catch((error) =>
+                  Effect.gen(function* () {
+                    if (
+                      (error._tag === "FleetClaimsError" && error.reason === "not-coordinator") ||
+                      (error._tag === "OrchestratorMcpFailure" &&
+                        error.code === "orchestration_error" &&
+                        error.message.startsWith("fleet-claims:not-coordinator "))
+                    ) {
+                      for (const entry of tasks)
+                        deadlines.delete(keyFor(entry.threadId, entry.coordinator));
+                    }
+                    yield* Effect.logWarning("fleet heartbeat failed", {
+                      environmentId,
+                      code:
+                        error._tag === "FleetClaimsError"
+                          ? error.reason
+                          : error._tag === "OrchestratorMcpFailure"
+                            ? error.code
+                            : "timeout",
+                    });
+                  }),
+                ),
+              );
+            });
+          },
+          { discard: true, concurrency: "unbounded" },
+        );
+      }),
+    );
+
   const start: FleetSummaryReporter["Service"]["start"] = Effect.fn("FleetSummaryReporter.start")(
     function* () {
       yield* scheduler.register(
@@ -827,163 +1065,11 @@ const make = Effect.gen(function* () {
           ),
         ),
       );
-      let sequence = 0;
       yield* forkParked(
-        sendLane
-          .withPermits(1)(
-            Effect.gen(function* () {
-              const entries = [...(yield* Ref.get(tracked)).values()];
-              const coordinators = new Map<EnvironmentId, Array<TrackedTask>>();
-              for (const entry of entries) {
-                if (entry.deleting === true || entry.lost === true || entry.finishing === true)
-                  continue;
-                const list = coordinators.get(entry.coordinator) ?? [];
-                list.push(entry);
-                coordinators.set(entry.coordinator, list);
-              }
-              sequence += 1;
-              // Read once per round: the newest term this machine knows rides every
-              // heartbeat so the coordinator can refuse renewals it lost the term for.
-              const termSnapshot = yield* coordinatorTerms
-                .read(CoordinatorTerm.FLEET_TERM_KEY)
-                .pipe(
-                  // A term-read failure must not stop renewals: the coordinator still
-                  // fences its own writes, and an older client never carried a term.
-                  Effect.catch((error) =>
-                    Effect.logWarning("fleet heartbeat term read failed", {
-                      message: error.message,
-                    }).pipe(Effect.as(undefined)),
-                  ),
-                );
-              const term = termSnapshot?.term;
-              // The fleet coordinator gets a heartbeat even with nothing tracked:
-              // the accepts declaration is the only way it can hand this machine
-              // a subtask. Term 0 has no coordinator yet, so nobody is told.
-              if (
-                termSnapshot !== undefined &&
-                termSnapshot.term > 0 &&
-                termSnapshot.coordinatorId !== null &&
-                !coordinators.has(EnvironmentId.make(termSnapshot.coordinatorId))
-              ) {
-                coordinators.set(EnvironmentId.make(termSnapshot.coordinatorId), []);
-              }
-              const accepts = {
-                repos: coordinators.size === 0 ? [] : yield* declaredRepos(),
-              };
-              yield* Effect.forEach(
-                coordinators,
-                ([environmentId, tasks]) => {
-                  const leases = tasks.flatMap((entry) =>
-                    entry.repo !== undefined &&
-                    entry.issue !== undefined &&
-                    entry.taskId !== undefined &&
-                    entry.attempt !== undefined &&
-                    entry.fencing !== undefined
-                      ? [
-                          {
-                            repo: entry.repo,
-                            issue: entry.issue,
-                            taskId: entry.taskId,
-                            attempt: entry.attempt,
-                            fencing: entry.fencing,
-                          },
-                        ]
-                      : [],
-                  );
-                  const input = {
-                    sequence,
-                    leases,
-                    accepts,
-                    ...(term === undefined ? {} : { term }),
-                  };
-                  const send: Effect.Effect<
-                    FleetClaimHeartbeatResult,
-                    FleetClaimsError | OrchestratorMcpFailure
-                  > =
-                    environmentId === selfId
-                      ? fleetClaims.heartbeat(selfId, input)
-                      : peers.call({
-                          environmentId,
-                          tool: "fleet_heartbeat",
-                          arguments: input,
-                          limits: { runtimeMode: "auto", interactionMode: "default" },
-                          success: FleetClaimHeartbeatResult,
-                        });
-                  return send.pipe(
-                    Effect.timeout("20 seconds"),
-                    Effect.tap((result) =>
-                      Effect.gen(function* () {
-                        for (const assignment of result.assignments ?? []) {
-                          yield* FleetTaskPickups.record(sql, environmentId, assignment).pipe(
-                            // A record failure stays pending: the same assignment
-                            // rides the next receipt while this lease is live.
-                            Effect.catch((error) =>
-                              Effect.logWarning("fleet pickup record failed", {
-                                environmentId,
-                                repo: assignment.repo,
-                                issue: assignment.issue,
-                                taskId: assignment.taskId,
-                                error,
-                              }),
-                            ),
-                          );
-                        }
-                        yield* Effect.forEach(
-                          result.results,
-                          (item) => {
-                            if (item.outcome === "renewed") return Effect.void;
-                            const entry = tasks.find(
-                              (task) =>
-                                task.repo === item.repo &&
-                                task.issue === item.issue &&
-                                task.taskId === item.taskId &&
-                                task.attempt === item.attempt,
-                            );
-                            if (entry === undefined) return Effect.void;
-                            return Effect.gen(function* () {
-                              const key = keyFor(entry.threadId, entry.coordinator);
-                              if (pendingTracks.has(key)) return;
-                              const current = (yield* Ref.get(tracked)).get(key);
-                              if (
-                                current === undefined ||
-                                current.deleting ||
-                                current.lost ||
-                                current.finishing ||
-                                current.kind !== entry.kind ||
-                                current.repo !== entry.repo ||
-                                current.issue !== entry.issue ||
-                                current.taskId !== entry.taskId ||
-                                current.attempt !== entry.attempt ||
-                                current.fencing !== entry.fencing
-                              )
-                                return;
-                              const lost = { ...current, lost: true };
-                              yield* persist(lost);
-                              yield* Ref.update(tracked, (items) => new Map(items).set(key, lost));
-                            });
-                          },
-                          { discard: true },
-                        );
-                      }),
-                    ),
-                    Effect.catch((error) =>
-                      Effect.logWarning("fleet heartbeat failed", {
-                        environmentId,
-                        code:
-                          error._tag === "FleetClaimsError"
-                            ? error.reason
-                            : error._tag === "OrchestratorMcpFailure"
-                              ? error.code
-                              : "timeout",
-                      }),
-                    ),
-                  );
-                },
-                { discard: true, concurrency: "unbounded" },
-              );
-            }),
-          )
-          .pipe(Effect.andThen(Effect.sleep("30 seconds")), Effect.forever),
+        Effect.suspend(heartbeatNow).pipe(
+          Effect.andThen(Effect.sleep("30 seconds")),
+          Effect.forever,
+        ),
       );
       yield* forkParked(
         Stream.runForEach(engine.streamDomainEvents, handle).pipe(
@@ -1001,7 +1087,15 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return FleetSummaryReporter.of({ trackTask, trackAdhoc, reportStatus, untrack, handle, start });
+  return FleetSummaryReporter.of({
+    trackTask,
+    trackAdhoc,
+    reportStatus,
+    untrack,
+    handle,
+    heartbeatNow,
+    start,
+  });
 });
 
 export const layer = Layer.effect(FleetSummaryReporter, make).pipe(
