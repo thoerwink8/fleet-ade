@@ -1731,6 +1731,14 @@ const WsOrchestrationV2MarkChildDriftFalsePositiveRpc = Rpc.make(
     error: Schema.Union([ChildSummaryReadError, EnvironmentAuthorizationError]),
   },
 );
+const WsOrchestrationV2RefreshChildSummaryRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.refreshChildSummary,
+  {
+    payload: OrchestrationV2RpcSchemas.refreshChildSummary.input,
+    success: OrchestrationV2RpcSchemas.refreshChildSummary.output,
+    error: Schema.Union([ChildSummaryReadError, EnvironmentAuthorizationError]),
+  },
+);
 
 const WsOrchestrationV2CommandTidySpeechRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.commandTidySpeech,
@@ -2073,6 +2081,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2CommandChildrenRpc,
   WsOrchestrationV2CommandChildDetailRpc,
   WsOrchestrationV2MarkChildDriftFalsePositiveRpc,
+  WsOrchestrationV2RefreshChildSummaryRpc,
   WsOrchestrationV2CommandTidySpeechRpc,
   WsOrchestrationV2SubscribeCommandChildrenRpc,
 ).middleware(RpcScopeAuthorization);

@@ -2192,6 +2192,8 @@ export const layerWsRpc = (
           childSummaries.list({ threadId: input.threadId, cursor: input.cursor }),
         [ORCHESTRATION_V2_WS_METHODS.commandChildDetail]: (input) =>
           childSummaries.detail({ threadId: input.threadId }),
+        [ORCHESTRATION_V2_WS_METHODS.refreshChildSummary]: (input) =>
+          childSummaries.refreshDetail({ threadId: input.threadId }),
         [ORCHESTRATION_V2_WS_METHODS.markChildDriftFalsePositive]: (input) =>
           childSummaries.markDriftFalsePositive(input),
         [ORCHESTRATION_V2_WS_METHODS.commandTidySpeech]: (input) => commandAssist.tidy(input),

@@ -443,28 +443,6 @@ it.effect("does not retry identity-sensitive calls anonymously", () =>
   }),
 );
 
-it.effect("does not retry a fleet task launch anonymously when identity is unavailable", () =>
-  Effect.gen(function* () {
-    let requests = 0;
-    const http = HttpClient.make((request) =>
-      Effect.sync(() => {
-        const index = requests++;
-        return HttpClientResponse.fromWeb(
-          request,
-          new Response(index === 2 ? '{"error":"peer_identity_unavailable"}' : "", {
-            status: index === 1 ? 202 : index === 2 ? 503 : 200,
-            headers: { "mcp-session-id": "session" },
-          }),
-        );
-      }),
-    );
-    const launch = yield* probeThrough(http, "t3_thread_launch", { fleetTask: "claim" });
-    const error = yield* launch.pipe(Effect.flip);
-    expect(error.message).toContain("On Box, link back to this environment");
-    expect(requests).toBe(3);
-  }),
-);
-
 it.effect("explains how to resolve a conflicting peer identity", () =>
   Effect.gen(function* () {
     let requests = 0;

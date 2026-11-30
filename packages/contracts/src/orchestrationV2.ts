@@ -4206,6 +4206,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   commandChildren: "orchestration.commandChildren",
   commandChildDetail: "orchestration.commandChildDetail",
   markChildDriftFalsePositive: "orchestration.markChildDriftFalsePositive",
+  refreshChildSummary: "orchestration.refreshChildSummary",
   commandTidySpeech: "orchestration.commandTidySpeech",
   subscribeCommandChildren: "orchestration.subscribeCommandChildren",
 } as const;
@@ -5051,6 +5052,10 @@ export const OrchestrationV2RpcSchemas = {
   markChildDriftFalsePositive: {
     input: CommandChildDetailInput,
     output: Schema.Struct({}),
+  },
+  refreshChildSummary: {
+    input: CommandChildDetailInput,
+    output: Schema.NullOr(ChildSummaryDetail),
   },
   commandTidySpeech: {
     input: CommandTidySpeechInput,

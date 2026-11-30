@@ -284,7 +284,10 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
   const acceptedText = [...accepted].join(", ") || "无";
   return Schema.Record(Schema.String, Schema.Unknown).check(
     Schema.makeFilter((input) => {
-      const unknown = Object.keys(input).filter((key) => !accepted.has(key));
+      // Old peers still send fleetTask. The struct codec drops it; rejecting it here fails the launch.
+      const unknown = Object.keys(input).filter(
+        (key) => !accepted.has(key) && !(tool.name === "t3_thread_launch" && key === "fleetTask"),
+      );
       if (unknown.length === 0) return undefined;
       const named = unknown
         .slice(0, MAX_NAMED_ARGUMENTS)

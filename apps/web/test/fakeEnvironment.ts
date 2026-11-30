@@ -448,6 +448,11 @@ const handlers: Record<string, (input: never) => unknown> = {
       threads.find((candidate) => candidate.childDetails?.[input.threadId] !== undefined)
         ?.childDetails?.[input.threadId] ?? null,
     ),
+  [ORCHESTRATION_V2_WS_METHODS.refreshChildSummary]: (input: { readonly threadId: ThreadId }) =>
+    Effect.succeed(
+      threads.find((candidate) => candidate.childDetails?.[input.threadId] !== undefined)
+        ?.childDetails?.[input.threadId] ?? null,
+    ),
   [WS_METHODS.subscribeTerminalMetadata]: () =>
     subscribe<TerminalMetadataStreamEvent>([{ type: "snapshot", terminals: [] }], (queue) => {
       terminalMetadataSubscriber = queue;
