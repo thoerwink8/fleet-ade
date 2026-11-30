@@ -95,6 +95,15 @@ export const prepareTaskWorktree = Effect.fn("taskWorktree.prepare")(function* <
         })
         .pipe(Effect.orElseSucceed(() => null));
       if (
+        input.divergence === "reject" &&
+        (localSha === null ||
+          localSha.exitCode !== 0 ||
+          ancestor === null ||
+          ancestor.exitCode !== 0)
+      ) {
+        return { kind: "diverged" as const };
+      }
+      if (
         ancestor !== null &&
         ancestor.exitCode === 0 &&
         localSha !== null &&
