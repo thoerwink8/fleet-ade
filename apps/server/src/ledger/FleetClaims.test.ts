@@ -1213,6 +1213,11 @@ it.effect("在 leases 里的指派续期置 picked_up 且下轮回执不再重�
       accepts: { repos: ["example/one"] },
     });
     assert.deepEqual(next.assignments, []);
+
+    // Once the machine has picked the row up, dropping the accepts declaration
+    // must not strand a lease it is already running.
+    const undeclared = yield* claims.heartbeat("node-b", { sequence: 3, leases: [lease] });
+    assert.strictEqual(undeclared.results[0]?.outcome, "renewed");
   }).pipe(Effect.provide(ledgerLayer)),
 );
 
