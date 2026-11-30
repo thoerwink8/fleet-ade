@@ -13,6 +13,7 @@ import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 import * as FleetRedispatch from "./FleetRedispatch.ts";
 import * as FleetSummary from "./FleetSummary.ts";
+import * as FleetTasks from "./FleetTasks.ts";
 
 interface Harness {
   readonly claims: FleetClaims.FleetClaims["Service"];
@@ -29,6 +30,7 @@ const buildHarness = (
   filename: string,
   activeLeaseCap?: number,
   redispatchConfig: FleetRedispatch.FleetRedispatchConfig = { enabled: true },
+  observeTerm = true,
 ) =>
   Effect.gen(function* () {
     const redispatchContext = yield* FleetRedispatch.layerForTest(
@@ -48,6 +50,12 @@ const buildHarness = (
       filename,
     };
     yield* harness.sql`INSERT OR IGNORE INTO repos (owner, name) VALUES ('example', 'one')`;
+    // Rounds only decide while this machine holds a term: at term 0 the tick is
+    // inert, so every deciding fixture starts from term 1 on "coordinator".
+    // Re-observing the same row is a no-op, so restart harnesses may repeat it.
+    if (observeTerm) {
+      yield* harness.terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 1, "coordinator");
+    }
     return harness;
   });
 
@@ -55,6 +63,7 @@ const withLedger = <A, E, R>(
   body: (harness: Harness) => Effect.Effect<A, E, R>,
   activeLeaseCap?: number,
   redispatchConfig?: FleetRedispatch.FleetRedispatchConfig,
+  observeTerm?: boolean,
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -65,6 +74,7 @@ const withLedger = <A, E, R>(
         path.join(directory, "ledger.sqlite"),
         activeLeaseCap,
         redispatchConfig,
+        observeTerm,
       );
       return yield* body(harness);
     }),
@@ -404,6 +414,55 @@ it.effect("同一 tick 重跑：顺序重放不产生第二个 attempt，两个�
       assert.strictEqual(row.attempt, 2);
       assert.strictEqual(row.fencing, "2");
     }),
+  ),
+);
+
+it.effect("任期 0：开关开着也不决策，过期的子任务一行不动，awaiting 和 capped 集合清空", () =>
+  withLedger(
+    ({ claims, redispatch, summary, sql }) =>
+      Effect.gen(function* () {
+        yield* seedFamily(claims, ["child-a"]);
+        yield* summary.report("machine-a", {
+          type: "upsert-task",
+          repo: "example/one",
+          issue: 7,
+          taskId: "child-a",
+          threadId: "thread-child-a",
+          title: "child a",
+          sessionRun: "running",
+          reason: "working",
+          needsYou: false,
+          lastProgress: "halfway",
+        });
+        yield* TestClock.adjust("91 seconds");
+        yield* presence(claims, "machine-b", 2);
+        // Term 0 cannot produce these sets: no round ever decides. Presetting
+        // the marks is the precondition the clear has to erase, the same shape
+        // the tick-error test writes into memory by hand.
+        yield* summary.setAwaitingMachine([{ repo: "example/one", issue: 7, taskId: "child-a" }]);
+        yield* summary.setRedispatchCapped([{ repo: "example/one", issue: 7, taskId: "child-a" }]);
+
+        const result = yield* redispatch.tick;
+        assert.strictEqual(result.coordinator, false);
+        assert.deepEqual(result.assigned, []);
+        assert.deepEqual(result.awaitingMachine, []);
+        const row = yield* snapshotOf(sql, "child-a");
+        assert.strictEqual(row.attempt, 1);
+        assert.strictEqual(row.holder, "machine-a");
+
+        yield* summary.sweepStale;
+        const cleared = yield* sql<{ readonly stale_reason: string | null }>`
+          SELECT stale_reason FROM fleet_summary_rows
+          WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'
+        `;
+        // Both managed marks are gone: neither "awaiting machine" nor
+        // "redispatch cap reached" survives, so the row falls back to the
+        // plain staleness of a silent machine with an expired lease.
+        assert.strictEqual(cleared[0]?.stale_reason, "environment offline");
+      }),
+    undefined,
+    undefined,
+    false,
   ),
 );
 
@@ -768,24 +827,22 @@ it.effect("竞态：两个写入者拿同一份过期快照，只落一个新 at
 
       // Both writers read the same expired snapshot and write one after the
       // other: the guard makes the second one lose inside its own transaction.
-      const rows = yield* sql<FleetRedispatch.ClaimRow>`
-        SELECT repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
-          fencing, state, parent_task_id, task_status
-        FROM node_claims WHERE task_id = 'child-a'
+      const rows = yield* sql<FleetTasks.ClaimRow>`
+        SELECT * FROM node_claims WHERE task_id = 'child-a'
       `;
       const snapshot = rows[0];
       assert.notStrictEqual(snapshot, undefined);
       if (snapshot === undefined) return;
       const leaseUntil = "2999-01-01T00:00:00.000Z";
       const nowIso = "1970-01-01T00:02:00.000Z";
-      const first = yield* FleetRedispatch.writeAssignmentAttempt(
+      const first = yield* FleetTasks.writeAssignmentAttempt(
         sql,
         snapshot,
         "machine-b",
         nowIso,
         leaseUntil,
       );
-      const second = yield* FleetRedispatch.writeAssignmentAttempt(
+      const second = yield* FleetTasks.writeAssignmentAttempt(
         sql,
         snapshot,
         "machine-c",

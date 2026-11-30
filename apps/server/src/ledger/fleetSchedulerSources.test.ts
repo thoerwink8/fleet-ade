@@ -107,6 +107,14 @@ const buildWiring = Effect.gen(function* () {
   const ledgerSql = yield* openClient(ledgerFile);
   yield* ledgerSql`INSERT OR IGNORE INTO repos (owner, name) VALUES ('example', 'one')`;
 
+  // The tick only decides while this machine holds the term; the wiring cases
+  // exercise deciding rounds, so the harness starts from term 1 like production.
+  yield* Context.get(context, CoordinatorTerm.CoordinatorTerm).observe(
+    CoordinatorTerm.FLEET_TERM_KEY,
+    1,
+    "coordinator",
+  );
+
   return {
     claims: Context.get(context, FleetClaims.FleetClaims),
     redispatch: Context.get(context, FleetRedispatch.FleetRedispatch),

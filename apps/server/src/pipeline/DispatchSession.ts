@@ -36,6 +36,7 @@ import { SessionEndInbox, type SessionEndEntry } from "./SessionEndInbox.ts";
 import * as FleetSummaryReporter from "../ledger/FleetSummaryReporter.ts";
 import * as ClaimLease from "./claimLease.ts";
 import { orderedCandidates, pickRouteCandidate } from "./routeCandidates.ts";
+import { parseWorktreeCheckouts, prepareTaskWorktree } from "./taskWorktree.ts";
 
 const STUCK_SESSION_FAILED = "会话失败";
 const STUCK_TIMEOUT = "超时";
@@ -92,34 +93,6 @@ interface SessionOpenerShape {
 export class SessionOpener extends Context.Service<SessionOpener, SessionOpenerShape>()(
   "t3/pipeline/DispatchSession/SessionOpener",
 ) {}
-
-/** `git worktree list --porcelain -z`: records split on two NULs, fields on one. */
-const parseWorktreeCheckouts = (
-  porcelain: string,
-): ReadonlyMap<string, { readonly path: string; readonly prunable: boolean }> => {
-  const paths = new Map<string, { readonly path: string; readonly prunable: boolean }>();
-  for (const record of porcelain.split("\0\0")) {
-    const fields = record.split("\0");
-    const worktree = fields
-      .find((field) => field.startsWith("worktree "))
-      ?.slice("worktree ".length);
-    const branch = fields
-      .find((field) => field.startsWith("branch refs/heads/"))
-      ?.slice("branch refs/heads/".length);
-    if (
-      worktree !== undefined &&
-      worktree.length > 0 &&
-      branch !== undefined &&
-      branch.length > 0
-    ) {
-      paths.set(branch, {
-        path: worktree,
-        prunable: fields.some((field) => field.startsWith("prunable")),
-      });
-    }
-  }
-  return paths;
-};
 
 const decodeOpenRuns = Schema.decodeUnknownEffect(Schema.Array(OpenRunRow));
 
@@ -356,130 +329,37 @@ const make = Effect.gen(function* () {
       local: existing,
       remote: remoteBranches,
     });
-    const occupied = checkouts.get(branch);
-    let worktreePath: string;
-    if (occupied !== undefined && !occupied.prunable) {
-      // A redispatch finds the first attempt's checkout; reuse it so no work is discarded.
-      worktreePath = occupied.path;
-    } else {
-      if (occupied !== undefined) {
-        // The directory is gone but the registration still blocks `git worktree add`.
-        yield* driver
-          .execute({
-            operation: "DispatchSession.removeStaleWorktree",
-            cwd,
-            args: ["worktree", "remove", "--force", occupied.path],
-            allowNonZeroExit: true,
-          })
-          .pipe(Effect.orElseSucceed(() => null));
+    const result = yield* prepareTaskWorktree(git, driver, {
+      cwd,
+      branch,
+      existing,
+      remoteBranches,
+      checkouts,
+      divergence: "keep",
+      onRemoteReadable: Effect.suspend(() =>
+        remoteHeadFailures.delete(run.id)
+          ? runs.note(run.issueNumber, { detail: null }, run.repository)
+          : Effect.void,
+      ),
+    });
+    if (result.kind === "unreadable") {
+      const failures = (remoteHeadFailures.get(run.id) ?? 0) + 1;
+      remoteHeadFailures.set(run.id, failures);
+      yield* Effect.logWarning("pipeline.dispatch.remote-head-unreadable", {
+        issueNumber: run.issueNumber,
+        branch,
+        failures,
+      });
+      if (failures >= REMOTE_HEAD_READ_FAILURE_CAP) {
+        remoteHeadFailures.delete(run.id);
+        return yield* failed(`连续 ${failures} 轮读不到远端分支头，无法接手`);
       }
-      // A machine that takes the work over continues the pushed commits: fetch the
-      // remote head of this branch first and fall back to main only for a branch
-      // that was never pushed. Reading the remote head is what makes takeover lossless.
-      const remoteHeadExit = yield* git
-        .fetchWorktreeBaseCommit({ cwd, refName: branch })
-        .pipe(Effect.exit);
-      // Unreadable is not "never pushed", and that includes a listed branch whose
-      // head reads null (the driver answers null without a matching remote).
-      // The run retries next tick with the reason on the board; a failure that
-      // never clears goes through the normal failed path instead of spinning.
-      if (
-        Exit.isFailure(remoteHeadExit) ||
-        (remoteHeadExit.value === null && remoteBranches.includes(branch))
-      ) {
-        const failures = (remoteHeadFailures.get(run.id) ?? 0) + 1;
-        remoteHeadFailures.set(run.id, failures);
-        yield* Effect.logWarning("pipeline.dispatch.remote-head-unreadable", {
-          issueNumber: run.issueNumber,
-          branch,
-          failures,
-        });
-        if (failures >= REMOTE_HEAD_READ_FAILURE_CAP) {
-          remoteHeadFailures.delete(run.id);
-          return yield* failed(`连续 ${failures} 轮读不到远端分支头，无法接手`);
-        }
-        yield* runs.note(
-          run.issueNumber,
-          { detail: "读不到远端分支头，下一轮重试" },
-          run.repository,
-        );
-        return;
-      }
-      if (remoteHeadFailures.delete(run.id)) {
-        // Recovery writes once: the detail belongs to the failure rounds only.
-        yield* runs.note(run.issueNumber, { detail: null }, run.repository);
-      }
-      const remoteHead = remoteHeadExit.value;
-      if (existing.includes(branch)) {
-        if (remoteHead !== null) {
-          // A stale local branch fast-forwards to the pushed head; a diverged one is
-          // kept, since either direction could hold unpushed work.
-          const localSha = yield* driver
-            .execute({
-              operation: "DispatchSession.localBranchHead",
-              cwd,
-              args: ["rev-parse", "--verify", `refs/heads/${branch}`],
-              allowNonZeroExit: true,
-            })
-            .pipe(Effect.orElseSucceed(() => null));
-          const ancestor = yield* driver
-            .execute({
-              operation: "DispatchSession.localBranchAncestor",
-              cwd,
-              args: [
-                "merge-base",
-                "--is-ancestor",
-                localSha?.stdout.trim() ?? "",
-                remoteHead.commitSha,
-              ],
-              allowNonZeroExit: true,
-            })
-            .pipe(Effect.orElseSucceed(() => null));
-          if (
-            ancestor !== null &&
-            ancestor.exitCode === 0 &&
-            localSha !== null &&
-            localSha.stdout.trim() !== remoteHead.commitSha
-          ) {
-            yield* driver
-              .execute({
-                operation: "DispatchSession.advanceStaleBranch",
-                cwd,
-                args: ["branch", "--force", "--", branch, remoteHead.commitSha],
-                allowNonZeroExit: true,
-              })
-              .pipe(Effect.orElseSucceed(() => null));
-          }
-        }
-        const reused = yield* git
-          .createWorktree({
-            cwd,
-            refName: branch,
-            path: null,
-          })
-          .pipe(Effect.exit);
-        if (Exit.isFailure(reused)) return yield* failed("worktree was not created");
-        worktreePath = reused.value.worktree.path;
-      } else {
-        const base =
-          remoteHead ??
-          (yield* git
-            .fetchWorktreeBaseCommit({ cwd, refName: "main" })
-            .pipe(Effect.orElseSucceed(() => null)));
-        if (base === null) return yield* failed("remote base main is unavailable");
-        const created = yield* git
-          .createWorktree({
-            cwd,
-            refName: base.commitSha,
-            newRefName: branch,
-            baseRefName: `refs/remotes/${base.remoteRefName}`,
-            path: null,
-          })
-          .pipe(Effect.exit);
-        if (Exit.isFailure(created)) return yield* failed("worktree was not created");
-        worktreePath = created.value.worktree.path;
-      }
+      yield* runs.note(run.issueNumber, { detail: "读不到远端分支头，下一轮重试" }, run.repository);
+      return;
     }
+    if (result.kind === "failed") return yield* failed(result.reason);
+    if (result.kind === "diverged") return yield* failed("worktree was not created");
+    const worktreePath = result.path;
     const threadId = ThreadId.make(
       `pipeline:${issue.number}:${run.id}${run.renewedOnce ? ":retry" : ""}`,
     );
