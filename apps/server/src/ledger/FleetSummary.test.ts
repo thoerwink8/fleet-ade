@@ -1019,3 +1019,110 @@ it.effect("旧库没有 attempt 列：迁移后补列，旧行照常读，新上
     }).pipe(Effect.provide(NodeServices.layer)),
   ),
 );
+
+const snapshotRows = (summary: FleetSummary.FleetSummary["Type"]) =>
+  Effect.gen(function* () {
+    const snapshot = yield* first(yield* summary.subscribe({}));
+    if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+    return snapshot.rows;
+  });
+
+const claimSubtask = (
+  sql: SqlClient.SqlClient,
+  taskId: string,
+  fields: { readonly holder: string; readonly attempt: number; readonly pickedUp: number },
+) =>
+  sql`INSERT INTO node_claims (
+      fleet_id, repo, issue, task_id, claimed_by, holder_environment, lease_until, executor,
+      state, fencing, attempt, parent_task_id, task_status, picked_up)
+    VALUES ('coordinator', 'example/one', 7, ${taskId}, 'redispatch', ${fields.holder},
+      '2999-01-01T00:00:00.000Z', 'fleet', 'running', ${String(fields.attempt)}, ${fields.attempt},
+      'root', 'working', ${fields.pickedUp})`;
+
+const countRows = (sql: SqlClient.SqlClient) =>
+  sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM fleet_summary_rows`.pipe(
+    Effect.map((rows) => rows[0]?.n),
+  );
+
+it.effect("子任务行读出来带 attempt、taskStatus、parentTaskId", () =>
+  serviceTest(
+    Effect.gen(function* () {
+      const summary = yield* FleetSummary.FleetSummary;
+      const sql = yield* SqlClient.SqlClient;
+      yield* claimSubtask(sql, "child-a", { holder: "environment-a", attempt: 2, pickedUp: 1 });
+      yield* summary.report("environment-a", task("child-a", { attempt: 2 }));
+      const rows = yield* snapshotRows(summary);
+      expect(rows.find((row) => row.taskId === "child-a")).toMatchObject({
+        attempt: 2,
+        taskStatus: "working",
+        parentTaskId: "root",
+      });
+    }),
+  ),
+);
+
+it.effect("重派后新持有者还没上报：读出合成行，库里不多出一行", () =>
+  serviceTest(
+    Effect.gen(function* () {
+      const summary = yield* FleetSummary.FleetSummary;
+      const sql = yield* SqlClient.SqlClient;
+      yield* claimSubtask(sql, "child-b", { holder: "environment-b", attempt: 1, pickedUp: 1 });
+      yield* summary.report("environment-b", task("child-b", { attempt: 1 }));
+      yield* sql`UPDATE node_claims SET holder_environment = 'environment-a', attempt = 2,
+        fencing = '2', picked_up = 0 WHERE task_id = 'child-b'`;
+      const before = yield* countRows(sql);
+      const rows = yield* snapshotRows(summary);
+      expect(rows.filter((row) => row.taskId === "child-b")).toMatchObject([
+        {
+          environmentId: "environment-a",
+          repo: "example/one",
+          issue: 7,
+          taskId: "child-b",
+          phase: "working",
+          attempt: 2,
+          taskStatus: "working",
+          parentTaskId: "root",
+        },
+      ]);
+      expect(yield* countRows(sql)).toBe(before);
+    }),
+  ),
+);
+
+it.effect("新持有者上报后合成行消失，换成真实行，不出现两行", () =>
+  serviceTest(
+    Effect.gen(function* () {
+      const summary = yield* FleetSummary.FleetSummary;
+      const sql = yield* SqlClient.SqlClient;
+      yield* claimSubtask(sql, "child-c", { holder: "environment-b", attempt: 1, pickedUp: 1 });
+      yield* summary.report("environment-b", task("child-c", { attempt: 1 }));
+      yield* sql`UPDATE node_claims SET holder_environment = 'environment-a', attempt = 2,
+        fencing = '2', picked_up = 0 WHERE task_id = 'child-c'`;
+      yield* sql`UPDATE node_claims SET picked_up = 1 WHERE task_id = 'child-c'`;
+      yield* summary.report(
+        "environment-a",
+        task("child-c", { attempt: 2, fencing: "2", threadId: "real-thread" }),
+      );
+      const rows = (yield* snapshotRows(summary)).filter((row) => row.taskId === "child-c");
+      expect(rows).toMatchObject([
+        { environmentId: "environment-a", threadId: "real-thread", attempt: 2 },
+      ]);
+    }),
+  ),
+);
+
+it.effect("根活行读出来照旧，三个新字段为空", () =>
+  serviceTest(
+    Effect.gen(function* () {
+      const summary = yield* FleetSummary.FleetSummary;
+      yield* summary.report("environment-a", task("root"));
+      const rows = yield* snapshotRows(summary);
+      const root = rows.find((row) => row.taskId === "root");
+      assert(root !== undefined);
+      expect(root.attempt).toBeUndefined();
+      expect(root.taskStatus).toBeUndefined();
+      expect(root.parentTaskId).toBeUndefined();
+      expect(rows.filter((row) => row.threadId === undefined)).toEqual([]);
+    }),
+  ),
+);
