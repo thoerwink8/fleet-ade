@@ -127,6 +127,8 @@ const StoredAssistSchema = Schema.Struct({
   drift: nullableText,
   outlook: nullableText,
   falsePositiveKey: nullableText,
+  /** Reason code of the last activity call that did not land; cleared by the next one that does. */
+  activityFailure: nullableText,
   handback: nullableText,
   speechGoal: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   speechDone: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
@@ -345,6 +347,14 @@ function enabledSomewhere(settings: Parameters<typeof resolveCommandAssist>[0]):
     if (rows !== undefined && activityOrDriftOn(rows)) return true;
   }
   return false;
+}
+
+function failedKey(previous: string | null, key: string): string | null {
+  return previous === key ? null : previous;
+}
+
+function failureCode(result: CommandAssistRunResult): string {
+  return result._tag === "failed" && result.reason === "超时" ? "超时" : "调用失败";
 }
 
 function handbackSentence(text: string): string {
@@ -599,6 +609,7 @@ const make = Effect.gen(function* () {
         const stepsAt = runChanged ? 0 : state.stepsAtLastCall;
         const silenceSeen = runChanged ? false : state.silenceSeen;
         const cached = !runChanged && state.cacheKey === key;
+        const previousKey = state.cacheKey;
         const shouldCall =
           (input.opened && !cached) ||
           input.stepCount - stepsAt >= COMMAND_ASSIST_STEP_BURST ||
@@ -617,7 +628,7 @@ const make = Effect.gen(function* () {
           booked.cacheKey === state.cacheKey;
         return [
           unchanged ? state : booked,
-          { call: shouldCall, silenceSeen: booked.silenceSeen },
+          { call: shouldCall, silenceSeen: booked.silenceSeen, previousKey },
         ] as const;
       });
       if (!decision.call) return show(yield* current(), false);
@@ -628,23 +639,32 @@ const make = Effect.gen(function* () {
       });
       const merged = yield* update(input.threadId, (state) => {
         const book = {
-          cacheKey: key,
           runId: input.runId,
           stepsAtLastCall: input.stepCount,
           silenceSeen: state.silenceSeen || decision.silenceSeen,
         };
         if (result._tag !== "completed") {
-          const next = { ...state, ...book, outlook: asks.outlook ? null : state.outlook };
+          // The key stays unbooked so the same input is asked again; the booking made before the call is undone.
+          const next = {
+            ...state,
+            ...book,
+            cacheKey:
+              state.cacheKey === key ? failedKey(decision.previousKey, key) : state.cacheKey,
+            outlook: asks.outlook ? null : state.outlook,
+            activityFailure: asks.activity ? failureCode(result) : state.activityFailure,
+          };
           return [next, next] as const;
         }
         const parsed = parseActivity(result.text);
         if (parsed === null) {
-          const next = { ...state, ...book };
+          const next = { ...state, ...book, cacheKey: key };
           return [next, next] as const;
         }
         const next: StoredAssist = {
           ...state,
           ...book,
+          cacheKey: key,
+          activityFailure: asks.activity ? null : state.activityFailure,
           activity:
             asks.activity && parsed.activity !== undefined ? parsed.activity : state.activity,
           drift: asks.drift && parsed.drift !== undefined ? parsed.drift : state.drift,
