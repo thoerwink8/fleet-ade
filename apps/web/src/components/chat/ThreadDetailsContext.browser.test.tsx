@@ -133,3 +133,35 @@ it("keeps the single used bar when the provider reports no split", async () => {
   // The original tick still marks the threshold on that bar.
   expect(track!.querySelectorAll("[aria-hidden]")).toHaveLength(1);
 });
+
+// The fallback row's value "99k / 阈值 467k" is wider than the 208px card allows on one line.
+it.each([208, 280, 296])(
+  "keeps the single used row clear of the next row at %dpx",
+  async (width) => {
+    await using screen = await mount(
+      width,
+      snapshot({
+        inputTokens: null,
+        cachedInputTokens: null,
+        outputTokens: null,
+        maxTokens: 1_000_000,
+        usedTokens: 99_366,
+        autoCompactThreshold: 467_000,
+      }),
+      1.25,
+    );
+    const contextRow = screen.container.querySelector<HTMLElement>('[aria-label^="上下文:"]')!;
+    const nextRow = screen.container.querySelector<HTMLElement>('[aria-label^="本会话花费:"]')!;
+    expect(contextRow.textContent).toContain("阈值");
+    expect(contextRow.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      nextRow.getBoundingClientRect().top,
+    );
+    // The value text itself must stay inside its row; a fixed-height row let it spill over.
+    const value = contextRow.lastElementChild as HTMLElement;
+    expect(value.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      nextRow.getBoundingClientRect().top,
+    );
+    expect(contextRow.scrollHeight).toBeLessThanOrEqual(contextRow.clientHeight);
+    expect(screen.container.scrollWidth).toBeLessThanOrEqual(screen.container.clientWidth);
+  },
+);
