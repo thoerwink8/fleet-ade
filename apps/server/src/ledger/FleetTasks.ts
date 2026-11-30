@@ -1,4 +1,9 @@
-import { ModelSelection, type FleetTaskAssignment, type FleetTaskSpec } from "@t3tools/contracts";
+import {
+  ModelSelection,
+  type FleetTaskAssignment,
+  type FleetTaskSpec,
+  type FleetTaskStatus,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -18,7 +23,7 @@ export interface AssignmentRow {
   readonly fencing: string | null;
   readonly state: string | null;
   readonly parent_task_id: string | null;
-  readonly task_status: string;
+  readonly task_status: FleetTaskStatus;
   readonly picked_up: number;
 }
 

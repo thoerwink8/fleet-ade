@@ -1839,3 +1839,89 @@ it.effect("reports branch from thread shell and HEAD commit from GitVcsDriver", 
     }),
   ),
 );
+
+it.effect("picked-up leases stop their own sessions on each negative heartbeat result", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const outcomes = ["taken-over", "released", "expired", "not-owned", "not-claimed"] as const;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-lease-loss-" });
+      const filename = path.join(directory, "ledger.sqlite");
+      const stopped = yield* Ref.make<Array<string>>([]);
+      const context = yield* FleetSummaryReporter.layerForTest(filename).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            localReporterDependencies,
+            Scheduler.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.never,
+              dispatch: (command) =>
+                Ref.update(stopped, (items) => [...items, command.threadId]).pipe(
+                  Effect.as({ sequence: 1, storedEvents: [] }),
+                ),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) =>
+                Effect.succeed(shell(id, "running", { activeRunId: RunId.make(`run-${id}`) })),
+              listActiveShellIndex: () => Effect.succeed([]),
+            }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (request) =>
+                Effect.gen(function* () {
+                  if (request.tool === "fleet_heartbeat") {
+                    const leases = request.arguments.leases as ReadonlyArray<{
+                      repo: string;
+                      issue: number;
+                      taskId: string;
+                      attempt: number;
+                    }>;
+                    return yield* decodeHeartbeat({
+                      sequence: request.arguments.sequence,
+                      results: leases.map((lease) => ({
+                        ...lease,
+                        outcome: lease.taskId,
+                        claim: null,
+                      })),
+                    }).pipe(Effect.orDie);
+                  }
+                  return yield* decodePeerResult(request.success, {
+                    revision: 1,
+                    changed: true,
+                  }).pipe(Effect.orDie);
+                }),
+            }),
+          ),
+        ),
+        Layer.build,
+      );
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      for (const outcome of outcomes) {
+        const thread = ThreadId.make(outcome);
+        yield* reporter.trackTask(
+          thread,
+          {
+            fleetId: "coordinator",
+            repo: "example/one",
+            issue: 7,
+            taskId: outcome,
+            attempt: 1,
+            fencing: "1",
+          },
+          { subtaskPickup: true },
+        );
+        yield* reporter.handle(fakeEvent(thread, "run.updated"));
+      }
+      yield* reporter.start();
+      yield* TestClock.adjust("30 seconds");
+      expect((yield* Ref.get(stopped)).toSorted()).toEqual([...outcomes].toSorted());
+      const observer = new NodeSqlite.DatabaseSync(filename, { readOnly: true });
+      const rows = observer
+        .prepare("SELECT thread_id, deleting FROM fleet_summary_registrations")
+        .all();
+      observer.close();
+      expect(rows).toHaveLength(outcomes.length);
+      expect(rows.every((row) => row.deleting === 2)).toBe(true);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);

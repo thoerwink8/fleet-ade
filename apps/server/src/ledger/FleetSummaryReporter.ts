@@ -113,7 +113,6 @@ interface TrackedTask {
 /** Milliseconds without a successful round before a picked-up subtask stops itself. */
 const SUBTASK_SELF_FENCE_MS = 80_000;
 
-
 const keyFor = (threadId: string, coordinator: string) => `${threadId}\n${coordinator}`;
 
 /** Reports registered local shells to their coordinators; failed sends remain pending. */
@@ -684,8 +683,6 @@ const make = Effect.gen(function* () {
       yield* trackAdhoc(thread.id, selfId);
     }
   });
-  /** Coordinators that answered "not the coordinator": frozen until a beat succeeds. */
-  const frozenCoordinators = new Set<string>();
 
   const collectAccepts = Effect.fnUntraced(function* () {
     if (Option.isNone(projects)) return [] as ReadonlyArray<string>;
@@ -696,7 +693,10 @@ const make = Effect.gen(function* () {
       for (const project of page.projects) {
         const identity = project.repositoryIdentity;
         if (identity !== null && identity !== undefined) {
-          repos.add(`${identity.owner}/${identity.name}`);
+          // Ownerless identities (unresolvable remotes) name no repository: declaring one would be a lie.
+          if (identity.owner !== undefined && identity.name !== undefined) {
+            repos.add(`${identity.owner}/${identity.name}`);
+          }
         }
       }
       if (page.nextCursor === null) break;
@@ -744,8 +744,6 @@ const make = Effect.gen(function* () {
     yield* stopPickedUpSession(lost);
   });
 
-
-
   const start: FleetSummaryReporter["Service"]["start"] = Effect.fn("FleetSummaryReporter.start")(
     function* () {
       yield* scheduler.register(
@@ -776,22 +774,23 @@ const make = Effect.gen(function* () {
               sequence += 1;
               // Read once per round: the newest term this machine knows rides every
               // heartbeat so the coordinator can refuse renewals it lost the term for.
-              const termSnapshot = yield* coordinatorTerms.read(CoordinatorTerm.FLEET_TERM_KEY).pipe(
-                // A term-read failure must not stop renewals: the coordinator still
-                // fences its own writes, and an older client never carried a term.
-                Effect.catch((error) =>
-                  Effect.logWarning("fleet heartbeat term read failed", {
-                    message: error.message,
-                  }).pipe(Effect.as(undefined)),
-                ),
-              );
+              const termSnapshot = yield* coordinatorTerms
+                .read(CoordinatorTerm.FLEET_TERM_KEY)
+                .pipe(
+                  // A term-read failure must not stop renewals: the coordinator still
+                  // fences its own writes, and an older client never carried a term.
+                  Effect.catch((error) =>
+                    Effect.logWarning("fleet heartbeat term read failed", {
+                      message: error.message,
+                    }).pipe(Effect.as(undefined)),
+                  ),
+                );
               const term = termSnapshot?.term;
               // An active fleet hears from every machine that can execute, idle
               // or not: the supplemental group keeps the lease payload byte-for-byte
               // what it was for entries, while the coordinator's own group carries
               // the accepts declaration machine selection reads.
-              const accepts =
-                term !== undefined && term > 0 ? yield* collectAccepts() : undefined;
+              const accepts = term !== undefined && term > 0 ? yield* collectAccepts() : undefined;
               const coordinatorId = termSnapshot?.coordinatorId ?? undefined;
               if (
                 accepts !== undefined &&
@@ -863,7 +862,6 @@ const make = Effect.gen(function* () {
                     Effect.tap(() => {
                       // A successful round re-bases every entry this coordinator
                       // leases: the fencing clock always measures from proof of life.
-                      frozenCoordinators.delete(environmentId);
                       return Ref.update(tracked, (items) => {
                         const next = new Map(items);
                         for (const task of tasks) {
@@ -923,11 +921,12 @@ const make = Effect.gen(function* () {
                             "This environment is not the fleet coordinator",
                           ));
                       if (notCoordinator) {
-                        frozenCoordinators.add(environmentId);
-                        return Effect.logWarning(
-                          "fleet heartbeat refused: not the coordinator",
-                          { environmentId },
-                        );
+                        // A refusal is neither a loss nor a success: renewals it
+                        // answers can never land, so the fencing deadline still
+                        // counts it as a silent round.
+                        return Effect.logWarning("fleet heartbeat refused: not the coordinator", {
+                          environmentId,
+                        });
                       }
                       return Effect.logWarning("fleet heartbeat failed", {
                         environmentId,
@@ -954,8 +953,7 @@ const make = Effect.gen(function* () {
                   current.deleting ||
                   current.lost ||
                   current.finishing ||
-                  current.kind !== "task" ||
-                  frozenCoordinators.has(current.coordinator)
+                  current.kind !== "task"
                 )
                   continue;
                 const base = current.fencingBaseAt ?? roundStartedAt;

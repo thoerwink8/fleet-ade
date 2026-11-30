@@ -1130,6 +1130,18 @@ it.effect("指派只回给带 accepts 的持有者，不带 accepts 不回", () 
 
     const oldShape = yield* claims.heartbeat("node-b", { sequence: 1, leases: [] });
     assert.strictEqual(oldShape.assignments, undefined);
+    const wrongRepo = yield* claims.heartbeat("node-b", {
+      sequence: 2,
+      leases: [],
+      accepts: { repos: ["example/other"] },
+    });
+    assert.deepEqual(wrongRepo.assignments, []);
+    const otherHolder = yield* claims.heartbeat("node-c", {
+      sequence: 2,
+      leases: [],
+      accepts: { repos: ["example/one"] },
+    });
+    assert.deepEqual(otherHolder.assignments, []);
     const offered = yield* claims.heartbeat("node-b", {
       sequence: 2,
       leases: [],
@@ -1212,9 +1224,7 @@ it.effect("旧持有者 taken-over 续期不改写新 attempt 的 picked_up", ()
       WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-1'`;
     const stale = yield* claims.heartbeat("node-b", {
       sequence: 1,
-      leases: [
-        { repo: "example/one", issue: 7, taskId: "child-1", attempt: 2, fencing: "2" },
-      ],
+      leases: [{ repo: "example/one", issue: 7, taskId: "child-1", attempt: 2, fencing: "2" }],
       accepts: { repos: ["example/one"] },
     });
     assert.strictEqual(stale.results[0]?.outcome, "taken-over");

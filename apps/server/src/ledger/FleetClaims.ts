@@ -14,6 +14,7 @@ import {
   FleetClaimStatusInput,
   FleetClaimStatusResult,
   type FleetTaskStatus,
+  FleetHeartbeatAccepts,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -28,6 +29,9 @@ import * as NodeClaims from "./nodeClaims.ts";
 import * as NodeReads from "./nodeReads.ts";
 import * as LedgerDb from "./LedgerDb.ts";
 import * as FleetTasks from "./FleetTasks.ts";
+
+/** Accepts declarations round-trip through JSON unchanged: the writer stores exactly what the schema read. */
+const encodeAccepts = Schema.encodeSync(Schema.fromJsonString(FleetHeartbeatAccepts));
 
 const FLEET_LEASE_TTL_MS = 90_000;
 const isFleetClaimsError = Schema.is(FleetClaimsError);
@@ -483,7 +487,7 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
             yield* sql`
               INSERT INTO fleet_environment_heartbeats (environment_id, last_seen, accepts_json)
               VALUES (${environmentId}, ${nowIso},
-                ${input.accepts === undefined ? null : JSON.stringify(input.accepts)})
+                ${input.accepts === undefined ? null : encodeAccepts(input.accepts)})
               ON CONFLICT(environment_id) DO UPDATE SET last_seen = excluded.last_seen,
                 accepts_json = excluded.accepts_json
             `;
@@ -581,7 +585,12 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
           const assignments =
             input.accepts === undefined
               ? undefined
-              : yield* FleetTasks.assignmentsFor(sql, environmentId, nowIso, renewedLeases);
+              : (yield* FleetTasks.assignmentsFor(
+                  sql,
+                  environmentId,
+                  nowIso,
+                  renewedLeases,
+                )).filter((assignment) => input.accepts!.repos.includes(assignment.repo));
           return { decided, assignments };
         }),
       )
@@ -592,7 +601,6 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
       ...(results.assignments === undefined ? {} : { assignments: results.assignments }),
     };
   });
-
 
   return FleetClaims.of({
     claim,
