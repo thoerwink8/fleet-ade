@@ -30,6 +30,7 @@ function stagedInBatches(command: string) {
 }
 
 const TEST_EXCLUDE = [
+  "**/.claude/**",
   "**/.repos/**",
   "**/.t3/**",
   "**/node_modules/**",
@@ -195,6 +196,7 @@ export default defineConfig({
   },
   fmt: {
     ignorePatterns: [
+      ".claude/**",
       ".repos/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
@@ -213,6 +215,7 @@ export default defineConfig({
   },
   lint: {
     ignorePatterns: [
+      ".claude/**",
       ".repos",
       ".repos/**",
       "dist",
