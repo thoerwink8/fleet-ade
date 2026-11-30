@@ -249,7 +249,7 @@ export function openSessionTarget(input: {
 }
 
 export interface SummaryLine {
-  readonly key: "note" | "outlook" | "failure" | "empty";
+  readonly key: "writing" | "note" | "outlook" | "failure" | "empty";
   readonly text: string;
 }
 
@@ -258,11 +258,54 @@ export interface SummaryBlockView {
   /** Why the child looks off goal; null when there is none. Text only, no actions. */
   readonly drift: string | null;
   readonly handback: string | null;
+  /** Whether the 重试 button is drawn next to a failure line. */
+  readonly retry: boolean;
+}
+
+/** Where the open-time summary refresh stands. `unsupported` is a server that lacks the RPC. */
+export type SummaryRefreshStatus = "idle" | "pending" | "failed" | "unsupported";
+
+export const SUMMARY_WRITING_TEXT = "正在写摘要";
+export const SUMMARY_FAILED_TEXT = "摘要没写成";
+
+/**
+ * Whether the pane should call `refreshChildSummary` now. It asks once per opened thread: the
+ * caller records the thread id it asked for, so a revision change or a re-render never asks again.
+ */
+export function shouldRefreshSummaryOnOpen(input: {
+  readonly canRefresh: boolean;
+  readonly hasSummary: boolean;
+  readonly threadId: string | null;
+  readonly requestedFor: string | null;
+}): boolean {
+  return (
+    input.canRefresh &&
+    input.hasSummary &&
+    input.threadId !== null &&
+    input.requestedFor !== input.threadId
+  );
+}
+
+/** A call error: an RPC defect is a server that does not know the method; the rest are failures. */
+export function classifyRefreshFailure(error: unknown): "failed" | "unsupported" {
+  if (typeof error === "object" && error !== null) {
+    const { _tag, reason } = error as { _tag?: unknown; reason?: { _tag?: unknown } | null };
+    if (_tag === "RpcClientError" && reason?._tag === "RpcClientDefect") return "unsupported";
+  }
+  return "failed";
+}
+
+/** What a refresh that returned a detail means: its own `failed` state is a failed refresh. */
+export function refreshStatusFromDetail(
+  detail: { readonly summaryState: ChildSummaryState } | null,
+): "idle" | "failed" {
+  return detail?.summaryState === "failed" ? "failed" : "idle";
 }
 
 /**
- * What the 摘要 block shows, by `summaryState`. Null means the block is not drawn at all (the row
- * is off). `unknown` is a server that predates the state: it keeps the old display.
+ * What the 摘要 block shows, by `summaryState` and the open-time refresh. Null means the block is
+ * not drawn at all (the row is off). `unknown` is a server that predates the state: it keeps the
+ * old display. `canRetry` is the write permission; without it the stored text shows and no button.
  */
 export function resolveSummaryBlock(input: {
   readonly summaryState: ChildSummaryState;
@@ -271,38 +314,54 @@ export function resolveSummaryBlock(input: {
   readonly drift: string | null;
   readonly handback: string | null;
   readonly hasSummary: boolean;
+  readonly refresh?: SummaryRefreshStatus;
+  readonly canRetry?: boolean;
 }): SummaryBlockView | null {
   if (input.summaryState === "off") return null;
+  const refresh = input.refresh ?? "idle";
   const note = input.activityNote?.trim() || null;
   const outlook = input.outlook?.trim() ? input.outlook : null;
   const lines: SummaryLine[] = [];
-  switch (input.summaryState) {
-    case "ready":
+  let retry = false;
+  const failed = refresh === "failed" || (refresh !== "pending" && input.summaryState === "failed");
+  if (refresh === "pending") {
+    lines.push({ key: "writing", text: SUMMARY_WRITING_TEXT });
+    if (input.summaryState === "ready" || input.summaryState === "failed") {
       if (note !== null) lines.push({ key: "note", text: note });
       if (outlook !== null) lines.push({ key: "outlook", text: outlook });
-      if (lines.length === 0) lines.push({ key: "empty", text: "还没有摘要" });
-      break;
-    case "failed":
-      lines.push({ key: "failure", text: "摘要没写成" });
-      if (note !== null) lines.push({ key: "note", text: note });
-      break;
-    case "none":
-      lines.push({ key: "empty", text: "还没有摘要" });
-      break;
-    case "unknown":
-      if (outlook !== null) lines.push({ key: "outlook", text: outlook });
-      else
-        lines.push({
-          key: "empty",
-          text: input.hasSummary
-            ? "摘要：还没有。指挥设置里的摘要开着，它跑出第一步后会写"
-            : "这个智能体不提供摘要",
-        });
-      break;
+    }
+  } else if (failed) {
+    lines.push({ key: "failure", text: SUMMARY_FAILED_TEXT });
+    if (input.summaryState === "failed" && note !== null) lines.push({ key: "note", text: note });
+    retry = input.canRetry === true;
+  } else {
+    switch (input.summaryState) {
+      case "ready":
+        if (note !== null) lines.push({ key: "note", text: note });
+        if (outlook !== null) lines.push({ key: "outlook", text: outlook });
+        if (lines.length === 0) lines.push({ key: "empty", text: "还没有摘要" });
+        break;
+      case "none":
+        lines.push({ key: "empty", text: "还没有摘要" });
+        break;
+      case "unknown":
+        if (outlook !== null) lines.push({ key: "outlook", text: outlook });
+        else
+          lines.push({
+            key: "empty",
+            text: input.hasSummary
+              ? "摘要：还没有。指挥设置里的摘要开着，它跑出第一步后会写"
+              : "这个智能体不提供摘要",
+          });
+        break;
+      case "failed":
+        break;
+    }
   }
   return {
     lines,
     drift: input.drift?.trim() || null,
     handback: input.handback?.trim() ? input.handback : null,
+    retry,
   };
 }
