@@ -100,7 +100,12 @@ export function ThreadDetailsCard({
     }
     if (mode === "inline" && popoverOpen) store.setThreadPanelOpen(threadRef, "popover", false);
     const showing = mode === "inline" ? inlineOpen : popoverOpen;
-    if (!showing) useBackgroundTaskDetailStore.getState().close(threadKey);
+    if (!showing) {
+      const details = useBackgroundTaskDetailStore.getState();
+      details.close(threadKey);
+      // A header-count request nothing answered must not wait for a later mount to take the focus.
+      details.takeReveal(threadKey);
+    }
   }, [mode, inlineOpen, popoverOpen, detailOpen, threadRef, threadKey]);
   // Switching sessions drops the open detail, with the card kept mounted across the switch.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a detail never outlives its session: leaving drops the open row from the detail store

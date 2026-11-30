@@ -2,7 +2,7 @@
 // its backdrop, Esc and focus belong to the shell's dialog tree, which a component rendered alone
 // does not have (fleet-ade#326). Only the socket is fake; see test/fakeEnvironment.ts.
 import { createMemoryHistory } from "@tanstack/react-router";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { ThreadId, type ChildSummaryDetail, type ChildSummaryListItem } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -423,6 +423,55 @@ it("leaves the focus alone when a resize moves an open detail from the column in
   );
   await userEvent.keyboard(" ");
   await expect.element(detail).toBeVisible();
+});
+
+it("gives the focus to the back button when a row is opened by keyboard in the merged layout", async () => {
+  const { thread } = COMMANDER;
+  using _environment = installFakeEnvironment(SESSIONS);
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  await using _viewport = await setViewport(1280, 900);
+  await using _app = await openApp(thread);
+  await act(() => useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", true));
+  await fitCanvas(1100);
+  row("r1").element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("region", { name: "任务详情" })).toBeVisible();
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(
+      document.querySelector("[data-background-task-detail-back]"),
+    ),
+  );
+});
+
+it("drops a header-count request nothing answered when the overview closes, in the drawer and in the card", async () => {
+  const { thread } = COMMANDER;
+  using _environment = installFakeEnvironment(SESSIONS);
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const key = scopedThreadKey(ref);
+  const details = useBackgroundTaskDetailStore;
+  await using _viewport = await setViewport(1024, 800);
+  // No section is mounted to answer the request (it is hidden), as when it has not loaded yet.
+  await using _app = await openApp(thread, { threadDetailsItems: { tasks: false } });
+
+  await act(async () => {
+    details.getState().requestReveal(scopedThreadKey(ref));
+    useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", true);
+  });
+  await expect.element(drawer()).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(drawerElement()).toBeNull());
+  expect(details.getState().reveal, key).toBeNull();
+
+  await page.viewport(1440, 900);
+  await act(async () => {
+    details.getState().requestReveal(scopedThreadKey(ref));
+    useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", true);
+  });
+  await expect
+    .poll(() => document.querySelector("[data-thread-details-panel='inline']"))
+    .not.toBeNull();
+  await act(() => useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", false));
+  await vi.waitFor(() => expect(details.getState().reveal).toBeNull());
 });
 
 it("opens a row's detail full screen at 1024 with the focus kept in the drawer, and Esc goes back to the list", async () => {

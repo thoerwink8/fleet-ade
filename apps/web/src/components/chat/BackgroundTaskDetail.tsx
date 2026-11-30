@@ -25,6 +25,7 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE } from "../../types";
 import { Button } from "../ui/button";
+import { useBackgroundTaskDetailStore } from "./backgroundTaskDetailStore";
 import { Input } from "../ui/input";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -203,6 +204,12 @@ export function BackgroundTaskDetail(props: {
       className="ade-task-detail"
       data-background-task-detail={row.id}
       data-placement={props.placement}
+      // Only the user opening a row moves the focus here; a resize that remounts the detail leaves it.
+      ref={(element) => {
+        if (element !== null && useBackgroundTaskDetailStore.getState().takeDetailFocus()) {
+          element.querySelector<HTMLElement>("[data-background-task-detail-back]")?.focus();
+        }
+      }}
     >
       <header className="ade-task-detail__head">
         {covers ? (
@@ -213,9 +220,6 @@ export function BackgroundTaskDetail(props: {
             aria-label="返回列表"
             data-background-task-detail-close
             data-background-task-detail-back
-            // The drawer is modal and its list goes inert, so the detail takes the focus with it. A
-            // resize that moves the detail between layouts leaves the focus where it was.
-            autoFocus={props.placement === "fullscreen"}
             onClick={props.onClose}
           >
             <ArrowLeftIcon />
