@@ -10,12 +10,13 @@ const state = vi.hoisted(() => ({
   projection: null as unknown,
   commandSucceeds: false,
   mergeCalls: [] as unknown[],
+  shells: [] as unknown[],
 }));
 
 vi.mock(import("../../state/entities"), () => ({
   useThreadProjection: ((ref: unknown) =>
     ref === null ? null : { projection: state.projection }) as never,
-  useThreadRelationshipShells: (() => [{ id: "source", title: "Source" }]) as never,
+  useThreadRelationshipShells: (() => state.shells) as never,
   useHiddenThreadKeys: (() => new Set()) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), () => ({
@@ -37,13 +38,26 @@ const threadId = ThreadId.make("fork");
 function setup() {
   state.commandSucceeds = false;
   state.mergeCalls = [];
+  state.shells = [{ id: "source", title: "Source", lineage: forkLineage("source") }];
   state.projection = {
     thread: {
       id: threadId,
+      activeProviderThreadId: null,
       lineage: { parentThreadId: ThreadId.make("source"), relationshipToParent: "fork" },
       forkedFrom: null,
     },
     runs: [{ id: "run", ordinal: 1, status: "completed" }],
+    providerThreads: [],
+    providerSessions: [],
+  };
+}
+
+function forkLineage(parent: string | null, extra: { sideChat?: boolean } = {}) {
+  return {
+    parentThreadId: parent,
+    relationshipToParent: parent === null ? null : "fork",
+    rootThreadId: "source",
+    ...extra,
   };
 }
 
@@ -136,4 +150,98 @@ it("disables merging and says why while the fork has no run", async () => {
     .element(page.getByRole("menuitem", { name: "合并回原会话" }))
     .toHaveAttribute("aria-disabled", "true");
   await expect.element(page.getByText("请先在这个分叉中完成一次运行，再合并回去")).toBeVisible();
+});
+
+it("lists the forks of this thread without side chats and opens the one clicked", async () => {
+  setup();
+  const fork = (id: string, title: string, extra: { sideChat?: boolean } = {}) => ({
+    id,
+    title,
+    lineage: forkLineage("fork", extra),
+    forkedFrom: null,
+  });
+  state.shells = [
+    ...state.shells,
+    fork("child-a", "Try the other API"),
+    fork("child-b", "Second attempt"),
+    fork("side", "A side question", { sideChat: true }),
+  ];
+  await using screen = await render(header(), { router: "/environment/fork" });
+
+  await screen.getByRole("button", { name: "会话关系" }).click();
+  await expect.element(page.getByText("分叉", { exact: true })).toBeVisible();
+  await expect.element(page.getByRole("menuitem", { name: "Second attempt" })).toBeVisible();
+  await expect
+    .element(page.getByRole("menuitem", { name: "A side question" }))
+    .not.toBeInTheDocument();
+  await page.getByRole("menuitem", { name: "Try the other API" }).click();
+
+  await vi.waitFor(() => {
+    expect(screen.router?.state.location.pathname).toBe("/environment/child-a");
+  });
+});
+
+it("shows the button on a thread that is not a fork but has forks, and offers no group when none", async () => {
+  setup();
+  (state.projection as { thread: { lineage: unknown } }).thread.lineage = forkLineage(null);
+  state.shells = [
+    { id: "child-a", title: "Try the other API", lineage: forkLineage("fork"), forkedFrom: null },
+  ];
+  await using screen = await render(header());
+
+  await screen.getByRole("button", { name: "会话关系" }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Try the other API" })).toBeVisible();
+  await expect.element(page.getByRole("menuitem", { name: /原会话/ })).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("menuitem", { name: "断开智能体会话" }))
+    .not.toBeInTheDocument();
+});
+
+it("disconnects the agent session with the same input as the details panel", async () => {
+  setup();
+  const projection = state.projection as {
+    thread: { activeProviderThreadId: string };
+    providerThreads: unknown[];
+    providerSessions: unknown[];
+  };
+  projection.thread.activeProviderThreadId = "pt";
+  projection.providerThreads = [{ id: "pt", appThreadId: threadId, providerSessionId: "ps" }];
+  projection.providerSessions = [{ id: "ps", status: "ready" }];
+  state.commandSucceeds = true;
+  await using screen = await render(header(), { router: "/environment/fork" });
+
+  await screen.getByRole("button", { name: "会话关系" }).click();
+  await page.getByRole("menuitem", { name: "断开智能体会话" }).click();
+
+  await vi.waitFor(() => {
+    expect(state.mergeCalls).toEqual([{ environmentId, input: { threadId: "fork" } }]);
+  });
+  expect(screen.router?.state.location.pathname).toBe("/environment/fork");
+});
+
+it("reports a rejected disconnect", async () => {
+  setup();
+  const projection = state.projection as {
+    thread: { activeProviderThreadId: string };
+    providerThreads: unknown[];
+    providerSessions: unknown[];
+  };
+  projection.thread.activeProviderThreadId = "pt";
+  projection.providerThreads = [{ id: "pt", appThreadId: threadId, providerSessionId: "ps" }];
+  projection.providerSessions = [{ id: "ps", status: "ready" }];
+  await using screen = await render(header());
+
+  await screen.getByRole("button", { name: "会话关系" }).click();
+  await page.getByRole("menuitem", { name: "断开智能体会话" }).click();
+
+  await expect.element(page.getByText("无法断开智能体会话", { exact: true })).toBeVisible();
+});
+
+it("has no button when there is no parent, no fork and no session to disconnect", async () => {
+  setup();
+  (state.projection as { thread: { lineage: unknown } }).thread.lineage = forkLineage(null);
+  state.shells = [];
+  await using screen = await render(header());
+
+  expect(screen.container.querySelector("[data-thread-header-relations]")).toBeNull();
 });
