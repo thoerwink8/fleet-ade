@@ -3,12 +3,13 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
-import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
+import { useClientSettings } from "../../hooks/useSettings";
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useBackgroundTaskDetailStore } from "./backgroundTaskDetailStore";
+import { resolveThreadDetailsVisibility } from "./threadDetailsItems";
 import { useBackgroundWork } from "./useBackgroundWork";
 
 /**
@@ -23,15 +24,16 @@ export function ThreadHeaderTasks(props: {
 }): ReactNode {
   const { threadRef, presentation } = props;
   const { counts } = useBackgroundWork(threadRef.environmentId, threadRef.threadId);
+  // A hidden section cannot answer a request to reveal it, so none is made.
+  const sectionShown = useClientSettings(
+    (settings) => resolveThreadDetailsVisibility(settings).tasks,
+  );
   const idle = counts.running === 0 && counts.attention === 0;
   const text = `${counts.running} 运行中 · ${counts.attention} 等你处理`;
   const open = () => {
-    useBackgroundTaskDetailStore.getState().requestReveal(scopedThreadKey(threadRef));
-    const panel = useRightPanelStore.getState();
-    // The inline card takes its focus through the request; the drawer is a dialog and opens the
-    // same way the header button opens it.
-    if (presentation === "inline") requestWorkspaceFocus({ area: "details" });
-    panel.setThreadPanelOpen(threadRef, presentation, true);
+    if (sectionShown)
+      useBackgroundTaskDetailStore.getState().requestReveal(scopedThreadKey(threadRef));
+    useRightPanelStore.getState().setThreadPanelOpen(threadRef, presentation, true);
   };
   return (
     <Tooltip>

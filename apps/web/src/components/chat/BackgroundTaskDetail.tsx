@@ -213,6 +213,8 @@ export function BackgroundTaskDetail(props: {
             aria-label="返回列表"
             data-background-task-detail-close
             data-background-task-detail-back
+            // The overview underneath goes inert, so the detail takes the focus with it.
+            autoFocus
             onClick={props.onClose}
           >
             <ArrowLeftIcon />

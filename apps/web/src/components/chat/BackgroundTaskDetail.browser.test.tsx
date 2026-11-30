@@ -40,7 +40,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 vi.mock(import("../../state/entities"), () => ({
   useProjects: (() => []) as never,
   useQuietThreadShells: (() => []) as never,
-  useThreadProjection: (() => ({ projection: state.projection })) as never,
+  useQuietThreadProjection: (() => ({ projection: state.projection })) as never,
   useThreadShell: (() => state.shell) as never,
   useThreadStatus: (() => state.threadStatus) as never,
   // A full-text subscription: the thread counts as subscribed while a mounted reader holds it.

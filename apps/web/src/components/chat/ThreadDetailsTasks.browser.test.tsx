@@ -41,7 +41,7 @@ vi.mock(import("../../state/entities"), () => ({
   useThreadShell: (() => null) as never,
   useThreadStatus: (() => "empty") as never,
   useThreadVisibleTurnItems: (() => []) as never,
-  useThreadProjection: ((ref: unknown) => {
+  useQuietThreadProjection: ((ref: unknown) => {
     useSyncExternalStore(
       (listener) => {
         state.listeners.add(listener);

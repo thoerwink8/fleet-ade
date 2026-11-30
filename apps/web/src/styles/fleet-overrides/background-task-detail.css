@@ -89,7 +89,14 @@
 
 .fa-drawer.ade-sheet-popup[data-thread-details-panel="drawer"][data-detail-open] {
   width: 100%;
+  height: 100%;
   border-inline-start-width: 0;
+}
+
+/* The frame takes what the sheet has, so the layer a detail is drawn on is as tall as the window
+   whatever the list below it holds. */
+[data-thread-details-panel="drawer"] > .ade-overview-frame {
+  flex: 1;
 }
 
 .ade-overview-drawer__head {

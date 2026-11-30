@@ -75,6 +75,11 @@ export function ThreadDetailsCard({
     document.addEventListener("focusin", onFocusIn);
     return () => document.removeEventListener("focusin", onFocusIn);
   }, [drawerOpen]);
+  // A reveal the closed drawer never answered is dropped, so the next opening starts clean.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the header count's unanswered reveal request in the detail store when the drawer is closed
+  useEffect(() => {
+    if (!drawerOpen) useBackgroundTaskDetailStore.getState().takeReveal(threadKey);
+  }, [drawerOpen, threadKey]);
   const detailOpen = useBackgroundTaskDetailStore(
     (state) => selectOpenDetailRow(threadKey)(state) !== null,
   );

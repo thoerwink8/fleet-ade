@@ -8,7 +8,7 @@ import { resolveModelDisplayName } from "@t3tools/client-runtime/model-display";
 
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { deriveThreadPendingBackgroundTasks } from "../ChatView.logic";
-import { useProjects, useQuietThreadShells, useThreadProjection } from "../../state/entities";
+import { useProjects, useQuietThreadShells, useQuietThreadProjection } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -51,7 +51,7 @@ function childSessionOf(item: ChildSummaryListItem) {
  * both read this, so the two numbers come from one derivation and one subscription.
  */
 export function useBackgroundWork(environmentId: EnvironmentId, threadId: ThreadId) {
-  const threadProjection = useThreadProjection(scopeThreadRef(environmentId, threadId));
+  const threadProjection = useQuietThreadProjection(scopeThreadRef(environmentId, threadId));
   const projection = threadProjection?.projection ?? null;
   const canOperateWorkflow = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(environmentId),
