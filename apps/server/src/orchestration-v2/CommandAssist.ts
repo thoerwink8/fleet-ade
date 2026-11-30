@@ -6,6 +6,8 @@ import {
   HAND_BACK_FAILED,
   HAND_BACK_NO_BASELINE,
   HAND_BACK_NO_GOAL,
+  type ChildSummaryFailure,
+  type ChildSummaryState,
   type CommandAssistLookup,
   type CommandAssistRunResult,
   type CommandAssistSpeech,
@@ -110,6 +112,16 @@ export interface CommandAssistObservation {
   readonly drift: string | null;
   readonly outlook: string | null;
   readonly childPhase: string;
+}
+
+/** What a child detail may show of the stored assist state, after the project's switches. */
+export interface CommandAssistDetail {
+  readonly summaryState: ChildSummaryState;
+  readonly activityNote: string | null;
+  readonly outlook: string | null;
+  readonly drift: string | null;
+  readonly handback: string | null;
+  readonly summaryFailure: ChildSummaryFailure | null;
 }
 
 export interface CommandAssistPatrol {
@@ -425,6 +437,10 @@ export class CommandAssist extends Context.Service<
       readonly block: AssistBlock;
     }) => Effect.Effect<CommandAssistPatrol>;
     readonly read: (threadId: ThreadId) => Effect.Effect<StoredAssist>;
+    readonly readDetail: (input: {
+      readonly threadId: ThreadId;
+      readonly projectId: ProjectId | null;
+    }) => Effect.Effect<CommandAssistDetail>;
     readonly activityOrDriftEnabled: (input: {
       readonly projectId: ProjectId | null;
       readonly anywhere: boolean;
@@ -680,6 +696,48 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const readDetail: CommandAssist["Service"]["readDetail"] = Effect.fn("CommandAssist.readDetail")(
+    function* (input) {
+      const settings = yield* settingsService.getSettings.pipe(Effect.orElseSucceed(() => null));
+      const state = yield* load(input.threadId);
+      const resolved = settings === null ? null : resolveCommandAssist(settings, input.projectId);
+      const lookup = (step: string) =>
+        resolved === null
+          ? ({ _tag: "skipped", reason: "off" } as const)
+          : lookupCommandAssistRow(resolved.rows, step, resolved.textGeneration);
+      const text = (value: string | null) => (value !== null && value.length > 0 ? value : null);
+      const activityOn = lookup("activity")._tag === "ready";
+      const driftOn = lookup("drift")._tag === "ready";
+      // Only a switched-off hand-back row hides the line; a missing model still leaves the query half.
+      const handbackRow = lookup("handback");
+      const activityNote = activityOn ? text(state.activity) : null;
+      const outlook = activityOn ? text(state.outlook) : null;
+      const summaryFailure: ChildSummaryFailure | null =
+        activityOn && state.activityFailure !== null
+          ? state.activityFailure === "超时"
+            ? "超时"
+            : "调用失败"
+          : null;
+      return {
+        summaryState: !activityOn
+          ? "off"
+          : summaryFailure !== null
+            ? "failed"
+            : activityNote !== null || outlook !== null
+              ? "ready"
+              : "none",
+        activityNote,
+        outlook,
+        drift: driftOn ? text(visibleDrift(state, state.cacheKey)) : null,
+        handback:
+          handbackRow._tag === "skipped" && handbackRow.reason !== "no-model"
+            ? null
+            : text(state.handback),
+        summaryFailure,
+      };
+    },
+  );
+
   const markDriftFalsePositive: CommandAssist["Service"]["markDriftFalsePositive"] = Effect.fn(
     "CommandAssist.markDriftFalsePositive",
   )(function* (threadId) {
@@ -801,6 +859,7 @@ const make = Effect.gen(function* () {
     read: Effect.fn("CommandAssist.read")(function* (threadId: ThreadId) {
       return yield* load(threadId);
     }),
+    readDetail,
     activityOrDriftEnabled,
     patrolEnabled,
   });

@@ -176,6 +176,10 @@ function storedRowToDetail(row: SummaryRow): ChildSummaryDetail {
     prNumber: row.prNumber,
     outlook: null,
     handback: null,
+    summaryState: "off",
+    activityNote: null,
+    drift: null,
+    summaryFailure: null,
   };
 }
 
@@ -380,6 +384,22 @@ export class ChildSessionSummary extends Context.Service<
       const warnSql = (operation: string, threadId: ThreadId) => (error: unknown) =>
         Effect.logWarning("child-summary.assist-read-failed", { operation, threadId, error });
 
+      const projectIdOf = Effect.fn("ChildSessionSummary.projectIdOf")(function* (
+        threadId: ThreadId,
+      ) {
+        const project = yield* sql<{ readonly projectId: string | null }>`
+          SELECT json_extract(payload_json, '$.projectId') AS projectId
+          FROM orchestration_v2_projection_threads
+          WHERE thread_id = ${threadId}
+        `.pipe(
+          Effect.tapError(warnSql("project", threadId)),
+          Effect.orElseSucceed(() => [] as const),
+        );
+        return typeof project[0]?.projectId === "string"
+          ? ProjectId.make(project[0].projectId)
+          : null;
+      });
+
       const scheduleAssist = Effect.fn("ChildSessionSummary.scheduleAssist")(function* (input: {
         readonly facts: SummaryFacts;
         readonly detail: Omit<ChildSummaryDetail, "revision" | "updatedAt">;
@@ -401,16 +421,7 @@ export class ChildSessionSummary extends Context.Service<
             anywhere: true,
           }));
         if (!watchAnywhere && !patrolAnywhere && !input.handback) return;
-        const project = yield* sql<{ readonly projectId: string | null }>`
-          SELECT json_extract(payload_json, '$.projectId') AS projectId
-          FROM orchestration_v2_projection_threads
-          WHERE thread_id = ${threadId}
-        `.pipe(
-          Effect.tapError(warnSql("project", threadId)),
-          Effect.orElseSucceed(() => [] as const),
-        );
-        const projectId =
-          typeof project[0]?.projectId === "string" ? ProjectId.make(project[0].projectId) : null;
+        const projectId = yield* projectIdOf(threadId);
         const watchHere = yield* service.activityOrDriftEnabled({ projectId, anywhere: false });
         const patrolHere =
           patrolAnywhere && (yield* service.patrolEnabled({ projectId, anywhere: false }));
@@ -1098,25 +1109,16 @@ export class ChildSessionSummary extends Context.Service<
         if (row.environmentId !== null) {
           return storedRowToDetail(row);
         }
-        const assistState = yield* sql<{
-          readonly outlook: string | null;
-          readonly handback: string | null;
-        }>`
-          SELECT json_extract(state_json, '$.outlook') AS outlook,
-                 json_extract(state_json, '$.handback') AS handback
-          FROM command_assist_state
-          WHERE thread_id = ${options.threadId}
-        `.pipe(
-          Effect.map((rows) => rows[0] ?? null),
-          Effect.mapError(readError),
-        );
-        const textOrNull = (value: string | null | undefined) =>
-          typeof value === "string" && value.length > 0 ? value : null;
-        const detail = {
-          ...storedRowToDetail(row),
-          outlook: textOrNull(assistState?.outlook),
-          handback: textOrNull(assistState?.handback),
-        };
+        const stored = storedRowToDetail(row);
+        const detail = Option.isNone(assist)
+          ? stored
+          : {
+              ...stored,
+              ...(yield* assist.value.readDetail({
+                threadId: row.threadId,
+                projectId: yield* projectIdOf(row.threadId),
+              })),
+            };
         yield* forkAssist(
           scheduleAssist({
             facts: {
