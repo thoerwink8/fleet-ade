@@ -104,8 +104,12 @@ export function ThreadDetailsCard({
     // A header-count request lives one commit: the section's layout effect runs first and takes it
     // if it can; what is left is dropped, so no later mount takes the focus. The open drawer is the
     // exception, its content mounts one commit later; closing it or a mode change drops the request.
-    if (!(mode === "popover" && popoverOpen)) {
-      useBackgroundTaskDetailStore.getState().takeReveal(threadKey);
+    const details = useBackgroundTaskDetailStore.getState();
+    if (
+      details.reveal !== null &&
+      (details.reveal !== threadKey || !(mode === "popover" && popoverOpen))
+    ) {
+      details.clearReveal();
     }
   }, [mode, inlineOpen, popoverOpen, detailOpen, threadRef, threadKey]);
   // Switching sessions drops the open detail, with the card kept mounted across the switch.

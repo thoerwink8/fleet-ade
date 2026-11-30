@@ -461,6 +461,7 @@ it("drops a header-count request nothing answered when the overview closes, in t
   await userEvent.keyboard("{Escape}");
   await vi.waitFor(() => expect(drawerElement()).toBeNull());
   expect(details.getState().reveal, key).toBeNull();
+  expect(document.activeElement?.closest("[data-thread-details-tasks]")).toBeNull();
 
   await page.viewport(1440, 900);
   await act(async () => {
@@ -499,6 +500,30 @@ it("does not let a header-count request nobody answered take the focus after the
     expect(document.querySelector("[data-thread-details-tasks-heading]")).not.toBeNull(),
   );
   expect(document.activeElement).toBe(editor);
+});
+
+it("drops a request made for one session when the window switches to another", async () => {
+  const first = COMMANDER;
+  const second = OTHER;
+  using _environment = installFakeEnvironment(SESSIONS);
+  const ref = scopeThreadRef(ENVIRONMENT_ID, first.thread.id);
+  await using _viewport = await setViewport(1024, 800);
+  await using app = await openApp(first.thread, { threadDetailsItems: { tasks: false } });
+  await act(async () => {
+    useBackgroundTaskDetailStore.getState().requestReveal(scopedThreadKey(ref));
+    useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", true);
+  });
+  await expect.element(drawer()).toBeVisible();
+  expect(useBackgroundTaskDetailStore.getState().reveal).toBe(scopedThreadKey(ref));
+
+  await act(() =>
+    app.router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: second.thread.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${second.thread.id}.`)).toBeVisible();
+  await vi.waitFor(() => expect(useBackgroundTaskDetailStore.getState().reveal).toBeNull());
 });
 
 it("opens a row's detail full screen at 1024 with the focus kept in the drawer, and Esc goes back to the list", async () => {

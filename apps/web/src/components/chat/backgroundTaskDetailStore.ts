@@ -21,6 +21,8 @@ interface BackgroundTaskDetailState {
   readonly requestReveal: (threadKey: string) => void;
   /** Takes the request for `threadKey`; false when there was none. */
   readonly takeReveal: (threadKey: string) => boolean;
+  /** Drops whatever request is waiting, whichever thread it was for. */
+  readonly clearReveal: () => void;
   /** True once after a row was opened by the user; a remount for a resize gets false. */
   readonly takeDetailFocus: () => boolean;
 }
@@ -47,6 +49,7 @@ export const useBackgroundTaskDetailStore = create<BackgroundTaskDetailState>()(
     set({ reveal: null });
     return true;
   },
+  clearReveal: () => set({ reveal: null }),
   takeDetailFocus: () => {
     if (!get().focusDetail) return false;
     set({ focusDetail: false });
