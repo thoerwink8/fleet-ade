@@ -227,6 +227,10 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:mark-child-drift-false-positive",
       tag: ORCHESTRATION_V2_WS_METHODS.markChildDriftFalsePositive,
     }),
+    refreshChildSummary: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:refresh-child-summary",
+      tag: ORCHESTRATION_V2_WS_METHODS.refreshChildSummary,
+    }),
     forceStopThread: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:orchestration:force-stop-thread",
       tag: ORCHESTRATION_V2_WS_METHODS.forceStopThread,

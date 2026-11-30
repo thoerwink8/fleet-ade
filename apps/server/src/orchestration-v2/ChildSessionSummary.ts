@@ -333,6 +333,9 @@ export class ChildSessionSummary extends Context.Service<
     readonly detail: (options: {
       readonly threadId: ThreadId;
     }) => Effect.Effect<ChildSummaryDetail | null, ChildSummaryReadError>;
+    readonly refreshDetail: (options: {
+      readonly threadId: ThreadId;
+    }) => Effect.Effect<ChildSummaryDetail | null, ChildSummaryReadError>;
     readonly rememberDispatch: (input: {
       readonly threadId: ThreadId;
       readonly goal: string;
@@ -1110,7 +1113,7 @@ export class ChildSessionSummary extends Context.Service<
           return storedRowToDetail(row);
         }
         const stored = storedRowToDetail(row);
-        const detail = Option.isNone(assist)
+        return Option.isNone(assist)
           ? stored
           : {
               ...stored,
@@ -1119,8 +1122,28 @@ export class ChildSessionSummary extends Context.Service<
                 projectId: yield* projectIdOf(row.threadId),
               })),
             };
-        yield* forkAssist(
-          scheduleAssist({
+      });
+
+      // The one caller-paid computation: runs the opened-pass inline so the answer carries
+      // fresh assist state, bounded by the model call's own 15-second cap.
+      const refreshDetail = Effect.fn("ChildSessionSummary.refreshDetail")(function* (options: {
+        readonly threadId: ThreadId;
+      }) {
+        const row = yield* getRow(options.threadId);
+        if (row === null) return null;
+        if (row.environmentId !== null) {
+          return storedRowToDetail(row);
+        }
+        const stored = storedRowToDetail(row);
+        if (Option.isSome(assist)) {
+          const detail = {
+            ...stored,
+            ...(yield* assist.value.readDetail({
+              threadId: row.threadId,
+              projectId: yield* projectIdOf(row.threadId),
+            })),
+          };
+          yield* scheduleAssist({
             facts: {
               threadId: row.threadId,
               parentThreadId: row.parentThreadId,
@@ -1140,9 +1163,16 @@ export class ChildSessionSummary extends Context.Service<
             reason: row.reason,
             handback: false,
             opened: true,
-          }),
-        );
-        return detail;
+          });
+          return {
+            ...stored,
+            ...(yield* assist.value.readDetail({
+              threadId: row.threadId,
+              projectId: yield* projectIdOf(row.threadId),
+            })),
+          };
+        }
+        return stored;
       });
 
       const rememberDispatch = Effect.fn("ChildSessionSummary.rememberDispatch")(function* (input: {
@@ -1203,6 +1233,7 @@ export class ChildSessionSummary extends Context.Service<
         ChildSessionSummary.of({
           list,
           detail,
+          refreshDetail,
           rememberDispatch,
           markDriftFalsePositive,
           subscribe,

@@ -42,6 +42,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.fleetCoordinatorTakeover]: "fleetCoordinator",
   [ORCHESTRATION_V2_WS_METHODS.commandChildren]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.commandChildDetail]: "orchestrationV2",
+  [ORCHESTRATION_V2_WS_METHODS.refreshChildSummary]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.markChildDriftFalsePositive]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.commandTidySpeech]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.subscribeCommandChildren]: "orchestrationV2",
