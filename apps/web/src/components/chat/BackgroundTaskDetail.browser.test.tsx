@@ -25,6 +25,11 @@ const state = vi.hoisted(() => ({
   threadStatus: "live" as string,
   shell: null as unknown,
   canOperate: true,
+  canRefresh: true,
+  refreshCalls: [] as Array<{ environmentId: string; input: unknown }>,
+  refreshResults: [] as Array<
+    { kind: "detail"; detail: unknown; gate?: Promise<void> } | { kind: "error"; error: unknown }
+  >,
   subscribed: new Set<string>(),
   subscribeListeners: new Set<() => void>(),
   commandCalls: [] as Array<{ environmentId: string; input: unknown }>,
@@ -32,9 +37,12 @@ const state = vi.hoisted(() => ({
   detailEnvironments: [] as string[],
 }));
 
+const refreshCommand = vi.hoisted(() => ({ permissionAtom: () => "refresh-permission" }));
+
 vi.mock(import("@effect/atom-react"), async (original) => ({
   ...(await original()),
-  useAtomValue: (() => true) as never,
+  useAtomValue: ((atom: unknown) =>
+    atom === "refresh-permission" ? state.canRefresh : true) as never,
 }));
 
 vi.mock(import("../../state/entities"), () => ({
@@ -71,6 +79,7 @@ vi.mock(import("../../state/orchestration"), async (original) => {
     orchestrationEnvironment: {
       ...real.orchestrationEnvironment,
       stopWorkflow: { permissionAtom: () => "permission" },
+      refreshChildSummary: refreshCommand,
       v2: { commandChildrenLive: () => "children" },
       commandChildDetail: (target: { environmentId: string }) => {
         state.detailEnvironments.push(target.environmentId);
@@ -118,16 +127,25 @@ vi.mock(import("../../state/use-atom-command"), () => ({
 }));
 
 vi.mock(import("../../state/use-orchestration-command"), () => ({
-  useOrchestrationCommand: (() => (target: { environmentId: string; input: unknown }) => {
-    state.commandCalls.push(target);
-    if (state.commandResult === "failure") {
-      return Promise.resolve(AsyncResult.failure(Cause.fail(new Error("服务端拒绝"))));
-    }
-    if (state.commandResult === "interrupted") {
-      return Promise.resolve(AsyncResult.failure(Cause.interrupt()));
-    }
-    return Promise.resolve(AsyncResult.success(undefined));
-  }) as never,
+  useOrchestrationCommand: ((command: unknown) =>
+    async (target: { environmentId: string; input: unknown }) => {
+      if (command === refreshCommand) {
+        state.refreshCalls.push(target);
+        const next = state.refreshResults.shift();
+        if (next === undefined) return AsyncResult.success(null);
+        if (next.kind === "error") return AsyncResult.failure(Cause.fail(next.error));
+        await next.gate;
+        return AsyncResult.success(next.detail);
+      }
+      state.commandCalls.push(target);
+      if (state.commandResult === "failure") {
+        return Promise.resolve(AsyncResult.failure(Cause.fail(new Error("服务端拒绝"))));
+      }
+      if (state.commandResult === "interrupted") {
+        return Promise.resolve(AsyncResult.failure(Cause.interrupt()));
+      }
+      return Promise.resolve(AsyncResult.success(undefined));
+    }) as never,
 }));
 
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -218,6 +236,9 @@ function setup(input?: {
 }) {
   state.commandCalls = [];
   state.commandResult = "success";
+  state.canRefresh = true;
+  state.refreshCalls = [];
+  state.refreshResults = [];
   state.detailEnvironments = [];
   state.children = [...(input?.children ?? [])];
   state.detail = null;
@@ -682,4 +703,90 @@ it("leaves the 摘要 block out when the row's summary is off, and shows 走偏 
   await vi.waitFor(() => expect(column.textContent).toContain("2 个文件 +16 −3"));
   expect(column.querySelector('[data-detail-block="summary"]')).toBeNull();
   expect(column.textContent).not.toContain("摘要");
+});
+
+const refreshableChild = () => ({ ...detailFixture, summaryState: "none" });
+
+it("asks the server to write the summary once when the pane opens, and not again when the revision moves", async () => {
+  setup({ subagents: [claudeNative()], children: [childRow] });
+  state.detail = refreshableChild();
+  state.refreshResults = [{ kind: "detail", detail: { ...detailFixture, summaryState: "ready" } }];
+  await using screen = await render(<Canvas width={1200} />, { router: "/" });
+  expect(state.refreshCalls).toEqual([]);
+  await screen.getByRole("button", { name: "改登录页" }).click();
+  await vi.waitFor(() => expect(state.refreshCalls).toHaveLength(1));
+  expect(state.refreshCalls[0]).toEqual({ environmentId, input: { threadId: "child-a" } });
+
+  // The child keeps working: its pushed revision moves, the detail is read again, no new call.
+  state.children = [{ ...childRow, revision: 4 }];
+  await screen.rerender(<Canvas width={1201} />);
+  expect(state.detailRefreshes).toBe(1);
+  expect(state.refreshCalls).toHaveLength(1);
+});
+
+it("says 正在写摘要 while it waits, and 摘要没写成 with a 重试 that asks again once", async () => {
+  setup({ subagents: [claudeNative()], children: [childRow] });
+  state.detail = refreshableChild();
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  state.refreshResults = [
+    { kind: "detail", detail: { ...detailFixture, summaryState: "failed" }, gate },
+    { kind: "error", error: new Error("模型名不对") },
+    {
+      kind: "detail",
+      detail: { ...detailFixture, summaryState: "ready", activityNote: "在改登录页" },
+    },
+  ];
+  await using screen = await render(<Canvas width={1200} />, { router: "/" });
+  await screen.getByRole("button", { name: "改登录页" }).click();
+  const summary = () => document.querySelector('[data-detail-block="summary"]')!;
+  await vi.waitFor(() => expect(summary().textContent).toContain("正在写摘要"));
+  expect(summary().querySelector("[data-background-task-summary-retry]")).toBeNull();
+
+  release();
+  await vi.waitFor(() => expect(summary().textContent).toContain("摘要没写成"));
+  expect(summary().textContent).not.toContain("正在写摘要");
+  await page.getByRole("button", { name: "重试" }).click();
+  await vi.waitFor(() => expect(state.refreshCalls).toHaveLength(2));
+
+  // The second call itself errors: the same words, the same button.
+  await vi.waitFor(() => expect(summary().textContent).toContain("摘要没写成"));
+  await page.getByRole("button", { name: "重试" }).click();
+  await vi.waitFor(() => expect(state.refreshCalls).toHaveLength(3));
+  await vi.waitFor(() => expect(summary().textContent).toContain("在改登录页"));
+  expect(summary().textContent).not.toContain("摘要没写成");
+  expect(summary().querySelector("[data-background-task-summary-retry]")).toBeNull();
+});
+
+it("does not ask, and offers no 重试, without write permission", async () => {
+  setup({ subagents: [claudeNative()], children: [childRow] });
+  state.canRefresh = false;
+  state.detail = { ...detailFixture, summaryState: "failed" };
+  await using screen = await render(<Canvas width={1200} />, { router: "/" });
+  await screen.getByRole("button", { name: "改登录页" }).click();
+  const summary = () => document.querySelector('[data-detail-block="summary"]')!;
+  await vi.waitFor(() => expect(summary().textContent).toContain("摘要没写成"));
+  expect(state.refreshCalls).toEqual([]);
+  expect(summary().querySelector("[data-background-task-summary-retry]")).toBeNull();
+});
+
+it("shows the stored summary with no failure when the server does not know the RPC", async () => {
+  setup({ subagents: [claudeNative()], children: [childRow] });
+  state.detail = { ...detailFixture, summaryState: "ready", activityNote: "在改登录页" };
+  state.refreshResults = [
+    {
+      kind: "error",
+      error: { _tag: "RpcClientError", reason: { _tag: "RpcClientDefect" } },
+    },
+  ];
+  await using screen = await render(<Canvas width={1200} />, { router: "/" });
+  await screen.getByRole("button", { name: "改登录页" }).click();
+  await vi.waitFor(() => expect(state.refreshCalls).toHaveLength(1));
+  const summary = () => document.querySelector('[data-detail-block="summary"]')!;
+  await vi.waitFor(() => expect(summary().textContent).toContain("在改登录页"));
+  expect(summary().textContent).not.toContain("摘要没写成");
+  expect(summary().textContent).not.toContain("正在写摘要");
+  expect(summary().querySelector("[data-background-task-summary-retry]")).toBeNull();
 });
