@@ -19,6 +19,19 @@ export const isDefaultRepo = (slug: string): boolean => slug === DEFAULT_REPO;
 export const worktreeBranch = (repository: string, issueNumber: number): string =>
   `${isDefaultRepo(repository) ? "pipeline" : "local"}/${issueNumber}`;
 
+const SUBTASK_ID = /^[a-z0-9-]{1,40}$/;
+
+/**
+ * Remote branch of one subtask: `<root branch>.<taskId>`, one per subtask so siblings never
+ * share a ref. Throws when taskId is not `[a-z0-9-]{1,40}`; `.` keeps it off legacy `-slug` names.
+ */
+export const subtaskBranch = (repository: string, issueNumber: number, taskId: string): string => {
+  if (!SUBTASK_ID.test(taskId)) {
+    throw new Error(`invalid subtask taskId: ${JSON.stringify(taskId)}`);
+  }
+  return `${worktreeBranch(repository, issueNumber)}.${taskId}`;
+};
+
 /**
  * A branch this pipeline owns for the issue: the deterministic name or a legacy
  * `<prefix>/<issue>-<slug>` name from before the title was dropped. `<issue>-`
