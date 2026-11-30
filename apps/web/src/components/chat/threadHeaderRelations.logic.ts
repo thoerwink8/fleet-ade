@@ -66,6 +66,8 @@ export interface ThreadHeaderMenu {
   readonly merge: ThreadHeaderRelations["merge"] | null;
   /** Listed threads forked from this one; side chats and subagents are not forks. */
   readonly forks: ReadonlyArray<ThreadHeaderFork>;
+  /** Forks that were archived, listed apart so they do not crowd the live ones. */
+  readonly archivedForks: ReadonlyArray<ThreadHeaderFork>;
   /** Null when there is no agent session to disconnect. */
   readonly detach: { readonly disabled: boolean } | null;
 }
@@ -81,6 +83,8 @@ export function resolveThreadHeaderMenu(input: {
   readonly threadId: ThreadId;
   readonly projection: OrchestrationV2ThreadProjection | null;
   readonly shells: ReadonlyArray<ForkShell>;
+  /** Archived threads, from the archived snapshot; only their forks of this thread are used. */
+  readonly archivedShells: ReadonlyArray<ForkShell>;
   readonly isHidden: (threadId: ThreadId) => boolean;
   readonly titleOf: (threadId: ThreadId) => string | undefined;
   readonly merging: boolean;
@@ -88,22 +92,30 @@ export function resolveThreadHeaderMenu(input: {
   readonly detaching: boolean;
 }): ThreadHeaderMenu | null {
   const relations = resolveThreadHeaderRelations(input);
-  const forks = input.shells
-    .filter(
-      (shell) =>
-        isListedThreadLineage(shell.lineage) &&
-        (shell.forkedFrom?.type === "run"
-          ? shell.forkedFrom.threadId
-          : shell.lineage.parentThreadId) === input.threadId &&
-        !input.isHidden(shell.id),
-    )
-    .map((shell) => ({ threadId: shell.id, title: shell.title || "未命名会话" }));
+  const forksIn = (shells: ReadonlyArray<ForkShell>): ThreadHeaderFork[] =>
+    shells
+      .filter(
+        (shell) =>
+          isListedThreadLineage(shell.lineage) &&
+          (shell.forkedFrom?.type === "run"
+            ? shell.forkedFrom.threadId
+            : shell.lineage.parentThreadId) === input.threadId &&
+          !input.isHidden(shell.id),
+      )
+      .map((shell) => ({ threadId: shell.id, title: shell.title || "未命名会话" }));
+  const forks = forksIn(input.shells);
+  // A live copy is fresher than the archived snapshot, so it wins when both list a thread.
+  const archivedForks = forksIn(input.archivedShells).filter(
+    (fork) => !forks.some((live) => live.threadId === fork.threadId),
+  );
   const detach = input.canDetach ? { disabled: input.detaching } : null;
-  if (relations === null && forks.length === 0 && detach === null) return null;
+  if (relations === null && forks.length === 0 && archivedForks.length === 0 && detach === null)
+    return null;
   return {
     parent: relations?.parent ?? null,
     merge: relations?.merge ?? null,
     forks,
+    archivedForks,
     detach,
   };
 }

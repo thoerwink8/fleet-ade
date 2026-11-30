@@ -126,6 +126,7 @@ describe("resolveThreadHeaderMenu", () => {
       threadId: current,
       projection: projection([], null),
       shells: [],
+      archivedShells: [],
       isHidden: () => false,
       titleOf: () => "Source",
       merging: false,
@@ -193,6 +194,7 @@ describe("resolveThreadHeaderMenu", () => {
       parent: null,
       merge: null,
       forks: [],
+      archivedForks: [],
       detach: { disabled: false },
     });
   });
@@ -211,5 +213,33 @@ describe("resolveThreadHeaderMenu", () => {
     expect(result?.merge).toMatchObject({ runId: "run", disabled: false });
     expect(result?.forks).toHaveLength(1);
     expect(result?.detach).toEqual({ disabled: false });
+  });
+
+  it("lists archived forks apart from the live ones, with the same fork rules", () => {
+    const result = menu({
+      shells: [shell("live", { title: "Live" })],
+      archivedShells: [
+        shell("old", { title: "Old" }),
+        shell("oldViaRun", { parent: "elsewhere", forkedFromRun: current, title: "Old via run" }),
+        shell("oldSide", { sideChat: true }),
+        shell("oldSub", { relation: "subagent" }),
+        shell("oldOther", { parent: "elsewhere" }),
+        shell("oldHidden", { title: "Hidden" }),
+        shell("live", { title: "Live again" }),
+      ],
+      isHidden: (id) => id === "oldHidden",
+    });
+    expect(result?.forks).toEqual([{ threadId: "live", title: "Live" }]);
+    expect(result?.archivedForks).toEqual([
+      { threadId: "old", title: "Old" },
+      { threadId: "oldViaRun", title: "Old via run" },
+    ]);
+  });
+
+  it("shows the menu for a thread whose only forks are archived", () => {
+    expect(menu({ archivedShells: [shell("old")] })?.archivedForks).toEqual([
+      { threadId: "old", title: "T-old" },
+    ]);
+    expect(menu({ archivedShells: [] })).toBeNull();
   });
 });

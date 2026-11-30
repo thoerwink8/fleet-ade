@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   commandSucceeds: false,
   mergeCalls: [] as unknown[],
   shells: [] as unknown[],
+  archived: [] as unknown[],
 }));
 
 vi.mock(import("../../state/entities"), () => ({
@@ -18,6 +19,14 @@ vi.mock(import("../../state/entities"), () => ({
     ref === null ? null : { projection: state.projection }) as never,
   useThreadRelationshipShells: (() => state.shells) as never,
   useHiddenThreadKeys: (() => new Set()) as never,
+}));
+vi.mock(import("../../lib/archivedThreadsState"), () => ({
+  useArchivedThreadSnapshots: (() => ({
+    snapshots: [{ environmentId: "environment", snapshot: { threads: state.archived } }],
+    error: null,
+    isLoading: false,
+    refresh: () => {},
+  })) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: (() => async (input: unknown) => {
@@ -38,6 +47,7 @@ const threadId = ThreadId.make("fork");
 function setup() {
   state.commandSucceeds = false;
   state.mergeCalls = [];
+  state.archived = [];
   state.shells = [{ id: "source", title: "Source", lineage: forkLineage("source") }];
   state.projection = {
     thread: {
@@ -178,6 +188,32 @@ it("lists the forks of this thread without side chats and opens the one clicked"
 
   await vi.waitFor(() => {
     expect(screen.router?.state.location.pathname).toBe("/environment/child-a");
+  });
+});
+
+it("folds archived forks under 已归档 N and opens the one clicked", async () => {
+  setup();
+  const archivedFork = (id: string, title: string) => ({
+    id,
+    title,
+    lineage: forkLineage("fork"),
+    forkedFrom: null,
+  });
+  state.archived = [archivedFork("old-a", "Shelved idea"), archivedFork("old-b", "Dropped path")];
+  await using screen = await render(header(), { router: "/environment/fork" });
+
+  await screen.getByRole("button", { name: "会话关系" }).click();
+  const fold = page.getByRole("menuitem", { name: "已归档 2" });
+  await expect.element(fold).toBeVisible();
+  await expect
+    .element(page.getByRole("menuitem", { name: "Shelved idea" }))
+    .not.toBeInTheDocument();
+  await fold.click();
+  await expect.element(page.getByRole("menuitem", { name: "Dropped path" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Shelved idea" }).click();
+
+  await vi.waitFor(() => {
+    expect(screen.router?.state.location.pathname).toBe("/environment/old-a");
   });
 });
 
