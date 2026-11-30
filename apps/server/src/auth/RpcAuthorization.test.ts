@@ -14,6 +14,7 @@ import {
   AuthSourceControlWriteScope,
   AuthTerminalReadScope,
   AuthTerminalOperateScope,
+  EnvironmentAuthorizationError,
   ORCHESTRATION_V2_WS_METHODS,
   clientRpcRequiredScopes,
   WS_METHODS,
@@ -29,6 +30,8 @@ import * as RpcTest from "effect/rpc/RpcTest";
 
 import { RPC_REQUIRED_SCOPES, requiredScopeForRpcMethod } from "./RpcAuthorization.ts";
 import * as RpcAuthorization from "./RpcAuthorization.ts";
+const decodeAuthorizationError = Schema.decodeUnknownEffect(EnvironmentAuthorizationError);
+const encodeAuthorizationError = Schema.encodeUnknownEffect(EnvironmentAuthorizationError);
 
 describe("RPC authorization scopes", () => {
   it("declares exactly one scope for every RPC in the server group", () => {
@@ -304,6 +307,80 @@ it.effect("requires operate permission to tidy command speech", () =>
       }).pipe(Effect.flip),
     ).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
     expect(handled).toBe(false);
+  }),
+);
+it.effect("requires operate permission to refresh a child summary", () =>
+  Effect.gen(function* () {
+    const method = ORCHESTRATION_V2_WS_METHODS.refreshChildSummary;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+      ),
+    );
+    let handled = 0;
+    const handlers = group.toLayerHandler(method, () =>
+      Effect.sync(() => {
+        handled += 1;
+        return {
+          threadId: ThreadId.make("child"),
+          parentThreadId: ThreadId.make("parent"),
+          revision: 1,
+          phase: "在做" as const,
+          reason: "在跑",
+          conclusion: null,
+          needsYou: false,
+          activity: "",
+          goalSummary: "",
+          grandchildCount: 0,
+          grandchildNote: null,
+          createdAtMs: 0,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          goal: "",
+          avoid: "",
+          files: [],
+          latestCommand: null,
+          branch: null,
+          commit: null,
+          prNumber: null,
+          outlook: null,
+          handback: null,
+          summaryState: "none" as const,
+          activityNote: null,
+          drift: null,
+          summaryFailure: null,
+        };
+      }),
+    );
+    const input = { threadId: "child" };
+    expect(clientRpcRequiredScopes(method, input)).toEqual([AuthOrchestrationOperateScope]);
+
+    const readOnly = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.mergeAll(handlers, RpcAuthorization.layer([AuthOrchestrationReadScope])),
+      ),
+    );
+    const rejected = yield* readOnly[method]({ threadId: ThreadId.make("child") }).pipe(
+      Effect.flip,
+    );
+    expect(rejected).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
+    // The wire shape is part of the contract: the error must survive the schema's encode and decode.
+    const roundTripped = yield* decodeAuthorizationError(yield* encodeAuthorizationError(rejected));
+    expect(roundTripped).toMatchObject({
+      _tag: "EnvironmentAuthorizationError",
+      requiredPermission: AuthOrchestrationOperateScope,
+    });
+    expect(handled).toBe(0);
+
+    const operating = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.mergeAll(handlers, RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+      ),
+    );
+    expect(yield* operating[method]({ threadId: ThreadId.make("child") })).toMatchObject({
+      threadId: "child",
+      summaryState: "none",
+    });
+    expect(handled).toBe(1);
   }),
 );
 

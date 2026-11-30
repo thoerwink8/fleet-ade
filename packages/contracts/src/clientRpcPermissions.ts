@@ -63,6 +63,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [ORCHESTRATION_V2_WS_METHODS.markChildDriftFalsePositive]: AuthOrchestrationOperateScope,
   // Tidy can spend the configured model and writes the speech row.
   [ORCHESTRATION_V2_WS_METHODS.commandTidySpeech]: AuthOrchestrationOperateScope,
+  // Refresh spends the configured model on demand, as tidy does.
+  [ORCHESTRATION_V2_WS_METHODS.refreshChildSummary]: AuthOrchestrationOperateScope,
   // Force stop kills agent processes, as Stop on a terminal does.
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: AuthOrchestrationOperateScope,
   [WS_METHODS.peerLinksLink]: AuthAccessWriteScope,
