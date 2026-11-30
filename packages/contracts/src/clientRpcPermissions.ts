@@ -21,6 +21,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Moves the coordinator and seals its session here, as stopping a thread does.
   [WS_METHODS.fleetCoordinatorHandover]: AuthOrchestrationOperateScope,
   [WS_METHODS.fleetCoordinatorTakeover]: AuthOrchestrationOperateScope,
+  // Cancels or reassigns work on fleet machines, as the coordinator handover moves it.
+  [WS_METHODS.fleetTaskStop]: AuthOrchestrationOperateScope,
+  [WS_METHODS.fleetTaskRedispatch]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,
   [WS_METHODS.serverPreviewStorageCleanup]: AuthSettingsWriteScope,
   // Restarts the server, as an update does.

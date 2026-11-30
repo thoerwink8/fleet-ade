@@ -331,6 +331,10 @@
       "types": "./src/state/fleetCoordinator.ts",
       "default": "./src/state/fleetCoordinator.ts"
     },
+    "./state/fleet-task-control": {
+      "types": "./src/state/fleetTaskControl.ts",
+      "default": "./src/state/fleetTaskControl.ts"
+    },
     "./state/thread-relationships": {
       "types": "./src/state/threadRelationships.ts",
       "default": "./src/state/threadRelationships.ts"
