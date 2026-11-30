@@ -63,13 +63,7 @@ const presence = (environmentId: string, sequence = 1) =>
 const rowOf = (taskId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    return (yield* sql<{
-      readonly attempt: number;
-      readonly holder_environment: string | null;
-      readonly claimed_by: string;
-    }>`
-      SELECT attempt, holder_environment, claimed_by FROM node_claims WHERE task_id = ${taskId}
-    `)[0]!;
+    return (yield* sql`SELECT * FROM node_claims WHERE task_id = ${taskId}`)[0]!;
   });
 
 const assign = (
@@ -126,6 +120,18 @@ it.effect("两个写入方拿同一份快照：一个派出去，另一个回 st
     const row = yield* rowOf("child");
     assert.strictEqual(row.attempt, 2);
     assert.strictEqual(row.holder_environment, "machine-b");
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("快照的 fencing 或 picked_up 变化后不能覆盖", () =>
+  Effect.gen(function* () {
+    const snapshot = yield* seedExpiredSubtask;
+    const sql = yield* SqlClient.SqlClient;
+    yield* presence("machine-b");
+    yield* sql`UPDATE node_claims SET picked_up = 1 WHERE task_id = 'child'`;
+    assert.strictEqual((yield* assign(snapshot, { activeLeaseCap: 4 })).outcome, "stale");
+    yield* sql`UPDATE node_claims SET picked_up = 0, fencing = 'changed' WHERE task_id = 'child'`;
+    assert.strictEqual((yield* assign(snapshot, { activeLeaseCap: 4 })).outcome, "stale");
   }).pipe(Effect.provide(ledgerLayer)),
 );
 

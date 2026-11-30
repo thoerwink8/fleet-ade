@@ -78,6 +78,7 @@ export const writeAssignmentAttempt = Effect.fn("FleetTasks.writeAssignmentAttem
       AND lease_until = ${row.lease_until}
       AND task_status = ${row.task_status}
       AND parent_task_id IS ${row.parent_task_id}
+      AND fencing IS ${row.fencing} AND picked_up = ${row.picked_up}
       AND NOT (state = 'running' AND lease_until > ${nowIso})
     RETURNING attempt
   `;
