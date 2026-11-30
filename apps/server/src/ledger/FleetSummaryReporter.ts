@@ -42,6 +42,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as FleetSummary from "./FleetSummary.ts";
+import * as FleetTaskPickups from "./FleetTaskPickups.ts";
 
 const SentFields = Schema.Struct({
   title: Schema.String,
@@ -214,6 +215,33 @@ const make = Effect.gen(function* () {
     a.lastProgress === b.lastProgress &&
     a.branch === b.branch &&
     a.commit === b.commit;
+
+  // Heartbeats declare the repositories local projects resolve to. A project
+  // without owner/name cannot match the coordinator's claim rows, so it declares
+  // nothing; a failed scan declares nothing rather than everything.
+  const declaredRepos = Effect.fn("FleetSummaryReporter.declaredRepos")(function* () {
+    if (Option.isNone(projects)) return [];
+    const repos = new Set<string>();
+    let cursor = 0;
+    for (;;) {
+      const page = yield* projects.value
+        .listPage({ cursor, limit: 50 })
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("fleet heartbeat project scan failed", { error }).pipe(
+              Effect.as({ projects: [] as const, nextCursor: null }),
+            ),
+          ),
+        );
+      for (const project of page.projects) {
+        const identity = project.repositoryIdentity;
+        if (identity?.owner === undefined || identity.name === undefined) continue;
+        repos.add(`${identity.owner}/${identity.name}`);
+      }
+      if (page.nextCursor === null) return [...repos];
+      cursor = page.nextCursor;
+    }
+  });
 
   // Self-coordination writes this environment's own summary; remote ones go over the link.
   const sendReport = (entry: TrackedTask, input: FleetSummaryReportInput) => {
@@ -626,16 +654,32 @@ const make = Effect.gen(function* () {
               sequence += 1;
               // Read once per round: the newest term this machine knows rides every
               // heartbeat so the coordinator can refuse renewals it lost the term for.
-              const term = yield* coordinatorTerms.read(CoordinatorTerm.FLEET_TERM_KEY).pipe(
-                Effect.map((snapshot) => snapshot.term),
-                // A term-read failure must not stop renewals: the coordinator still
-                // fences its own writes, and an older client never carried a term.
-                Effect.catch((error) =>
-                  Effect.logWarning("fleet heartbeat term read failed", {
-                    message: error.message,
-                  }).pipe(Effect.as(undefined)),
-                ),
-              );
+              const termSnapshot = yield* coordinatorTerms
+                .read(CoordinatorTerm.FLEET_TERM_KEY)
+                .pipe(
+                  // A term-read failure must not stop renewals: the coordinator still
+                  // fences its own writes, and an older client never carried a term.
+                  Effect.catch((error) =>
+                    Effect.logWarning("fleet heartbeat term read failed", {
+                      message: error.message,
+                    }).pipe(Effect.as(undefined)),
+                  ),
+                );
+              const term = termSnapshot?.term;
+              // The fleet coordinator gets a heartbeat even with nothing tracked:
+              // the accepts declaration is the only way it can hand this machine
+              // a subtask. Term 0 has no coordinator yet, so nobody is told.
+              if (
+                termSnapshot !== undefined &&
+                termSnapshot.term > 0 &&
+                termSnapshot.coordinatorId !== null &&
+                !coordinators.has(EnvironmentId.make(termSnapshot.coordinatorId))
+              ) {
+                coordinators.set(EnvironmentId.make(termSnapshot.coordinatorId), []);
+              }
+              const accepts = {
+                repos: coordinators.size === 0 ? [] : yield* declaredRepos(),
+              };
               yield* Effect.forEach(
                 coordinators,
                 ([environmentId, tasks]) => {
@@ -656,7 +700,12 @@ const make = Effect.gen(function* () {
                         ]
                       : [],
                   );
-                  const input = { sequence, leases, ...(term === undefined ? {} : { term }) };
+                  const input = {
+                    sequence,
+                    leases,
+                    accepts,
+                    ...(term === undefined ? {} : { term }),
+                  };
                   const send: Effect.Effect<
                     FleetClaimHeartbeatResult,
                     FleetClaimsError | OrchestratorMcpFailure
@@ -673,42 +722,59 @@ const make = Effect.gen(function* () {
                   return send.pipe(
                     Effect.timeout("20 seconds"),
                     Effect.tap((result) =>
-                      Effect.forEach(
-                        result.results,
-                        (item) => {
-                          if (item.outcome === "renewed") return Effect.void;
-                          const entry = tasks.find(
-                            (task) =>
-                              task.repo === item.repo &&
-                              task.issue === item.issue &&
-                              task.taskId === item.taskId &&
-                              task.attempt === item.attempt,
+                      Effect.gen(function* () {
+                        for (const assignment of result.assignments ?? []) {
+                          yield* FleetTaskPickups.record(sql, environmentId, assignment).pipe(
+                            // A record failure stays pending: the same assignment
+                            // rides the next receipt while this lease is live.
+                            Effect.catch((error) =>
+                              Effect.logWarning("fleet pickup record failed", {
+                                environmentId,
+                                repo: assignment.repo,
+                                issue: assignment.issue,
+                                taskId: assignment.taskId,
+                                error,
+                              }),
+                            ),
                           );
-                          if (entry === undefined) return Effect.void;
-                          return Effect.gen(function* () {
-                            const key = keyFor(entry.threadId, entry.coordinator);
-                            if (pendingTracks.has(key)) return;
-                            const current = (yield* Ref.get(tracked)).get(key);
-                            if (
-                              current === undefined ||
-                              current.deleting ||
-                              current.lost ||
-                              current.finishing ||
-                              current.kind !== entry.kind ||
-                              current.repo !== entry.repo ||
-                              current.issue !== entry.issue ||
-                              current.taskId !== entry.taskId ||
-                              current.attempt !== entry.attempt ||
-                              current.fencing !== entry.fencing
-                            )
-                              return;
-                            const lost = { ...current, lost: true };
-                            yield* persist(lost);
-                            yield* Ref.update(tracked, (items) => new Map(items).set(key, lost));
-                          });
-                        },
-                        { discard: true },
-                      ),
+                        }
+                        yield* Effect.forEach(
+                          result.results,
+                          (item) => {
+                            if (item.outcome === "renewed") return Effect.void;
+                            const entry = tasks.find(
+                              (task) =>
+                                task.repo === item.repo &&
+                                task.issue === item.issue &&
+                                task.taskId === item.taskId &&
+                                task.attempt === item.attempt,
+                            );
+                            if (entry === undefined) return Effect.void;
+                            return Effect.gen(function* () {
+                              const key = keyFor(entry.threadId, entry.coordinator);
+                              if (pendingTracks.has(key)) return;
+                              const current = (yield* Ref.get(tracked)).get(key);
+                              if (
+                                current === undefined ||
+                                current.deleting ||
+                                current.lost ||
+                                current.finishing ||
+                                current.kind !== entry.kind ||
+                                current.repo !== entry.repo ||
+                                current.issue !== entry.issue ||
+                                current.taskId !== entry.taskId ||
+                                current.attempt !== entry.attempt ||
+                                current.fencing !== entry.fencing
+                              )
+                                return;
+                              const lost = { ...current, lost: true };
+                              yield* persist(lost);
+                              yield* Ref.update(tracked, (items) => new Map(items).set(key, lost));
+                            });
+                          },
+                          { discard: true },
+                        );
+                      }),
                     ),
                     Effect.catch((error) =>
                       Effect.logWarning("fleet heartbeat failed", {

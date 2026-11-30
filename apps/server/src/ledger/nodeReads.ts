@@ -10,6 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as NodeClaims from "./nodeClaims.ts";
 import * as Notes from "./notes.ts";
+import * as FleetTaskPickups from "./FleetTaskPickups.ts";
 
 /** Same gap the old node report and session posts used, on two separate slots. */
 const GAP_MS = 20_000;
@@ -90,6 +91,8 @@ export const migrate = Effect.gen(function* () {
       PRIMARY KEY (repo, issue, task_id)
     )
   `;
+      yield* FleetTaskPickups.migrate;
+
       yield* sql`
     CREATE TABLE IF NOT EXISTS fleet_summary_meta (
       id INTEGER PRIMARY KEY CHECK (id = 1),
