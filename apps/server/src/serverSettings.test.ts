@@ -629,6 +629,35 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("turns an assist row off after it was given its own model, and keeps it off", () =>
+    Effect.gen(function* () {
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const modelSelection = createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.4-mini");
+      const projectId = ProjectId.make("project-a");
+
+      yield* serverSettings.updateSettings({
+        commandAssist: { activity: { enabled: true, modelSelection } },
+      });
+      yield* serverSettings.updateSettings({
+        commandAssist: { activity: { enabled: false, modelSelection } },
+        projectSettingsOverrides: {
+          [projectId]: { commandAssist: { activity: { enabled: false, modelSelection } } },
+        },
+      });
+
+      const persisted = JSON.parse(yield* fileSystem.readFileString(serverConfig.settingsPath));
+      assert.deepEqual(persisted.commandAssist.activity, { enabled: false, modelSelection });
+      const reloaded = yield* serverSettings.getSettings;
+      assert.isFalse(reloaded.commandAssist.activity?.enabled);
+      assert.deepEqual(reloaded.commandAssist.activity?.modelSelection, modelSelection);
+      assert.isFalse(
+        reloaded.projectSettingsOverrides[projectId]?.commandAssist?.activity?.enabled,
+      );
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("keeps an external settings edit that the watcher has not reloaded yet", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

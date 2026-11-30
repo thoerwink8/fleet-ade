@@ -346,7 +346,11 @@ it.layer(NodeServices.layer)("writeFileStringAtomically", (it) => {
 
       yield* writeFileStringAtomically({ filePath: link, contents: "after" });
 
-      assert.strictEqual(yield* fs.readLink(link), "../config/settings.json");
+      // Windows rewrites "/" to "\" when it creates the link, so compare normalized.
+      assert.strictEqual(
+        path.normalize(yield* fs.readLink(link)),
+        path.normalize("../config/settings.json"),
+      );
       assert.strictEqual(yield* fs.readFileString(destination), "after");
     }),
   );
