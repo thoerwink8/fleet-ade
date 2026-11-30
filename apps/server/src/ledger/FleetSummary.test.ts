@@ -1020,7 +1020,7 @@ it.effect("旧库没有 attempt 列：迁移后补列，旧行照常读，新上
   ),
 );
 
-const snapshotRows = (summary: FleetSummary.FleetSummary["Type"]) =>
+const snapshotRows = (summary: FleetSummary.FleetSummary["Service"]) =>
   Effect.gen(function* () {
     const snapshot = yield* first(yield* summary.subscribe({}));
     if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
