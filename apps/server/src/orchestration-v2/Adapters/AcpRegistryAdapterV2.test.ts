@@ -12,6 +12,7 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
+  type TurnTokenUsage,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Queue from "effect/Queue";
@@ -27,6 +28,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
+import type { Usage } from "effect-acp/compat";
 
 import { resolveSelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
 import type { ProviderReplayGate } from "@t3tools/provider-testing/replayGate";
@@ -182,11 +184,12 @@ const registryFrames = {
       state: "running",
     }),
   ],
-  idle: (stopReason: string) =>
+  idle: (stopReason: string, usage?: Usage) =>
     registryFrames.update(REGISTRY_ROOT_SESSION, {
       sessionUpdate: "state_update",
       state: "idle",
       stopReason,
+      ...(usage === undefined ? {} : { usage }),
     }),
   closeRequest: {
     type: "expect_outbound",
@@ -415,6 +418,330 @@ describe("AcpRegistryAdapterV2", () => {
       assert.isNull(row?.reasoningTokens);
       assert.isNull(row?.durationMs);
       assert.isNull(row?.reportedCostUsd);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  const fullPromptUsage = {
+    totalTokens: 140,
+    inputTokens: 100,
+    outputTokens: 40,
+    thoughtTokens: 10,
+    cachedReadTokens: 30,
+    cachedWriteTokens: 5,
+  } satisfies Usage;
+  const partialPromptUsage = {
+    totalTokens: 100,
+    inputTokens: 80,
+    outputTokens: 20,
+  } satisfies Usage;
+  const recordedPromptUsage = (usage: Usage) =>
+    Effect.gen(function* () {
+      const session = yield* openRegistryReplaySession([
+        ...acpFrames.open,
+        ...acpFrames.prompt(1),
+        acpFrames.idle("end_turn", usage),
+        acpFrames.closeRequest,
+        acpFrames.closed,
+      ]);
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const seen = yield* session.until((event) => event.type === "turn.terminal");
+      const rows = seen.flatMap((event) =>
+        event.type === "turn_usage.recorded" ? [event.usage] : [],
+      );
+      assert.lengthOf(rows, 1);
+      const [row] = rows;
+      if (row === undefined) throw new Error("expected a usage row");
+      const turn = seen.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.equal(turn?.type, "provider_turn.updated");
+      if (turn?.type !== "provider_turn.updated") throw new Error("expected a completed turn");
+      return { row, snapshot: turn.providerTurn.turnTokenUsage };
+    });
+  const assertTurnTokenUsageMatchesRow = (recorded: {
+    readonly row: {
+      readonly uncachedInputTokens: number | null;
+      readonly cachedInputTokens: number | null;
+      readonly cacheCreationTokens: number | null;
+      readonly outputTokens: number | null;
+    };
+    readonly snapshot: TurnTokenUsage | undefined;
+  }) => {
+    assert.equal(recorded.snapshot?.usageStatus, "complete");
+    assert.equal(
+      (recorded.row.uncachedInputTokens ?? 0) +
+        (recorded.row.cachedInputTokens ?? 0) +
+        (recorded.row.cacheCreationTokens ?? 0),
+      recorded.snapshot?.inputTokens,
+    );
+    assert.equal(recorded.snapshot?.outputTokens, recorded.row.outputTokens);
+  };
+
+  it.effect("records ACP prompt usage with cache counted inside input", () =>
+    Effect.gen(function* () {
+      const { row, snapshot } = yield* recordedPromptUsage(fullPromptUsage);
+      assert.equal(row.granularity, "turn");
+      assert.isNull(row.model);
+      assert.equal(row.uncachedInputTokens, 65);
+      assert.equal(row.cachedInputTokens, 30);
+      assert.equal(row.cacheCreationTokens, 5);
+      assert.equal(row.outputTokens, 50);
+      assert.equal(row.reasoningTokens, 10);
+      assert.isNull(row.durationMs);
+      assert.isNull(row.reportedCostUsd);
+      assert.equal(snapshot?.inputTokens, 100);
+      assert.equal(snapshot?.cachedInputTokens, 30);
+      assert.equal(snapshot?.cacheCreationTokens, 5);
+      assert.equal(snapshot?.reasoningTokens, 10);
+      assert.equal(snapshot?.outputTokens, 50);
+      assertTurnTokenUsageMatchesRow({ row, snapshot });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stores omitted ACP prompt usage fields as null", () =>
+    Effect.gen(function* () {
+      const { row, snapshot } = yield* recordedPromptUsage(partialPromptUsage);
+      assert.equal(row.uncachedInputTokens, 80);
+      assert.isNull(row.cachedInputTokens);
+      assert.isNull(row.cacheCreationTokens);
+      assert.equal(row.outputTokens, 20);
+      assert.isNull(row.reasoningTokens);
+      assert.equal(snapshot?.inputTokens, 80);
+      assert.notProperty(snapshot, "cachedInputTokens");
+      assert.notProperty(snapshot, "cacheCreationTokens");
+      assert.notProperty(snapshot, "reasoningTokens");
+      assertTurnTokenUsageMatchesRow({ row, snapshot });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // Anthropic shape: input excludes both cache counters, total is the four-way sum.
+  const anthropicPromptUsage = {
+    totalTokens: 52403,
+    inputTokens: 3,
+    outputTokens: 400,
+    cachedReadTokens: 50000,
+    cachedWriteTokens: 2000,
+  } satisfies Usage;
+  // Input excludes cache and output excludes reasoning, so the total counts both.
+  const cacheAndReasoningSeparateUsage = {
+    totalTokens: 115,
+    inputTokens: 20,
+    outputTokens: 10,
+    thoughtTokens: 5,
+    cachedReadTokens: 80,
+  } satisfies Usage;
+  // claude-agent-acp sessionUsage (v0.101.0 src/acp-agent.ts): total sums the four
+  // counters and input excludes cache. Numbers observed in its issue 390, turn 1.
+  const claudeAgentAcpPromptUsage = {
+    totalTokens: 42678,
+    inputTokens: 3,
+    outputTokens: 22,
+    cachedReadTokens: 0,
+    cachedWriteTokens: 42653,
+  } satisfies Usage;
+  // codex-acp toPromptUsage (src/TokenCount.ts): input is the fresh count, output
+  // already includes reasoning, total sums fresh input, output and both cache counters.
+  const codexAcpPromptUsage = {
+    totalTokens: 1200,
+    inputTokens: 600,
+    outputTokens: 200,
+    thoughtTokens: 50,
+    cachedReadTokens: 400,
+    cachedWriteTokens: 0,
+  } satisfies Usage;
+  // gemini-cli buildPromptResponse (packages/cli/src/acp/acpSession.ts): input is the
+  // prompt count, which includes cached content, and total is prompt plus candidates.
+  const geminiCliPromptUsage = {
+    totalTokens: 1050,
+    inputTokens: 1000,
+    outputTokens: 50,
+    thoughtTokens: 30,
+    cachedReadTokens: 800,
+  } satisfies Usage;
+  const unmatchedPromptUsage = {
+    totalTokens: 999,
+    inputTokens: 10,
+    outputTokens: 5,
+    cachedReadTokens: 3,
+  } satisfies Usage;
+  // input+output+thought and input+output+cached are both 19, so the two readings disagree.
+  const ambiguousPromptUsage = {
+    totalTokens: 19,
+    inputTokens: 10,
+    outputTokens: 5,
+    thoughtTokens: 4,
+    cachedReadTokens: 4,
+  } satisfies Usage;
+  const assertNoUsablePromptUsage = (recorded: {
+    readonly row: {
+      readonly uncachedInputTokens: number | null;
+      readonly cachedInputTokens: number | null;
+      readonly cacheCreationTokens: number | null;
+      readonly outputTokens: number | null;
+      readonly reasoningTokens: number | null;
+    };
+    readonly snapshot: TurnTokenUsage | undefined;
+  }) => {
+    assert.isNull(recorded.row.uncachedInputTokens);
+    assert.isNull(recorded.row.cachedInputTokens);
+    assert.isNull(recorded.row.cacheCreationTokens);
+    assert.isNull(recorded.row.outputTokens);
+    assert.isNull(recorded.row.reasoningTokens);
+    assert.equal(recorded.snapshot?.usageStatus, "unavailable");
+  };
+
+  it.effect("reconstructs input when a frame's total excludes its cache counters", () =>
+    Effect.gen(function* () {
+      const { row, snapshot } = yield* recordedPromptUsage(anthropicPromptUsage);
+      assert.equal(row.uncachedInputTokens, 3);
+      assert.equal(row.cachedInputTokens, 50000);
+      assert.equal(row.cacheCreationTokens, 2000);
+      assert.equal(row.outputTokens, 400);
+      assert.isNull(row.reasoningTokens);
+      assert.equal(snapshot?.inputTokens, 52003);
+      assert.equal(snapshot?.outputTokens, 400);
+      assert.equal(snapshot?.cachedInputTokens, 50000);
+      assert.equal(snapshot?.cacheCreationTokens, 2000);
+      assert.notProperty(snapshot, "reasoningTokens");
+      assertTurnTokenUsageMatchesRow({ row, snapshot });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stores a frame counting thought in its total but not its output as null", () =>
+    Effect.gen(function* () {
+      assertNoUsablePromptUsage(yield* recordedPromptUsage(cacheAndReasoningSeparateUsage));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stores a frame whose total matches no convention as null", () =>
+    Effect.gen(function* () {
+      assertNoUsablePromptUsage(yield* recordedPromptUsage(unmatchedPromptUsage));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stores a frame whose totals match two conventions as null", () =>
+    Effect.gen(function* () {
+      assertNoUsablePromptUsage(yield* recordedPromptUsage(ambiguousPromptUsage));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("records claude-agent-acp usage with cache excluded from input", () =>
+    Effect.gen(function* () {
+      const { row, snapshot } = yield* recordedPromptUsage(claudeAgentAcpPromptUsage);
+      assert.equal(row.uncachedInputTokens, 3);
+      assert.equal(row.cachedInputTokens, 0);
+      assert.equal(row.cacheCreationTokens, 42653);
+      assert.equal(row.outputTokens, 22);
+      assert.isNull(row.reasoningTokens);
+      assert.equal(snapshot?.inputTokens, 42656);
+      assertTurnTokenUsageMatchesRow({ row, snapshot });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("records codex-acp usage with reasoning counted inside output", () =>
+    Effect.gen(function* () {
+      const { row, snapshot } = yield* recordedPromptUsage(codexAcpPromptUsage);
+      assert.equal(row.uncachedInputTokens, 600);
+      assert.equal(row.cachedInputTokens, 400);
+      assert.equal(row.cacheCreationTokens, 0);
+      assert.equal(row.outputTokens, 200);
+      assert.equal(row.reasoningTokens, 50);
+      assert.equal(snapshot?.inputTokens, 1000);
+      assert.equal(snapshot?.outputTokens, 200);
+      assertTurnTokenUsageMatchesRow({ row, snapshot });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("records gemini-cli usage with cache counted inside input", () =>
+    Effect.gen(function* () {
+      const { row, snapshot } = yield* recordedPromptUsage(geminiCliPromptUsage);
+      assert.equal(row.uncachedInputTokens, 200);
+      assert.equal(row.cachedInputTokens, 800);
+      assert.isNull(row.cacheCreationTokens);
+      assert.equal(row.outputTokens, 80);
+      assert.equal(row.reasoningTokens, 30);
+      assert.equal(snapshot?.inputTokens, 1000);
+      assert.equal(snapshot?.outputTokens, 80);
+      assertTurnTokenUsageMatchesRow({ row, snapshot });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // A thinking frame whose thoughts exceed its candidates cannot be one where
+  // output already contains them, so the stored output gains the thought share.
+  const thinkingGeminiCliUsage = {
+    totalTokens: 12200,
+    inputTokens: 12000,
+    outputTokens: 200,
+    thoughtTokens: 1500,
+    cachedReadTokens: 8000,
+  } satisfies Usage;
+  // cached=0 makes input+output identical for cache-inside and cache-outside
+  // readings while their stored outputs differ, so nothing may be guessed.
+  const thoughtInsideOutsideCollisionUsage = {
+    totalTokens: 1050,
+    inputTokens: 1000,
+    outputTokens: 50,
+    thoughtTokens: 30,
+  } satisfies Usage;
+  // Cache counters larger than input can only fit inside it, so no cache-inside
+  // reading may compete and input+output=403 matches nothing.
+  const cacheExceedsInputUsage = {
+    totalTokens: 403,
+    inputTokens: 3,
+    outputTokens: 400,
+    cachedReadTokens: 50000,
+    cachedWriteTokens: 2000,
+  } satisfies Usage;
+
+  it.effect("counts thoughts inside output when they exceed the frame's output", () =>
+    Effect.gen(function* () {
+      const { row, snapshot } = yield* recordedPromptUsage(thinkingGeminiCliUsage);
+      assert.equal(row.uncachedInputTokens, 4000);
+      assert.equal(row.cachedInputTokens, 8000);
+      assert.isNull(row.cacheCreationTokens);
+      assert.equal(row.outputTokens, 1700);
+      assert.equal(row.reasoningTokens, 1500);
+      assert.equal(snapshot?.inputTokens, 12000);
+      assert.equal(snapshot?.outputTokens, 1700);
+      assert.equal(snapshot?.reasoningTokens, 1500);
+      assertTurnTokenUsageMatchesRow({ row, snapshot });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stores a frame readable as thought inside or outside output as null", () =>
+    Effect.gen(function* () {
+      assertNoUsablePromptUsage(yield* recordedPromptUsage(thoughtInsideOutsideCollisionUsage));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stores a frame whose cache counters exceed input as null", () =>
+    Effect.gen(function* () {
+      assertNoUsablePromptUsage(yield* recordedPromptUsage(cacheExceedsInputUsage));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // No cache counters at all: only the input-includes-cache readings compete, and
+  // without the thought premise the input-excludes-cache reading would match too.
+  const cachelessThoughtfulUsage = {
+    totalTokens: 15,
+    inputTokens: 10,
+    outputTokens: 5,
+    thoughtTokens: 20,
+  } satisfies Usage;
+
+  it.effect("counts thoughts inside output for a frame without cache counters", () =>
+    Effect.gen(function* () {
+      const { row, snapshot } = yield* recordedPromptUsage(cachelessThoughtfulUsage);
+      assert.equal(row.uncachedInputTokens, 10);
+      assert.isNull(row.cachedInputTokens);
+      assert.isNull(row.cacheCreationTokens);
+      assert.equal(row.outputTokens, 25);
+      assert.equal(row.reasoningTokens, 20);
+      assert.equal(snapshot?.inputTokens, 10);
+      assert.equal(snapshot?.outputTokens, 25);
+      assert.equal(snapshot?.reasoningTokens, 20);
+      assertTurnTokenUsageMatchesRow({ row, snapshot });
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
