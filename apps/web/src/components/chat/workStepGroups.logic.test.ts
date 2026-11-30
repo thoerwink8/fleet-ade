@@ -290,6 +290,36 @@ describe("a failed step stays in its group and is counted", () => {
     expect(stepIds(rows)).toEqual(["bad"]);
   });
 
+  it("counts the failure in the title in every tool-visibility mode", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        userEntry,
+        codexCommand("c1", "2026-01-01T00:00:02Z"),
+        statusCommand("bad", "2026-01-01T00:00:03Z", "failed"),
+        codexCommand("c2", "2026-01-01T00:00:04Z"),
+        assistant("final", "2026-01-01T00:01:30Z"),
+      ] as never,
+      latestRun: {
+        runId: RUN,
+        status: "completed" as const,
+        startedAt: "2026-01-01T00:00:00Z",
+        completedAt: "2026-01-01T00:01:31Z",
+        turnEnded: true,
+      },
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      semanticWorkStream: false,
+      expandedRunIds: new Set([RUN]),
+    });
+    expect(toggles(rows)).toHaveLength(1);
+    expect(toggles(rows)[0]).toMatchObject({
+      summary: "运行了 3 条命令，1 条失败",
+      failedSteps: [{ id: "bad" }],
+    });
+  });
+
   it("leaves a clean group without a failure count", () => {
     const rows = finished([
       userEntry,

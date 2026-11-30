@@ -358,11 +358,6 @@ export const TIMELINE_MINIMAP_TARGET_OFFSET = 24;
 const TIMELINE_MINIMAP_MAX_HEIGHT_CSS = "max(4rem, calc(100% - 14.75rem))";
 const TIMELINE_MINIMAP_PERSISTENT_GUTTER = 48;
 
-export interface WorkGroupScrollAnchor {
-  readonly entryId: string;
-  readonly offset: number;
-}
-
 interface TimelineEndState {
   readonly isAtEnd?: boolean;
   readonly isNearEnd?: boolean;
@@ -1938,10 +1933,7 @@ export function deriveMessagesTimelineRows(input: {
             createdAt: activeWorkAnchor.createdAt,
             entry: (latestRunningToolEntry ?? latestVisibleToolEntry).entry,
             groupedEntries: orderStepsByStart(visibleActiveToolEntries.map((entry) => entry.entry)),
-            failedSteps:
-              input.semanticWorkStream === true
-                ? failedActionSteps(visibleActiveToolEntries.map((entry) => entry.entry))
-                : [],
+            failedSteps: failedActionSteps(visibleActiveToolEntries.map((entry) => entry.entry)),
             runId: foldKeyFor(latestVisibleToolEntry),
             groupId,
             expanded: input.expandedWorkGroupIds?.has(groupId) ?? false,
@@ -2288,8 +2280,7 @@ export function deriveMessagesTimelineRows(input: {
             createdAt: timelineEntry.createdAt,
             entry: latestActiveToolEntry,
             groupedEntries: visibleGroupedEntries,
-            failedSteps:
-              input.semanticWorkStream === true ? failedActionSteps(visibleGroupedEntries) : [],
+            failedSteps: failedActionSteps(visibleGroupedEntries),
             runId: foldKeyFor(timelineEntry),
             groupId,
             expanded,
@@ -2363,16 +2354,14 @@ export function deriveMessagesTimelineRows(input: {
             summary:
               singleEntry !== null && !workLogEntryIsToolLike(singleEntry)
                 ? singleEntry.label
-                : input.semanticWorkStream === true
-                  ? groupSummary.title
-                  : summarizeToolGroup(visibleGroupedEntries).summary,
+                : groupSummary.title,
             summaryKind,
             ...(groupToolSurface ? { toolSurface: groupToolSurface } : {}),
             ...(groupToolIcon ? { toolIcon: groupToolIcon } : {}),
             hasFailure:
               latestToolEntry !== undefined &&
               workEntryDisplayIndicatesToolFailure(latestToolEntry),
-            failedSteps: input.semanticWorkStream === true ? groupSummary.failedSteps : [],
+            failedSteps: groupSummary.failedSteps,
           });
           if (expanded) {
             nextRows.push(

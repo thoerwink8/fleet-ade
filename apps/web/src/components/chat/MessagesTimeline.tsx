@@ -179,7 +179,6 @@ function timelineListStateFor(identity: string): {
     identity,
     rememberedPosition,
     workGroupViewState: rememberedPosition?.disclosures?.workGroupState ?? {
-      scrollPositions: new Map(),
       expandedEntries: new Set(),
     },
   };
