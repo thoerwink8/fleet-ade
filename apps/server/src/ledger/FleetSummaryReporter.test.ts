@@ -2016,3 +2016,68 @@ it.effect("picked-up completion persists reported status before release across r
     }).pipe(Effect.provide(NodeServices.layer)),
   ),
 );
+
+it.effect("picked-up lease fences a silent coordinator within 80 seconds", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = ThreadId.make("silent-subtask");
+      const stopped = yield* Ref.make<Array<string>>([]);
+      const sent = yield* Deferred.make<void>();
+      const context = yield* FleetSummaryReporter.layerForTest().pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            localReporterDependencies,
+            Scheduler.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.never,
+              dispatch: (command) =>
+                Ref.update(stopped, (items) => [...items, command.threadId]).pipe(
+                  Effect.as({ sequence: 1, storedEvents: [] }),
+                ),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: () =>
+                Effect.succeed(shell(thread, "running", { activeRunId: RunId.make("run-silent") })),
+              listActiveShellIndex: () => Effect.succeed([]),
+            }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (request) =>
+                Effect.gen(function* () {
+                  if (request.tool === "fleet_heartbeat")
+                    return yield* new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: "offline",
+                    });
+                  yield* Deferred.succeed(sent, undefined);
+                  return yield* decodePeerResult(request.success, {
+                    revision: 1,
+                    changed: true,
+                  }).pipe(Effect.orDie);
+                }),
+            }),
+          ),
+        ),
+        Layer.build,
+      );
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      yield* reporter.trackTask(
+        thread,
+        {
+          fleetId: "remote",
+          repo: "example/one",
+          issue: 7,
+          taskId: "child",
+          attempt: 1,
+          fencing: "1",
+        },
+        { subtaskPickup: true },
+      );
+      yield* Deferred.await(sent);
+      yield* reporter.start();
+      yield* TestClock.adjust("79 seconds");
+      expect(yield* Ref.get(stopped)).toEqual([]);
+      yield* TestClock.adjust("1 second");
+      expect(yield* Ref.get(stopped)).toEqual([thread]);
+    }),
+  ),
+);
