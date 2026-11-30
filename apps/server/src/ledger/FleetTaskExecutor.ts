@@ -1,0 +1,181 @@
+import { ThreadId } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as SqlError from "effect/sql/SqlError";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as FleetSummaryReporter from "./FleetSummaryReporter.ts";
+import * as FleetTaskPickups from "./FleetTaskPickups.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import { SessionOpener, projectForRepository } from "../pipeline/sessionOpening.ts";
+import { parseWorktreeCheckouts, prepareTaskWorktree } from "../pipeline/taskWorktree.ts";
+import { parseRepo, subtaskBranch, worktreeBranch } from "../pipeline/repoAllowlist.ts";
+
+/**
+ * The deterministic session id of one attempt. Deriving it from the assignment
+ * alone means a repeated receipt, a lost response, and a restarted process all
+ * name the same thread, so the orchestrator's idempotent commands converge on
+ * one session no matter how often the pickup reruns.
+ */
+const threadIdFor = (pickup: {
+  readonly repo: string;
+  readonly issue: number;
+  readonly taskId: string;
+  readonly attempt: number;
+}): ThreadId =>
+  ThreadId.make(`fleet:${pickup.repo}:${pickup.issue}:${pickup.taskId}:a${pickup.attempt}`);
+
+const instructions = (branch: string, message: string) =>
+  `工作分支 \`${branch}\`；每次提交后 \`git push origin HEAD:${branch}\`；不许 \`--force\`，不开 PR；被拒先 \`git pull --ff-only\`，还推不上就停下说明。\n\n${message}`;
+
+/**
+ * Picks up subtask assignments left in `fleet_task_pickups` by the heartbeat.
+ * The loop reads the table itself instead of riding the reporter's send lane: a
+ * synchronous wait inside that lane would deadlock the renewals this pickup
+ * depends on. The same loop serves live receipts and restart recovery.
+ */
+export class FleetTaskExecutor extends Context.Service<
+  FleetTaskExecutor,
+  {
+    /** One pass over every `accepted` pickup row. Rows are taken one at a time. */
+    readonly poll: () => Effect.Effect<void, SqlError.SqlError>;
+  }
+>()("t3/ledger/FleetTaskExecutor") {}
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const reporter = yield* FleetSummaryReporter.FleetSummaryReporter;
+  const opener = yield* SessionOpener;
+  const projects = yield* ProjectService.ProjectService;
+  const git = yield* GitWorkflowService.GitWorkflowService;
+  const driver = yield* GitVcsDriver.GitVcsDriver;
+
+  const retry = (
+    pickup: FleetTaskPickups.FleetTaskPickup,
+    reason: string,
+  ): Effect.Effect<void, SqlError.SqlError> =>
+    FleetTaskPickups.recordRetry(sql, {
+      repo: pickup.repo,
+      issue: pickup.issue,
+      taskId: pickup.taskId,
+      attempt: pickup.attempt,
+      reason,
+    });
+
+  const pickup = Effect.fn("FleetTaskExecutor.pickup")(function* (
+    row: FleetTaskPickups.FleetTaskPickup,
+  ) {
+    // Registration first: the lease renews while the worktree is prepared, and the
+    // registration is durable, so a crash anywhere below reconciles on the next pass.
+    yield* reporter.trackTask(
+      threadIdFor(row),
+      {
+        fleetId: row.coordinator,
+        repo: row.repo,
+        issue: row.issue,
+        taskId: row.taskId,
+        attempt: row.attempt,
+        fencing: row.fencing,
+      },
+      { subtask: true },
+    );
+    if (row.spec === null) return yield* retry(row, "no-spec");
+    const parsed = parseRepo(row.repo);
+    if (parsed === undefined) return yield* retry(row, "repo-not-owner-name");
+    const project = yield* projectForRepository(projects, parsed.owner, parsed.name);
+    if (project === undefined) return yield* retry(row, "no-project");
+    const modelSelection = row.spec.modelSelection ?? project.defaultModelSelection;
+    if (modelSelection === null) return yield* retry(row, "no-model-selection");
+
+    const branch = subtaskBranch(row.repo, row.issue, row.taskId);
+    const rootBranch = worktreeBranch(row.repo, row.issue);
+    const cwd = project.workspaceRoot;
+    const listed = yield* driver
+      .execute({
+        operation: "FleetTaskExecutor.worktreeList",
+        cwd,
+        args: ["worktree", "list", "--porcelain", "-z"],
+        allowNonZeroExit: true,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    const checkouts =
+      listed !== null && listed.exitCode === 0
+        ? parseWorktreeCheckouts(listed.stdout)
+        : new Map<string, { readonly path: string; readonly prunable: boolean }>();
+    const existing = yield* git
+      .listLocalBranchNames(cwd)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    const remoteListed = yield* driver.execute({
+      operation: "FleetTaskExecutor.remoteBranches",
+      cwd,
+      args: ["ls-remote", "--heads", "origin"],
+      allowNonZeroExit: false,
+    });
+    if (remoteListed.exitCode !== 0) return yield* retry(row, "unreadable");
+    const remoteBranches = remoteListed.stdout
+      .split("\n")
+      .map((line) => /[0-9a-f]+\trefs\/heads\/(.+)$/.exec(line)?.[1])
+      .filter((name): name is string => name !== undefined);
+
+    const prepared = yield* prepareTaskWorktree(git, driver, {
+      cwd,
+      branch,
+      existing,
+      remoteBranches,
+      checkouts,
+      divergence: "reject",
+      rootBranch,
+      onRemoteReadable: Effect.void,
+    });
+    if (prepared.kind === "unreadable") return yield* retry(row, "unreadable");
+    if (prepared.kind === "diverged") return yield* retry(row, "diverged");
+    if (prepared.kind === "failed") return yield* retry(row, prepared.reason);
+
+    const opened = yield* opener
+      .open({
+        threadId: threadIdFor(row),
+        projectId: project.id,
+        branch,
+        worktreePath: prepared.path,
+        modelSelection,
+        text: instructions(branch, row.spec.message),
+      })
+      .pipe(Effect.exit);
+    if (Exit.isFailure(opened)) return yield* retry(row, "session-not-opened");
+    yield* FleetTaskPickups.markOpened(sql, {
+      repo: row.repo,
+      issue: row.issue,
+      taskId: row.taskId,
+      attempt: row.attempt,
+      threadId: threadIdFor(row),
+    });
+  });
+
+  const poll: FleetTaskExecutor["Service"]["poll"] = Effect.fn("FleetTaskExecutor.poll")(
+    function* () {
+      const rows = yield* FleetTaskPickups.list(sql);
+      for (const row of rows) {
+        if (row.phase !== "accepted") continue;
+        yield* pickup(row).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("fleet.executor.pickup-failed", {
+              repo: row.repo,
+              issue: row.issue,
+              taskId: row.taskId,
+              cause: Cause.pretty(cause),
+            }),
+          ),
+        );
+      }
+    },
+  );
+
+  return FleetTaskExecutor.of({ poll });
+});
+
+export const layer = Layer.effect(FleetTaskExecutor, make);
