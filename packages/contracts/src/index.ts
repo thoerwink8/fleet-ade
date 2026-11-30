@@ -43,6 +43,7 @@ export * from "./orchestratorMcp.ts";
 export * from "./peerLink.ts";
 export * from "./fleetClaims.ts";
 export * from "./fleetTasks.ts";
+export * from "./fleetTaskControl.ts";
 export * from "./fleetCoordinator.ts";
 export * from "./threadMetadataMcp.ts";
 export * from "./threadPullRequest.ts";
