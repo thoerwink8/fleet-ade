@@ -480,10 +480,9 @@ it("does not let a header-count request nobody answered take the focus after the
   const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
   await using _viewport = await setViewport(1440, 900);
   await using _app = await openApp(thread);
-  await act(() => useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", true));
   await expect.element(page.getByTestId("composer-editor")).toBeVisible();
 
-  // The count asked while the section could not answer (still loading), then the window narrows
+  // The count asked while no section was there to answer (the card closed), then the window narrows
   // into the drawer mode, which is not opened.
   await act(() => useBackgroundTaskDetailStore.getState().requestReveal(scopedThreadKey(ref)));
   await fitCanvas(900);
