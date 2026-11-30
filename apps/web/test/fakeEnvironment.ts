@@ -20,6 +20,9 @@ import {
   TurnItemId,
   WS_METHODS,
   WsRpcGroup,
+  type ChildSummaryDetail,
+  type ChildSummaryListItem,
+  type ChildSummaryStreamEvent,
   type VcsStatusStreamEvent,
   type ModelSelection,
   type OrchestrationProjectShell,
@@ -217,6 +220,12 @@ function run(
 }
 
 export interface FakeThread {
+  /** Marks the session as a commander, which shows the header count. */
+  readonly commander?: true;
+  /** The child sessions the live child-summary subscription starts with. */
+  readonly children?: ReadonlyArray<ChildSummaryListItem>;
+  /** What a child's one-shot detail read answers, by the child's thread id. */
+  readonly childDetails?: Readonly<Record<string, ChildSummaryDetail>>;
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
@@ -281,6 +290,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     forkedFrom: null,
     createdBy: "user",
     creationSource: "web",
+    ...(thread.commander === true ? { commander: true } : {}),
     latestRunId: latest?.id ?? null,
     activeRunId: null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
@@ -361,6 +371,8 @@ const json = (body: unknown, status = 200) =>
 
 // Keyed by thread id: a live thread subscription's queue, for pushing events to it.
 const threadSubscribers = new Map<string, Queue.Queue<OrchestrationV2ThreadStreamItem>>();
+// Keyed by parent thread id: a live child-summary subscription's queue.
+const childSummarySubscribers = new Map<string, Queue.Queue<ChildSummaryStreamEvent>>();
 let terminalMetadataSubscriber: Queue.Queue<TerminalMetadataStreamEvent> | null = null;
 let threads: ReadonlyArray<FakeThread> = [];
 let dispatched: OrchestrationV2Command[] = [];
@@ -412,6 +424,30 @@ const handlers: Record<string, (input: never) => unknown> = {
       pendingLaunches.push({ input, reply });
       return Deferred.await(reply);
     }),
+  [ORCHESTRATION_V2_WS_METHODS.subscribeCommandChildren]: (input: {
+    readonly threadId: ThreadId;
+  }) =>
+    subscribe<ChildSummaryStreamEvent>(
+      [
+        {
+          _tag: "snapshot",
+          rows: threads.find((candidate) => candidate.id === input.threadId)?.children ?? [],
+        },
+      ],
+      (queue) => {
+        childSummarySubscribers.set(input.threadId, queue);
+        return () => {
+          if (childSummarySubscribers.get(input.threadId) === queue) {
+            childSummarySubscribers.delete(input.threadId);
+          }
+        };
+      },
+    ),
+  [ORCHESTRATION_V2_WS_METHODS.commandChildDetail]: (input: { readonly threadId: ThreadId }) =>
+    Effect.succeed(
+      threads.find((candidate) => candidate.childDetails?.[input.threadId] !== undefined)
+        ?.childDetails?.[input.threadId] ?? null,
+    ),
   [WS_METHODS.subscribeTerminalMetadata]: () =>
     subscribe<TerminalMetadataStreamEvent>([{ type: "snapshot", terminals: [] }], (queue) => {
       terminalMetadataSubscriber = queue;
@@ -638,6 +674,16 @@ export async function emitThreadEvent(
       event: { ...event, id: EventId.make(`event-${sequence}`), threadId, occurredAt: AT },
     } as OrchestrationV2ThreadStreamItem),
   );
+}
+
+/** Pushes one frame to the commander session's live child-summary subscription. */
+export async function emitChildSummary(
+  parentThreadId: ThreadId,
+  event: ChildSummaryStreamEvent,
+): Promise<void> {
+  const queue = childSummarySubscribers.get(parentThreadId);
+  if (!queue) throw new Error(`No live child-summary subscription for ${parentThreadId}`);
+  await Effect.runPromise(Queue.offer(queue, event));
 }
 
 export function runningRun(threadId: ThreadId, id: string, ordinal: number, userMessageId: string) {

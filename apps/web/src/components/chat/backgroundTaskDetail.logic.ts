@@ -55,6 +55,22 @@ export function resolveDetailColumnLayout(input: {
   return { x, right, width: DETAIL_COLUMN_WIDTH, y: card.y, height: card.height };
 }
 
+/**
+ * Where the detail goes: `column` beside the inline card, `merged` over the card when the second
+ * column does not fit, `fullscreen` over the drawer when the card itself does not fit inline.
+ */
+export type DetailPresentation = "column" | "merged" | "fullscreen";
+
+export function resolveDetailPresentation(input: {
+  /** Whether the overview is the inline card (true) or the right drawer (false). */
+  readonly overviewInline: boolean;
+  /** Whether `resolveDetailColumnLayout` found room for the column. */
+  readonly columnFits: boolean;
+}): DetailPresentation {
+  if (!input.overviewInline) return "fullscreen";
+  return input.columnFits ? "column" : "merged";
+}
+
 /** Whether a pane folds the instruction text: more than six lines, counting wraps of long lines. */
 export function promptNeedsFold(text: string): boolean {
   let lines = 0;

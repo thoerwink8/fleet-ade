@@ -41,7 +41,7 @@ vi.mock(import("../../state/entities"), () => ({
   useThreadShell: (() => null) as never,
   useThreadStatus: (() => "empty") as never,
   useThreadVisibleTurnItems: (() => []) as never,
-  useThreadProjection: ((ref: unknown) => {
+  useQuietThreadProjection: ((ref: unknown) => {
     useSyncExternalStore(
       (listener) => {
         state.listeners.add(listener);
@@ -91,6 +91,7 @@ import { fakeTimers, render } from "../../../test/render";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
+import { NARROW_TASK_SECTION_WIDTH } from "./threadDetailsTasks.logic";
 
 const environmentId = EnvironmentId.make("environment");
 const threadId = ThreadId.make("thread");
@@ -168,19 +169,21 @@ function setup(
   for (const listener of state.listeners) listener();
 }
 
-function Section(props?: { readonly anchorWidth?: number }) {
+function Section(props?: { readonly anchorWidth?: number; readonly width?: number }) {
   return (
     <ToastProvider timeout={0}>
       <div
         data-background-task-card
         style={
-          props?.anchorWidth === undefined
-            ? undefined
-            : ({
-                "--anchor-width": `${props.anchorWidth}px`,
-                width:
-                  "min(calc(var(--thread-details-panel-width) + 16px), calc(var(--anchor-width) - 8px))",
-              } as CSSProperties)
+          props?.width !== undefined
+            ? { width: props.width }
+            : props?.anchorWidth === undefined
+              ? undefined
+              : ({
+                  "--anchor-width": `${props.anchorWidth}px`,
+                  width:
+                    "min(calc(var(--thread-details-panel-width) + 16px), calc(var(--anchor-width) - 8px))",
+                } as CSSProperties)
         }
       >
         <ThreadDetailsTasks environmentId={environmentId} threadId={threadId} />
@@ -871,4 +874,115 @@ it("does not say it while the subscription has no error", async () => {
   setup([], { children: [child("ok-1", { phase: "在做", title: "正常" })] });
   await using screen = await render(<Section />);
   expect(screen.container.textContent).not.toContain("无法读取子会话");
+});
+
+/** The rectangle the text of `element` takes, not its box. */
+function textRect(element: Element): DOMRect {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  return range.getBoundingClientRect();
+}
+
+/** The status dot with its 2px ring, which is what paints over a neighbour. */
+function dotWithRing(row: Element): DOMRect {
+  const dot = row.querySelector(".fa-agent > .fa-dot")!.getBoundingClientRect();
+  return new DOMRect(dot.x - 2, dot.y - 2, dot.width + 4, dot.height + 4);
+}
+
+/** Touching counts: a dot that sits right against a letter is already over it. */
+function intersects(a: DOMRect, b: DOMRect): boolean {
+  return a.left <= b.right && b.left <= a.right && a.top <= b.bottom && b.top <= a.bottom;
+}
+
+const AGENT = { provider: "Grok", model: "Grok 4" };
+
+it("sets a row three lines high under 240px and two lines at 240px and up, at the same threshold the code names", async () => {
+  expect(NARROW_TASK_SECTION_WIDTH).toBe(240);
+  setup([subagent({ id: NodeId.make("bad"), title: "跑回归测试", status: "failed" })], {
+    children: [
+      child("c-run", {
+        phase: "在做",
+        title: "修登录",
+        activity: "在改 login.ts",
+        agent: AGENT,
+      }),
+    ],
+  });
+  for (const [width, narrow] of [
+    [208, true],
+    [239, true],
+    [240, false],
+    [280, false],
+  ] as const) {
+    await using screen = await render(<Section width={width} />);
+    const section = screen.container.querySelector("[data-thread-details-tasks]")!;
+    await vi.waitFor(() => expect(section.hasAttribute("data-narrow")).toBe(narrow));
+    for (const row of screen.container.querySelectorAll("[data-background-task]")) {
+      const title = row.querySelector(".t")!.getBoundingClientRect();
+      const meta = row.querySelector(".end")!.getBoundingClientRect();
+      const sub = row.querySelector(".sub")?.getBoundingClientRect();
+      if (narrow) {
+        // The title has its line alone; the agent, time and status share the next; the rest follows.
+        expect(meta.top, `${width}`).toBeGreaterThanOrEqual(title.bottom);
+        if (sub !== undefined) expect(sub.top).toBeGreaterThanOrEqual(meta.bottom);
+        expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
+      } else {
+        // Title, agent and time share the first line.
+        expect(Math.abs(meta.top + meta.height / 2 - (title.top + title.height / 2))).toBeLessThan(
+          12,
+        );
+        expect(row.querySelector(".end .st")).toBeNull();
+      }
+    }
+    // The failed row's word sits beside its agent and time only when narrow.
+    const failed = screen.container.querySelector("[data-background-task-status='failed']")!;
+    expect(failed.querySelector(".end .st")?.textContent ?? null).toBe(narrow ? "出错了" : null);
+    expect(failed.textContent).toContain("出错了");
+  }
+});
+
+it("keeps the agent badge's status dot off the elapsed time and the line below, at each width and in both colour schemes", async () => {
+  setup([], {
+    children: [
+      child("c-run", {
+        phase: "在做",
+        title: "修登录",
+        activity: "在改 login.ts",
+        agent: AGENT,
+      }),
+      child("c-stopped", {
+        phase: "做完",
+        reason: "已取消",
+        conclusion: "已取消",
+        title: "跑测试",
+        agent: AGENT,
+      }),
+    ],
+  });
+  try {
+    // The 280px card, the 208px section of a narrow popover, and the drawer's rows on a phone and
+    // on a tablet.
+    for (const width of [208, 280, 360, 400]) {
+      for (const scheme of ["light", "dark"]) {
+        document.documentElement.classList.toggle("dark", scheme === "dark");
+        await using screen = await render(<Section width={width} />);
+        const open = screen.container.querySelector<HTMLElement>("[data-completed-count]");
+        open?.click();
+        await vi.waitFor(() =>
+          expect(screen.container.querySelectorAll("[data-background-task]").length).toBe(2),
+        );
+        for (const row of screen.container.querySelectorAll("[data-background-task]")) {
+          const dot = dotWithRing(row);
+          const label = `${width} ${scheme} ${row.getAttribute("aria-label")}`;
+          const elapsed = row.querySelector(".tm");
+          if (elapsed !== null) expect(intersects(dot, textRect(elapsed)), label).toBe(false);
+          const sub = row.querySelector(".sub");
+          if (sub !== null) expect(intersects(dot, textRect(sub)), label).toBe(false);
+          expect(intersects(dot, textRect(row.querySelector(".t .x")!)), label).toBe(false);
+        }
+      }
+    }
+  } finally {
+    document.documentElement.classList.remove("dark");
+  }
 });

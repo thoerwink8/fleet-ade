@@ -10,7 +10,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
-import { ChevronRightIcon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -25,11 +25,13 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE } from "../../types";
 import { Button } from "../ui/button";
+import { useBackgroundTaskDetailStore } from "./backgroundTaskDetailStore";
 import { Input } from "../ui/input";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   correctionState,
+  type DetailPresentation,
   fileDeltaText,
   firstInstructionText,
   openSessionTarget,
@@ -78,7 +80,8 @@ export function BackgroundTaskDetail(props: {
   readonly environmentId: EnvironmentId;
   readonly parentThreadId: ThreadId;
   readonly onClose: () => void;
-  readonly placement: "column" | "inline";
+  /** A column has a close control; a detail that covers the overview has a back control. */
+  readonly placement: DetailPresentation;
 }) {
   const { row, environmentId, parentThreadId } = props;
   const source = row.detail;
@@ -191,6 +194,7 @@ export function BackgroundTaskDetail(props: {
       .openSideChat(scopeThreadRef(environmentId, parentThreadId), thread.threadId);
   };
 
+  const covers = props.placement !== "column";
   const agentLine = [row.agentName, source?.modelName].filter(Boolean).join(" · ");
   const processTrailing =
     steps.length > 0 ? <span className="ade-task-detail__count">{steps.length} 步</span> : null;
@@ -200,22 +204,43 @@ export function BackgroundTaskDetail(props: {
       className="ade-task-detail"
       data-background-task-detail={row.id}
       data-placement={props.placement}
+      // Only the user opening a row moves the focus here; a resize that remounts the detail leaves it.
+      ref={(element) => {
+        if (element !== null && useBackgroundTaskDetailStore.getState().takeDetailFocus()) {
+          element.querySelector<HTMLElement>("[data-background-task-detail-back]")?.focus();
+        }
+      }}
     >
       <header className="ade-task-detail__head">
+        {covers ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            icon
+            aria-label="返回列表"
+            data-background-task-detail-close
+            data-background-task-detail-back
+            onClick={props.onClose}
+          >
+            <ArrowLeftIcon />
+          </Button>
+        ) : null}
         <h3 className="ade-task-detail__title" id={`background-task-detail-title-${row.id}`}>
           {row.title}
         </h3>
         <span className="ade-task-detail__status">{status.label}</span>
-        <Button
-          variant="ghost"
-          size="xs"
-          icon
-          aria-label="关闭详情"
-          data-background-task-detail-close
-          onClick={props.onClose}
-        >
-          <XIcon />
-        </Button>
+        {covers ? null : (
+          <Button
+            variant="ghost"
+            size="xs"
+            icon
+            aria-label="关闭详情"
+            data-background-task-detail-close
+            onClick={props.onClose}
+          >
+            <XIcon />
+          </Button>
+        )}
       </header>
 
       <Block name="goal" label="目标">

@@ -1,22 +1,14 @@
-import { useAtomValue } from "@effect/atom-react";
-import type { ChildSummaryListItem, EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
-import { deriveCompletedBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { BotIcon, MessagesSquareIcon, SquareIcon, TerminalIcon } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { resolveModelDisplayName } from "@t3tools/client-runtime/model-display";
 import { providerInstanceInitials } from "@t3tools/client-runtime/state/provider-instance-display";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
-import { deriveProviderInstanceEntries } from "../../providerInstances";
-import { deriveThreadPendingBackgroundTasks } from "../ChatView.logic";
-import { useProjects, useQuietThreadShells, useThreadProjection } from "../../state/entities";
-import { useEnvironmentProviders } from "../../state/environments";
-import { useEnvironmentQuery } from "../../state/query";
+import { observeResize } from "../../lib/observeResize";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -27,48 +19,21 @@ import { cn } from "~/lib/utils";
 import { BackgroundTaskDetail } from "./BackgroundTaskDetail";
 import { useChatCanvas } from "./ChatCanvasContext";
 import { selectOpenDetailRow, useBackgroundTaskDetailStore } from "./backgroundTaskDetailStore";
+import { useBackgroundWork } from "./useBackgroundWork";
+import { useDetailPresentation, useThreadDetailsOverlay } from "./ThreadDetailsOverlay";
 import {
-  backgroundWorkRowsFromChildren,
-  backgroundWorkRowsFromCommands,
-  backgroundWorkRowsFromSubagents,
-  backgroundWorkCounts,
   backgroundWorkElapsedText,
   backgroundWorkHeading,
-  backgroundWorkRepoLabel,
   backgroundWorkRepoOptions,
   backgroundWorkRowStatusWord,
   backgroundWorkSecondLineFor,
-  applyChildSummaries,
   filterBackgroundWorkByRepo,
+  isNarrowTaskSection,
   isActiveBackgroundWork,
   presentBackgroundWorkSection,
   BACKGROUND_WORK_SCROLL_AFTER,
   type BackgroundWorkRowInput,
 } from "./threadDetailsTasks.logic";
-
-/** Reads a child summary row into the shape the section model wants. */
-function childSessionOf(item: ChildSummaryListItem) {
-  return {
-    threadId: item.threadId,
-    title: item.title ?? null,
-    phase: item.phase,
-    activity: item.activity,
-    needsYou: item.needsYou,
-    reason: item.reason,
-    conclusion: item.conclusion,
-    createdAtMs: item.createdAtMs,
-    updatedAt: item.updatedAt,
-    ...(item.repo === undefined ? {} : { repo: item.repo }),
-    ...(item.environmentLabel === undefined ? {} : { environmentLabel: item.environmentLabel }),
-    grandchildCount: item.grandchildCount,
-    ...(item.agent === undefined ? {} : { agent: item.agent }),
-    ...(item.stale === true ? { stale: true } : {}),
-    ...(item.environmentId === undefined ? {} : { environmentId: item.environmentId }),
-    goalSummary: item.goalSummary,
-    ...(item.branch === undefined ? {} : { branch: item.branch }),
-    revision: item.revision,
-  };
-}
 
 const SOURCE_ICONS = {
   subagent: BotIcon,
@@ -102,7 +67,7 @@ function statusDotClass(row: BackgroundWorkRowInput): string {
 function focusTaskRow(rowId: string | null) {
   if (rowId === null) return;
   for (const element of document.querySelectorAll<HTMLElement>("[data-background-task-id]")) {
-    if (element.dataset.backgroundTaskId === rowId) element.focus();
+    if (element.dataset.backgroundTaskId === rowId) element.focus({ preventScroll: true });
   }
 }
 
@@ -169,9 +134,10 @@ function BackgroundTaskRow(props: {
   readonly stopping: boolean;
   readonly onStoppingStart: (id: string) => void;
   readonly onStoppingClear: (id: string) => void;
-  readonly onOpen: (row: BackgroundWorkRowInput, host: Element | null) => void;
+  readonly onOpen: (row: BackgroundWorkRowInput) => void;
   readonly selected: boolean;
-  readonly detail: ReactNode;
+  /** The section is narrower than `NARROW_TASK_SECTION_WIDTH`: the row sets itself in three lines. */
+  readonly narrow: boolean;
 }) {
   const { row } = props;
   const opens = row.source !== "command";
@@ -187,7 +153,7 @@ function BackgroundTaskRow(props: {
   // The status word leads the second line, so the first line keeps title, agent, time, and stop
   // at the 280px panel width. A running row shows no word; its dot says it.
   const secondLine = backgroundWorkSecondLineFor(row, nowMs, statusText);
-  const secondLineNodes: ReactNode[] = (secondLine?.segments ?? []).map((segment) => (
+  const segmentNode = (segment: NonNullable<typeof secondLine>["segments"][number]) => (
     <span
       key={segment.key}
       className={cn(
@@ -198,7 +164,20 @@ function BackgroundTaskRow(props: {
     >
       {segment.text}
     </span>
-  ));
+  );
+  const segments = secondLine?.segments ?? [];
+  // In a narrow section the status word moves up beside the agent and the time, and the second
+  // line keeps the rest (without the " · " that joined it to the word).
+  const statusSegment = props.narrow
+    ? segments.find((segment) => segment.status === true)
+    : undefined;
+  const secondLineNodes: ReactNode[] = (
+    statusSegment === undefined
+      ? segments
+      : segments.filter(
+          (segment, index) => segment !== statusSegment && !(index === 1 && segment.text === " · "),
+        )
+  ).map(segmentNode);
   const secondLineFull = secondLine?.text ?? "";
   return (
     <li>
@@ -214,14 +193,14 @@ function BackgroundTaskRow(props: {
         data-selected={props.selected ? "" : undefined}
         data-static={opens ? undefined : ""}
         aria-expanded={opens ? props.selected : undefined}
-        onClick={opens ? (event) => props.onOpen(row, event.currentTarget) : undefined}
+        onClick={opens ? () => props.onOpen(row) : undefined}
         onKeyDown={
           opens
             ? (event) => {
                 if (event.target !== event.currentTarget) return;
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
-                  props.onOpen(row, event.currentTarget);
+                  props.onOpen(row);
                 }
               }
             : undefined
@@ -246,6 +225,7 @@ function BackgroundTaskRow(props: {
             <span className={statusDotClass(row)} aria-hidden />
           )}
           {elapsed !== null ? <span className="tm">{elapsed}</span> : null}
+          {statusSegment === undefined ? null : segmentNode(statusSegment)}
           {active ? (
             <BackgroundTaskStopButton
               row={row}
@@ -263,7 +243,6 @@ function BackgroundTaskRow(props: {
           </Tooltip>
         ) : null}
       </div>
-      {props.detail}
     </li>
   );
 }
@@ -276,100 +255,38 @@ export function ThreadDetailsTasks(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
 }) {
-  const threadProjection = useThreadProjection(scopeThreadRef(props.environmentId, props.threadId));
-  const projection = threadProjection?.projection ?? null;
+  const {
+    projection,
+    rows: allRows,
+    childCount,
+    childrenFailed,
+    counts,
+  } = useBackgroundWork(props.environmentId, props.threadId);
   const canvas = useChatCanvas();
-  const detailColumn = canvas?.detailColumnPlacement ?? null;
+  const overlay = useThreadDetailsOverlay();
+  const presentation = useDetailPresentation(overlay?.overview ?? "card");
   const threadKey = scopedThreadKey(scopeThreadRef(props.environmentId, props.threadId));
   const openRowId = useBackgroundTaskDetailStore(selectOpenDetailRow(threadKey));
   const toggleDetail = useBackgroundTaskDetailStore((state) => state.toggle);
   const closeDetail = useBackgroundTaskDetailStore((state) => state.close);
-  const [columnHost, setColumnHost] = useState<Element | null>(null);
-  const canOperateWorkflow = useAtomValue(
-    orchestrationEnvironment.stopWorkflow.permissionAtom(props.environmentId),
-  );
+  // The chat canvas the column is drawn into: the inline card lives in it, the drawer does not.
+  const [canvasHost, setCanvasHost] = useState<Element | null>(null);
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [completedOpen, setCompletedOpen] = useState(false);
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
-  const providersByEnvironment = useEnvironmentProviders();
-  const projects = useProjects();
-  // Only project ids are read here, so the quiet list: it does not change on every streamed turn.
-  const shells = useQuietThreadShells();
+  const headingRef = useRef<HTMLDivElement | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const loaded = projection !== null;
+  const [narrow, setNarrow] = useState(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the section's width and records whether its rows use the narrow layout
+  useLayoutEffect(() => {
+    const element = sectionRef.current;
+    if (!loaded || element === null) return;
+    const measure = () => setNarrow(isNarrowTaskSection(element.clientWidth));
+    measure();
+    return observeResize(element, measure);
+  }, [loaded]);
 
-  // The same roster the composer banner reads, so the count here and there agree.
-  const pendingTasks = deriveThreadPendingBackgroundTasks(projection);
-  // Pushed by the server: the whole list once, then only the rows that change.
-  const childrenQuery = useEnvironmentQuery(
-    orchestrationEnvironment.v2.commandChildrenLive({
-      environmentId: props.environmentId,
-      input: { threadId: props.threadId },
-    }),
-  );
-  // `null` is "no first frame yet", an empty list is "no children"; both show no counts.
-  const children = childrenQuery.data ?? [];
-  const childrenFailed = childrenQuery.error !== null && childrenQuery.error !== undefined;
-
-  const sessionDriver =
-    projection?.providerThreads.find(
-      (entry) => entry.id === projection.thread.activeProviderThreadId,
-    )?.driver ??
-    projection?.providerThreads.at(-1)?.driver ??
-    projection?.providerSessions.at(-1)?.driver ??
-    null;
-  const providers = providersByEnvironment.get(props.environmentId) ?? [];
-  const instanceEntries = deriveProviderInstanceEntries(providers);
-  const sessionInstanceEntry = instanceEntries.find(
-    (entry) => entry.instanceId === projection?.thread.providerInstanceId,
-  );
-  const sessionAgentName =
-    sessionInstanceEntry?.displayName ??
-    (sessionDriver !== null ? (PROVIDER_DISPLAY_NAMES[sessionDriver] ?? sessionDriver) : null);
-
-  const subagentRows = backgroundWorkRowsFromSubagents(projection?.subagents ?? [], {
-    canOperateWorkflow,
-    modelName: (subagent) =>
-      resolveModelDisplayName({
-        driverKind: subagent.driver,
-        model: subagent.model,
-        models: instanceEntries.find((entry) => entry.instanceId === subagent.providerInstanceId)
-          ?.models,
-      }),
-  });
-  const childSessions = children.map(childSessionOf);
-  const folded = applyChildSummaries(subagentRows, childSessions);
-  const finishedCommandTasks =
-    projection === null
-      ? []
-      : deriveCompletedBackgroundWork({
-          providerThreads: projection.providerThreads,
-          activeProviderThreadId: projection.thread.activeProviderThreadId,
-        });
-  const commandRows = backgroundWorkRowsFromCommands(
-    [...pendingTasks, ...finishedCommandTasks],
-    sessionAgentName,
-  );
-  const childRows = backgroundWorkRowsFromChildren(childSessions, folded.used);
-  // A local row names no repo of its own, so it takes its child thread's project, else this
-  // session's, written as owner/name like the other computers' repos. A subagent that runs on
-  // another computer keeps no repo until its summary arrives.
-  const projectOf = (projectId: string | undefined) =>
-    projects.find((entry) => entry.environmentId === props.environmentId && entry.id === projectId);
-  const shellProjectId = (threadId: string | null) =>
-    threadId === null
-      ? undefined
-      : shells.find((entry) => entry.environmentId === props.environmentId && entry.id === threadId)
-          ?.projectId;
-  const sessionRepo = backgroundWorkRepoLabel(projectOf(shellProjectId(props.threadId)));
-  const allRows = [...folded.rows, ...commandRows, ...childRows].map((row) => {
-    if (row.repo !== null || row.machine !== null) return row;
-    if (row.source === "subagent" && row.childThreadId === null && row.summaryThreadId !== null) {
-      return row;
-    }
-    return {
-      ...row,
-      repo: backgroundWorkRepoLabel(projectOf(shellProjectId(row.summaryThreadId))) ?? sessionRepo,
-    };
-  });
   const repoOptions = backgroundWorkRepoOptions(allRows);
   const activeRepo = repoFilter !== null && repoOptions.includes(repoFilter) ? repoFilter : null;
   const section = presentBackgroundWorkSection(
@@ -377,8 +294,7 @@ export function ThreadDetailsTasks(props: {
   );
   // Only a commander session (one that has child sessions) counts running and waiting-on-you work
   // in its heading; the counts cover every row, not just the filtered ones.
-  const heading =
-    children.length > 0 ? backgroundWorkHeading(backgroundWorkCounts(allRows)) : "后台任务";
+  const heading = childCount > 0 ? backgroundWorkHeading(counts) : "后台任务";
   const failureNote = childrenFailed ? "无法读取子会话" : null;
   const visibleRows = [...section.active, ...section.failed];
 
@@ -399,22 +315,64 @@ export function ThreadDetailsTasks(props: {
 
   const openDetailRow =
     openRowId === null ? undefined : allRows.find((row) => row.id === openRowId);
-  // The pane sits beside the card when the canvas has room for it; otherwise it opens in the row.
+  // Beside the card when the canvas has room; otherwise over the overview, in its own frame.
+  const detailColumn = canvas?.detailColumnPlacement ?? null;
   const column =
-    openDetailRow !== undefined && detailColumn !== null && columnHost !== null
-      ? { row: openDetailRow, placement: detailColumn, host: columnHost }
+    presentation === "column" &&
+    openDetailRow !== undefined &&
+    detailColumn !== null &&
+    canvasHost !== null
+      ? { row: openDetailRow, placement: detailColumn, host: canvasHost }
       : null;
+  const cover =
+    presentation !== "column" && openDetailRow !== undefined && overlay?.host != null
+      ? { row: openDetailRow, host: overlay.host }
+      : null;
+  // A detail never follows a change of session. Unmounting alone does not close it: the overview
+  // remounts when the window changes size, and the detail goes with it into the new layout.
+  const previousThreadKey = useRef(threadKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops the open row of the session just left from the detail store
+  useEffect(() => {
+    if (previousThreadKey.current === threadKey) return;
+    closeDetail(previousThreadKey.current);
+    previousThreadKey.current = threadKey;
+  }, [threadKey, closeDetail]);
   const rowGone = projection !== null && openRowId !== null && openDetailRow === undefined;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the pane in the detail store once its row has left the roster
   useEffect(() => {
     if (rowGone) closeDetail(threadKey);
   }, [rowGone, closeDetail, threadKey]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a pane never outlives its session: leaving drops the open row from the detail store
-  useEffect(() => () => closeDetail(threadKey), [closeDetail, threadKey]);
+  const revealRequested = useBackgroundTaskDetailStore((state) => state.reveal === threadKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- answers the header count's request to bring this section into view, which may be made before the section mounts
+  useLayoutEffect(() => {
+    const headingElement = headingRef.current;
+    if (!revealRequested || !loaded || headingElement === null) return;
+    if (!useBackgroundTaskDetailStore.getState().takeReveal(threadKey)) return;
+    headingElement.scrollIntoView({ block: "start" });
+    headingElement.focus({ preventScroll: true });
+  }, [revealRequested, loaded, threadKey]);
+  // Whichever way a pane closes, focus that had been inside it comes back to its row. This runs
+  // after the commit: a detail that covered the overview made the overview inert until now.
+  const openRowRef = useRef(openRowId);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- puts focus back on the row once its pane has closed and removed the focused control
+  useLayoutEffect(() => {
+    const previous = openRowRef.current;
+    openRowRef.current = openRowId;
+    if (previous === null || openRowId !== null) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && active.closest("[data-background-task]")) {
+      return;
+    }
+    if (active?.closest("input, textarea, [contenteditable]")) return;
+    focusTaskRow(previous);
+  }, [openRowId]);
   const paneOpen = openRowId !== null;
+  // The drawer's own dialog closes the full-screen detail on Esc (it must not also close the
+  // drawer), so only the other two presentations listen here.
+  const escapeHere = presentation !== "fullscreen";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Esc closes the pane from anywhere in the page, a document-level keydown listener
   useEffect(() => {
-    if (!paneOpen) return;
+    if (!paneOpen || !escapeHere) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const active = document.activeElement;
@@ -433,7 +391,7 @@ export function ThreadDetailsTasks(props: {
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [paneOpen, threadKey]);
+  }, [paneOpen, escapeHere, threadKey]);
 
   if (projection === null) return null;
 
@@ -453,26 +411,12 @@ export function ThreadDetailsTasks(props: {
       return next;
     });
 
-  const openRow = (row: BackgroundWorkRowInput, host: Element | null) => {
-    setColumnHost(host?.closest("[data-chat-canvas]") ?? null);
-    toggleDetail(threadKey, row.id);
-  };
+  const openRow = (row: BackgroundWorkRowInput) => toggleDetail(threadKey, row.id);
   const closeAndRestoreFocus = () => {
     const rowId = openRowId;
     closeDetail(threadKey);
     focusTaskRow(rowId);
   };
-  const detailFor = (row: BackgroundWorkRowInput): ReactNode =>
-    row.id === openRowId && column === null ? (
-      <BackgroundTaskDetail
-        row={row}
-        environmentId={props.environmentId}
-        parentThreadId={props.threadId}
-        onClose={closeAndRestoreFocus}
-        placement="inline"
-      />
-    ) : null;
-
   const scrollable = visibleRows.length > BACKGROUND_WORK_SCROLL_AFTER;
   const completedCount = section.completed.length;
 
@@ -492,7 +436,7 @@ export function ThreadDetailsTasks(props: {
             onStoppingClear={clearStopping}
             onOpen={openRow}
             selected={row.id === openRowId}
-            detail={detailFor(row)}
+            narrow={narrow}
           />
         ))}
         {completedCount === 0 ? null : (
@@ -508,7 +452,7 @@ export function ThreadDetailsTasks(props: {
                     onStoppingClear={clearStopping}
                     onOpen={openRow}
                     selected={row.id === openRowId}
-                    detail={detailFor(row)}
+                    narrow={narrow}
                   />
                 ))
               : null}
@@ -531,7 +475,12 @@ export function ThreadDetailsTasks(props: {
 
   return (
     <section
+      ref={(element) => {
+        sectionRef.current = element;
+        setCanvasHost(element?.closest("[data-chat-canvas]") ?? null);
+      }}
       className="fa-sec"
+      data-narrow={narrow ? "" : undefined}
       aria-labelledby="thread-details-tasks-heading"
       data-thread-details-tasks
     >
@@ -560,7 +509,33 @@ export function ThreadDetailsTasks(props: {
             column.host,
           )
         : null}
-      <div className="fa-sec__h" id="thread-details-tasks-heading">
+      {cover !== null
+        ? createPortal(
+            <div
+              role="region"
+              aria-label="任务详情"
+              className="ade-task-detail-cover"
+              data-background-task-detail-cover={presentation}
+            >
+              <BackgroundTaskDetail
+                key={cover.row.id}
+                row={cover.row}
+                environmentId={props.environmentId}
+                parentThreadId={props.threadId}
+                onClose={closeAndRestoreFocus}
+                placement={presentation}
+              />
+            </div>,
+            cover.host,
+          )
+        : null}
+      <div
+        ref={headingRef}
+        className="fa-sec__h"
+        id="thread-details-tasks-heading"
+        tabIndex={-1}
+        data-thread-details-tasks-heading
+      >
         {heading}
       </div>
       <div className="fa-sec__b">

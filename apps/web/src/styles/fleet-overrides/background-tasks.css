@@ -8,7 +8,6 @@
  */
 
 .fa-sec[data-thread-details-tasks] {
-  container-type: inline-size;
   min-width: 0;
   max-width: 100%;
   padding: 12px 0 8px;
@@ -41,6 +40,7 @@
   display: grid;
   grid-template-columns: 16px minmax(98px, 1fr) auto;
   column-gap: 8px;
+  row-gap: 2px;
   align-items: center;
   min-height: 32px;
   padding: 2px 8px;
@@ -118,7 +118,15 @@
   white-space: nowrap;
 }
 
+/* The agent badge's status dot hangs 4px past the badge's lower-right corner and carries a 2px ring
+   (6px in all). The badge keeps that much clear on its right so the dot never sits on the elapsed
+   text, and the cluster does not shrink the text under it (#465). */
+[data-thread-details-tasks] .fa-task .fa-agent {
+  margin-inline-end: 6px;
+}
+
 [data-thread-details-tasks] .fa-task .tm {
+  flex: none;
   min-width: 0;
   font-size: 12px;
   line-height: 16px;
@@ -151,21 +159,41 @@
   color: var(--fa-fg-muted);
 }
 
-/* Below the 280px panel the metadata drops under the title; the status word already sits on the
-   second line, so the 280px panel itself stays at two lines. */
-@container (max-width: 240px) {
-  [data-thread-details-tasks] .fa-task {
-    grid-template-columns: 16px minmax(98px, 1fr);
-  }
+/* A section under 240px wide (the narrow layout the row's own code decides; see
+   NARROW_TASK_SECTION_WIDTH): the title takes the first line alone; the agent, the time, the status
+   word and the stop control share the second; the rest of the progress line is the third. The
+   status word is moved into the second line by the row, so this only sets the grid. */
+[data-thread-details-tasks][data-narrow] .fa-task {
+  grid-template-columns: 16px minmax(0, 1fr);
+}
 
-  [data-thread-details-tasks] .fa-task .end {
-    grid-column: 2;
-    max-width: 100%;
-  }
+[data-thread-details-tasks][data-narrow] .fa-task .end {
+  grid-column: 2;
+  min-width: 0;
+}
 
-  [data-thread-details-tasks] .fa-task .sub {
-    grid-column: 2;
-  }
+[data-thread-details-tasks][data-narrow] .fa-task .end .st {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fa-fg-muted);
+}
+
+[data-thread-details-tasks][data-narrow] .fa-task .end .st.is-bad {
+  color: var(--fa-danger);
+}
+
+[data-thread-details-tasks][data-narrow] .fa-task .end .fa-icon-btn {
+  margin-inline-start: auto;
+}
+
+/* The dot hangs 6px below the badge (see .fa-agent above); the line below keeps clear of it. */
+[data-thread-details-tasks][data-narrow] .fa-task .sub {
+  grid-column: 2;
+  margin-top: 6px;
 }
 
 [data-thread-details-tasks] .fa-task .sub .st {
@@ -226,4 +254,14 @@
   [data-thread-details-tasks] button.note {
     min-height: 44px;
   }
+}
+
+/* The heading is where the header count lands; it is not a control, so it carries no ring. */
+[data-thread-details-tasks] .fa-sec__h:focus-visible {
+  outline: 0;
+}
+
+/* The drawer has the window's height, so its list grows to a share of it before it scrolls. */
+[data-thread-details-panel="drawer"] [data-background-task-list].is-scrollable {
+  max-height: max(192px, 40vh);
 }

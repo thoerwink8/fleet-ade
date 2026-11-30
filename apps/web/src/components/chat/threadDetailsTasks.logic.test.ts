@@ -34,6 +34,7 @@ import {
   backgroundWorkStatusWord,
   presentBackgroundWorkSection,
   type BackgroundWorkRowInput,
+  isNarrowTaskSection,
 } from "./threadDetailsTasks.logic";
 
 const NOW = Date.parse("2026-11-28T08:00:00.000Z");
@@ -901,5 +902,17 @@ describe("detail pane model name", () => {
       modelName: () => "Claude Haiku 4.5",
     });
     expect(named?.detail?.modelName).toBe("Claude Haiku 4.5");
+  });
+});
+
+describe("isNarrowTaskSection", () => {
+  it("is narrow under 240px, not at 240px or before the first measure", () => {
+    expect([0, 208, 239, 240, 280].map(isNarrowTaskSection)).toEqual([
+      false,
+      true,
+      true,
+      false,
+      false,
+    ]);
   });
 });

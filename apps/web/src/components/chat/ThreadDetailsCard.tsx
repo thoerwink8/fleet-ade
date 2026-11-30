@@ -1,27 +1,30 @@
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import {
+  useEffect,
   useLayoutEffect,
+  useRef,
   useState,
   type MouseEventHandler,
   type ReactNode,
   type RefObject,
 } from "react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import { XIcon } from "lucide-react";
 import { ScrollArea } from "../ui/scroll-area";
 import { cn } from "../../lib/utils";
-import { Popover, PopoverPopup, PopoverCreateHandle } from "../ui/popover";
+import { Button } from "../ui/button";
+import { Popover, PopoverCreateHandle } from "../ui/popover";
+import { Sheet, SheetPopup, SheetTitle } from "../ui/sheet";
+import { selectOpenDetailRow, useBackgroundTaskDetailStore } from "./backgroundTaskDetailStore";
+import { ThreadDetailsOverlayFrame, useDetailCoversOverview } from "./ThreadDetailsOverlay";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { useChatCanvas } from "./ChatCanvasContext";
-import {
-  THREAD_DETAILS_CARD_GAP,
-  resolveThreadDetailsCardDensity,
-} from "./threadDetailsCardLayout";
+import { resolveThreadDetailsCardDensity } from "./threadDetailsCardLayout";
 import { observeResize } from "../../lib/observeResize";
-import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
 
 export function ThreadDetailsCard({
   threadRef,
-  anchor,
   handle,
   contentKey,
   onContextMenu,
@@ -58,15 +61,63 @@ export function ThreadDetailsCard({
   const density = resolveThreadDetailsCardDensity(height, contentHeights);
   const measureDetailsCard = canvas?.measureDetailsCard;
   const cardWidth = preferredPlacement?.width;
-  // The mode derives from canvas measurements, the preview frame and the
-  // inline flag, which live in three stores, so no single write site sees the
-  // card leave popover mode. A flag left set would reopen the popover unasked
-  // when the card returns to popover mode.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the popover flag in the right panel store when the derived mode turns inline
+  const threadKey = scopedThreadKey(threadRef);
+  const drawerOpen = mode === "popover" && popoverOpen;
+  // The drawer hands focus back to whatever had it before the drawer opened, whichever control or
+  // shortcut opened it, so the last focused element is remembered while the drawer is closed.
+  const openerRef = useRef<HTMLElement | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- remembers the element focused before the drawer opens, a document-level focusin listener
+  useEffect(() => {
+    if (drawerOpen) return;
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement) openerRef.current = event.target;
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, [drawerOpen]);
+  const detailOpen = useBackgroundTaskDetailStore(
+    (state) => selectOpenDetailRow(threadKey)(state) !== null,
+  );
+  const overview = mode === "inline" ? "card" : "drawer";
+  const detailCovers = useDetailCoversOverview(threadRef, overview);
+  // The one place an open overview or detail moves across a mode change. A detail keeps the
+  // overview open in the new mode (drawer to card, card to drawer); without one the drawer is
+  // dropped and never opens unasked. An overview that is not showing leaves no detail behind.
+  const modeRef = useRef(mode);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- carries the open overview and detail across a mode change of the derived card presentation
   useLayoutEffect(() => {
-    if (mode === "inline" && popoverOpen)
-      useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", false);
-  }, [mode, popoverOpen, threadRef]);
+    const store = useRightPanelStore.getState();
+    const previous = modeRef.current;
+    modeRef.current = mode;
+    if (previous !== mode) {
+      if (mode === "inline" && popoverOpen) {
+        if (detailOpen) store.setThreadPanelOpen(threadRef, "inline", true);
+        store.setThreadPanelOpen(threadRef, "popover", false);
+      } else if (mode === "popover" && inlineOpen && detailOpen) {
+        store.setThreadPanelOpen(threadRef, "popover", true);
+      }
+    } else {
+      if (mode === "inline" && popoverOpen) store.setThreadPanelOpen(threadRef, "popover", false);
+      const showing = mode === "inline" ? inlineOpen : popoverOpen;
+      if (!showing) useBackgroundTaskDetailStore.getState().close(threadKey);
+    }
+    // A header-count request lives one commit: the section's layout effect runs first and takes it
+    // if it can; what is left is dropped, so no later mount takes the focus. The open drawer is the
+    // exception, its content mounts one commit later; closing it or a mode change drops the request.
+    const details = useBackgroundTaskDetailStore.getState();
+    if (
+      details.reveal !== null &&
+      (details.reveal !== threadKey || !(mode === "popover" && popoverOpen))
+    ) {
+      details.clearReveal();
+    }
+  }, [mode, inlineOpen, popoverOpen, detailOpen, threadRef, threadKey]);
+  // Switching sessions drops the open detail, with the card kept mounted across the switch.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a detail never outlives its session: leaving drops the open row from the detail store
+  useLayoutEffect(
+    () => () => useBackgroundTaskDetailStore.getState().close(threadKey),
+    [threadKey],
+  );
   const [contentElement, setContentElement] = useState<HTMLDivElement | null>(null);
   const { environmentId, threadId } = threadRef;
   // Re-measures when the density or measurement key changes, so each density's
@@ -112,37 +163,33 @@ export function ThreadDetailsCard({
     environmentId,
     threadId,
   ]);
+  const body = (
+    <ScrollArea scrollFade className="min-h-0 flex-1">
+      <div ref={setContentElement}>{children(density)}</div>
+    </ScrollArea>
+  );
   const card = (
     <div
       className={cn(
         "dropdown-surface isolate contain-paint grid max-h-full grid-rows-[minmax(0,1fr)] overflow-hidden rounded-xl",
-        mode === "popover" &&
-          "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))]",
       )}
       style={placement ? { maxHeight: height } : undefined}
       onContextMenu={onContextMenu}
       data-thread-details-card
     >
-      <ScrollArea scrollFade className="min-h-0">
-        <div ref={setContentElement}>{children(density)}</div>
-      </ScrollArea>
+      <ThreadDetailsOverlayFrame threadRef={threadRef} overview="card">
+        {body}
+      </ThreadDetailsOverlayFrame>
     </div>
   );
   return (
     <Popover
       handle={handle}
-      open={mode === "popover" && popoverOpen}
+      open={drawerOpen}
       onOpenChange={(open, details) => {
-        const target =
-          details.reason === "focus-out"
-            ? (details.event as FocusEvent).relatedTarget
-            : details.reason === "outside-press"
-              ? details.event.target
-              : null;
-        if (!open && target instanceof Element && target.closest("[data-thread-find-bar]")) {
-          details.cancel();
-          return;
-        }
+        // This root only carries the header buttons (its triggers). It has no popup, so a press
+        // anywhere else is not its to answer: the drawer's own dialog owns outside presses and Esc.
+        if (details.reason !== "trigger-press") return;
         useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", open);
       }}
     >
@@ -167,33 +214,65 @@ export function ThreadDetailsCard({
           {card}
         </aside>
       ) : null}
-      {/* Rendered in both modes: base-ui keeps a popup that unmounts mid-open
-          mounted, because its exit animation never finishes. Staying in the tree
-          lets it close cleanly when the card switches inline. */}
-      <PopoverPopup
-        {...(mode === "popover" ? detailsArea : {})}
-        role="dialog"
-        data-workspace-focus-key={`details:${threadRef.environmentId}:${threadRef.threadId}`}
-        initialFocus={() => {
-          requestWorkspaceFocus({ area: "details" });
-          return false;
+      {/* The narrow window's overview. The Popover above only keeps the header buttons that open
+          it working; the drawer itself is the right-hand sheet the right panel uses. */}
+      <Sheet
+        open={drawerOpen}
+        onOpenChange={(open, details) => {
+          if (!open && details.reason === "escape-key" && detailCovers) {
+            // Esc backs out of the full-screen detail first; the drawer stays.
+            details.cancel();
+            closeDetail(threadKey);
+            return;
+          }
+          useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", open);
         }}
-        anchor={anchor}
-        align="end"
-        // Account for the find panel's 8px card padding.
-        alignOffset={THREAD_DETAILS_CARD_GAP - 8}
-        collisionAvoidance={{ side: "shift", align: "shift", fallbackAxisSide: "none" }}
-        side="bottom"
-        sideOffset={topInset}
-        variant="panel"
-        padding="none"
       >
-        {mode === "popover" ? (
-          <div data-density={density} data-thread-details-panel="popover">
-            {card}
-          </div>
-        ) : null}
-      </PopoverPopup>
+        <SheetPopup
+          transitionDurationMs={0}
+          side="right"
+          // Above the window's fixed header controls (z-50), which would cover the drawer's own header.
+          layer="nested"
+          showCloseButton={false}
+          data-thread-details-panel="drawer"
+          data-detail-open={detailCovers ? "" : undefined}
+          data-density={density}
+          onContextMenu={onContextMenu}
+          finalFocus={() => (openerRef.current?.isConnected ? openerRef.current : true)}
+          initialFocus={() => {
+            // The header count asks for the 后台任务 section: the section takes the focus itself.
+            return !(useBackgroundTaskDetailStore.getState().reveal === threadKey);
+          }}
+        >
+          <ThreadDetailsOverlayFrame threadRef={threadRef} overview="drawer">
+            <header className="ade-overview-drawer__head">
+              <SheetTitle>会话详情</SheetTitle>
+              <Button
+                variant="ghost"
+                size="xs"
+                icon
+                aria-label="关闭会话详情"
+                data-thread-details-drawer-close
+                onClick={() =>
+                  useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", false)
+                }
+              >
+                <XIcon />
+              </Button>
+            </header>
+            {drawerOpen ? (
+              <div className="ade-overview-drawer__body" data-thread-details-card>
+                {body}
+              </div>
+            ) : null}
+          </ThreadDetailsOverlayFrame>
+        </SheetPopup>
+      </Sheet>
     </Popover>
   );
+}
+
+/** Closes the open detail; the 后台任务 section puts focus back on its row once it has closed. */
+function closeDetail(threadKey: string) {
+  useBackgroundTaskDetailStore.getState().close(threadKey);
 }
