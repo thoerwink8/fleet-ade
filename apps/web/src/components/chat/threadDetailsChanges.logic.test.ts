@@ -120,7 +120,13 @@ describe("changed files", () => {
 describe("child session pull requests", () => {
   const child = (
     threadId: string,
-    pr: { number: number; state: string } | null,
+    pr: {
+      number: number;
+      state: string;
+      url?: string | undefined;
+      title?: string | undefined;
+      isDraft?: boolean | undefined;
+    } | null,
     crossMachine = false,
   ) => ({ threadId, title: threadId, pr, crossMachine });
 
@@ -134,7 +140,40 @@ describe("child session pull requests", () => {
     expect(summary).toEqual({
       kind: "rows",
       crossMachine: 0,
-      rows: [{ key: "#12", number: 12, state: "open", childThreadId: "c1", childTitle: "c1" }],
+      rows: [
+        {
+          key: "#12",
+          number: 12,
+          state: "open",
+          isDraft: false,
+          url: null,
+          title: null,
+          childThreadId: "c1",
+          childTitle: "c1",
+        },
+      ],
+    });
+  });
+
+  it("carries the pull request's url, title, and draft state onto the row", () => {
+    const summary = summarizeChildPullRequests([
+      child("c1", {
+        number: 461,
+        state: "open",
+        url: "https://github.com/thoerwink8/fleet-ade/pull/461",
+        title: "child session pull request rows",
+        isDraft: true,
+      }),
+    ]);
+    expect(summary.kind === "rows" && summary.rows[0]).toEqual({
+      key: "#461",
+      number: 461,
+      state: "open",
+      isDraft: true,
+      url: "https://github.com/thoerwink8/fleet-ade/pull/461",
+      title: "child session pull request rows",
+      childThreadId: "c1",
+      childTitle: "c1",
     });
   });
 

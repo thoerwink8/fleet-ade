@@ -125,7 +125,13 @@ export interface ChildSessionRow {
   readonly threadId: string;
   readonly title: string | null;
   /** The pull request on the row; absent when the child opened none or runs on another computer. */
-  readonly pr: { readonly number: number; readonly state: string } | null;
+  readonly pr: {
+    readonly number: number;
+    readonly state: string;
+    readonly url?: string | undefined;
+    readonly title?: string | undefined;
+    readonly isDraft?: boolean | undefined;
+  } | null;
   /** The child runs on another computer, whose pull requests this server cannot see. */
   readonly crossMachine: boolean;
 }
@@ -135,6 +141,12 @@ export interface ChildPullRequestRow {
   readonly number: number;
   /** null while the host has not been read ("unknown" on the row). */
   readonly state: PullRequestState | null;
+  /** false while the host has not been read, so an unsnapshotted draft does not pass as open. */
+  readonly isDraft: boolean;
+  /** The pull request's own page on its host; null on rows from older servers, which get no link. */
+  readonly url: string | null;
+  /** The pull request's title; null before the host has been read. */
+  readonly title: string | null;
   readonly childThreadId: string;
   readonly childTitle: string | null;
 }
@@ -172,6 +184,9 @@ export function summarizeChildPullRequests(
         key: `#${child.pr.number}`,
         number: child.pr.number,
         state: pullRequestStateOf(child.pr.state),
+        isDraft: child.pr.isDraft ?? false,
+        url: child.pr.url ?? null,
+        title: child.pr.title ?? null,
         childThreadId: child.threadId,
         childTitle: child.title,
       });
