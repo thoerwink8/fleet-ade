@@ -109,6 +109,7 @@ import type * as Statement from "effect/sql/Statement";
 
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import { purgeThreadRecords } from "../persistence/PurgeThreadRecords.ts";
 import { readableSearchText } from "./messageSearchIndex.ts";
 import {
   isFoldableWorkItem,
@@ -2661,11 +2662,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   )
                   ON CONFLICT(thread_id) DO NOTHING
                 `;
-              } else if (event.type === "thread.restored" || event.type === "thread.purged") {
+              } else if (event.type === "thread.restored") {
                 yield* sql`
                   DELETE FROM orchestration_v2_projection_thread_trash
                   WHERE thread_id = ${event.threadId}
                 `;
+              } else if (event.type === "thread.purged") {
+                yield* purgeThreadRecords(sql, event.threadId);
               }
               break;
             }

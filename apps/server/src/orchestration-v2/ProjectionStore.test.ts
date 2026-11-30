@@ -2189,6 +2189,7 @@ const threadTrashLifecycle = Effect.gen(function* () {
   const purgeRunId = RunId.make("run:trash:purged");
   const purgeNodeId = NodeId.make("node:trash:purged");
   const purgeProviderSessionId = ProviderSessionId.make("session:trash:purged");
+  const orphanProviderSessionId = ProviderSessionId.make("session:trash:orphan");
   const sharedProviderSessionId = ProviderSessionId.make("session:trash:shared");
   const purgeProviderThreadId = ProviderThreadId.make("provider-thread:trash:purged");
   const purgeProviderTurnId = ProviderTurnId.make("provider-turn:trash:purged");
@@ -2223,6 +2224,7 @@ const threadTrashLifecycle = Effect.gen(function* () {
       (provider_session_id, thread_id, provider, status, updated_at, payload_json)
     VALUES
       (${purgeProviderSessionId}, ${purged.id}, 'codex', 'stopped', ${createdAtIso}, '{}'),
+      (${orphanProviderSessionId}, ${purged.id}, 'codex', 'stopped', ${createdAtIso}, '{}'),
       (${sharedProviderSessionId}, ${purged.id}, 'codex', 'stopped', ${createdAtIso}, '{}')
   `;
   yield* sql`
@@ -2306,6 +2308,44 @@ const threadTrashLifecycle = Effect.gen(function* () {
       ('transfer:trash:purged-target', ${root.id}, ${purged.id}, 'fork', 'completed',
        ${createdAtIso}, '{}')
   `;
+  yield* sql`
+    INSERT INTO child_session_summary (
+      thread_id, parent_thread_id, revision, phase, reason, needs_you, activity,
+      goal_summary, goal, avoid, created_at_ms, activity_at_ms, updated_at
+    ) VALUES
+      (
+        ${purged.id}, ${root.id}, 1, 'working', 'active', 0, 'Purged work',
+        'Purged goal', 'Purged goal', '', 1, 1, ${createdAtIso}
+      ),
+      (
+        ${child.id}, ${purged.id}, 1, 'working', 'active', 0, 'Child work',
+        'Child goal', 'Child goal', '', 1, 1, ${createdAtIso}
+      )
+  `;
+  yield* sql`
+    INSERT INTO command_assist_state (thread_id, state_json, updated_at)
+    VALUES (${purged.id}, '{}', ${createdAtIso})
+  `;
+  yield* sql`
+    INSERT INTO mcp_app_model_context (thread_id, item_id, server, tool, text, updated_at)
+    VALUES (${purged.id}, 'item:trash:purged', 'server', 'tool', 'private context',
+      ${createdAtIso})
+  `;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS checkpoint_diff_blobs (
+      thread_id TEXT NOT NULL,
+      from_turn_count INTEGER NOT NULL,
+      to_turn_count INTEGER NOT NULL,
+      diff TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE (thread_id, from_turn_count, to_turn_count)
+    )
+  `;
+  yield* sql`
+    INSERT INTO checkpoint_diff_blobs
+      (thread_id, from_turn_count, to_turn_count, diff, created_at)
+    VALUES (${purged.id}, 0, 1, 'private diff', ${createdAtIso})
+  `;
   const { statements, tracer } = traceSqlStatements();
   const beforeRestoreAndPurge = yield* store.getRecentlyDeleted().pipe(Effect.withTracer(tracer));
   assert.equal(statements.length, 3);
@@ -2381,6 +2421,14 @@ const threadTrashLifecycle = Effect.gen(function* () {
       WHERE source_thread_id = ${purged.id} OR target_thread_id = ${purged.id}
     UNION ALL SELECT 'provider_session_bindings', COUNT(*)
       FROM orchestration_v2_projection_provider_session_bindings WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'child_session_summary', COUNT(*) FROM child_session_summary
+      WHERE thread_id = ${purged.id} OR parent_thread_id = ${purged.id}
+    UNION ALL SELECT 'command_assist_state', COUNT(*) FROM command_assist_state
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'mcp_app_model_context', COUNT(*) FROM mcp_app_model_context
+      WHERE thread_id = ${purged.id}
+    UNION ALL SELECT 'checkpoint_diff_blobs', COUNT(*) FROM checkpoint_diff_blobs
+      WHERE thread_id = ${purged.id}
   `;
   assert.deepEqual(Object.fromEntries(purgedProjectionCounts.map((row) => [row.name, row.count])), {
     runs: 0,
@@ -2401,11 +2449,17 @@ const threadTrashLifecycle = Effect.gen(function* () {
     context_handoffs: 0,
     context_transfers: 0,
     provider_session_bindings: 0,
+    child_session_summary: 0,
+    command_assist_state: 0,
+    mcp_app_model_context: 0,
+    checkpoint_diff_blobs: 0,
   });
   assert.deepEqual(
     yield* sql`
       SELECT provider_session_id, thread_id FROM orchestration_v2_projection_provider_sessions
-      WHERE provider_session_id IN (${purgeProviderSessionId}, ${sharedProviderSessionId})
+      WHERE provider_session_id IN (
+        ${purgeProviderSessionId}, ${orphanProviderSessionId}, ${sharedProviderSessionId}
+      )
       ORDER BY provider_session_id
     `,
     [{ provider_session_id: sharedProviderSessionId, thread_id: root.id }],
