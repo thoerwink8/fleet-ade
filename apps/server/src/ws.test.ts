@@ -78,6 +78,7 @@ import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as FleetSummary from "./ledger/FleetSummary.ts";
 import * as FleetCoordinator from "./ledger/FleetCoordinator.ts";
 import * as FleetCoordinatorSessions from "./ledger/FleetCoordinatorSessions.ts";
+import * as FleetTaskControl from "./ledger/FleetTaskControl.ts";
 import * as ScratchThreadPromotion from "./project/ScratchThreadPromotion.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
@@ -897,6 +898,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
   Layer.mock(FleetSummary.FleetSummary)({}),
   Layer.mock(FleetCoordinator.FleetCoordinator)({}),
+  Layer.mock(FleetTaskControl.FleetTaskControl)({}),
   Layer.mock(FleetCoordinatorSessions.FleetCoordinatorSessions)({}),
   Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
   Layer.mock(ReviewService.ReviewService)({}),
@@ -2622,5 +2624,75 @@ it.effect("fleetCoordinator.subscribe streams through the ambient-read fleet ser
       sessionThreadId: "thread-fleet-plumbing",
     });
     yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
+it.effect("fleetTask.stop and fleetTask.redispatch pass the service result over the wire", () =>
+  Effect.gen(function* () {
+    const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
+    const stopResult = {
+      outcome: "done" as const,
+      claim: {
+        attempt: 2,
+        taskStatus: "cancelled" as const,
+        state: "released",
+        holderEnvironment: "worker-1",
+        leaseUntil: "2026-01-01T00:00:00.000Z",
+      },
+    };
+    const refusedResult = { outcome: "refused" as const, reason: "not-subtask" as const };
+    const recording = Layer.succeed(FleetTaskControl.FleetTaskControl, {
+      stop: (input) =>
+        Effect.sync(() => {
+          calls.push({ method: "stop", input });
+          return stopResult;
+        }),
+      redispatch: (input) =>
+        Effect.sync(() => {
+          calls.push({ method: "redispatch", input });
+          return refusedResult;
+        }),
+    });
+    const client = yield* RpcTest.makeClient(WsRpcGroup).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("fleet-task-control"),
+            subject: "fleet-task-control",
+            method: "browser-session-cookie",
+            scopes: [],
+          },
+          { secretReferences: true },
+        ).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerUnusedConfigRpcServices,
+              recording,
+              Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                namedProjectsRoot: "/unused",
+              }),
+              Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+              Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+              Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+              Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+              Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+              Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+              Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+              Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+            ),
+          ),
+          Layer.merge(
+            RpcAuthorization.layer([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+          ),
+        ),
+      ),
+    );
+    const input = { repo: "fleet-ade", issue: 105, taskId: "c2", expectedAttempt: 2 };
+    assert.deepEqual(yield* client[WS_METHODS.fleetTaskStop](input), stopResult);
+    assert.deepEqual(yield* client[WS_METHODS.fleetTaskRedispatch](input), refusedResult);
+    assert.deepEqual(calls, [
+      { method: "stop", input },
+      { method: "redispatch", input },
+    ]);
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
