@@ -89,7 +89,6 @@
 
 .fa-drawer.ade-sheet-popup[data-thread-details-panel="drawer"][data-detail-open] {
   width: 100%;
-  height: 100%;
   border-inline-start-width: 0;
 }
 

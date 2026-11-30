@@ -213,8 +213,9 @@ export function BackgroundTaskDetail(props: {
             aria-label="返回列表"
             data-background-task-detail-close
             data-background-task-detail-back
-            // The overview underneath goes inert, so the detail takes the focus with it.
-            autoFocus
+            // The drawer is modal and its list goes inert, so the detail takes the focus with it. A
+            // resize that moves the detail between layouts leaves the focus where it was.
+            autoFocus={props.placement === "fullscreen"}
             onClick={props.onClose}
           >
             <ArrowLeftIcon />

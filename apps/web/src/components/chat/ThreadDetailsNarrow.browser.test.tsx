@@ -249,7 +249,7 @@ it("takes the focus to the 后台任务 heading, in view, when the header count 
   const { thread } = COMMANDER;
   using _environment = installFakeEnvironment(SESSIONS);
   const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
-  await using _viewport = await setViewport(1440, 900);
+  await using _viewport = await setViewport(1440, 520);
   await using _app = await openApp(thread);
   const heading = () => document.querySelector<HTMLElement>("[data-thread-details-tasks-heading]")!;
   const inView = () => {
@@ -271,8 +271,12 @@ it("takes the focus to the 后台任务 heading, in view, when the header count 
 
   // Open, with its content scrolled away from the heading: the press brings the heading back.
   const scroller = heading().closest<HTMLElement>("[data-slot='scroll-area-viewport']")!;
+  // A short window makes the card scroll, and scrolled to the end the heading is out of view.
+  expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
   scroller.scrollTop = scroller.scrollHeight;
   (document.activeElement as HTMLElement).blur();
+  expect(scroller.scrollTop).toBeGreaterThan(0);
+  expect(inView()).toBe(false);
   await act(() => useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", true));
   await userEvent.click(chip());
   await vi.waitFor(() => expect(document.activeElement).toBe(heading()));
@@ -388,6 +392,37 @@ it("opens a row's detail over the whole window at 390 and goes back with the bac
     );
     expect(document.activeElement).toBe(row("r5").element());
   }
+});
+
+it("leaves the focus alone when a resize moves an open detail from the column into the card", async () => {
+  const { thread } = COMMANDER;
+  using _environment = installFakeEnvironment(SESSIONS);
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  await using _viewport = await setViewport(1440, 900);
+  await using _app = await openApp(thread);
+  await act(() => useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", true));
+  await fitCanvas(1200);
+  await userEvent.click(row("r2"));
+  const field = page.elementLocator(
+    await vi.waitFor(() => {
+      const input = document.querySelector<HTMLElement>(
+        "[data-background-task-detail-column] input",
+      );
+      expect(input).not.toBeNull();
+      return input!;
+    }),
+  );
+  await userEvent.click(field);
+
+  // The column no longer fits: the detail is drawn into the card, and does not take the focus.
+  await fitCanvas(1100);
+  const detail = page.getByRole("region", { name: "任务详情" });
+  await expect.element(detail).toBeVisible();
+  expect(document.activeElement).not.toBe(
+    document.querySelector("[data-background-task-detail-back]"),
+  );
+  await userEvent.keyboard(" ");
+  await expect.element(detail).toBeVisible();
 });
 
 it("opens a row's detail full screen at 1024 with the focus kept in the drawer, and Esc goes back to the list", async () => {
