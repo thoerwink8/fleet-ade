@@ -100,6 +100,9 @@ interface SummaryRow {
   readonly staleReason: string | null;
   readonly prNumber: number | null;
   readonly prState: string | null;
+  readonly prUrl: string | null;
+  readonly prTitle: string | null;
+  readonly prIsDraft: number | null;
   readonly grandchildCount: number;
   readonly grandchildNote: string | null;
   readonly agentProvider: string | null;
@@ -138,7 +141,15 @@ function storedRowToItem(row: SummaryRow): ChildSummaryListItem {
       : { agent: { provider: row.agentProvider, model: row.agentModel } }),
     ...(row.prNumber === null
       ? {}
-      : { pr: { number: row.prNumber, state: row.prState ?? "unknown" } }),
+      : {
+          pr: {
+            number: row.prNumber,
+            state: row.prState ?? "unknown",
+            ...(row.prUrl === null ? {} : { url: row.prUrl }),
+            ...(row.prTitle === null ? {} : { title: row.prTitle }),
+            ...(row.prIsDraft === null ? {} : { isDraft: row.prIsDraft === 1 }),
+          },
+        }),
   };
 }
 
@@ -186,7 +197,6 @@ function sameContent(
   previous: SummaryRow,
   list: Omit<ChildSummaryListItem, "revision" | "updatedAt">,
   detail: Omit<ChildSummaryDetail, "revision" | "updatedAt">,
-  prState: string | null,
 ): boolean {
   return (
     previous.phase === list.phase &&
@@ -211,7 +221,10 @@ function sameContent(
     (previous.stale === 1) === (list.stale === true) &&
     previous.staleReason === (list.staleReason ?? null) &&
     previous.prNumber === detail.prNumber &&
-    previous.prState === prState &&
+    previous.prState === (list.pr?.state ?? null) &&
+    previous.prUrl === (list.pr?.url ?? null) &&
+    previous.prTitle === (list.pr?.title ?? null) &&
+    previous.prIsDraft === (list.pr?.isDraft === undefined ? null : list.pr.isDraft ? 1 : 0) &&
     previous.agentProvider === (list.agent?.provider ?? null) &&
     previous.agentModel === (list.agent?.model ?? null)
   );
@@ -241,6 +254,9 @@ const SELECT_COLUMNS = `
     stale_reason AS staleReason,
     pr_number AS prNumber,
     pr_state AS prState,
+    pr_url AS prUrl,
+    pr_title AS prTitle,
+    pr_is_draft AS prIsDraft,
     grandchild_count AS grandchildCount,
     grandchild_note AS grandchildNote,
     agent_provider AS agentProvider,
@@ -625,10 +641,7 @@ export class ChildSessionSummary extends Context.Service<
               nowMs,
             );
             const previous = yield* getRow(facts.threadId);
-            if (
-              previous !== null &&
-              sameContent(previous, derived.list, derived.detail, facts.pr?.state ?? null)
-            ) {
+            if (previous !== null && sameContent(previous, derived.list, derived.detail)) {
               yield* forkAssist(
                 scheduleAssist({
                   facts,
@@ -647,7 +660,7 @@ export class ChildSessionSummary extends Context.Service<
               INSERT INTO child_session_summary (
                 thread_id, parent_thread_id, revision, phase, reason, conclusion, needs_you,
                 activity, goal_summary, goal, avoid, files_json, latest_command, branch,
-                pr_number, pr_state, grandchild_count, grandchild_note,
+                pr_number, pr_state, pr_url, pr_title, pr_is_draft, grandchild_count, grandchild_note,
                 agent_provider, agent_model, title,
                 created_at_ms, activity_at_ms, idle_eligible, updated_at
               ) VALUES (
@@ -656,7 +669,9 @@ export class ChildSessionSummary extends Context.Service<
                 ${derived.list.activity}, ${derived.list.goalSummary}, ${derived.detail.goal},
                 ${derived.detail.avoid}, ${filesJson},
                 ${derived.detail.latestCommand}, ${derived.detail.branch},
-                ${derived.detail.prNumber}, ${facts.pr?.state ?? null},
+                ${derived.detail.prNumber}, ${derived.list.pr?.state ?? null},
+                ${derived.list.pr?.url ?? null}, ${derived.list.pr?.title ?? null},
+                ${derived.list.pr?.isDraft === undefined ? null : derived.list.pr.isDraft ? 1 : 0},
                 ${derived.list.grandchildCount}, ${derived.list.grandchildNote},
                 ${derived.list.agent?.provider ?? null}, ${derived.list.agent?.model ?? null},
                 ${derived.list.title ?? null},
@@ -679,6 +694,9 @@ export class ChildSessionSummary extends Context.Service<
                 branch = excluded.branch,
                 pr_number = excluded.pr_number,
                 pr_state = excluded.pr_state,
+                pr_url = excluded.pr_url,
+                pr_title = excluded.pr_title,
+                pr_is_draft = excluded.pr_is_draft,
                 grandchild_count = excluded.grandchild_count,
                 grandchild_note = excluded.grandchild_note,
                 agent_provider = excluded.agent_provider,
@@ -718,7 +736,7 @@ export class ChildSessionSummary extends Context.Service<
               previousTitle: previous?.title ?? null,
               previousRepo: previous?.repo ?? null,
             });
-            if (previous !== null && sameContent(previous, derived.list, derived.detail, null)) {
+            if (previous !== null && sameContent(previous, derived.list, derived.detail)) {
               return;
             }
             const revision = previous === null ? 1 : previous.revision + 1;
@@ -940,7 +958,17 @@ export class ChildSessionSummary extends Context.Service<
           title: shell.title,
           taskText: lastUser[0]?.text ?? null,
           branch: shell.branch ?? null,
-          pr: pr === null ? null : { number: pr.number, state: pr.snapshot?.state ?? "unknown" },
+          pr:
+            pr === null
+              ? null
+              : {
+                  number: pr.number,
+                  state: pr.snapshot?.state ?? "unknown",
+                  url: pr.url,
+                  ...(pr.snapshot === null
+                    ? {}
+                    : { title: pr.snapshot.title, isDraft: pr.snapshot.isDraft }),
+                },
           grandchildCount: Number(grandchildren[0]?.total ?? 0),
           driver: recordedAgent[0]?.driver ?? null,
           providerInstanceId: shell.providerInstanceId,

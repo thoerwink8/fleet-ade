@@ -215,7 +215,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               workspaceMutationId={props.workspaceMutationId}
               onOpenChanges={props.onOpenChanges}
               hasExtras={show.gitActions}
-              repositoryIdentity={project?.repositoryIdentity ?? null}
             >
               {show.gitActions && props.gitCwd ? (
                 <GitActionsControl

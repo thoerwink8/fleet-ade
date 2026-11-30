@@ -84,6 +84,9 @@ export interface SummaryFacts {
   readonly pr: {
     readonly number: number;
     readonly state: "open" | "closed" | "merged" | "unknown";
+    readonly url?: string;
+    readonly title?: string;
+    readonly isDraft?: boolean;
   } | null;
   readonly grandchildCount: number;
   /** Recorded driver. Remote tasks store `remote`, which is not a display provider. */
@@ -361,6 +364,19 @@ export function deriveChildSummary(facts: SummaryFacts, nowMs: number): DerivedC
       createdAtMs: facts.createdAtMs,
       ...(facts.branch === null ? {} : { branch: facts.branch }),
       ...(localTitle(facts.title) === "" ? {} : { title: localTitle(facts.title) }),
+      // The stream replaces whole rows, so the pull request rides the list item the same way a
+      // stored row carries it; a published upsert must not drop it.
+      ...(facts.pr === null
+        ? {}
+        : {
+            pr: {
+              number: facts.pr.number,
+              state: facts.pr.state,
+              ...(facts.pr.url === undefined ? {} : { url: facts.pr.url }),
+              ...(facts.pr.title === undefined ? {} : { title: facts.pr.title }),
+              ...(facts.pr.isDraft === undefined ? {} : { isDraft: facts.pr.isDraft }),
+            },
+          }),
     },
     facts,
     facts.providers,

@@ -213,21 +213,109 @@ it.layer(layerTest)("child session summaries", (it) => {
     }),
   );
 
-  it.effect("carries the child's pull request on its list row, and none when it opened none", () =>
+  it.effect(
+    "carries the child's pull request with url, title, and draft state on its list row, and none when it opened none",
+    () =>
+      Effect.gen(function* () {
+        const internal = yield* ChildSessionSummaryInternal;
+        const service = yield* ChildSessionSummary;
+        const parent = ThreadId.make("thread:pr-parent");
+        const withPr = ThreadId.make("thread:pr-child");
+        const without = ThreadId.make("thread:no-pr-child");
+        yield* internal.note({
+          ...factsFor(withPr, parent, 1000),
+          pr: {
+            number: 461,
+            state: "open",
+            url: "https://github.com/thoerwink8/fleet-ade/pull/461",
+            title: "child session pull request rows",
+            isDraft: true,
+          },
+        });
+        yield* internal.note(factsFor(without, parent, 2000));
+        const page = yield* service.list({ threadId: parent });
+        assert.deepStrictEqual(page.children[0]?.pr, {
+          number: 461,
+          state: "open",
+          url: "https://github.com/thoerwink8/fleet-ade/pull/461",
+          title: "child session pull request rows",
+          isDraft: true,
+        });
+        assert.ok(!("pr" in (page.children[1] ?? {})));
+      }),
+  );
+
+  it.effect("keeps url, title, and draft state on the rows the stream pushes", () =>
     Effect.gen(function* () {
       const internal = yield* ChildSessionSummaryInternal;
       const service = yield* ChildSessionSummary;
-      const parent = ThreadId.make("thread:pr-parent");
-      const withPr = ThreadId.make("thread:pr-child");
-      const without = ThreadId.make("thread:no-pr-child");
-      yield* internal.note({
-        ...factsFor(withPr, parent, 1000),
-        pr: { number: 461, state: "open" },
+      const parent = ThreadId.make("thread:pr-stream-parent");
+      const child = ThreadId.make("thread:pr-stream-child");
+      const pr = {
+        number: 462,
+        state: "open" as const,
+        url: "https://github.com/thoerwink8/fleet-ade/pull/462",
+        title: "streamed pull request row",
+        isDraft: false,
+      };
+      const queue = yield* Queue.unbounded<ChildSummaryStreamEvent>();
+      yield* service.subscribe(parent).pipe(
+        Stream.runForEach((event) => Queue.offer(queue, event)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      assert.strictEqual((yield* Queue.take(queue))._tag, "snapshot");
+      yield* internal.note({ ...factsFor(child, parent, 0), pr });
+      const upsert = yield* Queue.take(queue);
+      assert.ok(upsert._tag === "upsert");
+      if (upsert._tag === "upsert") {
+        assert.deepStrictEqual(upsert.row.pr, pr);
+      }
+    }),
+  );
+
+  it.effect("lifts url, title, and draft state off the shell's pull request link", () =>
+    Effect.gen(function* () {
+      const internal = yield* ChildSessionSummaryInternal;
+      const service = yield* ChildSessionSummary;
+      const parent = ThreadId.make("thread:pr-shell-parent");
+      const child = ThreadId.make("thread:pr-shell-child");
+      yield* internal.recompute(child, {
+        ...liveThreadShell(child),
+        status: "completed",
+        lineage: {
+          parentThreadId: parent,
+          rootThreadId: parent,
+          relationshipToParent: "subagent" as const,
+        },
+        pullRequests: [
+          {
+            host: "github.com",
+            repository: "thoerwink8/fleet-ade",
+            number: 470,
+            url: "https://github.com/thoerwink8/fleet-ade/pull/470",
+            source: "created",
+            linkedAt: "2026-01-01T00:00:00.000Z",
+            snapshot: {
+              state: "open",
+              title: "child pull request rows use the link's url and title",
+              headBranch: "vps/ade-470",
+              baseBranch: "main",
+              isDraft: true,
+              updatedAt: null,
+              syncedAt: "2026-01-01T00:00:00.000Z",
+            },
+            stack: null,
+          },
+        ],
       });
-      yield* internal.note(factsFor(without, parent, 2000));
       const page = yield* service.list({ threadId: parent });
-      assert.deepStrictEqual(page.children[0]?.pr, { number: 461, state: "open" });
-      assert.ok(!("pr" in (page.children[1] ?? {})));
+      assert.deepStrictEqual(page.children[0]?.pr, {
+        number: 470,
+        state: "open",
+        url: "https://github.com/thoerwink8/fleet-ade/pull/470",
+        title: "child pull request rows use the link's url and title",
+        isDraft: true,
+      });
     }),
   );
 
