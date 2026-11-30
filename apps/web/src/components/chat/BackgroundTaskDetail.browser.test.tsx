@@ -344,7 +344,8 @@ it("opens in a column beside the card, with the blocks in order, and closes by b
   expect(text).toContain("feat/login");
   expect(text).toContain("PR #42");
   expect(text).toContain("会改 2 个文件，约 16 行");
-  expect(text).toContain("走偏：还没有");
+  // 走偏 has no data source yet: no line, no placeholder, even with 摘要 and 交回核对 present.
+  expect(text).not.toContain("走偏");
 
   // The instruction is 15px/24px, folded past six lines, and opens in full on request.
   const prompt = column.querySelector<HTMLElement>(".ade-task-detail__prompt")!;
@@ -428,7 +429,7 @@ it("says what a block waits for and what an agent does not provide", async () =>
   expect(text).toContain("这个智能体不提供过程");
   expect(text).toContain("这个智能体不提供文件更改");
   expect(text).toContain("这个智能体不提供摘要");
-  expect(text).toContain("走偏：还没有");
+  expect(text).not.toContain("走偏");
   // The instruction comes from the roster's prompt, with no thread to read.
   expect(text).toContain("盘点子会话");
   expect(state.subscribed.size).toBe(0);

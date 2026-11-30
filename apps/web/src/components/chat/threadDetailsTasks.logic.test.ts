@@ -1,5 +1,6 @@
 import {
   CHILD_SUMMARY_IDLE_MS,
+  EnvironmentId,
   NodeId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -32,7 +33,9 @@ import {
   backgroundWorkSilenceMinutes,
   backgroundWorkRowStatusWord,
   backgroundWorkStatusWord,
+  backgroundWorkStopState,
   presentBackgroundWorkSection,
+  STOP_NEEDS_WRITE_REASON,
   type BackgroundWorkRowInput,
   isNarrowTaskSection,
 } from "./threadDetailsTasks.logic";
@@ -131,6 +134,43 @@ describe("background work status words", () => {
     ["mystery", "", false],
   ] as const)("reads %s as %s", (status, label, failed) => {
     expect(backgroundWorkStatusWord(status)).toEqual({ label, failed });
+  });
+});
+
+describe("background work stop control", () => {
+  const stop = {
+    kind: "thread" as const,
+    threadId: ThreadId.make("child"),
+    environmentId: null,
+  };
+
+  it.each([
+    ["a live row with write permission", { status: "running", stop }, false, true, "ready"],
+    ["a row already stopping", { status: "running", stop }, true, true, "stopping"],
+    ["a row waiting on approval", { status: "needs_approval", stop }, false, true, "ready"],
+    [
+      "a live row without write permission",
+      { status: "running", stop },
+      false,
+      false,
+      "needs-write",
+    ],
+    ["a row with no stop target", { status: "running", stop: null }, false, true, "none"],
+    ...["completed", "failed", "cancelled", "interrupted"].map(
+      (status) => [`a ${status} row`, { status, stop }, false, true, "none"] as const,
+    ),
+  ] as const)("%s: %s", (_name, rowInput, stopping, canOperate, kind) => {
+    expect(backgroundWorkStopState(rowInput, { stopping, canOperate }).kind).toBe(kind);
+  });
+
+  it("names the missing write permission, not a generic failure", () => {
+    expect(
+      backgroundWorkStopState({ status: "running", stop }, { stopping: false, canOperate: false }),
+    ).toEqual({
+      kind: "needs-write",
+      reason: STOP_NEEDS_WRITE_REASON,
+    });
+    expect(STOP_NEEDS_WRITE_REASON).toContain("写权限");
   });
 });
 
@@ -244,6 +284,36 @@ describe("background work rows", () => {
       lastOutputAtMs: null,
       agentName: null,
     });
+  });
+
+  it("stops a child session's own thread on its own computer, and offers nothing when the link is down", () => {
+    const environmentId = EnvironmentId.make("other-computer");
+    const [local, remote, stale] = backgroundWorkRowsFromChildren(
+      [
+        { threadId: ThreadId.make("c-local"), title: "本机", phase: "在做", activity: "" },
+        {
+          threadId: ThreadId.make("c-remote"),
+          title: "别的电脑",
+          phase: "在做",
+          activity: "",
+          environmentId,
+          environmentLabel: "dev-a",
+        },
+        {
+          threadId: ThreadId.make("c-stale"),
+          title: "连不上",
+          phase: "卡住",
+          reason: "执行环境连不上",
+          activity: "",
+          stale: true,
+          environmentId,
+        },
+      ],
+      new Set(),
+    );
+    expect(local?.stop).toEqual({ kind: "thread", threadId: "c-local", environmentId: null });
+    expect(remote?.stop).toEqual({ kind: "thread", threadId: "c-remote", environmentId });
+    expect(stale?.stop).toBeNull();
   });
 
   it("maps unknown child phase to unknown without inventing a status word", () => {

@@ -11,7 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { useSyncExternalStore, type CSSProperties } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -339,6 +339,98 @@ it("dispatches stopWorkflow for workflow subagents", async () => {
       input: { threadId: "thread", subagentId: "wf-1" },
     },
   ]);
+});
+
+it("stops a child session on its own computer from the row, once, and offers nothing on finished or unreachable rows", async () => {
+  const other = EnvironmentId.make("other-computer");
+  setup([], {
+    children: [
+      child("c-local", { phase: "在做", title: "整理发票脚本" }),
+      child("c-remote", {
+        phase: "在做",
+        title: "检查日志轮转",
+        repo: "example/api",
+        environmentId: other,
+        environmentLabel: "dev-a",
+      }),
+      child("c-done", { phase: "做完", conclusion: "已合并", title: "改文案" }),
+      child("c-failed", { phase: "卡住", reason: "失败", title: "迁移" }),
+      child("c-cancelled", { phase: "做完", conclusion: "已取消", title: "试一试" }),
+      child("c-down", {
+        phase: "卡住",
+        reason: "执行环境连不上",
+        stale: true,
+        environmentId: other,
+        title: "连不上的",
+      }),
+    ],
+  });
+  state.commandResult = "pending";
+  await using screen = await render(<Section />);
+
+  // Only the two live rows with a reachable computer carry a stop control.
+  expect(screen.container.querySelectorAll("button[aria-label^='停止 ']")).toHaveLength(2);
+
+  const stopLocal = screen.getByRole("button", { name: "停止 整理发票脚本" });
+  const localButton = stopLocal.element() as HTMLButtonElement;
+  await stopLocal.click();
+  // The label turns to 正在停止 and the control is disabled: a second press sends nothing.
+  expect(localButton.disabled).toBe(true);
+  localButton.click();
+  await screen.getByRole("button", { name: "停止 检查日志轮转" }).click();
+
+  // One call per row, each to the computer the session runs on, without a subagent id.
+  expect(state.commandCalls).toEqual([
+    {
+      command: threadEnvironment.interruptTurn,
+      environmentId: "environment",
+      input: { threadId: "c-local" },
+    },
+    {
+      command: threadEnvironment.interruptTurn,
+      environmentId: "other-computer",
+      input: { threadId: "c-remote" },
+    },
+  ]);
+  const rows = [...screen.container.querySelectorAll("[data-background-task]")];
+  expect(rows.find((row) => row.textContent?.includes("整理发票脚本"))?.textContent).toContain(
+    "正在停止",
+  );
+});
+
+it("greys the stop control and names the missing write permission, without sending anything", async () => {
+  setup([], {
+    children: [child("c-local", { phase: "在做", title: "整理发票脚本" })],
+    canOperateWorkflow: false,
+  });
+  await using screen = await render(<Section />);
+
+  const stop = screen.getByRole("button", { name: /^停止 整理发票脚本/ });
+  const element = stop.element() as HTMLButtonElement;
+  expect(element.disabled).toBe(true);
+  expect(element.getAttribute("aria-label")).toContain("没有写权限");
+  element.click();
+  expect(state.commandCalls).toHaveLength(0);
+  // The reason also shows on hover, from the wrapper around the disabled control.
+  await page.getByRole("button", { name: /^停止 整理发票脚本/ }).hover({ force: true });
+  await expect.element(page.getByText("没有写权限，不能停止它")).toBeVisible();
+});
+
+it("stops from the keyboard without opening the row, and Enter on the row still opens it", async () => {
+  setup([], { children: [child("c-local", { phase: "在做", title: "整理发票脚本" })] });
+  state.commandResult = "success";
+  await using screen = await render(<Section />);
+  const row = screen.container.querySelector<HTMLElement>("[data-background-task]")!;
+
+  (screen.getByRole("button", { name: "停止 整理发票脚本" }).element() as HTMLElement).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(state.commandCalls).toHaveLength(1);
+  expect(row.getAttribute("aria-expanded")).toBe("false");
+
+  row.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(state.commandCalls).toHaveLength(1);
+  expect(row.getAttribute("aria-expanded")).toBe("true");
 });
 
 it("keeps 正在停止 across multiple rows until each row leaves active status", async () => {

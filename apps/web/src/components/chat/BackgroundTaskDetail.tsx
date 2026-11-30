@@ -332,7 +332,7 @@ export function BackgroundTaskDetail(props: {
         <p className="ade-task-detail__line">{prNumber === null ? "无 PR" : `PR #${prNumber}`}</p>
       </Block>
 
-      <Block name="summary" label="摘要和走偏">
+      <Block name="summary" label="摘要">
         {detail?.outlook ? (
           <p className="ade-task-detail__text">{detail.outlook}</p>
         ) : (
@@ -345,7 +345,6 @@ export function BackgroundTaskDetail(props: {
         {detail?.handback ? (
           <p className="ade-task-detail__text">交回核对：{detail.handback}</p>
         ) : null}
-        <Empty>走偏：还没有。等后台服务把走偏判断随详情一起给出</Empty>
       </Block>
 
       <Block name="process" label="过程" trailing={processTrailing}>

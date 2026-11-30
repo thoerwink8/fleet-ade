@@ -1,4 +1,8 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { BotIcon, MessagesSquareIcon, SquareIcon, TerminalIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -10,6 +14,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { observeResize } from "../../lib/observeResize";
 import { orchestrationEnvironment } from "../../state/orchestration";
+import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -27,6 +32,7 @@ import {
   backgroundWorkRepoOptions,
   backgroundWorkRowStatusWord,
   backgroundWorkSecondLineFor,
+  backgroundWorkStopState,
   filterBackgroundWorkByRepo,
   isNarrowTaskSection,
   isActiveBackgroundWork,
@@ -82,13 +88,17 @@ function BackgroundTaskStopButton(props: {
   const stopWorkflow = useAtomCommand(orchestrationEnvironment.stopWorkflow, {
     reportFailure: false,
   });
-
   const { stop: target } = props.row;
-  if (target === null) return null;
+  // A stop reaches the computer that runs the session: its own for a child on another computer.
+  const targetEnvironmentId =
+    target?.kind === "thread" ? (target.environmentId ?? props.environmentId) : props.environmentId;
+  const canOperate = useEnvironmentScope(targetEnvironmentId, AuthOrchestrationOperateScope);
+  const state = backgroundWorkStopState(props.row, { stopping: props.stopping, canOperate });
+  if (target === null || state.kind === "none") return null;
 
   const stop = async (event: React.MouseEvent) => {
     event.stopPropagation();
-    if (props.stopping) return;
+    if (state.kind !== "ready") return;
     props.onStoppingStart(props.row.id);
     const result =
       target.kind === "workflow"
@@ -96,10 +106,15 @@ function BackgroundTaskStopButton(props: {
             environmentId: props.environmentId,
             input: { threadId: target.threadId, subagentId: target.subagentId },
           })
-        : await interruptTurn({
-            environmentId: props.environmentId,
-            input: { threadId: target.threadId, subagentId: target.subagentId },
-          });
+        : target.kind === "thread"
+          ? await interruptTurn({
+              environmentId: targetEnvironmentId,
+              input: { threadId: target.threadId },
+            })
+          : await interruptTurn({
+              environmentId: props.environmentId,
+              input: { threadId: target.threadId, subagentId: target.subagentId },
+            });
     if (result._tag === "Failure") {
       // Failed stops roll back immediately; successful stops stay in "正在停止" until the
       // projection removes the row from active status.
@@ -115,16 +130,31 @@ function BackgroundTaskStopButton(props: {
     }
   };
 
-  return (
+  const button = (
     <button
       type="button"
       className="fa-icon-btn ade-touch-target"
-      aria-label={props.stopping ? "正在停止" : `停止 ${props.row.title}`}
-      disabled={props.stopping}
+      aria-label={
+        state.kind === "stopping"
+          ? "正在停止"
+          : state.kind === "needs-write"
+            ? `停止 ${props.row.title}（${state.reason}）`
+            : `停止 ${props.row.title}`
+      }
+      disabled={state.kind !== "ready"}
       onClick={(event) => void stop(event)}
     >
       <SquareIcon className="fa-ic fill-current" aria-hidden />
     </button>
+  );
+  // A disabled button raises no pointer events, so its tooltip hangs on a wrapper.
+  return state.kind === "needs-write" ? (
+    <Tooltip>
+      <TooltipTrigger render={<span className="inline-flex" />}>{button}</TooltipTrigger>
+      <TooltipPopup side="top">{state.reason}</TooltipPopup>
+    </Tooltip>
+  ) : (
+    button
   );
 }
 
