@@ -8,7 +8,7 @@ export type ScheduledRowDetail =
   | { readonly kind: "schedule"; readonly text: string };
 
 export interface ScheduledRow {
-  readonly id: string;
+  readonly id: ScheduledTask["id"];
   readonly title: string;
   readonly enabled: boolean;
   readonly detail: ScheduledRowDetail;

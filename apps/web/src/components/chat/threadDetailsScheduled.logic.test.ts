@@ -5,7 +5,7 @@ import { presentScheduledGroup } from "./threadDetailsScheduled.logic";
 
 const threadId = ThreadId.make("thread");
 
-function task(patch: Partial<ScheduledTask> & { readonly id: string }): ScheduledTask {
+function task(patch: Omit<Partial<ScheduledTask>, "id"> & { readonly id: string }): ScheduledTask {
   return {
     threadId,
     title: "Daily review",
