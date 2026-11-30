@@ -8,6 +8,7 @@ import {
   EnvironmentId,
   FLEET_SUMMARY_PROGRESS_LIMIT,
   FleetClaimHeartbeatResult,
+  FleetClaimStatusResult,
   FleetClaimLeaseResult,
   type FleetClaimsError,
   type FleetSummaryError,
@@ -15,6 +16,7 @@ import {
   type FleetClaim,
   type FleetSummaryReportInput,
   FleetSummaryWriteResult,
+  type FleetTaskStatus,
   FleetSummarySessionRun,
   phaseFromSessionRun,
   isBlockingApproval,
@@ -70,6 +72,8 @@ interface RegistrationRecord {
   readonly deleting: number;
   readonly attempt: number | null;
   readonly fencing: string | null;
+  readonly subtask: number;
+  readonly status_reported: number;
 }
 
 interface TrackedTask {
@@ -83,6 +87,10 @@ interface TrackedTask {
   /** Held-lease fencing sent back on each heartbeat renewal. */
   readonly attempt?: number;
   readonly fencing?: string;
+  /** Registration carries the executor's subtask marker; pipeline roots never set it. */
+  readonly subtask?: boolean;
+  /** Terminal status acknowledgement persisted before the release is attempted. */
+  readonly statusReported?: boolean;
   /** Last report fields acknowledged by this coordinator. */
   sent?: SentFields;
   readonly deleting?: boolean;
@@ -102,7 +110,20 @@ export class FleetSummaryReporter extends Context.Service<
     readonly trackTask: (
       threadId: ThreadId,
       claim: Pick<FleetClaim, "fleetId" | "repo" | "issue" | "taskId" | "attempt" | "fencing">,
+      options?: { readonly subtask?: boolean },
     ) => Effect.Effect<void>;
+    /**
+     * Report a terminal status for a tracked task to its coordinator. The
+     * outcome mirrors the coordinator's: `untracked` means this reporter knows
+     * no leased registration for the thread.
+     */
+    readonly reportStatus: (
+      threadId: ThreadId,
+      status: FleetTaskStatus,
+    ) => Effect.Effect<
+      "recorded" | "stale" | "untracked",
+      FleetClaimsError | OrchestratorMcpFailure
+    >;
     /** Register unleased work for one coordinator and report its current shell. */
     readonly trackAdhoc: (threadId: ThreadId, coordinator: EnvironmentId) => Effect.Effect<void>;
     /** Send tombstones to every coordinator; forget a registration once acknowledged. */
@@ -127,7 +148,7 @@ const make = Effect.gen(function* () {
   yield* NodeReads.migrate;
   const selfId = yield* identity.getEnvironmentId;
   const rows = yield* sql<RegistrationRecord>`
-    SELECT thread_id, kind, coordinator, repo, issue, task_id, sent, deleting, attempt, fencing
+    SELECT thread_id, kind, coordinator, repo, issue, task_id, sent, deleting, attempt, fencing, subtask, status_reported
     FROM fleet_summary_registrations
   `;
   const tracked = yield* Ref.make(
@@ -144,29 +165,89 @@ const make = Effect.gen(function* () {
           ...(row.attempt === null ? {} : { attempt: row.attempt }),
           ...(row.fencing === null ? {} : { fencing: row.fencing }),
           ...(row.sent === null ? {} : { sent: decodeSent(row.sent) }),
+          ...(row.subtask === 1 ? { subtask: true } : {}),
           deleting: row.deleting === 1,
-          lost: row.deleting === 2,
+          lost: row.deleting === 2 || row.deleting === 7,
           deleteAdhocFirst: row.deleting === 3,
-          // 4/5 persist the nonrenewable completion transition and its release acknowledgement.
-          finishing: row.deleting === 4 || row.deleting === 5,
+          // 4-7 persist the nonrenewable completion transition: its release
+          // acknowledgement, the terminal status report, or the coordinator's
+          // refusal of one. A finishing entry marked lost is the refusal and
+          // stays inert.
+          finishing: row.deleting >= 4,
           released: row.deleting === 5,
+          statusReported: row.deleting === 6 || row.status_reported === 1,
         },
       ]),
     ),
   );
+  const encodeDeleting = (entry: TrackedTask) =>
+    entry.deleting
+      ? 1
+      : entry.deleteAdhocFirst
+        ? 3
+        : entry.released
+          ? 5
+          : entry.finishing && entry.lost
+            ? 7
+            : entry.lost
+              ? 2
+              : entry.finishing && entry.statusReported
+                ? 6
+                : entry.finishing
+                  ? 4
+                  : 0;
   const persist = (entry: TrackedTask) =>
     sql`
-    INSERT INTO fleet_summary_registrations (thread_id, kind, coordinator, repo, issue, task_id, sent, deleting, attempt, fencing)
+    INSERT INTO fleet_summary_registrations (thread_id, kind, coordinator, repo, issue, task_id, sent, deleting, attempt, fencing, subtask, status_reported)
     VALUES (${entry.threadId}, ${entry.kind}, ${entry.coordinator}, ${entry.repo ?? null},
       ${entry.issue ?? null}, ${entry.taskId ?? null}, ${entry.sent === undefined ? null : encodeSent(entry.sent)},
-      ${entry.lost ? 2 : entry.deleting ? 1 : entry.deleteAdhocFirst ? 3 : entry.released ? 5 : entry.finishing ? 4 : 0}, ${entry.attempt ?? null}, ${entry.fencing ?? null})
+      ${encodeDeleting(entry)}, ${entry.attempt ?? null}, ${entry.fencing ?? null},
+      ${entry.subtask === true ? 1 : 0}, ${entry.statusReported === true ? 1 : 0})
     ON CONFLICT(thread_id, coordinator) DO UPDATE SET kind = excluded.kind, coordinator = excluded.coordinator,
       repo = excluded.repo, issue = excluded.issue, task_id = excluded.task_id,
       sent = excluded.sent, deleting = excluded.deleting,
-      attempt = excluded.attempt, fencing = excluded.fencing
+      attempt = excluded.attempt, fencing = excluded.fencing,
+      subtask = excluded.subtask, status_reported = excluded.status_reported
   `.pipe(Effect.orDie);
   const pendingTracks = new Map<string, { version: symbol; kind: "task" | "adhoc" }>();
   const sendLane = yield* Semaphore.make(1);
+
+  // Terminal status the executor reports for a session that will not resume:
+  // what the run ended as, mapped onto the coordinator's per-attempt states.
+  const terminalStatusOf = (status: FleetSummarySessionRun): FleetTaskStatus =>
+    status === "failed"
+      ? "failed"
+      : status === "interrupted" || status === "cancelled" || status === "rolled_back"
+        ? "interrupted"
+        : "completed";
+
+  const sendTaskStatus = (entry: TrackedTask, status: FleetTaskStatus) => {
+    const input = {
+      repo: entry.repo!,
+      issue: entry.issue!,
+      taskId: entry.taskId!,
+      attempt: entry.attempt!,
+      fencing: entry.fencing!,
+      status,
+    };
+    const send: Effect.Effect<FleetClaimStatusResult, FleetClaimsError | OrchestratorMcpFailure> =
+      entry.coordinator === selfId
+        ? fleetClaims.reportStatus({ sessionId: selfId, environmentId: selfId }, input)
+        : peers.call({
+            environmentId: entry.coordinator,
+            tool: "fleet_report_status",
+            arguments: input,
+            limits: { runtimeMode: "auto", interactionMode: "default" },
+            success: FleetClaimStatusResult,
+          });
+    return send;
+  };
+
+  const markLost = Effect.fnUntraced(function* (key: string, entry: TrackedTask) {
+    const lost = { ...entry, lost: true };
+    yield* persist(lost);
+    yield* Ref.update(tracked, (current) => new Map(current).set(key, lost));
+  });
 
   const resolveCommit = Effect.fn("FleetSummaryReporter.resolveCommit")(function* (
     shell: OrchestrationV2ThreadShell,
@@ -404,30 +485,57 @@ const make = Effect.gen(function* () {
         yield* persist(finishing);
         yield* Ref.update(tracked, (current) => new Map(current).set(key, finishing));
       }
+      // A subtask reports its terminal status before the lease is released; a
+      // stale refusal means a newer attempt owns the row, so the lease stays.
+      // The lost finishing entry is that refusal and must not retry either.
+      if (finishing.subtask && finishing.lost) return;
+      let releasable = finishing;
+      if (finishing.subtask === true && finishing.statusReported !== true) {
+        const reported: Option.Option<FleetClaimStatusResult> = yield* sendTaskStatus(
+          finishing,
+          terminalStatusOf(shell.status),
+        ).pipe(
+          Effect.asSome,
+          Effect.catch((error) =>
+            Effect.logWarning("fleet task status report failed", {
+              threadId: finishing.threadId,
+              error,
+            }).pipe(Effect.as(Option.none())),
+          ),
+        );
+        if (Option.isNone(reported)) return;
+        if (reported.value.outcome === "stale") {
+          yield* markLost(key, finishing);
+          return;
+        }
+        releasable = { ...finishing, statusReported: true };
+        yield* persist(releasable);
+        yield* Ref.update(tracked, (current) => new Map(current).set(key, releasable));
+      }
       if (
-        finishing.repo === undefined ||
-        finishing.issue === undefined ||
-        finishing.taskId === undefined ||
-        finishing.attempt === undefined ||
-        finishing.fencing === undefined
+        releasable.repo === undefined ||
+        releasable.issue === undefined ||
+        releasable.taskId === undefined ||
+        releasable.attempt === undefined ||
+        releasable.fencing === undefined
       )
         return;
       const input = {
-        repo: finishing.repo,
-        issue: finishing.issue,
-        taskId: finishing.taskId,
-        attempt: finishing.attempt,
-        fencing: finishing.fencing,
-        idempotencyKey: `summary-release:${finishing.threadId}:${finishing.attempt}:${finishing.fencing}`,
+        repo: releasable.repo,
+        issue: releasable.issue,
+        taskId: releasable.taskId,
+        attempt: releasable.attempt,
+        fencing: releasable.fencing,
+        idempotencyKey: `summary-release:${releasable.threadId}:${releasable.attempt}:${releasable.fencing}`,
       };
       const release: Effect.Effect<
         FleetClaimLeaseResult,
         FleetClaimsError | OrchestratorMcpFailure
       > =
-        finishing.coordinator === selfId
+        releasable.coordinator === selfId
           ? fleetClaims.release({ sessionId: selfId, environmentId: selfId }, input)
           : peers.call({
-              environmentId: finishing.coordinator,
+              environmentId: releasable.coordinator,
               tool: "fleet_release",
               arguments: input,
               limits: { runtimeMode: "auto", interactionMode: "default" },
@@ -437,13 +545,13 @@ const make = Effect.gen(function* () {
         Effect.as(true),
         Effect.catch((error) =>
           Effect.logWarning("fleet task release failed", {
-            threadId: finishing.threadId,
+            threadId: releasable.threadId,
             error,
           }).pipe(Effect.as(false)),
         ),
       );
       if (!result) return;
-      const released = { ...finishing, released: true };
+      const released = { ...releasable, released: true };
       yield* persist(released);
       yield* Ref.update(tracked, (current) => new Map(current).set(key, released));
       yield* report(key);
@@ -582,6 +690,7 @@ const make = Effect.gen(function* () {
               previous.taskId === entry.taskId &&
               previous.attempt === entry.attempt &&
               previous.fencing === entry.fencing &&
+              previous.subtask === entry.subtask &&
               !previous.deleting
                 ? previous
                 : { ...entry, threadId, deleteAdhocFirst: previous?.kind === "adhoc" };
@@ -607,7 +716,7 @@ const make = Effect.gen(function* () {
         .pipe(Effect.forkDetach, Effect.asVoid);
     });
 
-  const trackTask: FleetSummaryReporter["Service"]["trackTask"] = (threadId, claim) =>
+  const trackTask: FleetSummaryReporter["Service"]["trackTask"] = (threadId, claim, options) =>
     track(threadId, {
       kind: "task",
       coordinator: EnvironmentId.make(claim.fleetId),
@@ -616,10 +725,31 @@ const make = Effect.gen(function* () {
       taskId: claim.taskId,
       attempt: claim.attempt,
       fencing: claim.fencing,
+      ...(options?.subtask === true ? { subtask: true } : {}),
     });
 
   const trackAdhoc: FleetSummaryReporter["Service"]["trackAdhoc"] = (threadId, coordinator) =>
     track(threadId, { kind: "adhoc", coordinator });
+
+  const reportStatus: FleetSummaryReporter["Service"]["reportStatus"] = Effect.fn(
+    "FleetSummaryReporter.reportStatus",
+  )(function* (threadId, status) {
+    const entry = [...(yield* Ref.get(tracked)).values()].find(
+      (item) =>
+        item.threadId === threadId &&
+        item.kind === "task" &&
+        item.repo !== undefined &&
+        item.issue !== undefined &&
+        item.taskId !== undefined &&
+        item.attempt !== undefined &&
+        item.fencing !== undefined,
+    );
+    if (entry === undefined) return "untracked" as const;
+    const result = yield* sendTaskStatus(entry, status);
+    if (result.outcome === "stale" && entry.lost !== true)
+      yield* markLost(keyFor(threadId, entry.coordinator), entry);
+    return result.outcome;
+  });
 
   // Local threads register with their own environment. Remote registrations
   // are explicit, so unrelated links do not receive thread metadata.
@@ -866,7 +996,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return FleetSummaryReporter.of({ trackTask, trackAdhoc, untrack, handle, start });
+  return FleetSummaryReporter.of({ trackTask, trackAdhoc, reportStatus, untrack, handle, start });
 });
 
 export const layer = Layer.effect(FleetSummaryReporter, make).pipe(

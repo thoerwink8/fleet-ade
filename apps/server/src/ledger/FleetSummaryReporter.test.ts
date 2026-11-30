@@ -2095,3 +2095,383 @@ it.effect(
       }),
     ),
 );
+
+/**
+ * A finishing fixture with every peer call recorded. The thread shell starts
+ * `completed` so registration goes straight into the completion transition.
+ */
+const finishingFixture = (
+  filename: string,
+  threadId: ThreadId,
+  status: OrchestrationV2ThreadShell["status"] = "completed",
+) =>
+  Effect.gen(function* () {
+    const shells = yield* Ref.make(
+      new Map<ThreadId, OrchestrationV2ThreadShell>([[threadId, shell(threadId, status)]]),
+    );
+    const calls = yield* Ref.make<Array<{ tool: string; arguments: Record<string, unknown> }>>([]);
+    const statusOutcome = yield* Ref.make<"recorded" | "stale">("recorded");
+    const failRelease = yield* Ref.make(false);
+    const firstSummaryUpsert = yield* Deferred.make<void>();
+    const finalUpsert = yield* Deferred.make<void>();
+    const statusSent = yield* Deferred.make<void>();
+    const releaseAttempted = yield* Deferred.make<void>();
+    const deps = Layer.mergeAll(
+      localReporterDependencies,
+      Scheduler.layer,
+      Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+      Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        getThreadShell: (id: ThreadId) => Effect.map(Ref.get(shells), (map) => map.get(id) ?? null),
+        listActiveShellIndex: () => Effect.succeed([]),
+      }),
+      Layer.mock(PeerMcpClient.PeerMcpClient)({
+        call: (request) =>
+          Effect.gen(function* () {
+            yield* Ref.update(calls, (items) => [
+              ...items,
+              { tool: request.tool, arguments: request.arguments },
+            ]);
+            if (request.tool === "fleet_heartbeat")
+              return yield* decodeHeartbeatResult(request.success, request.arguments.sequence).pipe(
+                Effect.orDie,
+              );
+            if (request.tool === "fleet_report_status") {
+              yield* Deferred.succeed(statusSent, undefined);
+              return yield* decodeLeaseResult(request.success, yield* Ref.get(statusOutcome)).pipe(
+                Effect.orDie,
+              );
+            }
+            if (request.tool === "fleet_release") {
+              yield* Deferred.succeed(releaseAttempted, undefined);
+              if (yield* Ref.get(failRelease))
+                return yield* new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "offline",
+                });
+              return yield* decodeLeaseResult(request.success, "released").pipe(Effect.orDie);
+            }
+            if (request.tool === "fleet_summary_report") {
+              const sessionRun = request.arguments.sessionRun;
+              if (sessionRun === "running") {
+                yield* Deferred.succeed(firstSummaryUpsert, undefined);
+              } else if (typeof sessionRun === "string") {
+                yield* Deferred.succeed(finalUpsert, undefined);
+              }
+            }
+            return yield* decodePeerResult(request.success, { revision: 1, changed: true }).pipe(
+              Effect.orDie,
+            );
+          }),
+      }),
+    );
+    const build = () =>
+      FleetSummaryReporter.layerForTest(filename).pipe(
+        Layer.provide(deps),
+        Layer.fresh,
+        Layer.build,
+      );
+    return {
+      build,
+      calls,
+      statusOutcome,
+      failRelease,
+      firstSummaryUpsert,
+      finalUpsert,
+      statusSent,
+      releaseAttempted,
+    };
+  });
+
+const finishedSubtaskCalls = (
+  calls: ReadonlyArray<{ tool: string; arguments: Record<string, unknown> }>,
+) =>
+  calls
+    .filter((call) => call.tool !== "fleet_heartbeat")
+    .map((call) =>
+      call.tool === "fleet_summary_report"
+        ? `fleet_summary_report:${String(call.arguments.sessionRun)}`
+        : call.tool,
+    );
+
+it.effect.each([
+  { sessionRun: "completed", status: "completed" },
+  { sessionRun: "failed", status: "failed" },
+  { sessionRun: "interrupted", status: "interrupted" },
+] as const)(
+  "a finishing subtask reports $status before it releases the lease",
+  ({ sessionRun, status }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const threadId = ThreadId.make(`subtask-finishes-${sessionRun}`);
+        const fixture = yield* finishingFixture(
+          "file:subtask-finish?mode=memory&cache=shared",
+          threadId,
+          sessionRun,
+        );
+        const context = yield* fixture.build();
+        const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+        yield* reporter.trackTask(
+          threadId,
+          {
+            fleetId: "coordinator",
+            repo: "example/one",
+            issue: 7,
+            taskId: "subtask",
+            attempt: 2,
+            fencing: "fence-2",
+          },
+          { subtask: true },
+        );
+        yield* Deferred.await(fixture.finalUpsert);
+        expect(finishedSubtaskCalls(yield* Ref.get(fixture.calls))).toEqual([
+          "fleet_report_status",
+          "fleet_release",
+          `fleet_summary_report:${sessionRun}`,
+        ]);
+        const statusCall = (yield* Ref.get(fixture.calls)).find(
+          (call) => call.tool === "fleet_report_status",
+        );
+        expect(statusCall?.arguments).toMatchObject({
+          repo: "example/one",
+          issue: 7,
+          taskId: "subtask",
+          attempt: 2,
+          fencing: "fence-2",
+          status,
+        });
+      }),
+    ),
+);
+
+it.effect("a stale terminal report marks the subtask lost and never releases it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-stale-finish-" });
+      const filename = path.join(directory, "ledger.sqlite");
+      const threadId = ThreadId.make("subtask-stale");
+      const fixture = yield* finishingFixture(filename, threadId);
+      yield* Ref.set(fixture.statusOutcome, "stale");
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const reporter = Context.get(
+            yield* fixture.build(),
+            FleetSummaryReporter.FleetSummaryReporter,
+          );
+          yield* reporter.trackTask(
+            threadId,
+            {
+              fleetId: "coordinator",
+              repo: "example/one",
+              issue: 7,
+              taskId: "subtask",
+              attempt: 2,
+              fencing: "fence-2",
+            },
+            { subtask: true },
+          );
+          yield* Deferred.await(fixture.statusSent);
+          // Lane-serialized: the report continuation has finished once this event returns.
+          yield* reporter.handle(fakeEvent(threadId, "run.updated"));
+          const sent = yield* Ref.get(fixture.calls);
+          expect(sent.some((call) => call.tool === "fleet_report_status")).toBe(true);
+          expect(sent.some((call) => call.tool === "fleet_release")).toBe(false);
+          yield* reporter.handle(fakeEvent(threadId, "run.updated"));
+          expect(yield* Ref.get(fixture.calls)).toEqual(sent);
+        }),
+      );
+      // The refusal survives a restart: no re-report, no release ever.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const reporter = Context.get(
+            yield* fixture.build(),
+            FleetSummaryReporter.FleetSummaryReporter,
+          );
+          yield* reporter.handle(fakeEvent(threadId, "run.updated"));
+          yield* reporter.handle(fakeEvent(threadId, "run.updated"));
+          const calls = yield* Ref.get(fixture.calls);
+          expect(calls.filter((call) => call.tool === "fleet_report_status")).toHaveLength(1);
+          expect(calls.some((call) => call.tool === "fleet_release")).toBe(false);
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
+it.effect("a subtask reported before a crash releases after restart without reporting again", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-reported-restart-" });
+      const filename = path.join(directory, "ledger.sqlite");
+      const threadId = ThreadId.make("subtask-crash");
+      const fixture = yield* finishingFixture(filename, threadId);
+      yield* Ref.set(fixture.failRelease, true);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const reporter = Context.get(
+            yield* fixture.build(),
+            FleetSummaryReporter.FleetSummaryReporter,
+          );
+          yield* reporter.trackTask(
+            threadId,
+            {
+              fleetId: "coordinator",
+              repo: "example/one",
+              issue: 7,
+              taskId: "subtask",
+              attempt: 2,
+              fencing: "fence-2",
+            },
+            { subtask: true },
+          );
+          yield* Deferred.await(fixture.releaseAttempted);
+          // The release failed, but the recorded status must already be durable.
+          const observer = new NodeSqlite.DatabaseSync(filename);
+          const rows = observer
+            .prepare("SELECT status_reported FROM fleet_summary_registrations WHERE thread_id = ?")
+            .all(threadId) as unknown as ReadonlyArray<{ status_reported: number }>;
+          observer.close();
+          expect(rows).toEqual([{ status_reported: 1 }]);
+        }),
+      );
+      yield* Ref.set(fixture.failRelease, false);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const reporter = Context.get(
+            yield* fixture.build(),
+            FleetSummaryReporter.FleetSummaryReporter,
+          );
+          const before = yield* Ref.get(fixture.calls);
+          yield* reporter.handle(fakeEvent(threadId, "run.updated"));
+          yield* Deferred.await(fixture.finalUpsert);
+          const after = (yield* Ref.get(fixture.calls)).slice(before.length);
+          expect(after.some((call) => call.tool === "fleet_report_status")).toBe(false);
+          expect(after.some((call) => call.tool === "fleet_release")).toBe(true);
+          expect(finishedSubtaskCalls(after)).toEqual([
+            "fleet_release",
+            "fleet_summary_report:completed",
+          ]);
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
+it.effect("a finishing root task releases without reporting a terminal status", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("root-finishes");
+      const fixture = yield* finishingFixture(
+        "file:root-finish?mode=memory&cache=shared",
+        threadId,
+      );
+      const context = yield* fixture.build();
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      yield* reporter.trackTask(threadId, {
+        fleetId: "coordinator",
+        repo: "example/one",
+        issue: 7,
+        taskId: "root",
+        attempt: 1,
+        fencing: "1",
+      });
+      yield* Deferred.await(fixture.finalUpsert);
+      expect(finishedSubtaskCalls(yield* Ref.get(fixture.calls))).toEqual([
+        "fleet_release",
+        "fleet_summary_report:completed",
+      ]);
+    }),
+  ),
+);
+
+it.effect("registrations written before the subtask column finish without a status report", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-legacy-row-" });
+      const filename = path.join(directory, "ledger.sqlite");
+      const threadId = ThreadId.make("legacy-root");
+      const observer = new NodeSqlite.DatabaseSync(filename);
+      observer.exec(`
+        CREATE TABLE fleet_summary_registrations (
+          thread_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          coordinator TEXT NOT NULL,
+          repo TEXT,
+          issue INTEGER,
+          task_id TEXT,
+          sent TEXT,
+          deleting INTEGER NOT NULL DEFAULT 0,
+          attempt INTEGER,
+          fencing TEXT,
+          PRIMARY KEY (thread_id, coordinator)
+        )
+      `);
+      observer
+        .prepare(
+          `INSERT INTO fleet_summary_registrations
+            (thread_id, kind, coordinator, repo, issue, task_id, sent, deleting, attempt, fencing)
+           VALUES (?, 'task', 'coordinator', 'example/one', 7, 'root', NULL, 0, 1, '1')`,
+        )
+        .run(threadId);
+      observer.close();
+      const fixture = yield* finishingFixture(filename, threadId);
+      const context = yield* fixture.build();
+      const columns = new NodeSqlite.DatabaseSync(filename, { readOnly: true })
+        .prepare("PRAGMA table_info(fleet_summary_registrations)")
+        .all() as unknown as ReadonlyArray<{ name: string }>;
+      expect(columns.some((column) => column.name === "subtask")).toBe(true);
+      expect(columns.some((column) => column.name === "status_reported")).toBe(true);
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      yield* reporter.handle(fakeEvent(threadId, "run.updated"));
+      yield* Deferred.await(fixture.finalUpsert);
+      const calls = yield* Ref.get(fixture.calls);
+      expect(calls.some((call) => call.tool === "fleet_report_status")).toBe(false);
+      expect(finishedSubtaskCalls(calls)).toEqual([
+        "fleet_release",
+        "fleet_summary_report:completed",
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
+it.effect("reportStatus sends the status of the tracked task entry over the link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("status-probe");
+      const fixture = yield* finishingFixture(
+        "file:status-probe?mode=memory&cache=shared",
+        threadId,
+      );
+      const context = yield* fixture.build();
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      yield* reporter.trackTask(
+        threadId,
+        {
+          fleetId: "coordinator",
+          repo: "example/one",
+          issue: 7,
+          taskId: "subtask",
+          attempt: 2,
+          fencing: "fence-2",
+        },
+        { subtask: true },
+      );
+      yield* Deferred.await(fixture.finalUpsert);
+      const outcome = yield* reporter.reportStatus(threadId, "failed");
+      expect(outcome).toBe("recorded");
+      expect((yield* Ref.get(fixture.calls)).at(-1)?.arguments).toMatchObject({
+        status: "failed",
+        attempt: 2,
+        fencing: "fence-2",
+      });
+      expect(yield* reporter.reportStatus(ThreadId.make("never-tracked"), "failed")).toBe(
+        "untracked",
+      );
+    }),
+  ),
+);
