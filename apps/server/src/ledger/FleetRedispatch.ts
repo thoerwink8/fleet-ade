@@ -16,6 +16,7 @@ import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 import * as FleetSummary from "./FleetSummary.ts";
+import * as FleetTasks from "./FleetTasks.ts";
 import * as NodeReads from "./nodeReads.ts";
 import * as LedgerDb from "./LedgerDb.ts";
 
@@ -23,8 +24,6 @@ import * as LedgerDb from "./LedgerDb.ts";
 const ENVIRONMENT_ONLINE_TTL_MS = 90_000;
 /** Active leases one machine may hold before redispatch treats it as full. */
 const MACHINE_ACTIVE_LEASE_CAP = 4;
-/** Holder identity of a redispatched attempt. It must differ from every environment id: renewals match holder_environment, and equality would flip them to session scope. */
-const REDISPATCH_HOLDER = "redispatch";
 export interface FleetRedispatchConfig {
   readonly enabled: boolean;
 }
@@ -47,6 +46,7 @@ export interface ClaimRow {
   readonly state: string | null;
   readonly parent_task_id: string | null;
   readonly task_status: FleetTaskStatus;
+  readonly picked_up: number;
 }
 
 export interface RedispatchAssignment {
@@ -95,12 +95,12 @@ export const writeAssignmentAttempt = Effect.fn("FleetRedispatch.writeAssignment
     const attempt = row.attempt + 1;
     const updated = yield* sql<{ readonly attempt: number }>`
       UPDATE node_claims SET
-        claimed_by = ${REDISPATCH_HOLDER}, holder_environment = ${target},
+        claimed_by = ${FleetTasks.REDISPATCH_HOLDER}, holder_environment = ${target},
         lease_until = ${leaseUntil}, executor = 'fleet', state = 'running',
         fencing = ${String(attempt)}, attempt = ${attempt},
         claim_idempotency_key = ${`redispatch\n${row.repo}\n${row.issue}\n${row.task_id}\n${row.attempt}`},
         renew_idempotency_key = NULL, renew_lease_until = NULL,
-        release_idempotency_key = NULL, task_status = 'working'
+        release_idempotency_key = NULL, task_status = 'working', picked_up = 0
       WHERE repo = ${row.repo} AND issue = ${row.issue} AND task_id = ${row.task_id}
         AND attempt = ${row.attempt} AND state IS ${row.state}
         AND claimed_by = ${row.claimed_by}
@@ -171,7 +171,7 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
         Effect.gen(function* () {
           const rows = yield* sql<ClaimRow>`
             SELECT repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
-              fencing, state, parent_task_id, task_status
+              fencing, state, parent_task_id, task_status, picked_up
             FROM node_claims
           `;
           const heartbeatCutoff = DateTime.formatIso(

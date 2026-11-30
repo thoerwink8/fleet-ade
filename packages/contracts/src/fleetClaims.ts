@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { FleetTaskAssignment } from "./fleetTasks.ts";
 
 export const FleetTaskStatus = Schema.Literals([
   "working",
@@ -89,6 +90,11 @@ export const FleetClaimHeartbeatItem = Schema.Struct({
 });
 export type FleetClaimHeartbeatItem = typeof FleetClaimHeartbeatItem.Type;
 
+export const FleetHeartbeatAccepts = Schema.Struct({
+  repos: Schema.Array(TrimmedNonEmptyString),
+});
+export type FleetHeartbeatAccepts = typeof FleetHeartbeatAccepts.Type;
+
 export const FleetClaimHeartbeatInput = Schema.Struct({
   sequence: Schema.Int.check(Schema.isGreaterThan(0)),
   leases: Schema.Array(FleetClaimHeartbeatItem),
@@ -99,6 +105,11 @@ export const FleetClaimHeartbeatInput = Schema.Struct({
    * renewal instead of extending leases for a term it lost.
    */
   term: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /**
+   * Repositories this machine can pick subtasks up for. Only a machine that
+   * declares a repository is ever assigned its work; older clients never send it.
+   */
+  accepts: Schema.optional(FleetHeartbeatAccepts),
 });
 export type FleetClaimHeartbeatInput = typeof FleetClaimHeartbeatInput.Type;
 
@@ -123,6 +134,8 @@ export type FleetClaimHeartbeatItemResult = typeof FleetClaimHeartbeatItemResult
 export const FleetClaimHeartbeatResult = Schema.Struct({
   sequence: Schema.Int.check(Schema.isGreaterThan(0)),
   results: Schema.Array(FleetClaimHeartbeatItemResult),
+  /** Present only when the heartbeat carried `accepts`. */
+  assignments: Schema.optional(Schema.Array(FleetTaskAssignment)),
 });
 export type FleetClaimHeartbeatResult = typeof FleetClaimHeartbeatResult.Type;
 

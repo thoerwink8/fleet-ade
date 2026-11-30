@@ -1,7 +1,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { assert, it } from "@effect/vitest";
+import { ProviderInstanceId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -11,6 +13,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as NodeClaims from "./nodeClaims.ts";
 import * as FleetClaims from "./FleetClaims.ts";
+import * as FleetRedispatch from "./FleetRedispatch.ts";
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
 
 const ledgerLayer = Layer.effectDiscard(
@@ -1087,5 +1090,274 @@ it.effect("协调者换人时 confirm 整次拒绝", () =>
       })
       .pipe(Effect.flip);
     assert.strictEqual(refused.reason, "not-coordinator");
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+// One subtask `child` of `root`, first claimed by node-a, expired and then
+// reassigned by the production redispatch writer to node-b as attempt 2.
+const assignChild = Effect.gen(function* () {
+  const claims = yield* FleetClaims.FleetClaims;
+  const sql = yield* SqlClient.SqlClient;
+  yield* claims.claim(caller("node-a"), claimInput("root", "claim-root"));
+  yield* claims.claim(caller("node-a"), claimInput("child", "claim-child", "root"));
+  yield* sql`UPDATE node_claims SET lease_until = '1970-01-01T00:00:00.000Z' WHERE task_id = 'child'`;
+  const snapshot = (yield* sql<FleetRedispatch.ClaimRow>`
+    SELECT repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
+      fencing, state, parent_task_id, task_status, picked_up
+    FROM node_claims WHERE task_id = 'child'
+  `)[0]!;
+  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+  const attempt = yield* FleetRedispatch.writeAssignmentAttempt(
+    sql,
+    snapshot,
+    "node-b",
+    DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
+    DateTime.formatIso(DateTime.makeUnsafe(nowMs + 90_000)),
+  );
+  assert.strictEqual(attempt, 2);
+});
+
+const childRow = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return (yield* sql<{ readonly picked_up: number; readonly lease_until: string }>`
+    SELECT picked_up, lease_until FROM node_claims WHERE task_id = 'child'
+  `)[0]!;
+});
+
+const childLease = (attempt: number) => ({
+  repo: "example/one",
+  issue: 7,
+  taskId: "child",
+  attempt,
+  fencing: String(attempt),
+});
+
+const accepting = (...repos: ReadonlyArray<string>) => ({ repos });
+
+type AssignmentState = "P1" | "R" | "P1x" | "completed";
+
+const reach = (state: AssignmentState) =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    yield* assignChild;
+    if (state === "R" || state === "completed") {
+      const picked = yield* claims.heartbeat("node-b", {
+        sequence: 1,
+        leases: [childLease(2)],
+        accepts: accepting("example/one"),
+      });
+      assert.strictEqual(picked.results[0]?.outcome, "renewed");
+    }
+    if (state === "completed") {
+      yield* claims.reportStatus(caller("node-b"), statusInput("child", 2, "2", "completed"));
+    }
+    if (state === "P1x") yield* TestClock.adjust("91 seconds");
+  });
+
+interface AssignmentCase {
+  readonly name: string;
+  readonly state: AssignmentState;
+  readonly from: string;
+  readonly accepts?: { readonly repos: ReadonlyArray<string> };
+  readonly lease?: number;
+  readonly outcome?: string;
+  readonly assignments: ReadonlyArray<number> | undefined;
+  readonly pickedUp: number;
+}
+
+const assignmentCases: ReadonlyArray<AssignmentCase> = [
+  {
+    name: "P1 · 持有者带 accepts、不在 leases：回执带指派",
+    state: "P1",
+    from: "node-b",
+    accepts: accepting("example/one"),
+    assignments: [2],
+    pickedUp: 0,
+  },
+  {
+    name: "P1 · 声明仓名大小写不同照样算声明过",
+    state: "P1",
+    from: "node-b",
+    accepts: accepting("EXAMPLE/One"),
+    assignments: [2],
+    pickedUp: 0,
+  },
+  {
+    name: "P1 · 持有者带 accepts、在 leases：续上、置已接手、回执不再带",
+    state: "P1",
+    from: "node-b",
+    accepts: accepting("example/one"),
+    lease: 2,
+    outcome: "renewed",
+    assignments: [],
+    pickedUp: 1,
+  },
+  {
+    name: "P1 · 持有者不带 accepts（老版本）、在 leases：续不了，不带指派",
+    state: "P1",
+    from: "node-b",
+    lease: 2,
+    outcome: "not-owned",
+    assignments: undefined,
+    pickedUp: 0,
+  },
+  {
+    name: "P1 · 持有者声明的是别的仓：不带指派",
+    state: "P1",
+    from: "node-b",
+    accepts: accepting("other/repo"),
+    assignments: [],
+    pickedUp: 0,
+  },
+  {
+    name: "P1 · 持有者声明的是别的仓、在 leases：续不了",
+    state: "P1",
+    from: "node-b",
+    accepts: accepting("other/repo"),
+    lease: 2,
+    outcome: "not-owned",
+    assignments: [],
+    pickedUp: 0,
+  },
+  {
+    name: "P1 · 非持有者带 accepts：不带指派",
+    state: "P1",
+    from: "node-c",
+    accepts: accepting("example/one"),
+    assignments: [],
+    pickedUp: 0,
+  },
+  {
+    name: "P1 · 旧持有者带旧 attempt：taken-over，不改新 attempt 的已接手",
+    state: "P1",
+    from: "node-a",
+    accepts: accepting("example/one"),
+    lease: 1,
+    outcome: "taken-over",
+    assignments: [],
+    pickedUp: 0,
+  },
+  {
+    name: "R · 持有者带 accepts、不在 leases：不带",
+    state: "R",
+    from: "node-b",
+    accepts: accepting("example/one"),
+    assignments: [],
+    pickedUp: 1,
+  },
+  {
+    name: "R · 持有者带 accepts、在 leases：续期，已接手不变",
+    state: "R",
+    from: "node-b",
+    accepts: accepting("example/one"),
+    lease: 2,
+    outcome: "renewed",
+    assignments: [],
+    pickedUp: 1,
+  },
+  {
+    name: "R · 旧持有者带旧 attempt：taken-over，不改已接手",
+    state: "R",
+    from: "node-a",
+    accepts: accepting("example/one"),
+    lease: 1,
+    outcome: "taken-over",
+    assignments: [],
+    pickedUp: 1,
+  },
+  {
+    name: "P1x · 租约过期后持有者带 accepts：不带",
+    state: "P1x",
+    from: "node-b",
+    accepts: accepting("example/one"),
+    assignments: [],
+    pickedUp: 0,
+  },
+  {
+    name: "终态 · 已完成：不带",
+    state: "completed",
+    from: "node-b",
+    accepts: accepting("example/one"),
+    assignments: [],
+    pickedUp: 1,
+  },
+];
+
+it.effect.each(assignmentCases)("心跳回执的指派：$name", (row) =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    yield* reach(row.state);
+    const before = yield* childRow;
+    const request = {
+      sequence: 9,
+      leases: row.lease === undefined ? [] : [childLease(row.lease)],
+      ...(row.accepts === undefined ? {} : { accepts: row.accepts }),
+    };
+    const result = yield* claims.heartbeat(row.from, request);
+    assert.strictEqual(result.results[0]?.outcome, row.outcome);
+    assert.deepEqual(
+      result.assignments?.map((assignment) => assignment.attempt),
+      row.assignments,
+    );
+    const after = yield* childRow;
+    assert.strictEqual(after.picked_up, row.pickedUp);
+    if (row.outcome !== "renewed") assert.strictEqual(after.lease_until, before.lease_until);
+    // Derived from the rows, not queued: a repeated or re-sent receipt answers the same.
+    if (row.lease === undefined) {
+      const again = yield* claims.heartbeat(row.from, { ...request, sequence: 10 });
+      assert.deepEqual(again.assignments, result.assignments);
+    }
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("指派带上协调者存的载荷；载荷里的模型读不出时不带载荷", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const sql = yield* SqlClient.SqlClient;
+    yield* assignChild;
+    const send = (sequence: number) =>
+      claims.heartbeat("node-b", { sequence, leases: [], accepts: accepting("example/one") });
+    assert.deepEqual((yield* send(1)).assignments, [
+      {
+        repo: "example/one",
+        issue: 7,
+        taskId: "child",
+        parentTaskId: "root",
+        attempt: 2,
+        fencing: "2",
+        leaseUntil: "1970-01-01T00:01:30.000Z",
+      },
+    ]);
+    yield* sql`INSERT INTO fleet_task_specs (repo, issue, task_id, parent_task_id, title, message,
+      model_selection_json, created_at)
+      VALUES ('example/one', 7, 'child', 'root', 'Fix the test', 'Make it green',
+        '{"instanceId":"codex","model":"gpt-5.4"}', '1970-01-01T00:00:00.000Z')`;
+    assert.deepEqual((yield* send(2)).assignments?.[0]?.spec, {
+      title: "Fix the test",
+      message: "Make it green",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    });
+    yield* sql`UPDATE fleet_task_specs SET model_selection_json = '{"broken"'`;
+    const unreadable = (yield* send(3)).assignments;
+    assert.strictEqual(unreadable?.length, 1);
+    assert.strictEqual(unreadable?.[0]?.spec, undefined);
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("心跳存下声明；之后不带 accepts 的心跳把声明清掉", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const sql = yield* SqlClient.SqlClient;
+    const declared = () => sql<{ readonly accepts_json: string | null }>`
+      SELECT accepts_json FROM fleet_environment_heartbeats WHERE environment_id = 'node-b'
+    `;
+    yield* claims.heartbeat("node-b", {
+      sequence: 1,
+      leases: [],
+      accepts: accepting("example/one"),
+    });
+    assert.deepEqual(yield* declared(), [{ accepts_json: '{"repos":["example/one"]}' }]);
+    yield* claims.heartbeat("node-b", { sequence: 2, leases: [] });
+    assert.deepEqual(yield* declared(), [{ accepts_json: null }]);
   }).pipe(Effect.provide(ledgerLayer)),
 );

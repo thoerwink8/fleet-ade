@@ -552,6 +552,60 @@ it.effect("迁移给同键新表补 holder_environment 列且不丢行", () =>
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
+it.effect(
+  "旧库升级补 picked_up、accepts_json 和 fleet_task_specs，原有行保留且读作未接手、未声明",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // The shape main shipped before assignments: current node_claims key and
+      // columns up to task_status, heartbeats without a declaration.
+      yield* sql`
+      CREATE TABLE node_claims (
+        fleet_id TEXT NOT NULL, repo TEXT NOT NULL, issue INTEGER NOT NULL, task_id TEXT NOT NULL,
+        claimed_by TEXT NOT NULL, holder_environment TEXT, lease_until TEXT NOT NULL,
+        executor TEXT, state TEXT NOT NULL DEFAULT 'running', fencing TEXT,
+        attempt INTEGER NOT NULL, claim_idempotency_key TEXT, renew_idempotency_key TEXT,
+        renew_lease_until TEXT, release_idempotency_key TEXT, parent_task_id TEXT,
+        task_status TEXT NOT NULL DEFAULT 'working',
+        PRIMARY KEY (repo, issue, task_id)
+      )
+    `;
+      yield* sql`
+      INSERT INTO node_claims (fleet_id, repo, issue, task_id, claimed_by, holder_environment,
+        lease_until, executor, state, fencing, attempt, parent_task_id, task_status)
+      VALUES ('coordinator', 'example/one', 7, 'child', 'redispatch', 'machine-b',
+        '2999-01-01T00:00:00.000Z', 'fleet', 'running', '2', 2, 'root', 'working')
+    `;
+      yield* sql`CREATE TABLE fleet_environment_heartbeats (
+      environment_id TEXT PRIMARY KEY, last_seen TEXT NOT NULL)`;
+      yield* sql`INSERT INTO fleet_environment_heartbeats VALUES ('machine-b', '2999-01-01T00:00:00.000Z')`;
+      yield* NodeReads.migrate;
+      yield* NodeReads.migrate;
+      expect(
+        yield* sql`SELECT task_id, claimed_by, attempt, task_status, picked_up FROM node_claims`,
+      ).toEqual([
+        {
+          task_id: "child",
+          claimed_by: "redispatch",
+          attempt: 2,
+          task_status: "working",
+          picked_up: 0,
+        },
+      ]);
+      expect(
+        yield* sql`SELECT environment_id, last_seen, accepts_json FROM fleet_environment_heartbeats`,
+      ).toEqual([
+        { environment_id: "machine-b", last_seen: "2999-01-01T00:00:00.000Z", accepts_json: null },
+      ]);
+      yield* sql`INSERT INTO fleet_task_specs (repo, issue, task_id, parent_task_id, title, message,
+      model_selection_json, created_at)
+      VALUES ('example/one', 7, 'child', 'root', 'Title', 'Do it', NULL, '2026-11-30T00:00:00.000Z')`;
+      expect(yield* sql`SELECT task_id, title FROM fleet_task_specs`).toEqual([
+        { task_id: "child", title: "Title" },
+      ]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
 it.effect("迁移恢复遗留 before_fleet 表里的行并清理备份表", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
