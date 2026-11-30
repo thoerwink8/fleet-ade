@@ -506,6 +506,14 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
                 }
               }
               const existing = yield* rowById(rowId);
+              const reportedAttempt =
+                canonical.type === "upsert-task" ? (canonical.attempt ?? null) : null;
+              const existingAttempt =
+                existing === undefined
+                  ? null
+                  : ((yield* sql<{ readonly attempt: number | null }>`
+                      SELECT attempt FROM fleet_summary_rows WHERE row_id = ${rowId}`)[0]
+                      ?.attempt ?? null);
               if (canonical.type === "delete-task" || canonical.type === "delete-adhoc") {
                 if (existing === undefined) {
                   const current = yield* meta;
@@ -560,7 +568,11 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
                   : {}),
                 revision: 0,
               };
-              if (existing !== undefined && sameReported(existing, nextRow)) {
+              if (
+                existing !== undefined &&
+                existingAttempt === reportedAttempt &&
+                sameReported(existing, nextRow)
+              ) {
                 const current = yield* meta;
                 return { revision: current.revision, changed: false, events: [] };
               }
@@ -568,19 +580,20 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
               const row = { ...nextRow, revision };
               yield* sql`INSERT INTO fleet_summary_rows (
               row_id, environment_id, kind, repo, issue, task_id, thread_id, title, phase,
-              reason, needs_you, last_progress, branch, commit_sha, updated_at, stale, stale_reason, revision)
+              reason, needs_you, last_progress, branch, commit_sha, updated_at, stale, stale_reason, revision, attempt)
               VALUES (${rowId}, ${row.environmentId}, ${row.repo !== undefined ? "task" : "adhoc"},
                 ${row.repo ?? null}, ${row.issue ?? null}, ${row.taskId ?? null}, ${row.threadId},
                 ${row.title}, ${row.phase}, ${row.reason}, ${row.needsYou ? 1 : 0}, ${row.lastProgress},
                 ${row.branch ?? null}, ${row.commit ?? null},
-                ${row.updatedAt}, ${row.stale ? 1 : 0}, ${row.staleReason ?? null}, ${revision})
+                ${row.updatedAt}, ${row.stale ? 1 : 0}, ${row.staleReason ?? null}, ${revision}, ${reportedAttempt})
               ON CONFLICT(row_id) DO UPDATE SET environment_id = excluded.environment_id,
                 kind = excluded.kind, repo = excluded.repo, issue = excluded.issue,
                 task_id = excluded.task_id, thread_id = excluded.thread_id, title = excluded.title,
                 phase = excluded.phase, reason = excluded.reason, needs_you = excluded.needs_you,
                 last_progress = excluded.last_progress, branch = excluded.branch,
                 commit_sha = excluded.commit_sha, updated_at = excluded.updated_at,
-                stale = excluded.stale, stale_reason = excluded.stale_reason, revision = excluded.revision`;
+                stale = excluded.stale, stale_reason = excluded.stale_reason, revision = excluded.revision,
+                attempt = excluded.attempt`;
               const event: FleetSummaryChangeEvent = { type: "upsert", revision, row };
               yield* recordChange(revision, event);
               return { revision, changed: true, events: [event] };
@@ -611,6 +624,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
             const rows = yield* sql<
               RowRecord & {
                 readonly has_lease: number;
+                readonly superseded: number;
                 readonly offline: number;
               }
             >`
@@ -620,7 +634,13 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
                   AND claim.task_id = summary.task_id
                   AND claim.holder_environment = summary.environment_id
                   AND claim.state = 'running' AND claim.lease_until > ${now}
-              ) AS has_lease, COALESCE((
+                  AND (summary.attempt IS NULL OR claim.attempt = summary.attempt)
+              ) AS has_lease, EXISTS (
+                SELECT 1 FROM node_claims AS claim
+                WHERE claim.repo = summary.repo AND claim.issue = summary.issue
+                  AND claim.task_id = summary.task_id
+                  AND summary.attempt IS NOT NULL AND claim.attempt > summary.attempt
+              ) AS superseded, COALESCE((
                 SELECT heartbeat.last_seen <= ${heartbeatCutoff}
                 FROM fleet_environment_heartbeats AS heartbeat
                 WHERE heartbeat.environment_id = summary.environment_id
@@ -630,6 +650,19 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
             const changes: Array<FleetSummaryChangeEvent> = [];
             for (const record of rows) {
               const row = toRow(record);
+              // A newer attempt already owns this task: the report is history.
+              if (record.superseded === 1) {
+                const revision = yield* nextRevision;
+                yield* sql`DELETE FROM fleet_summary_rows WHERE row_id = ${rowIdOfRow(row)}`;
+                const event: FleetSummaryChangeEvent = {
+                  type: "tombstone",
+                  revision,
+                  key: keyOfRow(row),
+                };
+                yield* recordChange(revision, event);
+                changes.push(event);
+                continue;
+              }
               // A capped task's session ended, so its row reads done: the cap
               // is the one fact done rows still have to show, or the task would
               // look like it finished normally. The set lives in the redispatch
