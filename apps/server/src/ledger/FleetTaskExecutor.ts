@@ -4,6 +4,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as SqlError from "effect/sql/SqlError";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -15,6 +16,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { SessionOpener, projectForRepository } from "../pipeline/sessionOpening.ts";
 import { parseWorktreeCheckouts, prepareTaskWorktree } from "../pipeline/taskWorktree.ts";
 import { parseRepo, subtaskBranch, worktreeBranch } from "../pipeline/repoAllowlist.ts";
+import { forkParked } from "../serverActivation.ts";
 
 /**
  * The deterministic session id of one attempt. Deriving it from the assignment
@@ -179,3 +181,19 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(FleetTaskExecutor, make);
+
+const POLL_INTERVAL = "5 seconds";
+
+export const layerWorker = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const executor = yield* FleetTaskExecutor;
+    yield* forkParked(
+      executor.poll().pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("fleet.executor.poll-failed", { cause: Cause.pretty(cause) }),
+        ),
+        Effect.repeat(Schedule.spaced(POLL_INTERVAL)),
+      ),
+    );
+  }),
+);

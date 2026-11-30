@@ -131,6 +131,7 @@ import * as AuthHttp from "./auth/http.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
 import * as PipelineRuns from "./pipeline/PipelineRuns.ts";
 import * as DispatchSession from "./pipeline/DispatchSession.ts";
+import { liveOpener } from "./pipeline/sessionOpening.ts";
 import * as OpenPullRequest from "./pipeline/OpenPullRequest.ts";
 import * as ColdVerifySession from "./pipeline/ColdVerifySession.ts";
 import * as GitHubRest from "@t3tools/source-control-github/server/GitHubRest";
@@ -151,6 +152,8 @@ import * as FleetCoordinator from "./ledger/FleetCoordinator.ts";
 import * as FleetCoordinatorSessions from "./ledger/FleetCoordinatorSessions.ts";
 import * as FleetTaskControl from "./ledger/FleetTaskControl.ts";
 import * as FleetHeartbeat from "./ledger/FleetHeartbeat.ts";
+import * as FleetTaskExecutor from "./ledger/FleetTaskExecutor.ts";
+import * as LedgerDb from "./ledger/LedgerDb.ts";
 import * as FleetRedispatch from "./ledger/FleetRedispatch.ts";
 import * as FleetSummaryReporter from "./ledger/FleetSummaryReporter.ts";
 import * as fleetSchedulerSources from "./ledger/fleetSchedulerSources.ts";
@@ -548,6 +551,12 @@ export const layerFleetSummaryReporter = FleetSummaryReporter.layer.pipe(
   Layer.provide(FleetClaims.layer),
   Layer.provide(layerServerEnvironment),
 );
+const layerFleetTaskExecutor = FleetTaskExecutor.layerWorker.pipe(
+  Layer.provideMerge(FleetTaskExecutor.layer),
+  Layer.provide(liveOpener),
+  Layer.provide(LedgerDb.layer),
+  Layer.provideMerge(layerFleetSummaryReporter),
+);
 const layerDispatchSession = DispatchSession.layerWorker.pipe(
   Layer.provideMerge(DispatchSession.layerLive),
   Layer.provide(layerPipelineRuns),
@@ -654,6 +663,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerPipelineBudget,
   layerColdVerify,
   layerDispatchSession,
+  layerFleetTaskExecutor,
   layerOpenPullRequest,
   layerMergeGate,
   layerRunMetrics,
