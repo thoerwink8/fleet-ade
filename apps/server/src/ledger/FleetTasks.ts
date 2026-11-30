@@ -13,6 +13,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 export const REDISPATCH_HOLDER = "redispatch";
 
 export const encodeAccepts = Schema.encodeSync(Schema.fromJsonString(FleetHeartbeatAccepts));
+const decodeAccepts = Schema.decodeUnknownOption(Schema.fromJsonString(FleetHeartbeatAccepts));
+
+/** A stored declaration that does not parse accepts nothing rather than everything. */
+export const parseAccepts = (json: string | null) =>
+  json === null ? undefined : Option.getOrUndefined(decodeAccepts(json));
 const decodeModelSelection = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
 
 /** Repositories are registered case-insensitively, so a declaration matches the same way. */

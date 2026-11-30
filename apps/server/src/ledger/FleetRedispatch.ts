@@ -158,14 +158,6 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
       return { coordinator: false, assigned: [], awaitingMachine: [] };
     }
 
-    // The coordinator itself is online whenever this loop runs; heartbeats only
-    // ever arrive for linked machines that execute, so self is written here.
-    yield* sql`
-      INSERT INTO fleet_environment_heartbeats (environment_id, last_seen)
-      VALUES (${fleetId}, ${nowIso})
-      ON CONFLICT(environment_id) DO UPDATE SET last_seen = excluded.last_seen
-    `.pipe(Effect.mapError(storageError));
-
     const scan = yield* sql
       .withTransaction(
         Effect.gen(function* () {
@@ -177,8 +169,11 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
           const heartbeatCutoff = DateTime.formatIso(
             DateTime.makeUnsafe(nowMs - ENVIRONMENT_ONLINE_TTL_MS),
           );
-          const heartbeats = yield* sql<{ readonly environment_id: string }>`
-            SELECT environment_id FROM fleet_environment_heartbeats
+          const heartbeats = yield* sql<{
+            readonly environment_id: string;
+            readonly accepts_json: string | null;
+          }>`
+            SELECT environment_id, accepts_json FROM fleet_environment_heartbeats
             WHERE last_seen > ${heartbeatCutoff}
           `;
           return { rows, heartbeats };
@@ -203,10 +198,13 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
       return false;
     };
 
-    // Only machines the fleet can still hear are candidates; the dead holder is
-    // excluded implicitly when its heartbeats stopped. Capacity is the machine's
-    // active leases, the only cross-machine load the coordinator can measure.
-    const online = new Set(scan.heartbeats.map((row) => row.environment_id));
+    // Candidates are machines the fleet can still hear that declared the row's
+    // repository; the coordinator counts only through its own declared heartbeat.
+    // Capacity is the machine's active leases, the only load the coordinator sees.
+    const online = scan.heartbeats.map((row) => ({
+      environmentId: row.environment_id,
+      accepts: FleetTasks.parseAccepts(row.accepts_json),
+    }));
     // Assignments inside this round count toward load immediately, or one round
     // would pile every expired subtask onto the same least-loaded machine.
     const loads = new Map<string, number>();
@@ -215,11 +213,12 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
         loads.set(row.holder_environment, (loads.get(row.holder_environment) ?? 0) + 1);
       }
     }
-    const selectMachine = () => {
+    const selectMachine = (repo: string) => {
       // Load decides first; on ties a dedicated executor beats the coordinator,
       // which already carries the control plane.
-      const candidates = [...online]
-        .map((environmentId) => ({ environmentId, load: loads.get(environmentId) ?? 0 }))
+      const candidates = online
+        .filter((machine) => FleetTasks.acceptsRepo(machine.accepts, repo))
+        .map(({ environmentId }) => ({ environmentId, load: loads.get(environmentId) ?? 0 }))
         .filter((candidate) => candidate.load < activeLeaseCap)
         .toSorted(
           (left, right) =>
@@ -234,14 +233,16 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
     const awaitingMachine: Array<FleetClaimKey> = [];
 
     // The cap mark is this loop's memory like the awaiting set: it decides
-    // which terminal rows the sweep may still mark, so it lives and dies with
-    // the feature flag and the term, never with a bare SQL shape.
+    // which rows the sweep may still mark, so it lives and dies with the feature
+    // flag and the term, never with a bare SQL shape.
     const redispatchCapped: Array<FleetClaimKey> = [];
     for (const row of scan.rows) {
       if (
         row.parent_task_id !== null &&
-        (row.task_status === "failed" || row.task_status === "interrupted") &&
-        row.attempt >= FLEET_TASK_ATTEMPT_CAP
+        row.attempt >= FLEET_TASK_ATTEMPT_CAP &&
+        (row.task_status === "failed" ||
+          row.task_status === "interrupted" ||
+          (row.task_status === "working" && !leaseHeld(row, nowMs)))
       ) {
         redispatchCapped.push({ repo: row.repo, issue: row.issue, taskId: row.task_id });
       }
@@ -253,16 +254,21 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
       if (row.parent_task_id === null) continue;
       if (terminal(row.task_status)) continue;
       if (leaseHeld(row, nowMs)) continue;
-      // A failed or interrupted subtask that burned through its attempts stays
-      // failed where the board can see it instead of looping forever.
+      // Someone stopped it; restarting automatically would undo that decision.
+      if (row.task_status === "interrupted") continue;
+      // One attempt budget for every state, or an unworked row spins forever.
+      if (row.attempt >= FLEET_TASK_ATTEMPT_CAP) continue;
+      // Assigned but never picked up: the target cannot execute, so moving on to
+      // the next machine would only burn the budget and hide that.
       if (
-        (row.task_status === "failed" || row.task_status === "interrupted") &&
-        row.attempt >= FLEET_TASK_ATTEMPT_CAP
+        row.task_status === "working" &&
+        row.claimed_by === FleetTasks.REDISPATCH_HOLDER &&
+        row.picked_up === 0
       ) {
         continue;
       }
       if (parentEnded(row)) continue;
-      const target = selectMachine();
+      const target = selectMachine(row.repo);
       if (target === undefined) {
         awaitingMachine.push({ repo: row.repo, issue: row.issue, taskId: row.task_id });
         continue;
