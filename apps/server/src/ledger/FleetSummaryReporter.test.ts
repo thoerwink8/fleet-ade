@@ -81,6 +81,12 @@ const localReporterDependencies = Layer.mergeAll(
   }),
 );
 
+/** Test doubles assert exactly which thread a lease-loss interrupt targets; any other command fails loudly. */
+const interruptedThread = (command: { readonly type: string }): string =>
+  command.type === "run.interrupt" && "threadId" in command
+    ? String(command.threadId)
+    : `unexpected:${command.type}`;
+
 const fakeEvent = (threadId: ThreadId, type: string) =>
   ({ threadId, type }) as OrchestrationV2DomainEvent;
 
@@ -1857,7 +1863,7 @@ it.effect("picked-up leases stop their own sessions on each negative heartbeat r
             Layer.mock(Orchestrator.OrchestratorV2)({
               streamDomainEvents: Stream.never,
               dispatch: (command) =>
-                Ref.update(stopped, (items) => [...items, command.threadId]).pipe(
+                Ref.update(stopped, (items) => [...items, interruptedThread(command)]).pipe(
                   Effect.as({ sequence: 1, storedEvents: [] }),
                 ),
             }),
@@ -1867,29 +1873,30 @@ it.effect("picked-up leases stop their own sessions on each negative heartbeat r
               listActiveShellIndex: () => Effect.succeed([]),
             }),
             Layer.mock(PeerMcpClient.PeerMcpClient)({
-              call: (request) =>
-                Effect.gen(function* () {
-                  if (request.tool === "fleet_heartbeat") {
-                    const leases = request.arguments.leases as ReadonlyArray<{
-                      repo: string;
-                      issue: number;
-                      taskId: string;
-                      attempt: number;
-                    }>;
-                    return yield* decodeHeartbeat({
-                      sequence: request.arguments.sequence,
-                      results: leases.map((lease) => ({
-                        ...lease,
-                        outcome: lease.taskId,
-                        claim: null,
-                      })),
-                    }).pipe(Effect.orDie);
-                  }
-                  return yield* decodePeerResult(request.success, {
-                    revision: 1,
-                    changed: true,
-                  }).pipe(Effect.orDie);
-                }),
+              call: Effect.fn(function* (
+                request: Parameters<PeerMcpClient.PeerMcpClient["Service"]["call"]>[0],
+              ) {
+                if (request.tool === "fleet_heartbeat") {
+                  const leases = request.arguments.leases as ReadonlyArray<{
+                    repo: string;
+                    issue: number;
+                    taskId: string;
+                    attempt: number;
+                  }>;
+                  return yield* decodeHeartbeat({
+                    sequence: request.arguments.sequence,
+                    results: leases.map((lease) => ({
+                      ...lease,
+                      outcome: lease.taskId,
+                      claim: null,
+                    })),
+                  });
+                }
+                return yield* decodePeerResult(request.success, {
+                  revision: 1,
+                  changed: true,
+                });
+              }, Effect.orDie),
             }),
           ),
         ),
@@ -2031,7 +2038,7 @@ it.effect("picked-up lease fences a silent coordinator within 80 seconds", () =>
             Layer.mock(Orchestrator.OrchestratorV2)({
               streamDomainEvents: Stream.never,
               dispatch: (command) =>
-                Ref.update(stopped, (items) => [...items, command.threadId]).pipe(
+                Ref.update(stopped, (items) => [...items, interruptedThread(command)]).pipe(
                   Effect.as({ sequence: 1, storedEvents: [] }),
                 ),
             }),
@@ -2078,6 +2085,156 @@ it.effect("picked-up lease fences a silent coordinator within 80 seconds", () =>
       expect(yield* Ref.get(stopped)).toEqual([]);
       yield* TestClock.adjust("1 second");
       expect(yield* Ref.get(stopped)).toEqual([thread]);
+    }),
+  ),
+);
+
+it.effect("a successful heartbeat resets the picked-up lease fencing deadline", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = ThreadId.make("recovering-subtask");
+      const stopped = yield* Ref.make<Array<string>>([]);
+      const sent = yield* Deferred.make<void>();
+      const healthy = yield* Ref.make(false);
+      const context = yield* FleetSummaryReporter.layerForTest().pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            localReporterDependencies,
+            Scheduler.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.never,
+              dispatch: (command) =>
+                Ref.update(stopped, (items) => [...items, interruptedThread(command)]).pipe(
+                  Effect.as({ sequence: 1, storedEvents: [] }),
+                ),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: () =>
+                Effect.succeed(
+                  shell(thread, "running", { activeRunId: RunId.make("run-recovering") }),
+                ),
+              listActiveShellIndex: () => Effect.succeed([]),
+            }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (request) =>
+                Effect.gen(function* () {
+                  if (request.tool === "fleet_heartbeat") {
+                    if (!(yield* Ref.get(healthy)))
+                      return yield* new OrchestratorMcpFailure({
+                        code: "orchestration_error",
+                        message: "offline",
+                      });
+                    return yield* decodeHeartbeat({
+                      sequence: request.arguments.sequence,
+                      results: [],
+                    }).pipe(Effect.orDie);
+                  }
+                  yield* Deferred.succeed(sent, undefined);
+                  return yield* decodePeerResult(request.success, {
+                    revision: 1,
+                    changed: true,
+                  }).pipe(Effect.orDie);
+                }),
+            }),
+          ),
+        ),
+        Layer.build,
+      );
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      yield* reporter.trackTask(
+        thread,
+        {
+          fleetId: "remote",
+          repo: "example/one",
+          issue: 7,
+          taskId: "child",
+          attempt: 1,
+          fencing: "1",
+        },
+        { subtaskPickup: true },
+      );
+      yield* Deferred.await(sent);
+      yield* reporter.start();
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* Ref.get(stopped)).toEqual([]);
+      yield* Ref.set(healthy, true);
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* Ref.get(stopped)).toEqual([]);
+      yield* Ref.set(healthy, false);
+      yield* TestClock.adjust("79 seconds");
+      expect(yield* Ref.get(stopped)).toEqual([]);
+      yield* TestClock.adjust("1 second");
+      expect(yield* Ref.get(stopped)).toEqual([thread]);
+    }),
+  ),
+);
+
+it.effect("a not-coordinator refusal never self-fences while a dropped link does", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const deadThread = ThreadId.make("dead-subtask");
+      const refusedThread = ThreadId.make("refused-subtask");
+      const stopped = yield* Ref.make<Array<string>>([]);
+      const firstReports = yield* Ref.make(0);
+      const context = yield* FleetSummaryReporter.layerForTest().pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            localReporterDependencies,
+            Scheduler.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.never,
+              dispatch: (command) =>
+                Ref.update(stopped, (items) => [...items, interruptedThread(command)]).pipe(
+                  Effect.as({ sequence: 1, storedEvents: [] }),
+                ),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) =>
+                Effect.succeed(shell(id, "running", { activeRunId: RunId.make(`run-${id}`) })),
+              listActiveShellIndex: () => Effect.succeed([]),
+            }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (request) =>
+                Effect.gen(function* () {
+                  if (request.tool === "fleet_heartbeat") {
+                    return yield* new OrchestratorMcpFailure({
+                      code:
+                        request.environmentId === "refused"
+                          ? "invalid_request"
+                          : "orchestration_error",
+                      message:
+                        request.environmentId === "refused"
+                          ? "This environment is not the fleet coordinator; the coordinator is other."
+                          : "offline",
+                    });
+                  }
+                  yield* Ref.update(firstReports, (n) => n + 1);
+                  return yield* decodePeerResult(request.success, {
+                    revision: 1,
+                    changed: true,
+                  }).pipe(Effect.orDie);
+                }),
+            }),
+          ),
+        ),
+        Layer.build,
+      );
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      const claim = (taskId: string) => ({
+        fleetId: taskId === "dead" ? "dead" : "refused",
+        repo: "example/one",
+        issue: 7,
+        taskId,
+        attempt: 1,
+        fencing: "1",
+      });
+      yield* reporter.trackTask(deadThread, claim("dead"), { subtaskPickup: true });
+      yield* reporter.trackTask(refusedThread, claim("refused"), { subtaskPickup: true });
+      yield* reporter.start();
+      yield* TestClock.adjust("80 seconds");
+      expect(yield* Ref.get(stopped)).toEqual([deadThread]);
+      yield* TestClock.adjust("40 seconds");
+      expect(yield* Ref.get(stopped)).toEqual([deadThread]);
     }),
   ),
 );

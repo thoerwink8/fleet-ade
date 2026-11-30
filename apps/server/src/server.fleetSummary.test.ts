@@ -13,11 +13,15 @@ import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
+import * as ServerSettings from "./serverSettings.ts";
+import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
+import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as ServerConfig from "./config.ts";
 import * as PeerChallengeRegistry from "./peer/PeerChallengeRegistry.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import * as ProjectService from "./project/ProjectService.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { layerFleetSummaryReporter } from "./server.ts";
 
@@ -78,6 +82,18 @@ it.effect("the reporter's peer client shares its challenge registry with MCP pro
         ),
         Layer.provide(
           Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+        ),
+        Layer.provide(
+          Layer.mock(ProjectService.ProjectService)({
+            listPage: () => Effect.succeed({ projects: [], nextCursor: null }),
+          }),
+        ),
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({}),
+            Layer.mock(ServerSettings.ServerSettingsService)({}),
+            Layer.mock(WorkspacePaths.WorkspacePaths)({}),
+          ),
         ),
         Layer.provide(SqlitePersistence.layerMemory),
         Layer.provide(ServerSecretStore.layer),

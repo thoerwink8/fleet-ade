@@ -748,6 +748,11 @@ const make = Effect.gen(function* () {
     yield* stopPickedUpSession(lost);
   });
 
+  // A machine that answers but is no longer the coordinator can never renew
+  // these leases; treating that refusal like a dropped connection would stop
+  // sessions on the wrong diagnosis. A successful beat clears the freeze.
+  const frozenCoordinators = new Set<string>();
+
   const scanFencingDeadlines = Effect.fnUntraced(function* () {
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const entries = yield* Ref.get(tracked);
@@ -758,7 +763,8 @@ const make = Effect.gen(function* () {
         entry.deleting ||
         entry.lost ||
         entry.finishing ||
-        entry.kind !== "task"
+        entry.kind !== "task" ||
+        frozenCoordinators.has(entry.coordinator)
       )
         continue;
       const base = entry.fencingBaseAt ?? nowMs;
@@ -895,6 +901,7 @@ const make = Effect.gen(function* () {
                   return send.pipe(
                     Effect.timeout("20 seconds"),
                     Effect.tap(() => {
+                      frozenCoordinators.delete(environmentId);
                       // A successful round re-bases every entry this coordinator
                       // leases: the fencing clock always measures from proof of life.
                       return Ref.update(tracked, (items) => {
@@ -956,9 +963,7 @@ const make = Effect.gen(function* () {
                             "This environment is not the fleet coordinator",
                           ));
                       if (notCoordinator) {
-                        // A refusal is neither a loss nor a success: renewals it
-                        // answers can never land, so the fencing deadline still
-                        // counts it as a silent round.
+                        frozenCoordinators.add(environmentId);
                         return Effect.logWarning("fleet heartbeat refused: not the coordinator", {
                           environmentId,
                         });
