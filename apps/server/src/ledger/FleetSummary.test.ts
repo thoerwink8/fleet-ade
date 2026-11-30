@@ -894,3 +894,76 @@ it.effect("摘要行持久化并推送分支与提交号，变更时递增 revis
     }),
   ),
 );
+
+it.effect("summary attempt 与当前 claim attempt 不一致时判为租约丢失", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-summary-attempt-" });
+      const context = yield* FleetSummary.layerForTest(path.join(directory, "ledger.sqlite")).pipe(
+        Layer.build,
+      );
+      const summary = Context.get(context, FleetSummary.FleetSummary);
+      const sql = Context.get(context, SqlClient.SqlClient);
+      yield* sql`INSERT INTO repos (owner, name) VALUES ('example', 'one')`;
+      yield* sql`INSERT INTO node_claims (repo, issue, task_id, claimed_by, holder_environment, lease_until, state, fencing, attempt)
+        VALUES ('example/one', 7, 'root', 'session-a', 'environment-a', '2999-01-01T00:00:00.000Z', 'running', '1', 1)`;
+      yield* summary.report(
+        "environment-a",
+        task("root", { attempt: 1, fencing: "1", sessionRun: "waiting" }),
+      );
+
+      // Same wall-clock lease, wrong generation: takeover attempt 2 means this
+      // reporter's attempt-1 row no longer has a lease even though time matches.
+      yield* sql`UPDATE node_claims SET attempt = 2, fencing = '2'
+        WHERE repo = 'example/one' AND issue = 7 AND task_id = 'root'`;
+      yield* summary.sweepStale;
+      const event = yield* first(yield* summary.subscribe({}));
+      if (event?.type !== "snapshot") throw new Error("Expected summary snapshot");
+      expect(event.rows.find((row) => row.taskId === "root")).toMatchObject({
+        stale: true,
+        staleReason: "lease lost",
+      });
+
+      // Restoring the reported generation recovers: the comparison is exact,
+      // not merely non-null.
+      yield* sql`UPDATE node_claims SET attempt = 1, fencing = '1'
+        WHERE repo = 'example/one' AND issue = 7 AND task_id = 'root'`;
+      yield* summary.sweepStale;
+      const recovered = yield* first(yield* summary.subscribe({}));
+      if (recovered?.type !== "snapshot") throw new Error("Expected summary snapshot");
+      expect(recovered.rows.find((row) => row.taskId === "root")?.stale).toBe(false);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
+it.effect("无 attempt 的旧 summary 行保持只看时间的租约判定", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-summary-legacy-" });
+      const context = yield* FleetSummary.layerForTest(path.join(directory, "ledger.sqlite")).pipe(
+        Layer.build,
+      );
+      const summary = Context.get(context, FleetSummary.FleetSummary);
+      const sql = Context.get(context, SqlClient.SqlClient);
+      yield* sql`INSERT INTO repos (owner, name) VALUES ('example', 'one')`;
+      yield* sql`INSERT INTO node_claims (repo, issue, task_id, claimed_by, holder_environment, lease_until, state, attempt)
+        VALUES ('example/one', 7, 'root', 'session-a', 'environment-a', '2999-01-01T00:00:00.000Z', 'running', 2)`;
+      // Pre-4a rows have no generation attached. Bumping claim attempt must not
+      // newly strand them: legacy rows keep the old time-only meaning.
+      yield* summary.report("environment-a", task("root", { sessionRun: "waiting" }));
+      const stored = yield* sql<{ readonly attempt: number | null }>`
+        SELECT attempt FROM fleet_summary_rows
+        WHERE repo = 'example/one' AND issue = 7 AND task_id = 'root'
+      `;
+      assert.strictEqual(stored[0]?.attempt, null);
+      yield* summary.sweepStale;
+      const event = yield* first(yield* summary.subscribe({}));
+      if (event?.type !== "snapshot") throw new Error("Expected summary snapshot");
+      expect(event.rows.find((row) => row.taskId === "root")?.stale).toBe(false);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);

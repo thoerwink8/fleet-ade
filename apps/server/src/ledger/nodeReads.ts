@@ -69,6 +69,27 @@ export const migrate = Effect.gen(function* () {
       last_seen TEXT NOT NULL
     )
   `;
+      {
+        const heartbeatColumns = (yield* sql`PRAGMA table_info(fleet_environment_heartbeats)`) as readonly {
+          readonly name: string;
+        }[];
+        if (!heartbeatColumns.some((column) => column.name === "accepts_json")) {
+          yield* sql`ALTER TABLE fleet_environment_heartbeats ADD COLUMN accepts_json TEXT`;
+        }
+      }
+      yield* sql`
+    CREATE TABLE IF NOT EXISTS fleet_task_specs (
+      repo TEXT NOT NULL,
+      issue INTEGER NOT NULL,
+      task_id TEXT NOT NULL,
+      parent_task_id TEXT,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      model_selection_json TEXT,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (repo, issue, task_id)
+    )
+  `;
       yield* sql`
     CREATE TABLE IF NOT EXISTS fleet_summary_meta (
       id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -106,6 +127,9 @@ export const migrate = Effect.gen(function* () {
       }
       if (!summaryColumns.some((column) => column.name === "commit_sha")) {
         yield* sql`ALTER TABLE fleet_summary_rows ADD COLUMN commit_sha TEXT`;
+      }
+      if (!summaryColumns.some((column) => column.name === "attempt")) {
+        yield* sql`ALTER TABLE fleet_summary_rows ADD COLUMN attempt INTEGER`;
       }
       yield* sql`
     CREATE TABLE IF NOT EXISTS fleet_summary_changes (
@@ -171,6 +195,14 @@ export const migrate = Effect.gen(function* () {
       ON CONFLICT(thread_id, coordinator) DO NOTHING
     `;
           yield* sql`DROP TABLE fleet_summary_registrations_before_fleet`;
+        }
+        {
+          const registered = (yield* sql`PRAGMA table_info(fleet_summary_registrations)`) as readonly {
+            readonly name: string;
+          }[];
+          if (!registered.some((column) => column.name === "subtask")) {
+            yield* sql`ALTER TABLE fleet_summary_registrations ADD COLUMN subtask INTEGER NOT NULL DEFAULT 0`;
+          }
         }
       }
       {
@@ -292,6 +324,9 @@ export const migrate = Effect.gen(function* () {
         }
         if (!migrated.some((column) => column.name === "task_status")) {
           yield* sql`ALTER TABLE node_claims ADD COLUMN task_status TEXT NOT NULL DEFAULT 'working'`;
+        }
+        if (!migrated.some((column) => column.name === "picked_up")) {
+          yield* sql`ALTER TABLE node_claims ADD COLUMN picked_up INTEGER NOT NULL DEFAULT 0`;
         }
       }
     }),

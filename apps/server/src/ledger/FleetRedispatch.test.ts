@@ -13,6 +13,7 @@ import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 import * as FleetRedispatch from "./FleetRedispatch.ts";
 import * as FleetSummary from "./FleetSummary.ts";
+import * as FleetTasks from "./FleetTasks.ts";
 
 interface Harness {
   readonly claims: FleetClaims.FleetClaims["Service"];
@@ -55,6 +56,7 @@ const withLedger = <A, E, R>(
   body: (harness: Harness) => Effect.Effect<A, E, R>,
   activeLeaseCap?: number,
   redispatchConfig?: FleetRedispatch.FleetRedispatchConfig,
+  observeTerm = true,
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -66,6 +68,11 @@ const withLedger = <A, E, R>(
         activeLeaseCap,
         redispatchConfig,
       );
+      if (observeTerm) {
+        // The fixture's fleet has a live term on this coordinator: rounds
+        // decide. Term-0 tests pass observeTerm false for the single-machine shape.
+        yield* harness.terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 1, "coordinator");
+      }
       return yield* body(harness);
     }),
   ).pipe(Effect.provide(NodeServices.layer));
@@ -113,11 +120,26 @@ const statusInput = (
 
 // Presence ages with the same TestClock that expires leases: after a clock
 // bump an online machine proves it is still there with a fresh heartbeat.
+// Machine selection reads the accepts declaration, so presence carries it.
 const presence = (
   claims: FleetClaims.FleetClaims["Service"],
   environmentId: string,
   sequence = 1,
-) => claims.heartbeat(environmentId, { sequence, leases: [] });
+  accepts: ReadonlyArray<string> | null | undefined = ["example/one"],
+) =>
+  claims.heartbeat(environmentId, {
+    sequence,
+    leases: [],
+    ...(accepts === undefined || accepts === null
+      ? {}
+      : { accepts: { repos: [...accepts] } }),
+  });
+
+const presenceNoAccepts = (
+  claims: FleetClaims.FleetClaims["Service"],
+  environmentId: string,
+  sequence = 1,
+) => presence(claims, environmentId, sequence, null);
 
 interface LeaseSnapshot {
   readonly attempt: number;
@@ -168,13 +190,16 @@ const expireLease = (sql: SqlClient.SqlClient, taskId: string) =>
     WHERE repo = 'example/one' AND issue = 7 AND task_id = ${taskId}`;
 
 // The matrix fixture: a parent root with subtasks on a machine that has gone
-// silent, plus one online machine the redispatch can pick.
+// silent, plus one online machine the redispatch can pick. The old holder
+// declared accepts too: a machine the fleet has never heard from is not the
+// "went silent" shape, it is a machine that never existed.
 const seedFamily = (claims: FleetClaims.FleetClaims["Service"], subtasks: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     yield* claims.claim(caller("machine-a"), claimInput("root", "claim-root"));
     for (const taskId of subtasks) {
       yield* claims.claim(caller("machine-a"), claimInput(taskId, `claim-${taskId}`, "root"));
     }
+    yield* presence(claims, "machine-a", 1);
     yield* presence(claims, "machine-b");
   });
 
@@ -271,12 +296,15 @@ it.effect("决策 tick：失败或中断的子任务到期后照常重派，到�
       yield* TestClock.adjust("91 seconds");
       yield* presence(claims, "machine-b", 2);
       const result = yield* redispatch.tick;
-      assert.deepEqual(result.assigned.map((entry) => entry.taskId).toSorted(), [
-        "child-failed",
-        "child-interrupted",
-      ]);
+      // Interrupted never re-enters dispatch on its own: only failed work does.
+      // The interrupted row stays exactly where the executor left it.
+      assert.deepEqual(
+        result.assigned.map((entry) => entry.taskId).toSorted(),
+        ["child-failed"],
+      );
       assert.strictEqual((yield* snapshotOf(sql, "child-failed")).attempt, 2);
-      assert.strictEqual((yield* snapshotOf(sql, "child-interrupted")).attempt, 2);
+      assert.strictEqual((yield* snapshotOf(sql, "child-interrupted")).attempt, 1);
+      assert.strictEqual((yield* snapshotOf(sql, "child-interrupted")).status, "interrupted");
     }),
   ),
 );
@@ -394,7 +422,7 @@ it.effect("同一 tick 重跑：顺序重放不产生第二个 attempt，两个�
         lease_until = '1970-01-01T00:00:00.000Z'
         WHERE task_id = 'child-a'`;
       const second = yield* buildHarness(filename);
-      yield* claims.heartbeat("machine-b", { sequence: 3, leases: [] });
+      yield* presence(claims, "machine-b", 3);
       const results = yield* Effect.all([redispatch.tick, second.redispatch.tick], {
         concurrency: "unbounded",
       });
@@ -479,6 +507,8 @@ it.effect("等机器：协调者是最后兜底，没有别的机器时派给协
       yield* claims.claim(caller("machine-a"), claimInput("root", "claim-root"));
       yield* claims.claim(caller("machine-a"), claimInput("child-a", "claim-a", "root"));
       yield* TestClock.adjust("91 seconds");
+      // The coordinator is a candidate only once it declared what it accepts.
+      yield* presence(claims, "coordinator", 2);
       const result = yield* redispatch.tick;
       assert.strictEqual(result.assigned.length, 1);
       assert.strictEqual(result.assigned[0]?.environmentId, "coordinator");
@@ -595,7 +625,10 @@ it.effect("开关关着：不写任何租约、不写心跳，行为和合入前
         const heartbeats = yield* sql<{ readonly environment_id: string }>`
           SELECT environment_id FROM fleet_environment_heartbeats
         `;
-        assert.deepEqual(heartbeats.map((entry) => entry.environment_id).toSorted(), ["machine-b"]);
+        assert.deepEqual(heartbeats.map((entry) => entry.environment_id).toSorted(), [
+          "machine-a",
+          "machine-b",
+        ]);
       }),
     undefined,
     { enabled: false },
@@ -725,9 +758,25 @@ it.effect("重试上限：失败到第三次尝试后过期不再重派，停在
         );
         assert.strictEqual(report.outcome, "recorded");
         yield* TestClock.adjust("91 seconds");
-        yield* claims.heartbeat("machine-b", { sequence: round + 2, leases: [] });
+        yield* presence(claims, "machine-b", round + 2);
         const tick = yield* redispatch.tick;
         assert.strictEqual(tick.assigned.length, 1);
+        // Only a picked-up attempt can spend the next budget round: machine-b
+        // takes the assignment like the executor does, then the loop fails it.
+        const pickup = yield* claims.heartbeat("machine-b", {
+          sequence: 40 + round,
+          accepts: { repos: ["example/one"] },
+          leases: [
+            {
+              repo: "example/one",
+              issue: 7,
+              taskId: "child-a",
+              attempt: round + 2,
+              fencing: String(round + 2),
+            },
+          ],
+        });
+        assert.strictEqual(pickup.results[0]?.outcome, "renewed");
       }
       const third = yield* snapshotOf(sql, "child-a");
       assert.strictEqual(third.attempt, 3);
@@ -740,7 +789,7 @@ it.effect("重试上限：失败到第三次尝试后过期不再重派，停在
       );
       assert.strictEqual(report.outcome, "recorded");
       yield* TestClock.adjust("91 seconds");
-      yield* claims.heartbeat("machine-b", { sequence: 4, leases: [] });
+      yield* presence(claims, "machine-b", 4);
       const result = yield* redispatch.tick;
       assert.deepEqual(result.assigned, []);
       const row = yield* snapshotOf(sql, "child-a");
@@ -759,9 +808,9 @@ it.effect("竞态：两个写入者拿同一份过期快照，只落一个新 at
 
       // Both writers read the same expired snapshot and write one after the
       // other: the guard makes the second one lose inside its own transaction.
-      const rows = yield* sql<FleetRedispatch.ClaimRow>`
+      const rows = yield* sql<FleetTasks.AssignmentRow>`
         SELECT repo, issue, task_id, claimed_by, holder_environment, lease_until, attempt,
-          fencing, state, parent_task_id, task_status
+          fencing, state, parent_task_id, task_status, picked_up
         FROM node_claims WHERE task_id = 'child-a'
       `;
       const snapshot = rows[0];
@@ -769,14 +818,14 @@ it.effect("竞态：两个写入者拿同一份过期快照，只落一个新 at
       if (snapshot === undefined) return;
       const leaseUntil = "2999-01-01T00:00:00.000Z";
       const nowIso = "1970-01-01T00:02:00.000Z";
-      const first = yield* FleetRedispatch.writeAssignmentAttempt(
+      const first = yield* FleetTasks.writeAssignmentAttempt(
         sql,
         snapshot,
         "machine-b",
         nowIso,
         leaseUntil,
       );
-      const second = yield* FleetRedispatch.writeAssignmentAttempt(
+      const second = yield* FleetTasks.writeAssignmentAttempt(
         sql,
         snapshot,
         "machine-c",
@@ -976,5 +1025,109 @@ it.effect("tick 出错：等机器集合被清空，sweep 不再挂等机器", (
         assert.notStrictEqual(after[0]?.stale_reason, "awaiting machine");
       }),
     1,
+  ),
+);
+
+it.effect("任期 0：整轮什么都不做，写库与行为和合入前逐字节相同", () =>
+  withLedger(
+    ({ claims, redispatch, sql }) =>
+      Effect.gen(function* () {
+        yield* seedFamily(claims, ["child-a"]);
+        yield* TestClock.adjust("91 seconds");
+        yield* presence(claims, "machine-b", 2);
+        const result = yield* redispatch.tick;
+        assert.strictEqual(result.coordinator, false);
+        assert.deepEqual(result.assigned, []);
+        assert.deepEqual(result.awaitingMachine, []);
+
+        // term 0 is the single-machine shape: nothing assigns, nothing waits,
+        // and the expired lease keeps its attempt and its dead holder.
+        const row = yield* snapshotOf(sql, "child-a");
+        assert.strictEqual(row.attempt, 1);
+        assert.strictEqual(row.holder, "machine-a");
+        assert.strictEqual(row.status, "working");
+      }),
+    undefined,
+    { enabled: true },
+    false,
+  ),
+);
+
+it.effect("防自旋：派出去的子任务没人接，attempt 留给人看不再烧", () =>
+  withLedger(({ claims, redispatch, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-a"]);
+      yield* TestClock.adjust("91 seconds");
+      yield* presence(claims, "machine-b", 2);
+      const first = yield* redispatch.tick;
+      assert.strictEqual(first.assigned.length, 1);
+      assert.strictEqual((yield* snapshotOf(sql, "child-a")).attempt, 2);
+
+      // machine-b never picks up: no renewal in its leases, just presence.
+      // Ten minutes of ticks must not burn attempt 3, 4, 5 into invisibility.
+      yield* TestClock.adjust("10 minutes");
+      for (let round = 0; round < 3; round++) {
+        yield* presence(claims, "machine-b", 10 + round);
+        const tick = yield* redispatch.tick;
+        assert.deepEqual(tick.assigned, []);
+      }
+      const row = yield* snapshotOf(sql, "child-a");
+      assert.strictEqual(row.attempt, 2);
+      assert.strictEqual(row.holder, "machine-b");
+    }),
+  ),
+);
+
+it.effect("接过的活过期照旧重派：picked_up 不挡住第二次接管", () =>
+  withLedger(({ claims, redispatch, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-a"]);
+      yield* TestClock.adjust("91 seconds");
+      yield* presence(claims, "machine-b", 2);
+      const first = yield* redispatch.tick;
+      assert.strictEqual(first.assigned.length, 1);
+
+      // machine-b picks up by renewing through its accepts heartbeat, then goes
+      // silent: the attempt it actually worked is dispatchable again.
+      const pickup = yield* claims.heartbeat("machine-b", {
+        sequence: 3,
+        accepts: { repos: ["example/one"] },
+        leases: [
+          { repo: "example/one", issue: 7, taskId: "child-a", attempt: 2, fencing: "2" },
+        ],
+      });
+      assert.strictEqual(pickup.results[0]?.outcome, "renewed");
+      const pickedUp = yield* sql<{ readonly picked_up: number }>`
+        SELECT picked_up FROM node_claims
+        WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'
+      `;
+      assert.strictEqual(pickedUp[0]?.picked_up, 1);
+
+      yield* TestClock.adjust("91 seconds");
+      yield* presence(claims, "machine-c", 4);
+      const second = yield* redispatch.tick;
+      assert.strictEqual(second.assigned.length, 1);
+      assert.strictEqual(second.assigned[0]?.environmentId, "machine-c");
+      assert.strictEqual(second.assigned[0]?.attempt, 3);
+    }),
+  ),
+);
+
+it.effect("不收声明的机器永不入选：无 accepts 的旧执行机只能过期", () =>
+  withLedger(({ claims, redispatch }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-a"]);
+      yield* TestClock.adjust("91 seconds");
+      // machine-b is online but declares nothing: an older executor shape.
+      // Nobody else accepts the repo, so the row waits instead of landing
+      // on a machine that could never pick it up.
+      yield* presenceNoAccepts(claims, "machine-b", 2);
+      const result = yield* redispatch.tick;
+      assert.deepEqual(result.assigned, []);
+      assert.deepEqual(
+        result.awaitingMachine.map((entry) => entry.taskId),
+        ["child-a"],
+      );
+    }),
   ),
 );

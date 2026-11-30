@@ -6,6 +6,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Cause from "effect/Cause";
 import {
   EnvironmentId,
+  CommandId,
+  FleetClaimStatusResult,
+  type FleetTaskStatus,
   FLEET_SUMMARY_PROGRESS_LIMIT,
   FleetClaimHeartbeatResult,
   FleetClaimLeaseResult,
@@ -23,6 +26,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -67,6 +71,7 @@ interface RegistrationRecord {
   readonly deleting: number;
   readonly attempt: number | null;
   readonly fencing: string | null;
+  readonly subtask: number;
 }
 
 interface TrackedTask {
@@ -87,7 +92,27 @@ interface TrackedTask {
   readonly deleteAdhocFirst?: boolean;
   readonly finishing?: boolean;
   readonly released?: boolean;
+  /**
+   * Set by the executor that picked this subtask up (4b); nothing else sets it.
+   * Lease-loss session stops, self-fencing, and report-before-release apply to
+   * these entries only: pipeline root claims and launch registrations keep
+   * exactly their pre-existing behavior.
+   */
+  readonly subtaskPickup?: boolean;
+  /** Terminal status reached the coordinator; only the release is left. */
+  readonly statusReported?: boolean;
+  /**
+   * Base instant of the local fencing deadline: the send time of the first
+   * heartbeat after registration, reset to every successful round for this
+   * coordinator. In-memory only: a restart re-bases, which errs toward the
+   * lease expiring on the coordinator first, never toward an early stop.
+   */
+  fencingBaseAt?: number;
 }
+
+/** Milliseconds without a successful round before a picked-up subtask stops itself. */
+const SUBTASK_SELF_FENCE_MS = 80_000;
+
 
 const keyFor = (threadId: string, coordinator: string) => `${threadId}\n${coordinator}`;
 
@@ -95,10 +120,16 @@ const keyFor = (threadId: string, coordinator: string) => `${threadId}\n${coordi
 export class FleetSummaryReporter extends Context.Service<
   FleetSummaryReporter,
   {
-    /** Explicitly bind a local executor thread to a winning claim and report its shell. */
+    /**
+     * Explicitly bind a local executor thread to a winning claim and report its
+     * shell. `subtaskPickup` marks an entry as executor-picked subtask work:
+     * lease loss stops the session, a silent coordinator fences it locally, and
+     * finishing reports status before release. Only the 4b executor sets it.
+     */
     readonly trackTask: (
       threadId: ThreadId,
       claim: Pick<FleetClaim, "fleetId" | "repo" | "issue" | "taskId" | "attempt" | "fencing">,
+      options?: { readonly subtaskPickup?: boolean },
     ) => Effect.Effect<void>;
     /** Register unleased work for one coordinator and report its current shell. */
     readonly trackAdhoc: (threadId: ThreadId, coordinator: EnvironmentId) => Effect.Effect<void>;
@@ -124,7 +155,8 @@ const make = Effect.gen(function* () {
   yield* NodeReads.migrate;
   const selfId = yield* identity.getEnvironmentId;
   const rows = yield* sql<RegistrationRecord>`
-    SELECT thread_id, kind, coordinator, repo, issue, task_id, sent, deleting, attempt, fencing
+    SELECT thread_id, kind, coordinator, repo, issue, task_id, sent, deleting, attempt, fencing,
+      subtask
     FROM fleet_summary_registrations
   `;
   const tracked = yield* Ref.make(
@@ -144,23 +176,27 @@ const make = Effect.gen(function* () {
           deleting: row.deleting === 1,
           lost: row.deleting === 2,
           deleteAdhocFirst: row.deleting === 3,
-          // 4/5 persist the nonrenewable completion transition and its release acknowledgement.
-          finishing: row.deleting === 4 || row.deleting === 5,
+          // 4/5 persist the nonrenewable completion transition and its release
+          // acknowledgement; 6 is the subtask variant whose terminal status is
+          // already reported and only the release remains.
+          finishing: row.deleting === 4 || row.deleting === 5 || row.deleting === 6,
           released: row.deleting === 5,
+          statusReported: row.deleting === 6,
+          subtaskPickup: row.subtask === 1,
         },
       ]),
     ),
   );
   const persist = (entry: TrackedTask) =>
     sql`
-    INSERT INTO fleet_summary_registrations (thread_id, kind, coordinator, repo, issue, task_id, sent, deleting, attempt, fencing)
+    INSERT INTO fleet_summary_registrations (thread_id, kind, coordinator, repo, issue, task_id, sent, deleting, attempt, fencing, subtask)
     VALUES (${entry.threadId}, ${entry.kind}, ${entry.coordinator}, ${entry.repo ?? null},
       ${entry.issue ?? null}, ${entry.taskId ?? null}, ${entry.sent === undefined ? null : encodeSent(entry.sent)},
-      ${entry.lost ? 2 : entry.deleting ? 1 : entry.deleteAdhocFirst ? 3 : entry.released ? 5 : entry.finishing ? 4 : 0}, ${entry.attempt ?? null}, ${entry.fencing ?? null})
+      ${entry.lost ? 2 : entry.deleting ? 1 : entry.deleteAdhocFirst ? 3 : entry.released ? 5 : entry.statusReported ? 6 : entry.finishing ? 4 : 0}, ${entry.attempt ?? null}, ${entry.fencing ?? null}, ${entry.subtaskPickup === true ? 1 : 0})
     ON CONFLICT(thread_id, coordinator) DO UPDATE SET kind = excluded.kind, coordinator = excluded.coordinator,
       repo = excluded.repo, issue = excluded.issue, task_id = excluded.task_id,
       sent = excluded.sent, deleting = excluded.deleting,
-      attempt = excluded.attempt, fencing = excluded.fencing
+      attempt = excluded.attempt, fencing = excluded.fencing, subtask = excluded.subtask
   `.pipe(Effect.orDie);
   const pendingTracks = new Map<string, { version: symbol; kind: "task" | "adhoc" }>();
   const sendLane = yield* Semaphore.make(1);
@@ -329,6 +365,57 @@ const make = Effect.gen(function* () {
         finishing.fencing === undefined
       )
         return;
+      // Picked-up subtasks report terminal status before release; a stale
+      // answer means a newer attempt owns the row, so the entry is lost.
+      // Every other task entry releases exactly as before.
+      if (finishing.subtaskPickup === true && !finishing.statusReported) {
+        const status: FleetTaskStatus =
+          shell.status === "completed" || shell.status === "idle"
+            ? "completed"
+            : shell.status === "failed" || shell.status === "rolled_back"
+              ? "failed"
+              : "interrupted";
+        const statusInput = {
+          repo: finishing.repo,
+          issue: finishing.issue,
+          taskId: finishing.taskId,
+          attempt: finishing.attempt,
+          fencing: finishing.fencing,
+          status,
+        };
+        const reportStatus: Effect.Effect<
+          FleetClaimStatusResult,
+          FleetClaimsError | OrchestratorMcpFailure
+        > =
+          finishing.coordinator === selfId
+            ? fleetClaims.reportStatus({ sessionId: selfId, environmentId: selfId }, statusInput)
+            : peers.call({
+                environmentId: finishing.coordinator,
+                tool: "fleet_report_status",
+                arguments: statusInput,
+                limits: { runtimeMode: "auto", interactionMode: "default" },
+                success: FleetClaimStatusResult,
+              });
+        const statusOutcome = yield* reportStatus.pipe(
+          Effect.map((result) => result.outcome),
+          Effect.catch((error) =>
+            Effect.logWarning("fleet task status report failed", {
+              threadId: finishing.threadId,
+              error,
+            }).pipe(Effect.as("failed" as const)),
+          ),
+        );
+        if (statusOutcome === "failed") return;
+        if (statusOutcome === "stale") {
+          const lost = { ...finishing, lost: true };
+          yield* persist(lost);
+          yield* Ref.update(tracked, (current) => new Map(current).set(key, lost));
+          return;
+        }
+        const reported = { ...finishing, statusReported: true };
+        yield* persist(reported);
+        yield* Ref.update(tracked, (current) => new Map(current).set(key, reported));
+      }
       const input = {
         repo: finishing.repo,
         issue: finishing.issue,
@@ -499,6 +586,7 @@ const make = Effect.gen(function* () {
               previous.taskId === entry.taskId &&
               previous.attempt === entry.attempt &&
               previous.fencing === entry.fencing &&
+              (previous.subtaskPickup ?? false) === (entry.subtaskPickup ?? false) &&
               !previous.deleting
                 ? previous
                 : { ...entry, threadId, deleteAdhocFirst: previous?.kind === "adhoc" };
@@ -524,7 +612,7 @@ const make = Effect.gen(function* () {
         .pipe(Effect.forkDetach, Effect.asVoid);
     });
 
-  const trackTask: FleetSummaryReporter["Service"]["trackTask"] = (threadId, claim) =>
+  const trackTask: FleetSummaryReporter["Service"]["trackTask"] = (threadId, claim, options) =>
     track(threadId, {
       kind: "task",
       coordinator: EnvironmentId.make(claim.fleetId),
@@ -533,6 +621,7 @@ const make = Effect.gen(function* () {
       taskId: claim.taskId,
       attempt: claim.attempt,
       fencing: claim.fencing,
+      ...(options?.subtaskPickup === true ? { subtaskPickup: true } : {}),
     });
 
   const trackAdhoc: FleetSummaryReporter["Service"]["trackAdhoc"] = (threadId, coordinator) =>
@@ -595,6 +684,67 @@ const make = Effect.gen(function* () {
       yield* trackAdhoc(thread.id, selfId);
     }
   });
+  /** Coordinators that answered "not the coordinator": frozen until a beat succeeds. */
+  const frozenCoordinators = new Set<string>();
+
+  const collectAccepts = Effect.fnUntraced(function* () {
+    if (Option.isNone(projects)) return [] as ReadonlyArray<string>;
+    const repos = new Set<string>();
+    let cursor = 0;
+    for (;;) {
+      const page = yield* projects.value.listPage({ cursor, limit: 50 });
+      for (const project of page.projects) {
+        const identity = project.repositoryIdentity;
+        if (identity !== null && identity !== undefined) {
+          repos.add(`${identity.owner}/${identity.name}`);
+        }
+      }
+      if (page.nextCursor === null) break;
+      cursor = page.nextCursor;
+    }
+    return [...repos];
+  });
+
+  const stopPickedUpSession = Effect.fn("FleetSummaryReporter.stopPickedUpSession")(function* (
+    entry: TrackedTask,
+  ) {
+    if (entry.subtaskPickup !== true) return;
+    const shell = yield* projections.getThreadShell(entry.threadId).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("fleet lease-loss shell read failed", {
+          threadId: entry.threadId,
+          error,
+        }).pipe(Effect.as(null)),
+      ),
+    );
+    if (shell === null || shell.activeRunId === null) return;
+    // The worktree and unpushed commits stay where they are; only the turn stops.
+    yield* engine
+      .dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make(`fleet-lease-stop:${entry.threadId}:${shell.activeRunId}`),
+        threadId: entry.threadId,
+        runId: shell.activeRunId,
+        reason: "fleet lease lost",
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("fleet lease-loss session stop failed", {
+            threadId: entry.threadId,
+            cause: Cause.pretty(cause),
+          }),
+        ),
+      );
+  });
+
+  const persistLostAndStop = Effect.fnUntraced(function* (key: string, current: TrackedTask) {
+    const lost = { ...current, lost: true };
+    yield* persist(lost);
+    yield* Ref.update(tracked, (items) => new Map(items).set(key, lost));
+    yield* stopPickedUpSession(lost);
+  });
+
+
 
   const start: FleetSummaryReporter["Service"]["start"] = Effect.fn("FleetSummaryReporter.start")(
     function* () {
@@ -626,8 +776,7 @@ const make = Effect.gen(function* () {
               sequence += 1;
               // Read once per round: the newest term this machine knows rides every
               // heartbeat so the coordinator can refuse renewals it lost the term for.
-              const term = yield* coordinatorTerms.read(CoordinatorTerm.FLEET_TERM_KEY).pipe(
-                Effect.map((snapshot) => snapshot.term),
+              const termSnapshot = yield* coordinatorTerms.read(CoordinatorTerm.FLEET_TERM_KEY).pipe(
                 // A term-read failure must not stop renewals: the coordinator still
                 // fences its own writes, and an older client never carried a term.
                 Effect.catch((error) =>
@@ -636,6 +785,38 @@ const make = Effect.gen(function* () {
                   }).pipe(Effect.as(undefined)),
                 ),
               );
+              const term = termSnapshot?.term;
+              // An active fleet hears from every machine that can execute, idle
+              // or not: the supplemental group keeps the lease payload byte-for-byte
+              // what it was for entries, while the coordinator's own group carries
+              // the accepts declaration machine selection reads.
+              const accepts =
+                term !== undefined && term > 0 ? yield* collectAccepts() : undefined;
+              const coordinatorId = termSnapshot?.coordinatorId ?? undefined;
+              if (
+                accepts !== undefined &&
+                coordinatorId !== undefined &&
+                !coordinators.has(coordinatorId as EnvironmentId)
+              ) {
+                coordinators.set(coordinatorId as EnvironmentId, []);
+              }
+              const roundStartedAt = DateTime.toEpochMillis(yield* DateTime.now);
+              // First send bases the fencing clock of entries that have none
+              // yet: a coordinator that never answers at all fences them at
+              // the deadline counted from this round.
+              yield* Ref.update(tracked, (items) => {
+                const next = new Map(items);
+                for (const taskList of coordinators.values()) {
+                  for (const task of taskList) {
+                    const key = keyFor(task.threadId, task.coordinator);
+                    const current = next.get(key);
+                    if (current !== undefined && current.fencingBaseAt === undefined) {
+                      next.set(key, { ...current, fencingBaseAt: roundStartedAt });
+                    }
+                  }
+                }
+                return next;
+              });
               yield* Effect.forEach(
                 coordinators,
                 ([environmentId, tasks]) => {
@@ -656,7 +837,14 @@ const make = Effect.gen(function* () {
                         ]
                       : [],
                   );
-                  const input = { sequence, leases, ...(term === undefined ? {} : { term }) };
+                  const input = {
+                    sequence,
+                    leases,
+                    ...(term === undefined ? {} : { term }),
+                    ...(accepts !== undefined && environmentId === coordinatorId
+                      ? { accepts: { repos: accepts } }
+                      : {}),
+                  };
                   const send: Effect.Effect<
                     FleetClaimHeartbeatResult,
                     FleetClaimsError | OrchestratorMcpFailure
@@ -672,6 +860,22 @@ const make = Effect.gen(function* () {
                         });
                   return send.pipe(
                     Effect.timeout("20 seconds"),
+                    Effect.tap(() => {
+                      // A successful round re-bases every entry this coordinator
+                      // leases: the fencing clock always measures from proof of life.
+                      frozenCoordinators.delete(environmentId);
+                      return Ref.update(tracked, (items) => {
+                        const next = new Map(items);
+                        for (const task of tasks) {
+                          const key = keyFor(task.threadId, task.coordinator);
+                          const current = next.get(key);
+                          if (current !== undefined) {
+                            next.set(key, { ...current, fencingBaseAt: roundStartedAt });
+                          }
+                        }
+                        return next;
+                      });
+                    }),
                     Effect.tap((result) =>
                       Effect.forEach(
                         result.results,
@@ -702,16 +906,30 @@ const make = Effect.gen(function* () {
                               current.fencing !== entry.fencing
                             )
                               return;
-                            const lost = { ...current, lost: true };
-                            yield* persist(lost);
-                            yield* Ref.update(tracked, (items) => new Map(items).set(key, lost));
+                            yield* persistLostAndStop(key, current);
                           });
                         },
                         { discard: true },
                       ),
                     ),
-                    Effect.catch((error) =>
-                      Effect.logWarning("fleet heartbeat failed", {
+                    Effect.catch((error) => {
+                      const notCoordinator =
+                        (error._tag === "FleetClaimsError" && error.reason === "not-coordinator") ||
+                        // peers.call never carries FleetClaimsError.reason: the
+                        // refusal arrives as a message over the wire, and the
+                        // fixed coordinator prefix is the only signal there is.
+                        (error._tag === "OrchestratorMcpFailure" &&
+                          error.message.startsWith(
+                            "This environment is not the fleet coordinator",
+                          ));
+                      if (notCoordinator) {
+                        frozenCoordinators.add(environmentId);
+                        return Effect.logWarning(
+                          "fleet heartbeat refused: not the coordinator",
+                          { environmentId },
+                        );
+                      }
+                      return Effect.logWarning("fleet heartbeat failed", {
                         environmentId,
                         code:
                           error._tag === "FleetClaimsError"
@@ -719,12 +937,31 @@ const make = Effect.gen(function* () {
                             : error._tag === "OrchestratorMcpFailure"
                               ? error.code
                               : "timeout",
-                      }),
-                    ),
+                      });
+                    }),
                   );
                 },
                 { discard: true, concurrency: "unbounded" },
               );
+              // Local fencing for picked-up subtasks: no successful round inside
+              // the deadline is the coordinator-expired shape from this machine's
+              // side, so the session stops before both machines would write.
+              const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+              const allTracked = yield* Ref.get(tracked);
+              for (const [key, current] of allTracked) {
+                if (
+                  current.subtaskPickup !== true ||
+                  current.deleting ||
+                  current.lost ||
+                  current.finishing ||
+                  current.kind !== "task" ||
+                  frozenCoordinators.has(current.coordinator)
+                )
+                  continue;
+                const base = current.fencingBaseAt ?? roundStartedAt;
+                if (nowMs - base < SUBTASK_SELF_FENCE_MS) continue;
+                yield* persistLostAndStop(key, current);
+              }
             }),
           )
           .pipe(Effect.andThen(Effect.sleep("30 seconds")), Effect.forever),

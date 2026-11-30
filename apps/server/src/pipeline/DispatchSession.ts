@@ -383,7 +383,7 @@ const make = Effect.gen(function* () {
       // the branch from scratch. The run keeps its renewal and retries next
       // tick, but the board must show why it is waiting, and a failure that
       // never clears goes through the normal failed path instead of spinning.
-      if (Exit.isFailure(remoteHeadExit)) {
+      const retryUnreadableHead = Effect.gen(function* () {
         const failures = (remoteHeadFailures.get(run.id) ?? 0) + 1;
         remoteHeadFailures.set(run.id, failures);
         yield* Effect.logWarning("pipeline.dispatch.remote-head-unreadable", {
@@ -400,13 +400,18 @@ const make = Effect.gen(function* () {
           { detail: "读不到远端分支头，下一轮重试" },
           run.repository,
         );
-        return;
-      }
+      });
+      if (Exit.isFailure(remoteHeadExit)) return yield* retryUnreadableHead;
+      const remoteHead = remoteHeadExit.value;
+      // The branch names came from ls-remote moments ago: a branch that listing
+      // shows but the head read cannot resolve is the same "cannot read" case,
+      // not a never-pushed one. Falling back to main here would restart pushed
+      // work from scratch exactly like a transport failure would.
+      if (remoteHead === null && remoteBranches.includes(branch)) return yield* retryUnreadableHead;
       if (remoteHeadFailures.delete(run.id)) {
         // Recovery writes once: the detail belongs to the failure rounds only.
         yield* runs.note(run.issueNumber, { detail: null }, run.repository);
       }
-      const remoteHead = remoteHeadExit.value;
       if (existing.includes(branch)) {
         if (remoteHead !== null) {
           // A stale local branch fast-forwards to the pushed head; a diverged one is

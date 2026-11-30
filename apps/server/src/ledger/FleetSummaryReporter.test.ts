@@ -15,6 +15,7 @@ import {
   OrchestratorMcpFailure,
   FleetClaimHeartbeatResult,
   type PeerLinkSummary,
+  RunId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

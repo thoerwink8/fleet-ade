@@ -546,6 +546,8 @@ export const layerFleetSummaryReporter = FleetSummaryReporter.layer.pipe(
   Layer.provide(FleetSummary.layer),
   Layer.provide(FleetClaims.layer),
   Layer.provide(layerServerEnvironment),
+  // The reporter reads repository identities to declare what this machine accepts.
+  Layer.provide(RuntimeLayer.layerProjectService),
 );
 const layerDispatchSession = DispatchSession.layerWorker.pipe(
   Layer.provideMerge(DispatchSession.layerLive),

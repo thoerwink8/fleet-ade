@@ -27,6 +27,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as NodeClaims from "./nodeClaims.ts";
 import * as NodeReads from "./nodeReads.ts";
 import * as LedgerDb from "./LedgerDb.ts";
+import * as FleetTasks from "./FleetTasks.ts";
 
 const FLEET_LEASE_TTL_MS = 90_000;
 const isFleetClaimsError = Schema.is(FleetClaimsError);
@@ -476,12 +477,23 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
           }
           yield* requireCoordinator;
           if (recordEnvironmentHeartbeat) {
+            // accepts_json is the machine's declaration, rewritten wholesale on
+            // every beat: a heartbeat without accepts marks the machine as
+            // accepting nothing, so an older executor is never selected.
             yield* sql`
-              INSERT INTO fleet_environment_heartbeats (environment_id, last_seen)
-              VALUES (${environmentId}, ${nowIso})
-              ON CONFLICT(environment_id) DO UPDATE SET last_seen = excluded.last_seen
+              INSERT INTO fleet_environment_heartbeats (environment_id, last_seen, accepts_json)
+              VALUES (${environmentId}, ${nowIso},
+                ${input.accepts === undefined ? null : JSON.stringify(input.accepts)})
+              ON CONFLICT(environment_id) DO UPDATE SET last_seen = excluded.last_seen,
+                accepts_json = excluded.accepts_json
             `;
           }
+          const renewedLeases: Array<{
+            readonly repo: string;
+            readonly issue: number;
+            readonly taskId: string;
+            readonly attempt: number;
+          }> = [];
           const decided: Array<FleetClaimHeartbeatItemResult> = [];
           for (const lease of input.leases) {
             const repo = yield* canonicalRepo(lease.repo).pipe(
@@ -534,7 +546,7 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
               current.lease_until > leaseUntil ? current.lease_until : leaseUntil;
             const updated = yield* sql<{ readonly attempt: number }>`
               UPDATE node_claims SET lease_until = ${extendedLeaseUntil},
-                renew_idempotency_key = NULL, renew_lease_until = NULL
+                renew_idempotency_key = NULL, renew_lease_until = NULL, picked_up = 1
               WHERE repo = ${item.repo} AND issue = ${item.issue} AND task_id = ${item.taskId}
                 AND ((holder_environment = claimed_by AND claimed_by = ${sessionId})
                   OR (holder_environment != claimed_by AND holder_environment = ${environmentId}))
@@ -554,16 +566,33 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
               );
               continue;
             }
+            renewedLeases.push({
+              repo: item.repo,
+              issue: item.issue,
+              taskId: item.taskId,
+              attempt: item.attempt,
+            });
             decided.push(
               itemResult(item, "renewed", toClaim({ ...current, lease_until: extendedLeaseUntil })),
             );
           }
-          return decided;
+          // The receipt answers only a caller that can execute: assignments are
+          // recomputed from the rows this same transaction just renewed.
+          const assignments =
+            input.accepts === undefined
+              ? undefined
+              : yield* FleetTasks.assignmentsFor(sql, environmentId, nowIso, renewedLeases);
+          return { decided, assignments };
         }),
       )
       .pipe(Effect.mapError(asFleetClaimsError));
-    return { sequence: input.sequence, results };
+    return {
+      sequence: input.sequence,
+      results: results.decided,
+      ...(results.assignments === undefined ? {} : { assignments: results.assignments }),
+    };
   });
+
 
   return FleetClaims.of({
     claim,

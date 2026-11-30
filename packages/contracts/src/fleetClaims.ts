@@ -1,5 +1,7 @@
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { FleetTaskAssignment } from "./fleetTasks.ts";
+
 
 export const FleetTaskStatus = Schema.Literals([
   "working",
@@ -88,6 +90,16 @@ export const FleetClaimHeartbeatItem = Schema.Struct({
   fencing: TrimmedNonEmptyString,
 });
 export type FleetClaimHeartbeatItem = typeof FleetClaimHeartbeatItem.Type;
+/**
+ * The repositories a heartbeating machine can pick work up for, declared by the
+ * machine itself. Machines that never send it (older versions) are never
+ * selected for an assignment, so a mixed fleet degrades to manual redispatch.
+ */
+export const FleetHeartbeatAccepts = Schema.Struct({
+  repos: Schema.Array(TrimmedNonEmptyString),
+});
+export type FleetHeartbeatAccepts = typeof FleetHeartbeatAccepts.Type;
+
 
 export const FleetClaimHeartbeatInput = Schema.Struct({
   sequence: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -99,6 +111,12 @@ export const FleetClaimHeartbeatInput = Schema.Struct({
    * renewal instead of extending leases for a term it lost.
    */
   term: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /**
+   * Repositories this machine can execute subtasks for. Sending it is also
+   * what opts the receipt into `assignments`; a coordinator never answers
+   * assignments to a caller that cannot pick them up.
+   */
+  accepts: Schema.optional(FleetHeartbeatAccepts),
 });
 export type FleetClaimHeartbeatInput = typeof FleetClaimHeartbeatInput.Type;
 
@@ -123,6 +141,12 @@ export type FleetClaimHeartbeatItemResult = typeof FleetClaimHeartbeatItemResult
 export const FleetClaimHeartbeatResult = Schema.Struct({
   sequence: Schema.Int.check(Schema.isGreaterThan(0)),
   results: Schema.Array(FleetClaimHeartbeatItemResult),
+  /**
+   * Subtasks assigned to this machine that it has not picked up yet, present
+   * only when the heartbeat carried `accepts`. Recomputed from the live rows
+   * on every heartbeat, so a repeated or re-sent receipt answers the same set.
+   */
+  assignments: Schema.optional(Schema.Array(FleetTaskAssignment)),
 });
 export type FleetClaimHeartbeatResult = typeof FleetClaimHeartbeatResult.Type;
 

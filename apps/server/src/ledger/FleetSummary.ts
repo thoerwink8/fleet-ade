@@ -57,6 +57,9 @@ interface RowRecord {
   readonly stale: number;
   readonly stale_reason: string | null;
   readonly revision: number;
+  // Rows written before the attempt column existed read NULL and keep the
+  // time-only lease test; a report carrying an attempt is compared exactly.
+  readonly attempt?: number | null;
 }
 
 interface MetaRecord {
@@ -560,7 +563,22 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
                   : {}),
                 revision: 0,
               };
-              if (existing !== undefined && sameReported(existing, nextRow)) {
+              // The attempt column never crosses the row DTO, so the unchanged
+              // check reads it beside the row itself: an attempt-only rewrite
+              // must still land or the sweep would compare against the old one.
+              const nextAttempt =
+                canonical.type === "upsert-task" ? (canonical.attempt ?? null) : null;
+              const existingAttempt =
+                existing === undefined
+                  ? undefined
+                  : ((yield* sql<{ readonly attempt: number | null }>`
+                      SELECT attempt FROM fleet_summary_rows WHERE row_id = ${rowId}
+                    `)[0]?.attempt ?? null);
+              if (
+                existing !== undefined &&
+                existingAttempt === nextAttempt &&
+                sameReported(existing, nextRow)
+              ) {
                 const current = yield* meta;
                 return { revision: current.revision, changed: false, events: [] };
               }
@@ -568,19 +586,20 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
               const row = { ...nextRow, revision };
               yield* sql`INSERT INTO fleet_summary_rows (
               row_id, environment_id, kind, repo, issue, task_id, thread_id, title, phase,
-              reason, needs_you, last_progress, branch, commit_sha, updated_at, stale, stale_reason, revision)
+              reason, needs_you, last_progress, branch, commit_sha, updated_at, stale, stale_reason, revision, attempt)
               VALUES (${rowId}, ${row.environmentId}, ${row.repo !== undefined ? "task" : "adhoc"},
                 ${row.repo ?? null}, ${row.issue ?? null}, ${row.taskId ?? null}, ${row.threadId},
                 ${row.title}, ${row.phase}, ${row.reason}, ${row.needsYou ? 1 : 0}, ${row.lastProgress},
                 ${row.branch ?? null}, ${row.commit ?? null},
-                ${row.updatedAt}, ${row.stale ? 1 : 0}, ${row.staleReason ?? null}, ${revision})
+                ${row.updatedAt}, ${row.stale ? 1 : 0}, ${row.staleReason ?? null}, ${revision}, ${nextAttempt})
               ON CONFLICT(row_id) DO UPDATE SET environment_id = excluded.environment_id,
                 kind = excluded.kind, repo = excluded.repo, issue = excluded.issue,
                 task_id = excluded.task_id, thread_id = excluded.thread_id, title = excluded.title,
                 phase = excluded.phase, reason = excluded.reason, needs_you = excluded.needs_you,
                 last_progress = excluded.last_progress, branch = excluded.branch,
                 commit_sha = excluded.commit_sha, updated_at = excluded.updated_at,
-                stale = excluded.stale, stale_reason = excluded.stale_reason, revision = excluded.revision`;
+                stale = excluded.stale, stale_reason = excluded.stale_reason, revision = excluded.revision,
+                attempt = excluded.attempt`;
               const event: FleetSummaryChangeEvent = { type: "upsert", revision, row };
               yield* recordChange(revision, event);
               return { revision, changed: true, events: [event] };
@@ -619,6 +638,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
                 WHERE claim.repo = summary.repo AND claim.issue = summary.issue
                   AND claim.task_id = summary.task_id
                   AND claim.holder_environment = summary.environment_id
+                  AND (summary.attempt IS NULL OR claim.attempt = summary.attempt)
                   AND claim.state = 'running' AND claim.lease_until > ${now}
               ) AS has_lease, COALESCE((
                 SELECT heartbeat.last_seen <= ${heartbeatCutoff}

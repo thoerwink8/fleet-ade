@@ -1089,3 +1089,140 @@ it.effect("协调者换人时 confirm 整次拒绝", () =>
     assert.strictEqual(refused.reason, "not-coordinator");
   }).pipe(Effect.provide(ledgerLayer)),
 );
+
+it.effect("心跳写入 accepts 并在下一次无声明心跳时清空", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const sql = yield* SqlClient.SqlClient;
+    yield* claims.heartbeat("node-b", {
+      sequence: 1,
+      leases: [],
+      accepts: { repos: ["example/one"] },
+    });
+    const declared = yield* sql<{ readonly accepts_json: string | null }>`
+      SELECT accepts_json FROM fleet_environment_heartbeats WHERE environment_id = 'node-b'
+    `;
+    assert.strictEqual(declared[0]?.accepts_json, '{"repos":["example/one"]}');
+
+    // 声明整体重写：老执行机的空心跳不是“保持原状”，而是明确什么都不能接。
+    yield* claims.heartbeat("node-b", { sequence: 2, leases: [] });
+    const cleared = yield* sql<{ readonly accepts_json: string | null }>`
+      SELECT accepts_json FROM fleet_environment_heartbeats WHERE environment_id = 'node-b'
+    `;
+    assert.strictEqual(cleared[0]?.accepts_json, null);
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("指派只回给带 accepts 的持有者，不带 accepts 不回", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const sql = yield* SqlClient.SqlClient;
+    const first = yield* claims.claim(caller("node-a"), input("child-1", "claim-child"));
+    assert.strictEqual(first.outcome, "claimed");
+    // Directly shape the redispatch assignment row: picked_up=0, working, live,
+    // held by node-b. Production writes this shape through FleetRedispatch.
+    yield* sql`UPDATE node_claims SET claimed_by = 'redispatch', holder_environment = 'node-b',
+      attempt = 2, fencing = '2', state = 'running', task_status = 'working',
+      lease_until = '2999-01-01T00:00:00.000Z', picked_up = 0
+      WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-1'`;
+    yield* sql`INSERT INTO fleet_task_specs (repo, issue, task_id, parent_task_id, title, message, model_selection_json, created_at)
+      VALUES ('example/one', 7, 'child-1', NULL, '子任务标题', '子任务正文', NULL, '1970-01-01T00:00:00.000Z')`;
+
+    const oldShape = yield* claims.heartbeat("node-b", { sequence: 1, leases: [] });
+    assert.strictEqual(oldShape.assignments, undefined);
+    const offered = yield* claims.heartbeat("node-b", {
+      sequence: 2,
+      leases: [],
+      accepts: { repos: ["example/one"] },
+    });
+    assert.strictEqual(offered.assignments?.length, 1);
+    const assignment = offered.assignments?.[0];
+    assert.strictEqual(assignment?.repo, "example/one");
+    assert.strictEqual(assignment?.issue, 7);
+    assert.strictEqual(assignment?.taskId, "child-1");
+    assert.strictEqual(assignment?.attempt, 2);
+    assert.strictEqual(assignment?.fencing, "2");
+    assert.strictEqual(assignment?.spec?.title, "子任务标题");
+    assert.strictEqual(assignment?.spec?.message, "子任务正文");
+
+    // The same receipt is recomputed while unpicked: loss or duplication of a
+    // receipt converges on the same current-state assignment.
+    const repeated = yield* claims.heartbeat("node-b", {
+      sequence: 3,
+      leases: [],
+      accepts: { repos: ["example/one"] },
+    });
+    assert.strictEqual(repeated.assignments?.length, 1);
+    assert.strictEqual(repeated.assignments?.[0]?.taskId, "child-1");
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("在 leases 里的指派续期置 picked_up 且下轮回执不再重复", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const sql = yield* SqlClient.SqlClient;
+    const first = yield* claims.claim(caller("node-a"), input("child-1", "claim-child"));
+    assert.strictEqual(first.outcome, "claimed");
+    yield* sql`UPDATE node_claims SET claimed_by = 'redispatch', holder_environment = 'node-b',
+      attempt = 2, fencing = '2', state = 'running', task_status = 'working',
+      lease_until = '2999-01-01T00:00:00.000Z', picked_up = 0
+      WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-1'`;
+
+    const lease = {
+      repo: "example/one",
+      issue: 7,
+      taskId: "child-1",
+      attempt: 2,
+      fencing: "2",
+    };
+    const renewed = yield* claims.heartbeat("node-b", {
+      sequence: 1,
+      leases: [lease],
+      accepts: { repos: ["example/one"] },
+    });
+    assert.strictEqual(renewed.results[0]?.outcome, "renewed");
+    // Renewing the row in this same round is pickup, not a missed receipt: the
+    // assignment must not be offered again in the very same receipt.
+    assert.deepEqual(renewed.assignments, []);
+    const picked = yield* sql<{ readonly picked_up: number }>`
+      SELECT picked_up FROM node_claims WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-1'
+    `;
+    assert.strictEqual(picked[0]?.picked_up, 1);
+
+    const next = yield* claims.heartbeat("node-b", {
+      sequence: 2,
+      leases: [],
+      accepts: { repos: ["example/one"] },
+    });
+    assert.deepEqual(next.assignments, []);
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+it.effect("旧持有者 taken-over 续期不改写新 attempt 的 picked_up", () =>
+  Effect.gen(function* () {
+    const claims = yield* FleetClaims.FleetClaims;
+    const sql = yield* SqlClient.SqlClient;
+    const first = yield* claims.claim(caller("node-a"), input("child-1", "claim-child"));
+    assert.strictEqual(first.outcome, "claimed");
+    // New attempt 3 is assigned to node-c and still unpicked; node-b's stale
+    // attempt-2 renewal must be refused without touching that fact.
+    yield* sql`UPDATE node_claims SET claimed_by = 'redispatch', holder_environment = 'node-c',
+      attempt = 3, fencing = '3', state = 'running', task_status = 'working',
+      lease_until = '2999-01-01T00:00:00.000Z', picked_up = 0
+      WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-1'`;
+    const stale = yield* claims.heartbeat("node-b", {
+      sequence: 1,
+      leases: [
+        { repo: "example/one", issue: 7, taskId: "child-1", attempt: 2, fencing: "2" },
+      ],
+      accepts: { repos: ["example/one"] },
+    });
+    assert.strictEqual(stale.results[0]?.outcome, "taken-over");
+    const row = yield* sql<{ readonly attempt: number; readonly picked_up: number }>`
+      SELECT attempt, picked_up FROM node_claims
+      WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-1'
+    `;
+    assert.strictEqual(row[0]?.attempt, 3);
+    assert.strictEqual(row[0]?.picked_up, 0);
+  }).pipe(Effect.provide(ledgerLayer)),
+);
