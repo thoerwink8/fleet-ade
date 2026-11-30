@@ -894,3 +894,128 @@ it.effect("摘要行持久化并推送分支与提交号，变更时递增 revis
     }),
   ),
 );
+
+const storedAttempt = (taskId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly attempt: number | null }>`
+      SELECT attempt FROM fleet_summary_rows WHERE task_id = ${taskId}`;
+    return rows[0]?.attempt;
+  });
+
+it.effect("上报的 attempt 和租约行一致时存下 attempt，has_lease 为真不标丢失", () =>
+  serviceTest(
+    Effect.gen(function* () {
+      const summary = yield* FleetSummary.FleetSummary;
+      yield* summary.report("environment-a", task("task-a", { attempt: 1 }));
+      expect(yield* storedAttempt("task-a")).toBe(1);
+      yield* summary.sweepStale;
+      const snapshot = yield* first(yield* summary.subscribe({}));
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      expect(snapshot.rows.find((row) => row.taskId === "task-a")).toMatchObject({ stale: false });
+    }),
+  ),
+);
+
+it.effect("上报的 attempt 比租约行旧时，这一行发墓碑", () =>
+  serviceTest(
+    Effect.gen(function* () {
+      const summary = yield* FleetSummary.FleetSummary;
+      const sql = yield* SqlClient.SqlClient;
+      yield* summary.report("environment-a", task("task-a", { attempt: 1 }));
+      const snapshot = yield* first(yield* summary.subscribe({}));
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      const changes = yield* summary.subscribe({ cursor: snapshot.revision });
+      yield* sql`UPDATE node_claims SET attempt = 2 WHERE task_id = 'task-a'`;
+      yield* summary.sweepStale;
+      expect(yield* first(changes)).toMatchObject({
+        type: "tombstone",
+        key: { environmentId: "environment-a", repo: "example/one", issue: 7, taskId: "task-a" },
+      });
+      expect(yield* storedAttempt("task-a")).toBeUndefined();
+    }),
+  ),
+);
+
+it.effect("上报的 attempt 比租约行新时 has_lease 为假，标 lease lost 但不发墓碑", () =>
+  serviceTest(
+    Effect.gen(function* () {
+      const summary = yield* FleetSummary.FleetSummary;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE node_claims SET attempt = 2 WHERE task_id = 'task-a'`;
+      yield* summary.report("environment-a", task("task-a", { attempt: 2 }));
+      yield* sql`UPDATE node_claims SET attempt = 1 WHERE task_id = 'task-a'`;
+      yield* summary.sweepStale;
+      const snapshot = yield* first(yield* summary.subscribe({}));
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      expect(snapshot.rows.find((row) => row.taskId === "task-a")).toMatchObject({
+        stale: true,
+        staleReason: "lease lost",
+      });
+    }),
+  ),
+);
+
+it.effect("行里 attempt 为空（老上报方）按匹配算，不标丢失也不发墓碑", () =>
+  serviceTest(
+    Effect.gen(function* () {
+      const summary = yield* FleetSummary.FleetSummary;
+      const sql = yield* SqlClient.SqlClient;
+      yield* summary.report("environment-a", task("task-a"));
+      expect(yield* storedAttempt("task-a")).toBeNull();
+      yield* sql`UPDATE node_claims SET attempt = 5 WHERE task_id = 'task-a'`;
+      yield* summary.sweepStale;
+      const snapshot = yield* first(yield* summary.subscribe({}));
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      expect(snapshot.rows.find((row) => row.taskId === "task-a")).toMatchObject({ stale: false });
+    }),
+  ),
+);
+
+it.effect("旧库没有 attempt 列：迁移后补列，旧行照常读，新上报照常写", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-summary-attempt-" });
+      const filename = path.join(directory, "ledger.sqlite");
+      const db = yield* NodeSqliteClient.layer({ filename }).pipe(Layer.build);
+      const oldSql = Context.get(db, SqlClient.SqlClient);
+      yield* oldSql`CREATE TABLE fleet_summary_rows (
+        row_id TEXT PRIMARY KEY, environment_id TEXT NOT NULL, kind TEXT NOT NULL, repo TEXT,
+        issue INTEGER, task_id TEXT, thread_id TEXT NOT NULL, title TEXT NOT NULL,
+        phase TEXT NOT NULL, reason TEXT NOT NULL, needs_you INTEGER NOT NULL,
+        last_progress TEXT NOT NULL, branch TEXT, commit_sha TEXT, updated_at TEXT NOT NULL,
+        stale INTEGER NOT NULL DEFAULT 0, stale_reason TEXT, revision INTEGER NOT NULL)`;
+      yield* oldSql`INSERT INTO fleet_summary_rows (
+        row_id, environment_id, kind, repo, issue, task_id, thread_id, title, phase, reason,
+        needs_you, last_progress, updated_at, revision
+      ) VALUES ('task\nenvironment-a\nexample/one\n7\nold-row', 'environment-a', 'task',
+        'example/one', 7, 'old-row', 'thread-old', 'Old', 'working', 'working', 0, 'p',
+        '2999-01-01T00:00:00.000Z', 1)`;
+      const context = yield* FleetSummary.layerForTest(
+        filename,
+        Effect.succeed(new Set(["environment-a"])),
+      ).pipe(Layer.build);
+      const summary = Context.get(context, FleetSummary.FleetSummary);
+      const sql = Context.get(context, SqlClient.SqlClient);
+      yield* sql`INSERT INTO repos (owner, name) VALUES ('example', 'one')`;
+      yield* sql`INSERT INTO node_claims (repo, issue, task_id, claimed_by, holder_environment, lease_until, state, attempt)
+        VALUES ('example/one', 7, 'old-row', 's', 'environment-a', '2999-01-01T00:00:00.000Z', 'running', 3),
+          ('example/one', 7, 'new-row', 's', 'environment-a', '2999-01-01T00:00:00.000Z', 'running', 1)`;
+      yield* summary.report("environment-a", task("new-row", { attempt: 1 }));
+      yield* summary.sweepStale;
+      const rows = yield* sql<{ readonly task_id: string; readonly attempt: number | null }>`
+        SELECT task_id, attempt FROM fleet_summary_rows ORDER BY task_id`;
+      expect(rows).toEqual([
+        { task_id: "new-row", attempt: 1 },
+        { task_id: "old-row", attempt: null },
+      ]);
+      const snapshot = yield* first(
+        yield* Context.get(context, FleetSummary.FleetSummary).subscribe({}),
+      );
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      expect(snapshot.rows.find((row) => row.taskId === "old-row")).toMatchObject({ stale: false });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);

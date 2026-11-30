@@ -131,6 +131,9 @@ export const migrate = Effect.gen(function* () {
       if (!summaryColumns.some((column) => column.name === "commit_sha")) {
         yield* sql`ALTER TABLE fleet_summary_rows ADD COLUMN commit_sha TEXT`;
       }
+      if (!summaryColumns.some((column) => column.name === "attempt")) {
+        yield* sql`ALTER TABLE fleet_summary_rows ADD COLUMN attempt INTEGER`;
+      }
       yield* sql`
     CREATE TABLE IF NOT EXISTS fleet_summary_changes (
       revision INTEGER PRIMARY KEY,

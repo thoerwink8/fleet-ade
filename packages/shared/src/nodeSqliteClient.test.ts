@@ -529,12 +529,14 @@ it.effect(
 );
 
 it.effect("uses the writer when the reader cannot open the database", () =>
-  withFileClient((sql, filename) =>
+  withFileClient((sql) =>
     Effect.gen(function* () {
       yield* sql`PRAGMA journal_mode = WAL`;
       yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
       yield* sql`INSERT INTO entries VALUES ('kept')`;
-      yield* (yield* FileSystem.FileSystem).remove(filename);
+      // Windows cannot delete a database file the writer still holds open, so make the
+      // reader's open fail the same way a missing file would: the worker throws on start.
+      failingWorkers.message = "unable to open database file";
       const startedBefore = startedWorkers.length;
 
       assert.equal(yield* sql.withTransaction(countEntries(sql)).pipe(SqliteClient.readOnly), 1);
@@ -559,7 +561,13 @@ it.effect("uses the writer when the reader cannot open the database", () =>
       yield* Fiber.join(holder);
       assert.equal(yield* Fiber.join(other), 1);
       assert.equal(startedWorkers.length, startedBefore + 1);
-    }),
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          failingWorkers.message = undefined;
+        }),
+      ),
+    ),
   ),
 );
 
