@@ -93,6 +93,11 @@
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,
     },
+    "packages/client-runtime": {
+      "includeEntryExports": true,
+      // createFleetTaskControlAtoms is consumed by the fleet board in #105 slice 4c-6.
+      "ignoreIssues": { "src/state/fleetTaskControl.ts": ["exports"] },
+    },
     "packages/effect-acp": {
       "includeEntryExports": true,
       "entry": ["test/fixtures/*.ts"],

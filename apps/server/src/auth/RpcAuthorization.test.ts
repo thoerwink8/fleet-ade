@@ -234,6 +234,68 @@ describe("RPC scope middleware", () => {
   );
 });
 
+it.effect.each([WS_METHODS.fleetTaskStop, WS_METHODS.fleetTaskRedispatch] as const)(
+  "requires operate permission for %s",
+  (method) =>
+    Effect.gen(function* () {
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (
+            tag,
+          ): tag is Exclude<
+            keyof typeof RPC_REQUIRED_SCOPES,
+            typeof WS_METHODS.fleetTaskStop | typeof WS_METHODS.fleetTaskRedispatch
+          > => tag !== WS_METHODS.fleetTaskStop && tag !== WS_METHODS.fleetTaskRedispatch,
+        ),
+      );
+      let handled = 0;
+      const handlers = Layer.mergeAll(
+        group.toLayerHandler(WS_METHODS.fleetTaskStop, () =>
+          Effect.sync(() => {
+            handled++;
+            return { outcome: "refused" as const, reason: "not-subtask" as const };
+          }),
+        ),
+        group.toLayerHandler(WS_METHODS.fleetTaskRedispatch, () =>
+          Effect.sync(() => {
+            handled++;
+            return { outcome: "refused" as const, reason: "not-subtask" as const };
+          }),
+        ),
+      );
+      const input = { repo: "fleet-ade", issue: 105, taskId: "c2", expectedAttempt: 1 };
+      expect(clientRpcRequiredScopes(method, input)).toEqual([AuthOrchestrationOperateScope]);
+
+      const readOnly = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.mergeAll(handlers, RpcAuthorization.layer([AuthOrchestrationReadScope])),
+        ),
+      );
+      const rejected = yield* readOnly[method](input).pipe(Effect.flip);
+      expect(rejected).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
+      // The wire shape is part of the contract: the error must survive the schema's encode and decode.
+      const roundTripped = yield* decodeAuthorizationError(
+        yield* encodeAuthorizationError(rejected),
+      );
+      expect(roundTripped).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationOperateScope,
+      });
+      expect(handled).toBe(0);
+
+      const operating = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.mergeAll(handlers, RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+        ),
+      );
+      expect(yield* operating[method](input)).toEqual({
+        outcome: "refused",
+        reason: "not-subtask",
+      });
+      expect(handled).toBe(1);
+    }),
+);
+
 it.effect("requires operate permission to mark child drift as a false positive", () =>
   Effect.gen(function* () {
     const method = ORCHESTRATION_V2_WS_METHODS.markChildDriftFalsePositive;
