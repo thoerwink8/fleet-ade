@@ -2462,15 +2462,74 @@ it.effect("reportStatus sends the status of the tracked task entry over the link
         { subtask: true },
       );
       yield* Deferred.await(fixture.finalUpsert);
-      const outcome = yield* reporter.reportStatus(threadId, "failed");
+      const outcome = yield* reporter.reportStatus(
+        threadId,
+        EnvironmentId.make("coordinator"),
+        "failed",
+      );
       expect(outcome).toBe("recorded");
       expect((yield* Ref.get(fixture.calls)).at(-1)?.arguments).toMatchObject({
         status: "failed",
         attempt: 2,
         fencing: "fence-2",
       });
-      expect(yield* reporter.reportStatus(ThreadId.make("never-tracked"), "failed")).toBe(
-        "untracked",
+      expect(
+        yield* reporter.reportStatus(
+          ThreadId.make("never-tracked"),
+          EnvironmentId.make("coordinator"),
+          "failed",
+        ),
+      ).toBe("untracked");
+    }),
+  ),
+);
+
+it.effect("reportStatus targets the requested coordinator for a reused thread ID", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("status-two-coordinators");
+      const calls = yield* Ref.make<Array<{ environmentId: string; tool: string }>>([]);
+      const sent = yield* Deferred.make<void>();
+      const context = yield* FleetSummaryReporter.layerForTest().pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            localReporterDependencies,
+            Scheduler.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({}),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: () => Effect.succeed(shell(threadId, "running")),
+            }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (request) =>
+                Effect.gen(function* () {
+                  yield* Ref.update(calls, (items) => [
+                    ...items,
+                    { environmentId: request.environmentId, tool: request.tool },
+                  ]);
+                  if (request.tool === "fleet_report_status") {
+                    return yield* decodeLeaseResult(request.success, "recorded").pipe(Effect.orDie);
+                  }
+                  if (request.environmentId === "second") yield* Deferred.succeed(sent, undefined);
+                  return yield* decodePeerResult(request.success, {
+                    revision: 1,
+                    changed: true,
+                  }).pipe(Effect.orDie);
+                }),
+            }),
+          ),
+        ),
+        Layer.build,
+      );
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      const claim = { repo: "example/one", issue: 7, taskId: "task", attempt: 1, fencing: "1" };
+      yield* reporter.trackTask(threadId, { ...claim, fleetId: "first" }, { subtask: true });
+      yield* reporter.trackTask(threadId, { ...claim, fleetId: "second" }, { subtask: true });
+      yield* Deferred.await(sent);
+      expect(yield* reporter.reportStatus(threadId, EnvironmentId.make("second"), "failed")).toBe(
+        "recorded",
+      );
+      expect((yield* Ref.get(calls)).filter((call) => call.tool === "fleet_report_status")).toEqual(
+        [{ environmentId: "second", tool: "fleet_report_status" }],
       );
     }),
   ),

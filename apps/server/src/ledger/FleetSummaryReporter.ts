@@ -119,6 +119,7 @@ export class FleetSummaryReporter extends Context.Service<
      */
     readonly reportStatus: (
       threadId: ThreadId,
+      coordinator: EnvironmentId,
       status: FleetTaskStatus,
     ) => Effect.Effect<
       "recorded" | "stale" | "untracked",
@@ -733,23 +734,27 @@ const make = Effect.gen(function* () {
 
   const reportStatus: FleetSummaryReporter["Service"]["reportStatus"] = Effect.fn(
     "FleetSummaryReporter.reportStatus",
-  )(function* (threadId, status) {
-    const entry = [...(yield* Ref.get(tracked)).values()].find(
-      (item) =>
-        item.threadId === threadId &&
-        item.kind === "task" &&
-        item.repo !== undefined &&
-        item.issue !== undefined &&
-        item.taskId !== undefined &&
-        item.attempt !== undefined &&
-        item.fencing !== undefined,
-    );
-    if (entry === undefined) return "untracked" as const;
-    const result = yield* sendTaskStatus(entry, status);
-    if (result.outcome === "stale" && entry.lost !== true)
-      yield* markLost(keyFor(threadId, entry.coordinator), entry);
-    return result.outcome;
-  });
+  )((threadId, coordinator, status) =>
+    sendLane.withPermits(1)(
+      Effect.gen(function* () {
+        const key = keyFor(threadId, coordinator);
+        const entry = (yield* Ref.get(tracked)).get(key);
+        if (
+          entry === undefined ||
+          entry.kind !== "task" ||
+          entry.repo === undefined ||
+          entry.issue === undefined ||
+          entry.taskId === undefined ||
+          entry.attempt === undefined ||
+          entry.fencing === undefined
+        )
+          return "untracked" as const;
+        const result = yield* sendTaskStatus(entry, status);
+        if (result.outcome === "stale" && entry.lost !== true) yield* markLost(key, entry);
+        return result.outcome;
+      }),
+    ),
+  );
 
   // Local threads register with their own environment. Remote registrations
   // are explicit, so unrelated links do not receive thread metadata.
