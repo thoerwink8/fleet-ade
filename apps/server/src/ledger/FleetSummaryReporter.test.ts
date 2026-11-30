@@ -14,7 +14,11 @@ import {
   FleetSummaryReportInput,
   OrchestratorMcpFailure,
   FleetClaimHeartbeatResult,
+  type FleetClaimHeartbeatInput,
+  type FleetTaskAssignment,
   type PeerLinkSummary,
+  type Project,
+  ProjectId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -50,6 +54,9 @@ import * as FleetSummary from "./FleetSummary.ts";
 import * as FleetSummaryReporter from "./FleetSummaryReporter.ts";
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as FleetTaskPickups from "./FleetTaskPickups.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 const coordinator = descriptorOf("coordinator", "Coordinator");
 const nodeA = descriptorOf("node-a", "Node A");
@@ -1837,4 +1844,254 @@ it.effect("reports branch from thread shell and HEAD commit from GitVcsDriver", 
       }
     }),
   ),
+);
+
+const acceptsProject = (
+  id: string,
+  identity: { owner?: string; name?: string } | null,
+): Project => ({
+  id: ProjectId.make(`project:${id}`),
+  title: id,
+  workspaceRoot: `/ws/${id}`,
+  repositoryIdentity:
+    identity === null
+      ? null
+      : {
+          canonicalKey: `github.com/${identity.owner ?? "unknown"}/${identity.name ?? "unknown"}`,
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: "https://github.com/unknown/unknown.git",
+          },
+          ...(identity.owner === undefined ? {} : { owner: identity.owner }),
+          ...(identity.name === undefined ? {} : { name: identity.name }),
+        },
+  defaultModelSelection: null,
+  scripts: [],
+  createdAt: "2026-11-16T00:00:00.000Z" as Project["createdAt"],
+  updatedAt: "2026-11-16T00:00:00.000Z" as Project["updatedAt"],
+  deletedAt: null,
+});
+
+/** One reporter wired to a mock peer client and a project set, on its own shared-memory ledger. */
+const acceptsReporterEnvironment = Effect.fn("acceptsReporterEnvironment")(function* (
+  memoryName: string,
+  projects: ReadonlyArray<Project>,
+  heartbeats: Ref.Ref<Array<FleetClaimHeartbeatInput>>,
+  assignments?: Ref.Ref<ReadonlyArray<FleetTaskAssignment>>,
+  gitReads?: Ref.Ref<number>,
+) {
+  const filename = `file:${memoryName}?mode=memory&cache=shared`;
+  const context = yield* FleetSummaryReporter.layerForTest(filename).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Scheduler.layer,
+        localReporterDependencies,
+        Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: () => Effect.succeed(null),
+          listActiveShellIndex: () => Effect.succeed([]),
+        }),
+        Layer.succeed(ProjectService.ProjectService, {
+          // Pages like the real service; a project the caller does not skip costs one git read.
+          listPage: ({
+            cursor,
+            limit,
+            resolveIdentity,
+          }: {
+            cursor: number;
+            limit: number;
+            resolveIdentity?: (project: Project) => boolean;
+          }) =>
+            Effect.gen(function* () {
+              const page = projects.slice(cursor, cursor + limit);
+              const reads = page.filter((project) => resolveIdentity?.(project) !== false).length;
+              if (gitReads !== undefined) yield* Ref.update(gitReads, (count) => count + reads);
+              return {
+                projects: page,
+                nextCursor: cursor + limit < projects.length ? cursor + limit : null,
+              };
+            }),
+        } as unknown as ProjectService.ProjectService["Service"]),
+        Layer.mock(PeerMcpClient.PeerMcpClient)({
+          call: (request) =>
+            Effect.gen(function* () {
+              if (request.tool === "fleet_heartbeat") {
+                const input = request.arguments as FleetClaimHeartbeatInput;
+                yield* Ref.update(heartbeats, (items) => [...items, input]);
+                const assigned = assignments === undefined ? [] : yield* Ref.get(assignments);
+                return yield* decodeHeartbeat({
+                  sequence: input.sequence,
+                  results: [],
+                  ...(assigned.length === 0 ? {} : { assignments: assigned }),
+                }).pipe(Effect.orDie);
+              }
+              return yield* decodePeerResult(request.success, {
+                revision: 1,
+                changed: true,
+              }).pipe(Effect.orDie);
+            }),
+        }),
+      ),
+    ),
+    Layer.build,
+  );
+  const sqlContext = yield* NodeSqliteClient.layer({ filename }).pipe(Layer.build);
+  return {
+    reporter: Context.get(context, FleetSummaryReporter.FleetSummaryReporter),
+    sql: Context.get(sqlContext, SqlClient.SqlClient),
+  };
+});
+
+it.effect(
+  "heartbeat declares the repositories of local projects; term 0 sends nothing, a positive term sends without tracked entries",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const heartbeats = yield* Ref.make<Array<FleetClaimHeartbeatInput>>([]);
+        const { reporter, sql } = yield* acceptsReporterEnvironment(
+          "accepts-declare",
+          [
+            acceptsProject("p-one", { owner: "example", name: "one" }),
+            acceptsProject("p-two", { owner: "other", name: "two" }),
+            acceptsProject("p-local", null),
+            acceptsProject("p-partial", { name: "noowner" }),
+          ],
+          heartbeats,
+        );
+        yield* reporter.start();
+        yield* TestClock.adjust("90 seconds");
+        expect(yield* Ref.get(heartbeats)).toEqual([]);
+
+        yield* sql`
+          INSERT INTO fleet_coordinator_terms (fleet_id, term, coordinator_id)
+          VALUES ('fleet', 1, 'coordinator')
+        `.pipe(Effect.orDie);
+        yield* TestClock.adjust("30 seconds");
+        const sent = yield* Ref.get(heartbeats);
+        expect(sent).toHaveLength(1);
+        expect(sent[0]?.leases).toEqual([]);
+        expect(sent[0]?.term).toBe(1);
+        expect(sent[0]?.accepts?.repos).toEqual(["example/one", "other/two"]);
+      }),
+    ),
+);
+
+it.effect("an assignment in the heartbeat receipt is recorded as a subtask pickup", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const assignment: FleetTaskAssignment = {
+        repo: "example/one",
+        issue: 7,
+        taskId: "subtask-a",
+        parentTaskId: "root",
+        attempt: 2,
+        fencing: "2",
+        leaseUntil: "2999-01-01T00:00:00.000Z",
+        spec: {
+          title: "Fix the parser",
+          message: "Make the parser accept UTF-16",
+        },
+      };
+      const assignments = yield* Ref.make<ReadonlyArray<FleetTaskAssignment>>([assignment]);
+      const heartbeats = yield* Ref.make<Array<FleetClaimHeartbeatInput>>([]);
+      const { reporter, sql } = yield* acceptsReporterEnvironment(
+        "accepts-pickup",
+        [acceptsProject("p-one", { owner: "example", name: "one" })],
+        heartbeats,
+        assignments,
+      );
+      yield* sql`
+        INSERT INTO fleet_coordinator_terms (fleet_id, term, coordinator_id)
+        VALUES ('fleet', 1, 'coordinator')
+      `.pipe(Effect.orDie);
+      yield* reporter.start();
+      yield* TestClock.adjust("30 seconds");
+
+      const first = yield* FleetTaskPickups.list(sql);
+      expect(first).toHaveLength(1);
+      expect(first[0]).toMatchObject({
+        coordinator: "coordinator",
+        repo: "example/one",
+        issue: 7,
+        taskId: "subtask-a",
+        parentTaskId: "root",
+        attempt: 2,
+        fencing: "2",
+        leaseUntil: "2999-01-01T00:00:00.000Z",
+        spec: {
+          title: "Fix the parser",
+          message: "Make the parser accept UTF-16",
+        },
+      });
+
+      // A repeated receipt records the same row again without duplicating it, and
+      // a receipt without the assignment leaves the recorded pickup alone.
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* FleetTaskPickups.list(sql)).toHaveLength(1);
+      yield* Ref.set(assignments, []);
+      yield* TestClock.adjust("30 seconds");
+      const finalRows = yield* FleetTaskPickups.list(sql);
+      expect(finalRows).toHaveLength(1);
+      expect(finalRows[0]?.taskId).toBe("subtask-a");
+    }),
+  ),
+);
+
+it.effect(
+  "heartbeats read a project's repository once per updatedAt, and declare projects past the first page",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const heartbeats = yield* Ref.make<Array<FleetClaimHeartbeatInput>>([]);
+        const gitReads = yield* Ref.make(0);
+        const projects = [
+          ...Array.from({ length: 50 }, (_, index) =>
+            acceptsProject(`p${index}`, { owner: "example", name: `repo${index}` }),
+          ),
+          acceptsProject("p-second-page", { owner: "late", name: "page" }),
+        ];
+        const { reporter, sql } = yield* acceptsReporterEnvironment(
+          "accepts-cache",
+          projects,
+          heartbeats,
+          undefined,
+          gitReads,
+        );
+        yield* sql`
+          INSERT INTO fleet_coordinator_terms (fleet_id, term, coordinator_id)
+          VALUES ('fleet', 1, 'coordinator')
+        `.pipe(Effect.orDie);
+        yield* reporter.start();
+        yield* TestClock.adjust("30 seconds");
+        const latest = Effect.map(Ref.get(heartbeats), (sent) => sent.at(-1)?.accepts?.repos);
+        const first = yield* latest;
+        expect(first).toContain("late/page");
+        expect(first).toHaveLength(51);
+        const roundsSoFar = (yield* Ref.get(heartbeats)).length;
+        expect(roundsSoFar).toBeGreaterThan(1);
+        expect(yield* Ref.get(gitReads)).toBe(51);
+
+        // Nothing changed: the next round declares the same repositories without git.
+        yield* TestClock.adjust("30 seconds");
+        expect((yield* Ref.get(heartbeats)).length).toBeGreaterThan(roundsSoFar);
+        expect(yield* latest).toEqual(first);
+        expect(yield* Ref.get(gitReads)).toBe(51);
+
+        // A project that changed is read again, and only that one.
+        projects[0] = {
+          ...acceptsProject("p0", { owner: "moved", name: "repo0" }),
+          updatedAt: "2026-11-17T00:00:00.000Z" as Project["updatedAt"],
+        };
+        yield* TestClock.adjust("30 seconds");
+        const third = yield* latest;
+        expect(third).toContain("moved/repo0");
+        expect(third).not.toContain("example/repo0");
+        expect(yield* Ref.get(gitReads)).toBe(52);
+
+        // An unchanged project is still re-read now and then: a remote can change without an update.
+        yield* TestClock.adjust("11 minutes");
+        expect(yield* Ref.get(gitReads)).toBe(103);
+      }),
+    ),
 );

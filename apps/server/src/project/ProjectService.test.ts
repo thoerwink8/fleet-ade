@@ -194,6 +194,67 @@ it.effect("resolves only the requested active project page in creation order", (
   }),
 );
 
+it.effect("listPage reads the repository identity only for rows the caller asks to resolve", () =>
+  Effect.gen(function* () {
+    const inspected = yield* Ref.make<ReadonlySet<string>>(new Set());
+    const metadata = Layer.merge(
+      Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+        resolve: (workspaceRoot) =>
+          Ref.update(inspected, (roots) => new Set([...roots, workspaceRoot])).pipe(
+            Effect.as({
+              canonicalKey: `example.test${workspaceRoot}`,
+              locator: {
+                source: "git-remote" as const,
+                remoteName: "origin",
+                remoteUrl: `https://example.test${workspaceRoot}.git`,
+              },
+              rootPath: workspaceRoot,
+            }),
+          ),
+      }),
+      Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+        invalidate: () => Effect.void,
+        resolvePath: () => Effect.succeed(null),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const service = yield* ProjectService.ProjectService;
+      const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+      const changes = yield* enrichment.subscribeChanges;
+      yield* sql`INSERT INTO projection_projects ${sql.insert(
+        Arr.makeBy(2, (index) => ({
+          project_id: `skip:${index}`,
+          title: `Project ${index}`,
+          workspace_root: `/work/skip-${index}`,
+          scripts_json: "[]",
+          created_at: "2026-10-01T00:00:00.000Z",
+          updated_at: "2026-10-01T00:00:00.000Z",
+          deleted_at: null,
+          auto_pull: 0,
+        })),
+      )}`;
+      const page = yield* service.listPage({
+        cursor: 0,
+        limit: 2,
+        resolveIdentity: (project) => project.id === "skip:0",
+      });
+      assert.deepEqual(
+        page.projects.map((project) => project.id),
+        ["skip:0", "skip:1"],
+      );
+      assert.equal(page.projects[0]?.repositoryIdentity?.canonicalKey, "example.test/work/skip-0");
+      assert.isNull(page.projects[1]?.repositoryIdentity);
+      // A sentinel queued after the page lets any background lookup finish first.
+      yield* enrichment.request("/work/skip-sentinel");
+      for (;;) {
+        if ((yield* PubSub.take(changes)).workspaceRoot === "/work/skip-sentinel") break;
+      }
+      assert.isFalse((yield* Ref.get(inspected)).has("/work/skip-1"));
+    }).pipe(Effect.scoped, Effect.provide(layerTestFor(metadata)));
+  }),
+);
+
 const layerProjectServiceDependencies = Layer.mergeAll(
   RuntimeLayer.layerEventSink,
   ProjectStore.layer,

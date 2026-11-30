@@ -152,11 +152,14 @@ export class ProjectService extends Context.Service<
     readonly snapshot: Effect.Effect<ProjectSnapshot, ProjectOperationError>;
     /**
      * A page of active projects in creation order, each with its repository
-     * identity resolved, so a caller can match projects by repository.
+     * identity resolved, so a caller can match projects by repository. A caller that
+     * already knows a project's identity passes `resolveIdentity` to skip it: a skipped
+     * project is returned without identity and without touching git.
      */
     readonly listPage: (input: {
       readonly cursor: number;
       readonly limit: number;
+      readonly resolveIdentity?: (project: Project) => boolean;
     }) => Effect.Effect<
       { readonly projects: ReadonlyArray<Project>; readonly nextCursor: number | null },
       ProjectOperationError
@@ -714,12 +717,16 @@ export const make = Effect.gen(function* () {
   });
 
   const listPage: ProjectService["Service"]["listPage"] = Effect.fn("ProjectService.listPage")(
-    function* ({ cursor, limit }) {
+    function* ({ cursor, limit, resolveIdentity }) {
       const rows = (yield* listRows).filter((project) => project.deletedAt === null);
       const projects = yield* Effect.forEach(
         rows.slice(cursor, cursor + limit),
-        (row) =>
-          hydrate(row).pipe(
+        (row) => {
+          const bare = toProject(row, null);
+          if (resolveIdentity !== undefined && !resolveIdentity(bare)) {
+            return Effect.succeed(bare);
+          }
+          return hydrate(row).pipe(
             Effect.filterOrElse(
               (project) => project.repositoryIdentity !== null,
               (project) =>
@@ -727,7 +734,8 @@ export const make = Effect.gen(function* () {
                   .readRepositoryIdentity(project.workspaceRoot)
                   .pipe(Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity }))),
             ),
-          ),
+          );
+        },
         { concurrency: 8 },
       );
       return { projects, nextCursor: cursor + limit < rows.length ? cursor + limit : null };
