@@ -15,8 +15,10 @@ import {
   OrchestratorMcpFailure,
   FleetClaimHeartbeatResult,
   type PeerLinkSummary,
+  type Project,
   RunId,
 } from "@t3tools/contracts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -2235,6 +2237,90 @@ it.effect("a not-coordinator refusal never self-fences while a dropped link does
       expect(yield* Ref.get(stopped)).toEqual([deadThread]);
       yield* TestClock.adjust("40 seconds");
       expect(yield* Ref.get(stopped)).toEqual([deadThread]);
+    }),
+  ),
+);
+
+it.effect("an idle machine declares accepted repositories only while a fleet is active", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const beats = yield* Ref.make<
+        Array<{ environmentId: string; arguments: Record<string, unknown> }>
+      >([]);
+      const project: Project = {
+        id: "project:accepts" as Project["id"],
+        title: "Example One",
+        workspaceRoot: "/work/example-one",
+        repositoryIdentity: {
+          canonicalKey: "github.com/example/one",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://github.com/example/one.git",
+          },
+          owner: "example",
+          name: "one",
+        },
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "1970-01-01T00:00:00.000Z",
+        updatedAt: "1970-01-01T00:00:00.000Z",
+        deletedAt: null,
+      };
+      const context = yield* FleetSummaryReporter.layerForTest().pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            localReporterDependencies,
+            Scheduler.layer,
+            Layer.mock(ProjectService.ProjectService)({
+              listPage: () => Effect.succeed({ projects: [project], nextCursor: null }),
+            }),
+            Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: () => Effect.succeed(null),
+              listActiveShellIndex: () => Effect.succeed([]),
+            }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: Effect.fn(function* (
+                request: Parameters<PeerMcpClient.PeerMcpClient["Service"]["call"]>[0],
+              ) {
+                if (request.tool === "fleet_heartbeat") {
+                  yield* Ref.update(beats, (items) => [
+                    ...items,
+                    { environmentId: request.environmentId, arguments: request.arguments },
+                  ]);
+                  return yield* decodeHeartbeat({
+                    sequence: request.arguments.sequence,
+                    results: [],
+                  });
+                }
+                return yield* decodePeerResult(request.success, {
+                  revision: 1,
+                  changed: true,
+                });
+              }, Effect.orDie),
+            }),
+          ),
+        ),
+        Layer.build,
+      );
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      const terms = Context.get(context, CoordinatorTerm.CoordinatorTerm);
+      yield* reporter.start();
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* Ref.get(beats)).toEqual([]);
+      yield* terms.observe("fleet", 2, "boss");
+      yield* TestClock.adjust("30 seconds");
+      const observed = yield* Ref.get(beats);
+      expect(observed).toHaveLength(1);
+      expect(observed[0]).toMatchObject({
+        environmentId: "boss",
+        arguments: {
+          leases: [],
+          term: 2,
+          accepts: { repos: ["example/one"] },
+        },
+      });
     }),
   ),
 );
