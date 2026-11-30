@@ -15,6 +15,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
@@ -215,6 +216,39 @@ it.effect("rejects arguments a tool does not declare instead of dropping them", 
     expect(calls).toEqual([]);
     expect(launch.message).toContain('Unknown argument "prompt"');
     expect(wait.message).toContain('Unknown argument "timeout"');
+  }).pipe(Effect.provide(layerRecordingTools(calls)));
+});
+
+it.effect("drops a retired fleetTask argument and still invokes the launch", () => {
+  const calls: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const payload = {
+      title: "Legacy peer",
+      scratch: true,
+      fleetTask: JSON.stringify({
+        repo: "example/one",
+        issue: 7,
+        taskId: "task-x",
+        attempt: 1,
+        fencing: "1",
+      }),
+    };
+    const codec = Schema.toCodecJson(ProjectToolkit.tools.t3_thread_launch.parametersSchema);
+    const strict = Schema.decodeExit(codec, { onExcessProperty: "error" })(payload);
+    expect(Exit.isFailure(strict)).toBe(true);
+    const decoded = Schema.decodeExit(codec)(payload);
+    expect(Exit.isSuccess(decoded)).toBe(true);
+    if (Exit.isSuccess(decoded)) {
+      expect(decoded.value).toMatchObject({ title: "Legacy peer", scratch: true });
+      expect(decoded.value).not.toHaveProperty("fleetTask");
+    }
+
+    const result = yield* callTool("t3_thread_launch", payload);
+    expect(JSON.stringify(result)).toContain("Recorded.");
+    expect(JSON.stringify(result)).not.toContain("Unknown argument");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ title: "Legacy peer", scratch: true });
+    expect(calls[0]).not.toHaveProperty("fleetTask");
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
 

@@ -4,7 +4,6 @@ import {
   MessageId,
   OrchestratorMcpFailure,
   ProjectId,
-  FleetClaimHeartbeatItem,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
@@ -12,7 +11,6 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
@@ -102,8 +100,6 @@ const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
   return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
 });
 
-const decodeFleetTask = Schema.decodeUnknownEffect(Schema.fromJsonString(FleetClaimHeartbeatItem));
-
 const access = Effect.gen(function* () {
   yield* readCaller();
   return yield* Project.ProjectService;
@@ -116,28 +112,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const context = yield* readCaller();
         const { caller } = context;
-        const fleetTask =
-          input.fleetTask === undefined
-            ? undefined
-            : yield* decodeFleetTask(input.fleetTask).pipe(
-                Effect.mapError(
-                  () =>
-                    new OrchestratorMcpFailure({
-                      code: "invalid_request",
-                      message: "fleetTask is not a readable fleet lease token.",
-                    }),
-                ),
-              );
-        if (
-          fleetTask !== undefined &&
-          (linkOrigin === undefined ||
-            scope.client?.linked !== true ||
-            scope.client.environmentId === undefined)
-        )
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "fleetTask requires a linked coordinator environment and link origin.",
-          });
         // A retry with the same key replays the first launch: the ids derive
         // from the caller and the key, and the launch service replays a
         // command it already accepted.
@@ -152,15 +126,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: "A new thread accepts only pending attachment uploads.",
-          });
-        if (
-          fleetTask !== undefined &&
-          (input.message === undefined || input.message.trim() === "") &&
-          attachments.length === 0
-        )
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "fleetTask requires a message or pending attachments.",
           });
         if (
           input.scratch === true &&
@@ -336,26 +301,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           scope.client.environmentId !== undefined
         ) {
           const reporter = yield* FleetSummaryReporter.FleetSummaryReporter;
-          if (fleetTask !== undefined) {
-            yield* reporter
-              .trackTask(thread.id, {
-                ...fleetTask,
-                fleetId: scope.client.environmentId,
-              })
-              .pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("fleet task registration failed", {
-                    threadId: thread.id,
-                    cause,
-                  }),
-                ),
-                Effect.forkDetach,
-              );
-          } else {
-            yield* reporter
-              .trackAdhoc(thread.id, EnvironmentId.make(scope.client.environmentId))
-              .pipe(Effect.forkDetach);
-          }
+          yield* reporter
+            .trackAdhoc(thread.id, EnvironmentId.make(scope.client.environmentId))
+            .pipe(Effect.forkDetach);
         }
         return {
           threadId: thread.id,
