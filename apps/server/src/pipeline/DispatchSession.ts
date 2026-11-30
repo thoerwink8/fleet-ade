@@ -379,11 +379,14 @@ const make = Effect.gen(function* () {
       const remoteHeadExit = yield* git
         .fetchWorktreeBaseCommit({ cwd, refName: branch })
         .pipe(Effect.exit);
-      // A read failure is not "never pushed": falling back to main would restart
-      // the branch from scratch. The run keeps its renewal and retries next
-      // tick, but the board must show why it is waiting, and a failure that
+      // Unreadable is not "never pushed", and that includes a listed branch whose
+      // head reads null (the driver answers null without a matching remote).
+      // The run retries next tick with the reason on the board; a failure that
       // never clears goes through the normal failed path instead of spinning.
-      if (Exit.isFailure(remoteHeadExit)) {
+      if (
+        Exit.isFailure(remoteHeadExit) ||
+        (remoteHeadExit.value === null && remoteBranches.includes(branch))
+      ) {
         const failures = (remoteHeadFailures.get(run.id) ?? 0) + 1;
         remoteHeadFailures.set(run.id, failures);
         yield* Effect.logWarning("pipeline.dispatch.remote-head-unreadable", {
