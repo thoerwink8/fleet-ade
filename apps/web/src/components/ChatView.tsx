@@ -379,6 +379,7 @@ import { observeResize } from "~/lib/observeResize";
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
+import { ThreadHeaderRelations } from "./chat/ThreadHeaderRelations";
 import { ThreadHeaderTasks } from "./chat/ThreadHeaderTasks";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import {
@@ -3531,6 +3532,9 @@ export default function ChatView(props: ChatViewProps) {
   const headerContextPercent = formatHeaderContextPercent(activeContextWindow);
   // Only a commander session counts its background work in the header.
   const headerTasksVisible = isServerThread && activeThreadShell?.commander === true;
+  // Only a fork has an original session to open or merge back into.
+  const headerRelationsVisible =
+    isServerThread && activeThread?.lineage.relationshipToParent === "fork";
   const panelLayoutControls = (
     <WorkspaceTitlebarControls
       showMaximizeControl={!shouldUsePlanSidebarSheet}
@@ -3602,8 +3606,17 @@ export default function ChatView(props: ChatViewProps) {
               branch={activeThread.branch ?? null}
               pullRequest={linkedThreadPullRequest ?? null}
               trailing={
-                headerContextPercent !== null || headerCost !== null || headerTasksVisible ? (
+                headerContextPercent !== null ||
+                headerCost !== null ||
+                headerTasksVisible ||
+                headerRelationsVisible ? (
                   <div className="flex items-center gap-1">
+                    {headerRelationsVisible && activeThreadRef ? (
+                      <ThreadHeaderRelations
+                        environmentId={activeThreadRef.environmentId}
+                        threadId={activeThreadRef.threadId}
+                      />
+                    ) : null}
                     {headerTasksVisible && activeThreadRef ? (
                       <ThreadHeaderTasks
                         threadRef={activeThreadRef}
