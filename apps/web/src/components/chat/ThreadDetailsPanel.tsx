@@ -26,7 +26,7 @@ import { ThreadDetailsChanges } from "./ThreadDetailsChanges";
 import { ThreadDetailsMachine } from "./ThreadDetailsMachine";
 import { resolveThreadDetailsZones, type ThreadDetailsZoneId } from "./threadDetailsZones.logic";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
-import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
+import { ThreadDetailsScheduled } from "./ThreadDetailsScheduled";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import {
   ThreadDetailsContext,
@@ -193,7 +193,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           gitActions: offersGit && props.activeProjectName !== undefined && visible.gitActions,
         };
         const zones = {
-          tasks: visible.tasks && !props.draftId,
+          tasks: (visible.tasks || visible.automations) && !props.draftId,
           // 更改 also hides itself when it has no file list, no child pull requests and no actions.
           changes: (!props.draftId && visible.changes) || show.gitActions,
           // Always there when shown; with no numbers yet the zone says so.
@@ -203,7 +203,17 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         };
         const zoneNodes: Record<ThreadDetailsZoneId, ReactNode> = {
           tasks: (
-            <ThreadDetailsTasks environmentId={props.environmentId} threadId={props.threadId} />
+            <>
+              {visible.tasks ? (
+                <ThreadDetailsTasks environmentId={props.environmentId} threadId={props.threadId} />
+              ) : null}
+              {visible.automations ? (
+                <ThreadDetailsScheduled
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                />
+              ) : null}
+            </>
           ),
           changes: (
             <ThreadDetailsChanges
@@ -307,15 +317,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               {resolveThreadDetailsZones(zones).map((zone) => (
                 <Fragment key={zone}>{zoneNodes[zone]}</Fragment>
               ))}
-
-              {/* Not among the four zones the decision names, and kept so no setting loses its
-                  place until the founder says whether they go. */}
-              {density === "full" && !props.draftId && visible.automations ? (
-                <ThreadAutomationsPanel
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                />
-              ) : null}
 
               {density === "full" && !props.draftId && (visible.lineage || visible.sideChats) ? (
                 <ThreadRelationshipsPanel
