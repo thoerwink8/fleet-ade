@@ -1,9 +1,12 @@
 import {
   FleetHeartbeatAccepts,
+  type FleetClaimsError,
   type FleetTaskAssignment,
   type FleetTaskSpec,
+  type FleetTaskStatus,
   ModelSelection,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -16,7 +19,7 @@ export const encodeAccepts = Schema.encodeSync(Schema.fromJsonString(FleetHeartb
 const decodeAccepts = Schema.decodeUnknownOption(Schema.fromJsonString(FleetHeartbeatAccepts));
 
 /** A stored declaration that does not parse accepts nothing rather than everything. */
-export const parseAccepts = (json: string | null) =>
+const parseAccepts = (json: string | null) =>
   json === null ? undefined : Option.getOrUndefined(decodeAccepts(json));
 const decodeModelSelection = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
 
@@ -24,6 +27,128 @@ const decodeModelSelection = Schema.decodeUnknownOption(Schema.fromJsonString(Mo
 export const acceptsRepo = (accepts: FleetHeartbeatAccepts | undefined, repo: string) =>
   accepts !== undefined &&
   accepts.repos.some((declared) => declared.toLowerCase() === repo.toLowerCase());
+
+/** Mirrors the lease write side: a heartbeat older than this means the machine is gone. */
+const ENVIRONMENT_ONLINE_TTL_MS = 90_000;
+/** Active leases one machine may hold before assignment treats it as full. */
+export const MACHINE_ACTIVE_LEASE_CAP = 4;
+/** A freshly assigned attempt gets this lease before the target machine starts renewing it. */
+const ASSIGNMENT_LEASE_TTL_MS = 90_000;
+
+export interface ClaimRow {
+  readonly repo: string;
+  readonly issue: number;
+  readonly task_id: string;
+  readonly claimed_by: string;
+  readonly holder_environment: string | null;
+  readonly lease_until: string;
+  readonly attempt: number;
+  readonly fencing: string | null;
+  readonly state: string | null;
+  readonly parent_task_id: string | null;
+  readonly task_status: FleetTaskStatus;
+  readonly picked_up: number;
+}
+
+/**
+ * Write one new attempt over the snapshot. The WHERE clause re-verifies the
+ * exact snapshot inside the write transaction, so a racing round cannot
+ * produce a second attempt; a still-held lease is never assigned over.
+ */
+export const writeAssignmentAttempt = Effect.fn("FleetTasks.writeAssignmentAttempt")(function* (
+  sql: SqlClient.SqlClient,
+  row: ClaimRow,
+  target: string,
+  nowIso: string,
+  leaseUntil: string,
+) {
+  const attempt = row.attempt + 1;
+  const updated = yield* sql<{ readonly attempt: number }>`
+    UPDATE node_claims SET
+      claimed_by = ${REDISPATCH_HOLDER}, holder_environment = ${target},
+      lease_until = ${leaseUntil}, executor = 'fleet', state = 'running',
+      fencing = ${String(attempt)}, attempt = ${attempt},
+      claim_idempotency_key = ${`redispatch\n${row.repo}\n${row.issue}\n${row.task_id}\n${row.attempt}`},
+      renew_idempotency_key = NULL, renew_lease_until = NULL,
+      release_idempotency_key = NULL, task_status = 'working', picked_up = 0
+    WHERE repo = ${row.repo} AND issue = ${row.issue} AND task_id = ${row.task_id}
+      AND attempt = ${row.attempt} AND state IS ${row.state}
+      AND claimed_by = ${row.claimed_by}
+      AND holder_environment IS ${row.holder_environment}
+      AND lease_until = ${row.lease_until}
+      AND task_status = ${row.task_status}
+      AND parent_task_id IS ${row.parent_task_id}
+      AND NOT (state = 'running' AND lease_until > ${nowIso})
+    RETURNING attempt
+  `;
+  return updated[0]?.attempt === attempt ? attempt : null;
+});
+
+/**
+ * The one coordinator-side dispatch entry shared by the automatic round, task
+ * creation, and manual redispatch. It must compose inside the caller's
+ * transaction: selection reads in-transaction writes, so assignments the
+ * caller already made this round count toward load immediately.
+ */
+export const assign = Effect.fn("FleetTasks.assign")(function* (
+  sql: SqlClient.SqlClient,
+  requireCoordinator: Effect.Effect<void, FleetClaimsError>,
+  fleetId: string,
+  row: ClaimRow,
+  input: {
+    readonly target?: string;
+    readonly activeLeaseCap: number;
+  },
+) {
+  yield* requireCoordinator;
+  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+  const heartbeatCutoff = DateTime.formatIso(
+    DateTime.makeUnsafe(nowMs - ENVIRONMENT_ONLINE_TTL_MS),
+  );
+  const heartbeats = yield* sql<{
+    readonly environment_id: string;
+    readonly accepts_json: string | null;
+  }>`
+    SELECT environment_id, accepts_json FROM fleet_environment_heartbeats
+    WHERE last_seen > ${heartbeatCutoff}
+  `;
+  const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+  const loads = new Map<string, number>();
+  for (const lease of yield* sql<{
+    readonly holder_environment: string;
+  }>`
+    SELECT holder_environment FROM node_claims
+    WHERE holder_environment IS NOT NULL AND state = 'running' AND lease_until > ${nowIso}
+  `) {
+    loads.set(lease.holder_environment, (loads.get(lease.holder_environment) ?? 0) + 1);
+  }
+  // Load decides first; on ties a dedicated executor beats the coordinator,
+  // which already carries the control plane.
+  const candidates = heartbeats
+    .map((heartbeat) => ({
+      environmentId: heartbeat.environment_id,
+      accepts: parseAccepts(heartbeat.accepts_json),
+    }))
+    .filter(
+      (machine) =>
+        acceptsRepo(machine.accepts, row.repo) &&
+        (input.target === undefined || machine.environmentId === input.target),
+    )
+    .map(({ environmentId }) => ({ environmentId, load: loads.get(environmentId) ?? 0 }))
+    .filter((candidate) => candidate.load < input.activeLeaseCap)
+    .toSorted(
+      (left, right) =>
+        left.load - right.load ||
+        Number(left.environmentId === fleetId) - Number(right.environmentId === fleetId) ||
+        left.environmentId.localeCompare(right.environmentId),
+    );
+  const target = candidates[0]?.environmentId;
+  if (target === undefined) return { outcome: "no-machine" } as const;
+  const leaseUntil = DateTime.formatIso(DateTime.makeUnsafe(nowMs + ASSIGNMENT_LEASE_TTL_MS));
+  const attempt = yield* writeAssignmentAttempt(sql, row, target, nowIso, leaseUntil);
+  if (attempt === null) return { outcome: "stale" } as const;
+  return { outcome: "assigned", environmentId: target, attempt } as const;
+});
 
 interface AssignmentQueryRow {
   readonly repo: string;
