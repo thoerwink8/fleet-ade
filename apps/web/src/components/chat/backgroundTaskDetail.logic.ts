@@ -1,5 +1,6 @@
 import type {
   ChildSummaryFile,
+  ChildSummaryState,
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   ProviderDriverKind,
@@ -245,4 +246,63 @@ export function openSessionTarget(input: {
   return input.childEnvironmentId === null || input.childEnvironmentId === input.environmentId
     ? "side-chat"
     : "page";
+}
+
+export interface SummaryLine {
+  readonly key: "note" | "outlook" | "failure" | "empty";
+  readonly text: string;
+}
+
+export interface SummaryBlockView {
+  readonly lines: ReadonlyArray<SummaryLine>;
+  /** Why the child looks off goal; null when there is none. Text only, no actions. */
+  readonly drift: string | null;
+  readonly handback: string | null;
+}
+
+/**
+ * What the 摘要 block shows, by `summaryState`. Null means the block is not drawn at all (the row
+ * is off). `unknown` is a server that predates the state: it keeps the old display.
+ */
+export function resolveSummaryBlock(input: {
+  readonly summaryState: ChildSummaryState;
+  readonly activityNote: string | null;
+  readonly outlook: string | null;
+  readonly drift: string | null;
+  readonly handback: string | null;
+  readonly hasSummary: boolean;
+}): SummaryBlockView | null {
+  if (input.summaryState === "off") return null;
+  const note = input.activityNote?.trim() || null;
+  const outlook = input.outlook?.trim() ? input.outlook : null;
+  const lines: SummaryLine[] = [];
+  switch (input.summaryState) {
+    case "ready":
+      if (note !== null) lines.push({ key: "note", text: note });
+      if (outlook !== null) lines.push({ key: "outlook", text: outlook });
+      if (lines.length === 0) lines.push({ key: "empty", text: "还没有摘要" });
+      break;
+    case "failed":
+      lines.push({ key: "failure", text: "摘要没写成" });
+      if (note !== null) lines.push({ key: "note", text: note });
+      break;
+    case "none":
+      lines.push({ key: "empty", text: "还没有摘要" });
+      break;
+    case "unknown":
+      if (outlook !== null) lines.push({ key: "outlook", text: outlook });
+      else
+        lines.push({
+          key: "empty",
+          text: input.hasSummary
+            ? "摘要：还没有。指挥设置里的摘要开着，它跑出第一步后会写"
+            : "这个智能体不提供摘要",
+        });
+      break;
+  }
+  return {
+    lines,
+    drift: input.drift?.trim() || null,
+    handback: input.handback?.trim() ? input.handback : null,
+  };
 }

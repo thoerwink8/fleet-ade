@@ -12,6 +12,7 @@ import {
   promptNeedsFold,
   resolveDetailColumnLayout,
   resolveDetailPresentation,
+  resolveSummaryBlock,
   subagentHasThread,
   totalDeltaText,
 } from "./backgroundTaskDetail.logic";
@@ -262,5 +263,93 @@ describe("resolveDetailPresentation", () => {
     expect(tierAt(1012)).toBe("merged");
     expect(tierAt(1183)).toBe("merged");
     expect(tierAt(1184)).toBe("column");
+  });
+});
+
+describe("resolveSummaryBlock", () => {
+  const base = {
+    summaryState: "ready" as const,
+    activityNote: "在改登录页",
+    outlook: "会改 2 个文件，约 16 行",
+    drift: null,
+    handback: null,
+    hasSummary: true,
+  };
+
+  it("hides the whole block when the row is off, even if stale text is still present", () => {
+    expect(
+      resolveSummaryBlock({ ...base, summaryState: "off", drift: "跑题了", handback: "核对" }),
+    ).toBeNull();
+  });
+
+  it("ready shows the note first, then the outlook", () => {
+    expect(resolveSummaryBlock(base)?.lines).toEqual([
+      { key: "note", text: "在改登录页" },
+      { key: "outlook", text: "会改 2 个文件，约 16 行" },
+    ]);
+  });
+
+  it("ready writes whichever of the two exists", () => {
+    expect(resolveSummaryBlock({ ...base, outlook: null })?.lines).toEqual([
+      { key: "note", text: "在改登录页" },
+    ]);
+    expect(resolveSummaryBlock({ ...base, activityNote: null })?.lines).toEqual([
+      { key: "outlook", text: "会改 2 个文件，约 16 行" },
+    ]);
+  });
+
+  it("ready with neither says there is no summary yet", () => {
+    expect(resolveSummaryBlock({ ...base, activityNote: null, outlook: null })?.lines).toEqual([
+      { key: "empty", text: "还没有摘要" },
+    ]);
+  });
+
+  it("failed says it was not written and keeps the old note below", () => {
+    expect(resolveSummaryBlock({ ...base, summaryState: "failed", outlook: null })?.lines).toEqual([
+      { key: "failure", text: "摘要没写成" },
+      { key: "note", text: "在改登录页" },
+    ]);
+    expect(
+      resolveSummaryBlock({ ...base, summaryState: "failed", activityNote: null, outlook: null })
+        ?.lines,
+    ).toEqual([{ key: "failure", text: "摘要没写成" }]);
+  });
+
+  it("none writes an honest empty state without pointing at settings", () => {
+    const lines = resolveSummaryBlock({
+      ...base,
+      summaryState: "none",
+      activityNote: null,
+      outlook: null,
+    })?.lines;
+    expect(lines).toEqual([{ key: "empty", text: "还没有摘要" }]);
+  });
+
+  it("unknown keeps the old display: outlook only, old empty text otherwise", () => {
+    expect(resolveSummaryBlock({ ...base, summaryState: "unknown" })?.lines).toEqual([
+      { key: "outlook", text: "会改 2 个文件，约 16 行" },
+    ]);
+    expect(
+      resolveSummaryBlock({ ...base, summaryState: "unknown", outlook: null })?.lines[0]?.text,
+    ).toBe("摘要：还没有。指挥设置里的摘要开着，它跑出第一步后会写");
+    expect(
+      resolveSummaryBlock({
+        ...base,
+        summaryState: "unknown",
+        outlook: null,
+        hasSummary: false,
+      })?.lines[0]?.text,
+    ).toBe("这个智能体不提供摘要");
+  });
+
+  it("drift appears only when it has a value", () => {
+    expect(resolveSummaryBlock(base)?.drift).toBeNull();
+    expect(resolveSummaryBlock({ ...base, drift: "  " })?.drift).toBeNull();
+    expect(resolveSummaryBlock({ ...base, drift: "在改无关的配置" })?.drift).toBe("在改无关的配置");
+  });
+
+  it("handback shows only when not null", () => {
+    expect(resolveSummaryBlock(base)?.handback).toBeNull();
+    expect(resolveSummaryBlock({ ...base, handback: "已核对" })?.handback).toBe("已核对");
   });
 });
