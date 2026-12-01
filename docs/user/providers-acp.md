@@ -108,9 +108,9 @@ When a registry agent asks for approval, Fleet ADE answers by the thread's
 **Auto-accept edits** approves edits and shows the rest, and **Auto** and **Full access** approve
 automatically. File reads and searches never wait for approval.
 
-A bot thread does not start a Registry agent or a local ACP command. Those agents run commands
-themselves, and Fleet ADE has no verified mode that sends every command through approval, so the
-turn stops instead of running unsupervised.
+A bot thread cannot use a Registry agent or a local ACP command. These agents can run commands
+without asking first, so Fleet ADE could not hold a risky command for your approval. The turn does
+not start and says why.
 
 Fleet ADE shows the command, output, and exit status a registry agent reports but does not run or
 stop its terminals.
