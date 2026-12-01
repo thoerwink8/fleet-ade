@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   EnvironmentId,
   FleetTaskCreateResult,
@@ -6,6 +7,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { McpSchema, McpServer } from "effect/ai";
@@ -13,6 +15,7 @@ import { McpSchema, McpServer } from "effect/ai";
 import * as CoordinatorTerm from "../../../ledger/coordinatorTerm.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import * as FleetClaims from "../../../ledger/FleetClaims.ts";
+import * as FleetTasks from "../../../ledger/FleetTasks.ts";
 import * as FleetRedispatch from "../../../ledger/FleetRedispatch.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -22,6 +25,12 @@ import * as McpSessionRegistry from "../../McpSessionRegistry.ts";
 import { HttpBody, HttpClient, HttpRouter } from "effect/http";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as ServerSettings from "../../../serverSettings.ts";
+
+// Wraps the real create so a test can read the arguments the handler passed.
+vi.mock("../../../ledger/FleetTasks.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../ledger/FleetTasks.ts")>();
+  return { ...actual, create: vi.fn(actual.create) };
+});
 
 const decodeFleetTaskCreateResult = Schema.decodeUnknownSync(FleetTaskCreateResult);
 
@@ -193,9 +202,11 @@ it.effect("开关关着：工具列表里没有 fleet_task_create", () =>
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
-it.effect("开关开着：协调者本机会话看得到，关联过来的会话看不到", () =>
+it.effect("开关开着：协调者本机会话看得到，关联过来的会话和协调者在别处时的本机会话看不到", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      const claimsContext = yield* Layer.build(FleetClaims.layerForTest());
+      const terms = Context.get(claimsContext, CoordinatorTerm.CoordinatorTerm);
       const serverLayer = McpHttpServer.layerMcpTransport(
         McpHttpServer.layerFleetTasksToolkit,
       ).pipe(
@@ -218,7 +229,7 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
               ),
           }),
         ),
-        Layer.provide(FleetClaims.layerForTest()),
+        Layer.provide(Layer.succeedContext(claimsContext)),
         Layer.provide(
           Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true }),
         ),
@@ -264,6 +275,10 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
 
       expect(yield* listedTools("coordinatorToken")).toContain("fleet_task_create");
       expect(yield* listedTools("linkedToken")).not.toContain("fleet_task_create");
+
+      // The coordinator moves to another machine: the same local session loses the tool.
+      yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 1, "machine-b");
+      expect(yield* listedTools("coordinatorToken")).not.toContain("fleet_task_create");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -271,7 +286,13 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
 it.effect("调用一次：结果码原样映射，refused 经过真实编码和解码", () =>
   Effect.gen(function* () {
     yield* seedRoot;
+    const create = vi.mocked(FleetTasks.create);
+    create.mockClear();
     const created = yield* call(coordinatorSession, input);
+    expect(create).toHaveBeenCalledTimes(1);
+    const [, , passedFleetId, passedInput] = create.mock.calls[0]!;
+    expect(passedFleetId).toBe(environmentId);
+    expect(passedInput).toEqual(input);
     expect(created.isError).toBe(false);
     expect(created.result).toEqual({
       outcome: "created",
