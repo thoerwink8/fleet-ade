@@ -622,7 +622,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   const announceStoppedRow = Effect.fn("FleetSummary.announceStoppedRow")(
     function* (client: SqlClient.SqlClient, key: FleetClaimKey) {
       const now = DateTime.formatIso(yield* DateTime.now);
-      const [stored] = yield* client<RowRecord>`
+      const [stored] = yield* client<RowRecord & { readonly row_id: string }>`
         SELECT ${joinedColumns}
         FROM fleet_summary_rows AS summary ${claimJoin}
         WHERE summary.repo = ${key.repo} AND summary.issue = ${key.issue}
