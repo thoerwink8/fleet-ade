@@ -1627,7 +1627,7 @@ describe("AntigravityAdapterV2 bot preamble", () => {
         yield* session.runTurn("Check in.", antigravityBotSections);
         includesPreamble(session.prompts[0]);
         yield* session.runTurn("Check in again.", antigravityBotSections);
-        includesPreamble(session.prompts[1]);
+        assert.equal(session.prompts[1]?.includes("## SOUL.md"), false);
         const deliver = session.sessionUpdate();
         assert.isDefined(deliver);
         yield* deliver({

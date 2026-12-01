@@ -112,6 +112,7 @@ import {
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
+  botPreambleDue,
   botPreamblePromptText,
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
@@ -2265,6 +2266,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const activeInteractionMode = yield* Ref.make<ProviderInteractionMode | null>(null);
         const promptInstructionStates = yield* Ref.make(new Map<string, T3AcpInstructionState>());
         const promptRuntimeInstructions = yield* Ref.make(new Map<string, string>());
+        const promptBotPreambles = yield* Ref.make(new Map<string, string>());
         // Unique markers keep delayed prompt completions from clearing later compactions.
         const compactionMarkers = yield* Ref.make(new Map<string, symbol>());
         // ACP may patch a completed compaction again; each compaction id marks its session once.
@@ -7511,6 +7513,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* Ref.set(activeInteractionMode, null);
             yield* Ref.set(promptInstructionStates, new Map());
             yield* Ref.set(promptRuntimeInstructions, new Map());
+            yield* Ref.set(promptBotPreambles, new Map());
             yield* Ref.set(compactionMarkers, new Map());
             yield* Ref.set(completedCompactionIds, new Set());
             yield* Ref.set(providerTurns, new Map());
@@ -8542,6 +8545,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             flavor.deliversBotPreambleInSession?.(sessionSetup.initializeResult) === true
               ? undefined
               : botPreamblePromptText(turnInput.botPreambleSections);
+          // After compaction the history lost the preamble, so forget what was sent.
+          const previousBotPreamble =
+            compactionMarker === undefined
+              ? (yield* Ref.get(promptBotPreambles)).get(sessionId)
+              : undefined;
+          const wake = acpIsAppOwnedWakeTurn(turnInput.message);
           const text = t3AcpPromptWithInstructions({
             prompt: messageText,
             state: instructionState,
@@ -8549,7 +8558,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ? {}
               : { previousState: previousInstructionState }),
             ...(botPreamble === undefined ? {} : { botPreamble }),
+            ...(previousBotPreamble === undefined ? {} : { previousBotPreamble }),
+            wake,
           });
+          const sentBotPreamble =
+            !isNativeSlashCommand &&
+            botPreamble !== undefined &&
+            botPreambleDue({ botPreamble, previousBotPreamble, wake })
+              ? botPreamble
+              : undefined;
           const runtimeInstructions = buildRuntimeInstructions({
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,
@@ -8579,6 +8596,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             prompt,
             instructionState: text === messageText ? undefined : instructionState,
             runtimeInstructions: sendRuntimeInstructions ? runtimeInstructions : undefined,
+            botPreamble: sentBotPreamble,
             compactionMarker,
           };
         });
@@ -8597,6 +8615,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           // A failed prompt may have been dropped, so the fresh runtime sends T3's notes again.
           yield* Ref.set(promptInstructionStates, new Map());
           yield* Ref.set(promptRuntimeInstructions, new Map());
+          yield* Ref.set(promptBotPreambles, new Map());
           yield* Ref.set(compactionMarkers, new Map());
           yield* Ref.set(completedCompactionIds, new Set());
           yield* Ref.set(snapshot, emptySnapshotState());
@@ -9017,6 +9036,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         if (promptParts?.runtimeInstructions === undefined) return current;
                         const updated = new Map(current);
                         updated.set(requestedSessionId, promptParts.runtimeInstructions);
+                        return updated;
+                      });
+                      yield* Ref.update(promptBotPreambles, (current) => {
+                        if (promptParts?.botPreamble === undefined) return current;
+                        const updated = new Map(current);
+                        updated.set(requestedSessionId, promptParts.botPreamble);
                         return updated;
                       });
                       yield* Ref.update(compactionMarkers, (current) => {

@@ -9811,6 +9811,7 @@ describe("AcpAdapterV2", () => {
       const runTurn = Effect.fnUntraced(function* (
         messageText: string,
         sections?: ReadonlyArray<string>,
+        wake = false,
       ) {
         ordinal += 1;
         yield* runtime.startTurn({
@@ -9849,8 +9850,8 @@ describe("AcpAdapterV2", () => {
           rootNodeId: NodeId.make(`node-acp-bot-preamble-${ordinal}`),
           providerThread,
           message: {
-            createdBy: "user",
-            creationSource: "web",
+            createdBy: wake ? "agent" : "user",
+            creationSource: wake ? "server" : "web",
             messageId: MessageId.make(`message-acp-bot-preamble-${ordinal}`),
             text: messageText,
             attachments: [],
@@ -9902,7 +9903,7 @@ describe("AcpAdapterV2", () => {
     );
 
     it.effect(
-      "prefixes a bot preamble on each ACP turn, after compaction, and drops it when the bot stops",
+      "prefixes a bot preamble on the first turn, a wake, a change and after compaction, and drops it when the bot stops",
       () =>
         Effect.gen(function* () {
           const session = yield* openPreambleSession();
@@ -9920,12 +9921,33 @@ describe("AcpAdapterV2", () => {
           const first = includesPreamble(yield* session.runTurn("Check in.", botPreambleSections));
           assert.equal(first.includes("<user_request>\nCheck in.\n</user_request>"), true);
           assert.isBelow(first.indexOf("## SOUL.md"), first.indexOf("<user_request>"));
-          const second = includesPreamble(
-            yield* session.runTurn("Check in again.", botPreambleSections),
+          // An ordinary turn after delivery is bare: no SOUL, so history does not grow per turn.
+          const second = yield* session.runTurn("Check in again.", botPreambleSections);
+          assert.deepEqual(second, [{ type: "text", text: "Check in again." }]);
+          const wake = includesPreamble(
+            yield* session.runTurn("A child finished.", botPreambleSections, true),
           );
-          assert.equal(second.startsWith("## SOUL.md\n\nKeep the gate closed."), true);
-          assert.equal(second.endsWith("\n\nCheck in again."), true);
-          assert.equal(second.includes("<t3_code_instructions>"), false);
+          assert.equal(wake.startsWith("## SOUL.md\n\nKeep the gate closed."), true);
+          assert.equal(wake.endsWith("\n\nA child finished."), true);
+          assert.equal(wake.includes("<t3_code_instructions>"), false);
+          const bareAgain = yield* session.runTurn("Still here.", botPreambleSections);
+          assert.deepEqual(bareAgain, [{ type: "text", text: "Still here." }]);
+          const changedSections = buildBotPreambleSections({
+            toolsText: "",
+            soul: "Open the gate at dawn.",
+            name: "Herald",
+            memory: "remember this",
+            rules: "Do not spend money.",
+          });
+          const changed = (yield* session.runTurn("After edit.", changedSections))
+            .map((block) => block.text)
+            .join("\n");
+          assert.equal(changed.includes("## SOUL.md\n\nOpen the gate at dawn."), true);
+          assert.equal(changed.endsWith("\n\nAfter edit."), true);
+          const afterChange = yield* session.runTurn("Changed once.", changedSections);
+          assert.deepEqual(afterChange, [{ type: "text", text: "Changed once." }]);
+          // The preamble reverts to the earlier text, which differs from the last one sent.
+          includesPreamble(yield* session.runTurn("Back to old.", botPreambleSections));
           const compact = yield* session.runTurn("/compact", botPreambleSections);
           assert.deepEqual(compact, [{ type: "text", text: "/compact" }]);
           const deliver = session.sessionUpdate();

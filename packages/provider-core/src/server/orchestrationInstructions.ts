@@ -54,6 +54,16 @@ export function botPreamblePromptText(
   return text.length === 0 ? undefined : text;
 }
 
+/** Whether this turn's prompt carries the bot preamble. */
+export function botPreambleDue(input: {
+  readonly botPreamble: string | undefined;
+  readonly previousBotPreamble: string | undefined;
+  readonly wake: boolean | undefined;
+}): boolean {
+  if (input.botPreamble === undefined || input.botPreamble.length === 0) return false;
+  return input.wake === true || input.previousBotPreamble !== input.botPreamble;
+}
+
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
 export function t3AcpPromptWithInstructions(input: {
   readonly prompt: string;
@@ -61,6 +71,10 @@ export function t3AcpPromptWithInstructions(input: {
   readonly previousState?: T3AcpInstructionState;
   /** Active bot preamble. Omitted leaves the prompt byte for byte as before. */
   readonly botPreamble?: string;
+  /** Preamble text this session already received. Omit it when the history lost it (compaction). */
+  readonly previousBotPreamble?: string;
+  /** A wake turn is injected by the app, so it carries the preamble again. */
+  readonly wake?: boolean;
 }): string {
   // Native slash commands must remain at the start of the prompt.
   if (input.prompt.trimStart().startsWith("/")) return input.prompt;
@@ -71,7 +85,12 @@ export function t3AcpPromptWithInstructions(input: {
     input.botPreamble === undefined || input.botPreamble.length === 0
       ? undefined
       : input.botPreamble;
-  if (sameState && preamble === undefined) return input.prompt;
+  const deliverPreamble = botPreambleDue({
+    botPreamble: preamble,
+    previousBotPreamble: input.previousBotPreamble,
+    wake: input.wake,
+  });
+  if (sameState && !deliverPreamble) return input.prompt;
   const instructions = [
     input.state.interactionMode === "plan"
       ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
@@ -81,8 +100,9 @@ export function t3AcpPromptWithInstructions(input: {
       : []),
   ];
   const wrapped = `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
-  if (preamble === undefined) return wrapped;
-  // Every wake carries the preamble. Mode notes stay on their existing schedule.
+  if (!deliverPreamble || preamble === undefined) return wrapped;
+  // The agent keeps its history, so the preamble rides only on a first turn, a wake, a
+  // change, or after compaction. Mode notes stay on their existing schedule.
   if (sameState) return `${preamble}\n\n${input.prompt}`;
   const marker = "\n\n<user_request>\n";
   const at = wrapped.lastIndexOf(marker);

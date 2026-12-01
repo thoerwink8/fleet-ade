@@ -78,21 +78,49 @@ describe("T3 orchestration instructions", () => {
     assert.equal(first.includes("## SOUL.md\n\nKeep the gate closed."), true);
     assert.equal(first.includes("<user_request>\nCheck in.\n</user_request>"), true);
     assert.isBelow(first.indexOf("## SOUL.md"), first.indexOf("<user_request>"));
-    const again = t3AcpPromptWithInstructions({
-      prompt: "Check in again.",
+    // An ordinary turn after delivery stays bare, so the history does not grow per turn.
+    assert.equal(
+      t3AcpPromptWithInstructions({
+        prompt: "Check in again.",
+        state,
+        previousState: state,
+        botPreamble: preamble,
+        previousBotPreamble: preamble,
+      }),
+      "Check in again.",
+    );
+    const wake = t3AcpPromptWithInstructions({
+      prompt: "A child finished.",
       state,
       previousState: state,
       botPreamble: preamble,
+      previousBotPreamble: preamble,
+      wake: true,
     });
-    assert.equal(again.startsWith("## SOUL.md\n\nKeep the gate closed."), true);
-    assert.equal(again.endsWith("\n\nCheck in again."), true);
-    assert.equal(again.includes("<t3_code_instructions>"), false);
+    assert.equal(wake.startsWith("## SOUL.md\n\nKeep the gate closed."), true);
+    assert.equal(wake.endsWith("\n\nA child finished."), true);
+    assert.equal(wake.includes("<t3_code_instructions>"), false);
+    const changed = t3AcpPromptWithInstructions({
+      prompt: "After edit.",
+      state,
+      previousState: state,
+      botPreamble: preamble,
+      previousBotPreamble: "an older preamble",
+    });
+    assert.equal(changed.startsWith("## SOUL.md\n\nKeep the gate closed."), true);
+    const afterCompaction = t3AcpPromptWithInstructions({
+      prompt: "After compact.",
+      state,
+      botPreamble: preamble,
+    });
+    assert.equal(afterCompaction.includes("## SOUL.md\n\nKeep the gate closed."), true);
     assert.equal(
       t3AcpPromptWithInstructions({
         prompt: "/compact",
         state,
         previousState: state,
         botPreamble: preamble,
+        wake: true,
       }),
       "/compact",
     );
