@@ -118,33 +118,43 @@ const layerBase = Layer.mergeAll(
   layerRegistry,
   ServerSettings.layerTest(),
 );
-const layerPlainGuard = Layer.effect(
-  BotActionGuard.BotActionGuardLink,
-  Effect.gen(function* () {
-    const link = yield* BotActionGuard.BotActionGuardLink;
-    yield* link.install({
-      check: () => Effect.succeed({ decision: "allow" }),
-      ownership: () => Effect.succeed({ kind: "plain" }),
-    });
-    return link;
-  }).pipe(Effect.provide(BotActionGuard.layerLink)),
-);
-const layerTest = Layer.mergeAll(layerBase, layerPlainGuard);
+const layerTest = Layer.mergeAll(layerBase, BotActionGuard.layerLinkAllowAll);
 
 describe("ACP Registry bot launch", () => {
-  it.effect("does not start a bot turn for an agent without a verified approval mode", () =>
+  const openTurn = (agentId: string, ownership: "bot" | "absent" | "error") =>
     Effect.gen(function* () {
-      const link = yield* BotActionGuard.BotActionGuardLink;
-      yield* link.install({
-        check: () => Effect.succeed({ decision: "allow" }),
-        ownership: () => Effect.succeed({ kind: "bot" }),
-      });
+      if (ownership !== "absent") {
+        const link = yield* BotActionGuard.BotActionGuardLink;
+        yield* link.install({
+          check: () => Effect.succeed({ decision: "allow" }),
+          ownership: () =>
+            ownership === "error"
+              ? Effect.fail(
+                  new BotActionGuard.BotActionGuardError({
+                    threadId: ThreadId.make("registry-bot"),
+                    cause: "projection unreadable",
+                  }),
+                )
+              : Effect.succeed({ kind: "bot" }),
+        });
+      }
+      let launched = false;
       const adapter = yield* makeAcpRegistryAdapterV2({
         instanceId: ProviderInstanceId.make("registry-bot"),
-        settings: yield* decodeAcpRegistryAdapterSettings({ agentId: "fixture-agent" }),
+        settings: yield* decodeAcpRegistryAdapterSettings(
+          agentId === "local" ? { source: "local", commandPath: "fixture-agent" } : { agentId },
+        ),
         environment: {},
         selfInvocation: yield* resolveSelfInvocation(),
-        makeRuntime: () => Effect.die("an unverified bot agent must not launch"),
+        makeRuntime: () => {
+          launched = true;
+          return Effect.fail(
+            new EffectAcpErrors.AcpSpawnError({
+              command: "fixture-agent",
+              cause: "stop after the launch policy",
+            }),
+          );
+        },
       }).pipe(Effect.provide(layerInjectedRuntimeCatalog));
       const result = yield* Effect.result(
         adapter.openSession({
@@ -158,10 +168,48 @@ describe("ACP Registry bot launch", () => {
           }),
         }),
       );
+      return { launched, result };
+    }).pipe(Effect.provide(Layer.mergeAll(layerBase, BotActionGuard.layerLink)));
+
+  it.effect.each(["fixture-agent", "kimi"])("does not start a bot turn for %s", (agentId) =>
+    Effect.gen(function* () {
+      const { launched, result } = yield* openTurn(agentId, "bot");
+      assert.isFalse(launched);
+      assert.equal(result._tag, "Failure");
+      if (result._tag === "Failure") {
+        const detail = String(result.failure.cause);
+        assert.include(detail, "no verified approval mode");
+        assert.include(detail, agentId);
+      }
+    }),
+  );
+
+  it.effect("does not start a bot turn for a local command", () =>
+    Effect.gen(function* () {
+      const { launched, result } = yield* openTurn("local", "bot");
+      assert.isFalse(launched);
       assert.equal(result._tag, "Failure");
       if (result._tag === "Failure")
         assert.include(String(result.failure.cause), "no verified approval mode");
-    }).pipe(Effect.provide(Layer.mergeAll(layerBase, BotActionGuard.layerLink))),
+    }),
+  );
+
+  it.effect("starts a thread when the guard is not installed", () =>
+    Effect.gen(function* () {
+      const { launched, result } = yield* openTurn("fixture-agent", "absent");
+      assert.isTrue(launched);
+      if (result._tag === "Failure")
+        assert.notInclude(String(result.failure.cause), "no verified approval mode");
+    }),
+  );
+
+  it.effect("starts a thread when ownership cannot be read", () =>
+    Effect.gen(function* () {
+      const { launched, result } = yield* openTurn("fixture-agent", "error");
+      assert.isTrue(launched);
+      if (result._tag === "Failure")
+        assert.notInclude(String(result.failure.cause), "no verified approval mode");
+    }),
   );
 });
 const REGISTRY_ROOT_SESSION = "registry-session";

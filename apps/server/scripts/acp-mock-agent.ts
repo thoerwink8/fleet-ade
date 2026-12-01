@@ -168,7 +168,7 @@ function configOptions(): ReadonlyArray<AcpSchema.SessionConfigOption> {
       {
         configId: "mode",
         name: "Mode",
-        category: "mode",
+        category: modeOptionCategory,
         type: "select",
         currentValue: currentModeId,
         options: availableModes.map((mode) => ({ value: mode.id, name: mode.name })),
@@ -343,6 +343,7 @@ const availableModes: ReadonlyArray<AcpCompat.SessionMode> = antigravityProfile
       { id: "default", name: "Default" },
       { id: "auto_edit", name: "Auto edit" },
       { id: "yolo", name: "YOLO" },
+      ...(process.env.T3_ACP_EXTRA_PLAN_MODE === "1" ? [{ id: "plan", name: "Plan" }] : []),
     ]
   : urlModesProfile
     ? [

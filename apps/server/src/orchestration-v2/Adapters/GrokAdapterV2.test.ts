@@ -250,13 +250,26 @@ describe("Grok launch permission mode", () => {
     layerHost,
   );
 
-  const launchArgs = (runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy, bot = false) =>
+  const launchArgs = (
+    runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+    bot: boolean | "absent" | "error" = false,
+  ) =>
     Effect.gen(function* () {
       const link = yield* BotActionGuard.BotActionGuardLink;
-      yield* link.install({
-        check: () => Effect.succeed({ decision: "allow" }),
-        ownership: () => Effect.succeed({ kind: bot ? "bot" : "plain" }),
-      });
+      if (bot !== "absent") {
+        yield* link.install({
+          check: () => Effect.succeed({ decision: "allow" }),
+          ownership: () =>
+            bot === "error"
+              ? Effect.fail(
+                  new BotActionGuard.BotActionGuardError({
+                    threadId: ThreadId.make("grok-launch-test"),
+                    cause: "projection unreadable",
+                  }),
+                )
+              : Effect.succeed({ kind: bot ? "bot" : "plain" }),
+        });
+      }
       const launches: Array<ReadonlyArray<string>> = [];
       const childProcessSpawner = ChildProcessSpawner.make((command) => {
         if (command._tag === "StandardCommand") launches.push(command.args.map(String));
@@ -383,6 +396,22 @@ describe("Grok launch permission mode", () => {
       ]);
     }).pipe(Effect.provide(BotActionGuard.layerLink)),
   );
+
+  it.effect("leaves a full-access launch unchanged when the guard is not installed", () =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* launchArgs(policy("full-access"), "absent"), [
+        ["agent", "--always-approve", "stdio"],
+      ]);
+    }),
+  );
+
+  it.effect("leaves a full-access launch unchanged when ownership cannot be read", () =>
+    Effect.gen(function* () {
+      assert.deepEqual(yield* launchArgs(policy("full-access"), "error"), [
+        ["agent", "--always-approve", "stdio"],
+      ]);
+    }),
+  );
 });
 
 describe("Grok native questions", () => {
@@ -394,6 +423,7 @@ describe("Grok native questions", () => {
     NodeCrypto.layer,
     IdAllocator.layer,
     McpProviderSessions.layer,
+    BotActionGuard.layerLinkAllowAll,
     layerHost,
   );
 

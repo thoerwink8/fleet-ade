@@ -185,10 +185,10 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
         }),
     botLaunchPolicy: Effect.fn("AcpRegistryAdapter.botLaunchPolicy")(function* (policy, ownership) {
       if (ownership.kind === "plain") return policy;
+      const named = registryAgentId.length > 0 ? ` '${registryAgentId}'` : "";
       return yield* new ProviderAdapter.ProviderAdapterProtocolError({
         driver: ACP_REGISTRY_PROVIDER,
-        detail:
-          "This ACP Registry agent has no verified approval mode, so a bot turn cannot start.",
+        detail: `ACP Registry agent${named} has no verified approval mode that sends every command through the guard, so a bot turn cannot start.`,
       });
     }),
 

@@ -122,18 +122,7 @@ const layerBase = Layer.mergeAll(
   McpProviderSessions.layer,
   layerHost,
 );
-const layerPlainGuard = Layer.effect(
-  BotActionGuard.BotActionGuardLink,
-  Effect.gen(function* () {
-    const link = yield* BotActionGuard.BotActionGuardLink;
-    yield* link.install({
-      check: () => Effect.succeed({ decision: "allow" }),
-      ownership: () => Effect.succeed({ kind: "plain" }),
-    });
-    return link;
-  }).pipe(Effect.provide(BotActionGuard.layerLink)),
-);
-const layerTest = Layer.mergeAll(layerBase, layerPlainGuard);
+const layerTest = Layer.mergeAll(layerBase, BotActionGuard.layerLinkAllowAll);
 const guardFixtureInstanceId = ProviderInstanceId.make("acp-bot-guard");
 const guardFixtureAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
   instanceId: guardFixtureInstanceId,

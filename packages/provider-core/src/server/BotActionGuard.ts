@@ -114,3 +114,13 @@ export class BotActionGuardLink extends Context.Reference<BotActionGuardLinkShap
 ) {}
 
 export const layerLink = Layer.sync(BotActionGuardLink, makeLink);
+
+/** The allow-all guard, installed into the link adapters actually read. For tests. */
+export const layerLinkAllowAll = Layer.effect(
+  BotActionGuardLink,
+  Effect.gen(function* () {
+    const link = yield* BotActionGuardLink;
+    yield* link.install(yield* BotActionGuard);
+    return link;
+  }).pipe(Effect.provide(Layer.mergeAll(layerAllowAll, layerLink))),
+);

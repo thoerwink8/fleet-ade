@@ -22,6 +22,14 @@ it.effect("a link with no guard installed fails the check", () =>
   }).pipe(Effect.provide(BotActionGuard.layerLink)),
 );
 
+it.effect("the allow-all link reports a plain thread and allows the action", () =>
+  Effect.gen(function* () {
+    const link = yield* BotActionGuard.BotActionGuardLink;
+    assert.deepEqual(yield* link.ownership(threadId), { kind: "plain" });
+    assert.deepEqual(yield* link.check(input), { decision: "allow" });
+  }).pipe(Effect.provide(BotActionGuard.layerLinkAllowAll)),
+);
+
 it.effect("a link asks the guard installed into it", () =>
   Effect.gen(function* () {
     const link = yield* BotActionGuard.BotActionGuardLink;
