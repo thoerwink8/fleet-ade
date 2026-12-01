@@ -47,8 +47,11 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   readonly clientCapabilities?: AcpSessionRuntime.AcpSessionRuntimeOptions["clientCapabilities"];
   /** The installed version, known before `initialize`; it picks the file reader and client name. */
   readonly runtimeVersion?: string | null;
-  /** Conversational sessions only; helpers and probes leave the system prompt untouched. */
-  readonly sessionSystemPromptAppend?: string;
+  /**
+   * Conversational sessions only; helpers and probes leave the system prompt untouched.
+   * A function is read on each session/new, load, and resume, so a later activation can change it.
+   */
+  readonly sessionSystemPromptAppend?: string | (() => string | undefined);
   readonly authMethod?: AntigravityAuthMethod;
 }
 
@@ -144,7 +147,12 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
       cancelBehavior: "wait-for-prompt",
       clientInfo: antigravityClientInfo(input.runtimeVersion),
       sessionMeta: (initializeResult) =>
-        antigravitySessionMeta(initializeResult, input.sessionSystemPromptAppend),
+        antigravitySessionMeta(
+          initializeResult,
+          typeof input.sessionSystemPromptAppend === "function"
+            ? input.sessionSystemPromptAppend()
+            : input.sessionSystemPromptAppend,
+        ),
       clientCapabilities: {
         ...input.clientCapabilities,
         // Advertising writes swaps the agent's diff edits for whole-file client_edit_file.

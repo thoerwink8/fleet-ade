@@ -45,20 +45,33 @@ export interface T3AcpInstructionState {
   readonly hasT3Mcp: boolean;
 }
 
+/** Sections are slices of one text, so joining them restores it. Empty means no bot. */
+export function botPreamblePromptText(
+  sections: ReadonlyArray<string> | undefined,
+): string | undefined {
+  if (sections === undefined || sections.length === 0) return undefined;
+  const text = sections.join("");
+  return text.length === 0 ? undefined : text;
+}
+
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
 export function t3AcpPromptWithInstructions(input: {
   readonly prompt: string;
   readonly state: T3AcpInstructionState;
   readonly previousState?: T3AcpInstructionState;
+  /** Active bot preamble. Omitted leaves the prompt byte for byte as before. */
+  readonly botPreamble?: string;
 }): string {
   // Native slash commands must remain at the start of the prompt.
   if (input.prompt.trimStart().startsWith("/")) return input.prompt;
-  if (
+  const sameState =
     input.previousState?.interactionMode === input.state.interactionMode &&
-    input.previousState.hasT3Mcp === input.state.hasT3Mcp
-  ) {
-    return input.prompt;
-  }
+    input.previousState.hasT3Mcp === input.state.hasT3Mcp;
+  const preamble =
+    input.botPreamble === undefined || input.botPreamble.length === 0
+      ? undefined
+      : input.botPreamble;
+  if (sameState && preamble === undefined) return input.prompt;
   const instructions = [
     input.state.interactionMode === "plan"
       ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
@@ -67,7 +80,15 @@ export function t3AcpPromptWithInstructions(input: {
       ? [T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(), T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS]
       : []),
   ];
-  return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  const wrapped = `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  if (preamble === undefined) return wrapped;
+  // Every wake carries the preamble. Mode notes stay on their existing schedule.
+  if (sameState) return `${preamble}\n\n${input.prompt}`;
+  const marker = "\n\n<user_request>\n";
+  const at = wrapped.lastIndexOf(marker);
+  return at === -1
+    ? `${preamble}\n\n${wrapped}`
+    : `${wrapped.slice(0, at)}\n\n${preamble}${wrapped.slice(at)}`;
 }
 
 function prependT3OrchestrationInstructions(prompt: string, instructions: string): string {

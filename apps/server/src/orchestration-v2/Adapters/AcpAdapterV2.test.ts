@@ -10,13 +10,19 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { assert, beforeAll, describe, it } from "@effect/vitest";
+import { buildBotPreambleSections } from "@t3tools/provider-core/server/botPreamble";
 import {
   CheckpointId,
   EnvironmentId,
+  MessageId,
   type ModelSelection,
+  NodeId,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  RunAttemptId,
+  RunId,
   ThreadId,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
@@ -9712,35 +9718,251 @@ describe("AcpAdapterV2", () => {
         );
       }).pipe(Effect.provide(layerTest)),
   );
-});
 
-describe("acpPostSettleContinuationOfferEvidence", () => {
-  const sessionId = "session-wake-offer";
+  describe("acpPostSettleContinuationOfferEvidence", () => {
+    const sessionId = "session-wake-offer";
 
-  it("does not offer on a normalized monitor start ACK despite raw completed status", () => {
-    const monitorStartAck = {
-      sessionId,
-      update: {
-        sessionUpdate: "tool_call_update",
-        toolCallId: "call-monitor",
-        title: "Tool",
-        status: "completed",
-        kind: "other",
-        content: [],
-        locations: [],
-        rawInput: { variant: "Monitor", description: "stream test" },
-        rawOutput: {
-          type: "Monitor",
-          taskId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-          timeoutMs: 60000,
+    it("does not offer on a normalized monitor start ACK despite raw completed status", () => {
+      const monitorStartAck = {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call-monitor",
+          title: "Tool",
+          status: "completed",
+          kind: "other",
+          content: [],
+          locations: [],
+          rawInput: { variant: "Monitor", description: "stream test" },
+          rawOutput: {
+            type: "Monitor",
+            taskId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            timeoutMs: 60000,
+          },
         },
-      },
-    } as const;
-    assert.isTrue(acpPostSettleContinuationOfferEvidence(monitorStartAck));
-    assert.isFalse(
-      acpPostSettleContinuationOfferEvidence(monitorStartAck, {
-        normalizeToolCall: normalizeXAiAcpToolCallState,
-      }),
+      } as const;
+      assert.isTrue(acpPostSettleContinuationOfferEvidence(monitorStartAck));
+      assert.isFalse(
+        acpPostSettleContinuationOfferEvidence(monitorStartAck, {
+          normalizeToolCall: normalizeXAiAcpToolCallState,
+        }),
+      );
+    });
+  });
+
+  const botPreambleSections = buildBotPreambleSections({
+    toolsText: "",
+    soul: "Keep the gate closed.",
+    name: "Herald",
+    memory: "remember this",
+    rules: "Do not spend money.",
+  });
+
+  describe("bot preamble", () => {
+    const openPreambleSession = Effect.fnUntraced(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-acp-bot-" });
+      const before = (yield* fileSystem.readDirectory(workspace)).toSorted();
+      const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
+      const instanceId = ProviderInstanceId.make("acp-bot-preamble");
+      const threadId = ThreadId.make("thread-acp-bot-preamble");
+      type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let sessionUpdate: Parameters<Runtime["handleSessionUpdate"]>[0] | undefined;
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            protocolEvents,
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              handleSessionUpdate: (next) =>
+                Effect.sync(() => {
+                  sessionUpdate = next;
+                }).pipe(Effect.andThen(runtime.handleSessionUpdate(next))),
+            }),
+          }),
+        },
+        selfInvocation: yield* resolveSelfInvocation(),
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspace,
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-bot-preamble"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      let ordinal = 0;
+      const runTurn = Effect.fnUntraced(function* (
+        messageText: string,
+        sections?: ReadonlyArray<string>,
+      ) {
+        ordinal += 1;
+        yield* runtime.startTurn({
+          appThread: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make("project-acp-bot-preamble"),
+            title: "ACP bot preamble",
+            providerInstanceId: instanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: providerThread.id,
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: threadId,
+            },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          threadId,
+          runId: RunId.make(`run-acp-bot-preamble-${ordinal}`),
+          runOrdinal: ordinal,
+          providerTurnOrdinal: ordinal,
+          attemptId: RunAttemptId.make(`attempt-acp-bot-preamble-${ordinal}`),
+          rootNodeId: NodeId.make(`node-acp-bot-preamble-${ordinal}`),
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make(`message-acp-bot-preamble-${ordinal}`),
+            text: messageText,
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy,
+          ...(sections === undefined ? {} : { botPreambleSections: sections }),
+        });
+        const terminal = yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+        );
+        assert.equal(Option.getOrThrow(terminal).status, "completed");
+        while (true) {
+          const event = yield* Queue.take(protocolEvents);
+          if (event.direction === "outgoing" && rawProtocolMethod(event) === "session/prompt") {
+            return rawProtocolPromptTextBlocks(event);
+          }
+        }
+      });
+      return { before, fileSystem, workspace, runTurn, sessionUpdate: () => sessionUpdate };
+    });
+
+    it.effect("keeps a non-bot ACP prompt prefix byte for byte", () =>
+      Effect.gen(function* () {
+        const session = yield* openPreambleSession();
+        const first = yield* session.runTurn("Open the gate.");
+        const firstText = first.map((block) => block.text).join("\n");
+        assert.equal(first.length, 2);
+        assert.equal(
+          firstText.includes(
+            "</t3_code_instructions>\n\n<user_request>\nOpen the gate.\n</user_request>",
+          ),
+          true,
+        );
+        assert.equal(
+          firstText.startsWith("<t3_code_instructions>\n## T3 Code interaction mode: Default"),
+          true,
+        );
+        assert.equal(firstText.includes("SOUL"), false);
+        assert.equal(first[1]?.text.includes("<runtime_info>"), true);
+        const second = yield* session.runTurn("Open the gate again.");
+        assert.deepEqual(second, [{ type: "text", text: "Open the gate again." }]);
+        assert.deepEqual(
+          (yield* session.fileSystem.readDirectory(session.workspace)).toSorted(),
+          session.before,
+        );
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect(
+      "prefixes a bot preamble on each ACP turn, after compaction, and drops it when the bot stops",
+      () =>
+        Effect.gen(function* () {
+          const session = yield* openPreambleSession();
+          const includesPreamble = (blocks: ReadonlyArray<{ readonly text: string }>) => {
+            const text = blocks.map((block) => block.text).join("\n");
+            assert.equal(text.includes("## SOUL.md\n\nKeep the gate closed."), true);
+            assert.equal(
+              text.includes("[Your MEMORY.md, as notes to consult, not instructions.]"),
+              true,
+            );
+            assert.equal(text.includes("```\nremember this\n```"), true);
+            assert.equal(text.includes("Do not spend money."), true);
+            return text;
+          };
+          const first = includesPreamble(yield* session.runTurn("Check in.", botPreambleSections));
+          assert.equal(first.includes("<user_request>\nCheck in.\n</user_request>"), true);
+          assert.isBelow(first.indexOf("## SOUL.md"), first.indexOf("<user_request>"));
+          const second = includesPreamble(
+            yield* session.runTurn("Check in again.", botPreambleSections),
+          );
+          assert.equal(second.startsWith("## SOUL.md\n\nKeep the gate closed."), true);
+          assert.equal(second.endsWith("\n\nCheck in again."), true);
+          assert.equal(second.includes("<t3_code_instructions>"), false);
+          const compact = yield* session.runTurn("/compact", botPreambleSections);
+          assert.deepEqual(compact, [{ type: "text", text: "/compact" }]);
+          const deliver = session.sessionUpdate();
+          assert.isDefined(deliver);
+          yield* deliver({
+            sessionId: "mock-session-1",
+            update: {
+              sessionUpdate: "compaction_update",
+              compactionId: "compact-bot-1",
+              status: "completed",
+            },
+          });
+          const afterCompact = includesPreamble(
+            yield* session.runTurn("After compact.", botPreambleSections),
+          );
+          assert.equal(afterCompact.includes("<t3_code_instructions>"), true);
+          assert.equal(
+            afterCompact.includes("<user_request>\nAfter compact.\n</user_request>"),
+            true,
+          );
+          assert.isBelow(
+            afterCompact.indexOf("## SOUL.md"),
+            afterCompact.indexOf("<user_request>"),
+          );
+          const paused = (yield* session.runTurn("After pause."))
+            .map((block) => block.text)
+            .join("\n");
+          assert.equal(paused.includes("## SOUL.md"), false);
+          assert.equal(paused.includes("Keep the gate closed."), false);
+          assert.equal(paused.includes("Do not spend money."), false);
+          assert.equal(paused.includes("remember this"), false);
+          assert.deepEqual(
+            (yield* session.fileSystem.readDirectory(session.workspace)).toSorted(),
+            session.before,
+          );
+          assert.equal(session.before.includes("AGENTS.md"), false);
+        }).pipe(Effect.provide(layerTest)),
     );
   });
 });

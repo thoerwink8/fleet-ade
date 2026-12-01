@@ -1,7 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 
+import { buildBotPreambleSections } from "./botPreamble.ts";
 import {
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  botPreamblePromptText,
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
@@ -50,6 +52,53 @@ describe("T3 orchestration instructions", () => {
     assert.equal(
       t3AcpPromptWithInstructions({ prompt: "Again.", state, previousState: state }),
       "Again.",
+    );
+  });
+
+  it("leaves a non-bot ACP prompt unchanged and prefixes a bot preamble on later turns", () => {
+    const state = { interactionMode: "default" as const, hasT3Mcp: false };
+    const plain = t3AcpPromptWithInstructions({ prompt: "Open the gate.", state });
+    assert.equal(t3AcpPromptWithInstructions({ prompt: "Open the gate.", state }), plain);
+    assert.equal(plain.includes("SOUL"), false);
+    const preamble = botPreamblePromptText(
+      buildBotPreambleSections({
+        toolsText: "",
+        soul: "Keep the gate closed.",
+        name: "Herald",
+        memory: "remember this",
+        rules: "Do not spend money.",
+      }),
+    );
+    assert.isDefined(preamble);
+    const first = t3AcpPromptWithInstructions({
+      prompt: "Check in.",
+      state,
+      botPreamble: preamble,
+    });
+    assert.equal(first.includes("## SOUL.md\n\nKeep the gate closed."), true);
+    assert.equal(first.includes("<user_request>\nCheck in.\n</user_request>"), true);
+    assert.isBelow(first.indexOf("## SOUL.md"), first.indexOf("<user_request>"));
+    const again = t3AcpPromptWithInstructions({
+      prompt: "Check in again.",
+      state,
+      previousState: state,
+      botPreamble: preamble,
+    });
+    assert.equal(again.startsWith("## SOUL.md\n\nKeep the gate closed."), true);
+    assert.equal(again.endsWith("\n\nCheck in again."), true);
+    assert.equal(again.includes("<t3_code_instructions>"), false);
+    assert.equal(
+      t3AcpPromptWithInstructions({
+        prompt: "/compact",
+        state,
+        previousState: state,
+        botPreamble: preamble,
+      }),
+      "/compact",
+    );
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "After pause.", state, previousState: state }),
+      "After pause.",
     );
   });
 });

@@ -112,6 +112,7 @@ import {
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
+  botPreamblePromptText,
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -712,6 +713,24 @@ export interface AcpAdapterV2Flavor {
   readonly sessionCarriesPullRequestLinking?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
   ) => boolean;
+  /**
+   * The session's system prompt already carries the bot preamble, so the prompt prefix omits it.
+   * Must use the same negotiated check that `prepareBotSession` uses.
+   */
+  readonly deliversBotPreambleInSession?: (
+    initializeResult: EffectAcpSchema.InitializeResponse,
+  ) => boolean;
+  /**
+   * Re-sends session setup when the bot preamble rides on the system prompt.
+   * Called before the prompt, including after compaction.
+   */
+  readonly prepareBotSession?: (input: {
+    readonly turn: ProviderAdapter.ProviderAdapterV2TurnInput;
+    readonly initializeResult: EffectAcpSchema.InitializeResponse;
+    readonly sessionId: string;
+    readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
+    readonly resend: boolean;
+  }) => Effect.Effect<void, EffectAcpErrors.AcpError>;
 }
 
 function acpSupportsImagePrompts(input: {
@@ -8516,14 +8535,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           // while the prompt is prepared still resends the notes in this prompt.
           const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
           const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
+          const sessionSetup = yield* Ref.get(activeSessionSetup);
+          // A session append already carries the preamble; the prompt stays unchanged.
+          const botPreamble =
+            sessionSetup !== null &&
+            flavor.deliversBotPreambleInSession?.(sessionSetup.initializeResult) === true
+              ? undefined
+              : botPreamblePromptText(turnInput.botPreambleSections);
           const text = t3AcpPromptWithInstructions({
             prompt: messageText,
             state: instructionState,
             ...(previousInstructionState === undefined || compactionMarker !== undefined
               ? {}
               : { previousState: previousInstructionState }),
+            ...(botPreamble === undefined ? {} : { botPreamble }),
           });
-          const sessionSetup = yield* Ref.get(activeSessionSetup);
           const runtimeInstructions = buildRuntimeInstructions({
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,
@@ -8677,6 +8703,39 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 return wasRequested;
               }),
             );
+            if (!isContinuationTurn && flavor.prepareBotSession !== undefined) {
+              const setup = yield* Ref.get(activeSessionSetup);
+              if (setup !== null) {
+                yield* flavor
+                  .prepareBotSession({
+                    turn: turnInput,
+                    initializeResult: setup.initializeResult,
+                    sessionId: requestedSessionId,
+                    runtime,
+                    resend: (yield* Ref.get(compactionMarkers)).has(requestedSessionId),
+                  })
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProviderAdapter.ProviderAdapterProtocolError({
+                          driver,
+                          detail: "Failed to refresh the bot preamble on the ACP session",
+                          payload: cause,
+                        }),
+                    ),
+                  );
+                // Resume can echo a user chunk before the prompt; it is not this turn.
+                const preserveBufferedContinuation = acpTurnStartShouldPreserveContinuation({
+                  continuationRequested: continuationWasRequested,
+                  isContinuationTurn,
+                  wakeBufferLength: (yield* Ref.get(wakeBuffer)).length,
+                });
+                if (!isAppOwnedWakeTurn && !preserveBufferedContinuation) {
+                  yield* Ref.set(wakeBuffer, []);
+                  yield* Ref.set(wakeReports, noWakeReports);
+                }
+              }
+            }
             const promptParts = isContinuationTurn
               ? null
               : yield* resolvePromptParts(turnInput, requestedSessionId);
