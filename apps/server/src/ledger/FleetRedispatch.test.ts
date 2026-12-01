@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
@@ -24,8 +25,9 @@ interface Harness {
   readonly filename: string;
 }
 
-// The services share one file ledger exactly as production does: separate
-// connections over one database, so cross-connection visibility is real.
+// The services share one file ledger over a single connection, as production's
+// memoized ledger client does: claim writes and summary changes commit in one
+// transaction.
 const buildHarness = (
   filename: string,
   activeLeaseCap?: number,
@@ -228,6 +230,59 @@ it.effect("决策 tick：在跑的子任务不动，过期的子任务重派给�
       const root = yield* snapshotOf(sql, "root");
       assert.strictEqual(root.attempt, 1);
       assert.strictEqual(root.holder, "machine-a");
+    }),
+  ),
+);
+
+it.effect("决策 tick 重派后：订阅方收到合成行变更，回放也带着它", () =>
+  withLedger(({ claims, redispatch, summary, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-dead"]);
+      const before = yield* Effect.gen(function* () {
+        const pages = yield* Stream.runCollect((yield* summary.subscribe({})).pipe(Stream.take(1)));
+        const event = pages[0];
+        if (event?.type !== "snapshot") throw new Error("Expected snapshot");
+        return event.revision;
+      });
+      // Subscribed ahead of the write at the current revision: the first event
+      // can only arrive live, never from replay.
+      const live = yield* summary.subscribe({ cursor: before });
+      // Events buffer in the subscription: no consumer needs to run ahead.
+      yield* expireLease(sql, "child-dead");
+      const result = yield* redispatch.tick;
+      assert.strictEqual(result.assigned.length, 1);
+      assert.strictEqual(result.assigned[0]?.taskId, "child-dead");
+
+      const pages = yield* Stream.runCollect((yield* summary.subscribe({})).pipe(Stream.take(1)));
+      const snapshot = pages[0];
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      const synthesized = snapshot.rows.find((row) => row.taskId === "child-dead");
+      assert(synthesized !== undefined, "snapshot must carry the synthesized row");
+      assert.strictEqual(synthesized.environmentId, "machine-b");
+
+      // Guarantees the live stream terminates even if the tick wrote no change.
+      yield* summary.report("machine-b", {
+        type: "upsert-adhoc",
+        threadId: "unblock",
+        title: "unblock",
+        sessionRun: "running",
+        reason: "working",
+        needsYou: false,
+        lastProgress: "",
+      });
+      const change = yield* Stream.runCollect(live.pipe(Stream.take(1))).pipe(
+        Effect.map((events) => events[0]),
+      );
+      assert(change?.type === "upsert", "the live change must be the synthesized-row upsert");
+      assert.deepStrictEqual(change.row, synthesized);
+
+      const replayedPages = yield* Stream.runCollect(
+        (yield* summary.subscribe({ cursor: before })).pipe(Stream.take(1)),
+      );
+      const replayed = replayedPages[0];
+      assert(replayed?.type === "upsert", "the replay must start with the synthesized-row upsert");
+      assert.strictEqual(replayed.row.taskId, "child-dead");
+      assert.strictEqual(replayed.row.environmentId, "machine-b");
     }),
   ),
 );

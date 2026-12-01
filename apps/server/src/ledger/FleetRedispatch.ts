@@ -160,8 +160,22 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
       if (parentEnded(row)) continue;
       const outcome = yield* sql
         .withTransaction(
-          FleetTasks.assign(sql, fleetClaims.requireCoordinator, fleetId, row, {
-            activeLeaseCap,
+          Effect.gen(function* () {
+            const assigned = yield* FleetTasks.assign(
+              sql,
+              fleetClaims.requireCoordinator,
+              fleetId,
+              row,
+              { activeLeaseCap },
+            );
+            if (assigned.outcome === "assigned") {
+              yield* summary.announceAssignedRow(sql, {
+                repo: row.repo,
+                issue: row.issue,
+                taskId: row.task_id,
+              });
+            }
+            return assigned;
           }),
         )
         .pipe(Effect.mapError(asFleetClaimsError));
@@ -211,8 +225,10 @@ export const layerForTest = (
   config: FleetRedispatchConfig = { enabled: true },
 ) =>
   Layer.effect(FleetRedispatch, make(activeLeaseCap)).pipe(
+    // The summary shares the claims connection: announced changes and claim
+    // writes commit in one transaction, like production's single ledger client.
+    Layer.provideMerge(FleetSummary.layerShared()),
     Layer.provideMerge(FleetClaims.layerForTest(filename, fleetId)),
-    Layer.provideMerge(FleetSummary.layerForTest(filename)),
     Layer.provide(Layer.succeed(FleetRedispatchConfigService, config)),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
