@@ -1534,29 +1534,11 @@ it.effect("a lost registration with no pickup row is still retired", () =>
 );
 
 const workerExecutorLayer = (polls: Ref.Ref<number>) =>
-  Layer.mergeAll(
-    Layer.succeed(FleetTaskExecutor.FleetTaskExecutor, {
-      poll: () => Ref.update(polls, (count) => count + 1),
-    } as unknown as FleetTaskExecutor.FleetTaskExecutor["Service"]),
-    Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true }),
-  );
+  Layer.succeed(FleetTaskExecutor.FleetTaskExecutor, {
+    poll: () => Ref.update(polls, (count) => count + 1),
+  } as unknown as FleetTaskExecutor.FleetTaskExecutor["Service"]);
 
-it.effect("the polling worker never runs while the redispatch switch is off", () =>
-  Effect.gen(function* () {
-    const polls = yield* Ref.make(0);
-    const deps = Layer.mergeAll(
-      Layer.succeed(FleetTaskExecutor.FleetTaskExecutor, {
-        poll: () => Ref.update(polls, (count) => count + 1),
-      } as unknown as FleetTaskExecutor.FleetTaskExecutor["Service"]),
-      Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: false }),
-    );
-    yield* Layer.build(FleetTaskExecutor.layerWorker.pipe(Layer.provide(deps)));
-    yield* TestClock.adjust("61 seconds");
-    expect(yield* Ref.get(polls)).toBe(0);
-  }),
-);
-
-it.effect("the polling worker polls at the configured interval while the switch is on", () =>
+it.effect("the polling worker polls at the configured interval", () =>
   Effect.gen(function* () {
     const polls = yield* Ref.make(0);
     yield* Layer.build(
@@ -1654,4 +1636,29 @@ it.effect(
       const rows = yield* FleetTaskPickups.list(sql);
       expect(rows[0]).toMatchObject({ phase: "opened", threadId, tries: 0 });
     }).pipe(Effect.provide(crashHarnessLayer)),
+);
+
+it.effect("the pickup worker polls with the redispatch switch off", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const polls = yield* Ref.make(0);
+      yield* Layer.build(
+        FleetTaskExecutor.layerWorker.pipe(
+          Layer.provideMerge(
+            Layer.succeed(FleetTaskExecutor.FleetTaskExecutor, {
+              poll: () => Ref.update(polls, (n) => n + 1).pipe(Effect.asVoid),
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: false }),
+          ),
+        ),
+      );
+      // The switch gates only the automatic redispatch tick and the create tool's
+      // visibility; heartbeat receipts still write pickups, so the executor must
+      // keep picking them up with the switch off.
+      yield* TestClock.adjust("11 seconds");
+      expect(yield* Ref.get(polls)).toBe(1);
+    }),
+  ),
 );

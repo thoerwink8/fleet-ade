@@ -10,7 +10,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as FleetSummaryReporter from "./FleetSummaryReporter.ts";
 import * as FleetTaskPickups from "./FleetTaskPickups.ts";
-import * as FleetRedispatch from "./FleetRedispatch.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -382,8 +381,6 @@ const POLL_INTERVAL = "10 seconds";
 
 export const layerWorker = Layer.effectDiscard(
   Effect.gen(function* () {
-    const config = yield* FleetRedispatch.FleetRedispatchConfigService;
-    if (!config.enabled) return;
     const executor = yield* FleetTaskExecutor;
     const once = executor
       .poll()
