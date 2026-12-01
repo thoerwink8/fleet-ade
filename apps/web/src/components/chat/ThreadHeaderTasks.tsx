@@ -21,9 +21,12 @@ import { useBackgroundWork } from "./useBackgroundWork";
 export function ThreadHeaderTasks(props: {
   readonly threadRef: ScopedThreadRef;
   readonly presentation: ThreadPanelPresentation;
+  /** The bot's held actions waiting on you; they count as 等你处理 beside the child rows. */
+  readonly heldActionCount?: number;
 }): ReactNode {
-  const { threadRef, presentation } = props;
-  const { counts } = useBackgroundWork(threadRef.environmentId, threadRef.threadId);
+  const { threadRef, presentation, heldActionCount = 0 } = props;
+  const { counts: workCounts } = useBackgroundWork(threadRef.environmentId, threadRef.threadId);
+  const counts = { ...workCounts, attention: workCounts.attention + heldActionCount };
   // A hidden section cannot answer a request to reveal it, so none is made.
   const sectionShown = useClientSettings(
     (settings) => resolveThreadDetailsVisibility(settings).tasks,

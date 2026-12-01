@@ -663,6 +663,52 @@ it.effect("a pending held action never stops a rotation or shows up as a runtime
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "the pending held actions ride the shell of the bot's current thread until answered",
+  () =>
+    Effect.gen(function* () {
+      const guard = yield* BotActionGuardTag.BotActionGuard;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, botId } = yield* startBot("shell");
+      const plain = yield* startPlainThread("shell-plain");
+      const shellOf = (id: ThreadId) => orchestrator.getThreadShell(id);
+      assert.isUndefined((yield* shellOf(threadId))?.heldActions);
+
+      const forcePush = heldIdOf(yield* guard.check({ threadId, action: FORCE_PUSH }));
+      const resetHard = heldIdOf(yield* guard.check({ threadId, action: RESET_HARD }));
+      assert.deepEqual(
+        (yield* shellOf(threadId))?.heldActions?.map((held) => held.id),
+        [forcePush, resetHard],
+      );
+      assert.isUndefined((yield* shellOf(plain))?.heldActions);
+
+      // The record belongs to the bot: after a rotation the card is on the new thread, from the old one's id.
+      const next = ThreadId.make("thread:shell-next");
+      yield* orchestrator.dispatch({
+        type: "bot.rotate-session",
+        commandId: CommandId.make("rotate-shell"),
+        botId,
+        threadId,
+        targetThreadId: next,
+        reason: "manual",
+      });
+      assert.isUndefined((yield* shellOf(threadId))?.heldActions);
+      const moved = (yield* shellOf(next))?.heldActions ?? [];
+      assert.deepEqual(
+        moved.map((held) => [held.id, held.threadId]),
+        [
+          [forcePush, threadId],
+          [resetHard, threadId],
+        ],
+      );
+
+      // Declining or approving takes a card off the shell; the answer lands on the bot, not the old thread.
+      yield* resolve(threadId, forcePush, "decline", "decline-shell");
+      yield* resolve(threadId, resetHard, "approve", "approve-shell");
+      assert.isUndefined((yield* shellOf(next))?.heldActions);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a held action does not move the thread's own activity time", () =>
   Effect.gen(function* () {
     const guard = yield* BotActionGuardTag.BotActionGuard;
