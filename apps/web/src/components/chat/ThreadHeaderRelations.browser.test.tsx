@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   commandSucceeds: false,
   mergeCalls: [] as unknown[],
   shells: [] as unknown[],
+  archived: [] as unknown[],
 }));
 
 vi.mock(import("../../state/entities"), () => ({
@@ -18,6 +19,14 @@ vi.mock(import("../../state/entities"), () => ({
     ref === null ? null : { projection: state.projection }) as never,
   useThreadRelationshipShells: (() => state.shells) as never,
   useHiddenThreadKeys: (() => new Set()) as never,
+}));
+vi.mock(import("../../lib/archivedThreadsState"), () => ({
+  useArchivedThreadSnapshots: (() => ({
+    snapshots: [{ environmentId: "environment", snapshot: { threads: state.archived } }],
+    error: null,
+    isLoading: false,
+    refresh: () => {},
+  })) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: (() => async (input: unknown) => {
@@ -38,6 +47,7 @@ const threadId = ThreadId.make("fork");
 function setup() {
   state.commandSucceeds = false;
   state.mergeCalls = [];
+  state.archived = [];
   state.shells = [{ id: "source", title: "Source", lineage: forkLineage("source") }];
   state.projection = {
     thread: {
@@ -140,6 +150,43 @@ it("reports a rejected merge and stays on the fork", async () => {
   expect(screen.router?.state.location.pathname).toBe("/environment/fork");
 });
 
+it.each([
+  ["merge", "无法合并回去", "合并回原会话"],
+  ["disconnect", "无法断开智能体会话", "断开智能体会话"],
+])("clears the previous %s error after a successful retry", async (action, title, item) => {
+  setup();
+  if (action === "disconnect") {
+    const projection = state.projection as {
+      thread: { activeProviderThreadId: string };
+      providerThreads: unknown[];
+      providerSessions: unknown[];
+    };
+    projection.thread.activeProviderThreadId = "pt";
+    projection.providerThreads = [{ id: "pt", appThreadId: threadId, providerSessionId: "ps" }];
+    projection.providerSessions = [{ id: "ps", status: "ready" }];
+  }
+  await using screen = await render(header(), { router: "/environment/fork" });
+
+  const runAction = async () => {
+    await screen.getByRole("button", { name: "会话关系" }).click();
+    await page.getByRole("menuitem", { name: item }).click();
+  };
+
+  await runAction();
+  await expect.element(page.getByText(title, { exact: true })).toBeVisible();
+  expect(screen.router?.state.location.pathname).toBe("/environment/fork");
+
+  state.commandSucceeds = true;
+  await runAction();
+
+  await expect.element(page.getByText(title, { exact: true })).not.toBeInTheDocument();
+  await vi.waitFor(() => {
+    expect(screen.router?.state.location.pathname).toBe(
+      action === "merge" ? "/environment/source" : "/environment/fork",
+    );
+  });
+});
+
 it("disables merging and says why while the fork has no run", async () => {
   setup();
   (state.projection as { runs: unknown[] }).runs = [];
@@ -178,6 +225,32 @@ it("lists the forks of this thread without side chats and opens the one clicked"
 
   await vi.waitFor(() => {
     expect(screen.router?.state.location.pathname).toBe("/environment/child-a");
+  });
+});
+
+it("folds archived forks under 已归档 N and opens the one clicked", async () => {
+  setup();
+  const archivedFork = (id: string, title: string) => ({
+    id,
+    title,
+    lineage: forkLineage("fork"),
+    forkedFrom: null,
+  });
+  state.archived = [archivedFork("old-a", "Shelved idea"), archivedFork("old-b", "Dropped path")];
+  await using screen = await render(header(), { router: "/environment/fork" });
+
+  await screen.getByRole("button", { name: "会话关系" }).click();
+  const fold = page.getByRole("menuitem", { name: "已归档 2" });
+  await expect.element(fold).toBeVisible();
+  await expect
+    .element(page.getByRole("menuitem", { name: "Shelved idea" }))
+    .not.toBeInTheDocument();
+  await fold.click();
+  await expect.element(page.getByRole("menuitem", { name: "Dropped path" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Shelved idea" }).click();
+
+  await vi.waitFor(() => {
+    expect(screen.router?.state.location.pathname).toBe("/environment/old-a");
   });
 });
 

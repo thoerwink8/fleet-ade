@@ -3,14 +3,16 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { canDetachThreadProviderSession } from "@t3tools/client-runtime/state/thread-workflows";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { CornerLeftUpIcon, GitForkIcon, UnplugIcon } from "lucide-react";
+import { ChevronRightIcon, CornerLeftUpIcon, GitForkIcon, UnplugIcon } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
+import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import {
   useHiddenThreadKeys,
   useThreadProjection,
   useThreadRelationshipShells,
 } from "../../state/entities";
+import { cn } from "~/lib/utils";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -44,6 +46,11 @@ export function ThreadHeaderRelations(props: {
   const projection = useThreadProjection(ref)?.projection ?? null;
   const shells = useThreadRelationshipShells(ref);
   const hiddenKeys = useHiddenThreadKeys();
+  const archived = useArchivedThreadSnapshots([environmentId]);
+  const archivedShells =
+    archived.snapshots.find((entry) => entry.environmentId === environmentId)?.snapshot.threads ??
+    [];
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const navigate = useNavigate();
   const mergeBack = useAtomCommand(threadEnvironment.mergeBack);
   const stopSession = useAtomCommand(threadEnvironment.stopSession);
@@ -55,6 +62,7 @@ export function ThreadHeaderRelations(props: {
     threadId,
     projection,
     shells,
+    archivedShells,
     isHidden: (id) => hiddenKeys.has(threadKey({ environmentId, threadId: id })),
     titleOf: (id) => shells.find((shell) => shell.id === id)?.title,
     merging,
@@ -62,7 +70,7 @@ export function ThreadHeaderRelations(props: {
     detaching,
   });
   if (relations === null) return null;
-  const { parent, merge, forks, detach } = relations;
+  const { parent, merge, forks, archivedForks, detach } = relations;
 
   const openThread = (id: ThreadId) => {
     void navigate({
@@ -148,7 +156,7 @@ export function ThreadHeaderRelations(props: {
             ) : null}
           </>
         ) : null}
-        {forks.length > 0 ? (
+        {forks.length > 0 || archivedForks.length > 0 ? (
           <MenuGroup>
             <MenuGroupLabel>分叉</MenuGroupLabel>
             {forks.map((fork) => (
@@ -157,11 +165,40 @@ export function ThreadHeaderRelations(props: {
                 <span className="min-w-0 truncate">{fork.title}</span>
               </MenuItem>
             ))}
+            {archivedForks.length > 0 ? (
+              <>
+                {/* Stays open on click: it unfolds the list in place instead of acting. */}
+                <MenuItem
+                  closeOnClick={false}
+                  aria-expanded={archivedOpen}
+                  onClick={() => setArchivedOpen((open) => !open)}
+                >
+                  <ChevronRightIcon
+                    aria-hidden
+                    className={cn("size-3.5 transition-transform", archivedOpen && "rotate-90")}
+                  />
+                  已归档 {archivedForks.length}
+                </MenuItem>
+                {archivedOpen
+                  ? archivedForks.map((fork) => (
+                      <MenuItem
+                        key={fork.threadId}
+                        className="ml-4"
+                        onClick={() => openThread(fork.threadId)}
+                      >
+                        <span className="min-w-0 truncate">{fork.title}</span>
+                      </MenuItem>
+                    ))
+                  : null}
+              </>
+            ) : null}
           </MenuGroup>
         ) : null}
         {detach !== null ? (
           <>
-            {parent !== null || forks.length > 0 ? <MenuSeparator /> : null}
+            {parent !== null || forks.length > 0 || archivedForks.length > 0 ? (
+              <MenuSeparator />
+            ) : null}
             <MenuItem disabled={detach.disabled} onClick={() => void runDetach()}>
               {detaching ? (
                 <Spinner aria-hidden size="xs" />

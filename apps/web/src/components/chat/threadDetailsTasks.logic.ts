@@ -389,7 +389,7 @@ function isoOrNull(value: DateTime.Utc | null | undefined): string | null {
 /**
  * Subagent rows. `updatedAt` changes on every status write, not only on output, so it is not a
  * last-output time; the silence line stays off rather than guessed. Stop eligibility matches
- * `ThreadRelationshipsControl` (Codex native subagents cannot be stopped; workflows use `stopWorkflow`).
+ * the retired relationships panel (Codex native subagents cannot be stopped; workflows use `stopWorkflow`).
  */
 export function backgroundWorkRowsFromSubagents(
   subagents: ReadonlyArray<OrchestrationV2Subagent>,

@@ -28,7 +28,6 @@ import { resolveThreadDetailsZones, type ThreadDetailsZoneId } from "./threadDet
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
 import { ThreadDetailsScheduled } from "./ThreadDetailsScheduled";
 import { ThreadDetailsSideChats } from "./ThreadDetailsSideChats";
-import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import {
   ThreadDetailsContext,
   ThreadDetailsUsage,
@@ -324,14 +323,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               {resolveThreadDetailsZones(zones).map((zone) => (
                 <Fragment key={zone}>{zoneNodes[zone]}</Fragment>
               ))}
-
-              {density === "full" && !props.draftId && visible.lineage ? (
-                <ThreadRelationshipsPanel
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                  showLineage={visible.lineage}
-                />
-              ) : null}
 
               {visible.usage ? <ThreadDetailsUsage {...props.usage} /> : null}
 
