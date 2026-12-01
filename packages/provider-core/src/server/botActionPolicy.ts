@@ -21,8 +21,29 @@ export type BotActionDecision =
       readonly summary: string;
     };
 
+/**
+ * Held names map to their rule here. `fleet_task_create` is held because a subtask thread
+ * starts full-access with no lineage to the bot, so the bot would otherwise borrow it to
+ * run what the guard holds.
+ */
+const T3_TOOL_RULES: Record<
+  string,
+  { readonly category: BotActionCategory; readonly ruleId: string; readonly description: string }
+> = {
+  t3_project_delete: {
+    category: "delete",
+    ruleId: "t3-project-delete",
+    description: "Our own destructive tool",
+  },
+  fleet_task_create: {
+    category: "spend",
+    ruleId: "t3-fleet-task-create",
+    description: "Our own tool that starts a fleet subtask",
+  },
+};
+
 /** Our own MCP tools that always need a maintainer. Renaming one must fail a test. */
-export const BOT_HELD_T3_TOOL_NAMES: ReadonlyArray<string> = ["t3_project_delete"];
+export const BOT_HELD_T3_TOOL_NAMES: ReadonlyArray<string> = Object.keys(T3_TOOL_RULES);
 
 const MAX_WRAPPER_DEPTH = 5;
 const MAX_SEGMENTS = 200;
@@ -49,10 +70,14 @@ export function classifyBotAction(action: BotAction): BotActionDecision {
       return classifyShellCommand(action.command, 0) ?? ALLOW;
     case "mcp":
       return classifyMcpTool(action.tool) ?? ALLOW;
-    case "t3-tool":
-      return BOT_HELD_T3_TOOL_NAMES.includes(action.name)
-        ? hold("delete", "t3-project-delete", "Our own destructive tool", action.name)
-        : ALLOW;
+    case "t3-tool": {
+      const rule = Object.hasOwn(T3_TOOL_RULES, action.name)
+        ? T3_TOOL_RULES[action.name]
+        : undefined;
+      return rule === undefined
+        ? ALLOW
+        : hold(rule.category, rule.ruleId, rule.description, action.name);
+    }
   }
 }
 
