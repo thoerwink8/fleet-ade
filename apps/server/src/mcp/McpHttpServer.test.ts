@@ -1,3 +1,4 @@
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -153,6 +154,7 @@ const layerRecordingTools = (calls: Array<unknown>) => {
     Layer.provide(
       Layer.mergeAll(
         McpToolAccessTestkit.liveThreadsLayer,
+        BotActionGuard.layerAllowAll,
         Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({}),
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
@@ -1225,7 +1227,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
               sample_tool: reads,
               schedule_task: reads,
             }),
-          ),
+          ).pipe(Layer.provide(BotActionGuard.layerAllowAll)),
           McpHttpServer.layerToolSearch,
         ),
       ).pipe(

@@ -1,4 +1,5 @@
 import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
+import * as BotGuard from "../bot/BotActionGuard.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -37,7 +38,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
@@ -94,6 +95,8 @@ type LaunchedWith = Pick<
 /** The thread the box launches for the task, which the test finishes. */
 interface BoxThread {
   readonly launched: Ref.Ref<ThreadId | null>;
+  /** How many launches reached the box, whatever thread they made. */
+  readonly launches: Ref.Ref<number>;
   /** The link session that launched it, as the box stamps it. */
   readonly linkOrigin: Ref.Ref<{ readonly sessionId: string; readonly label: string } | null>;
   /** The parent the launch names, so the thread there can link back to it. */
@@ -150,6 +153,7 @@ interface BoxThread {
 const makeBoxThread = Effect.gen(function* () {
   return {
     launched: yield* Ref.make<ThreadId | null>(null),
+    launches: yield* Ref.make(0),
     linkOrigin: yield* Ref.make<{ readonly sessionId: string; readonly label: string } | null>(
       null,
     ),
@@ -508,7 +512,8 @@ const boxToolkitLayer = (thread: BoxThread) => {
   });
   const layerBoxLaunches = Layer.mock(ThreadLaunch.ThreadLaunchService)({
     launch: (input) =>
-      Ref.get(thread.runless).pipe(
+      Ref.update(thread.launches, (count) => count + 1).pipe(
+        Effect.andThen(Ref.get(thread.runless)),
         Effect.flatMap((runless) =>
           Ref.set(thread.launched, input.threadId!).pipe(
             Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
@@ -549,7 +554,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
       ),
   });
   return Layer.mergeAll(
-    McpHttpServer.layerOrchestratorToolkit,
+    McpHttpServer.layerOrchestratorToolkit.pipe(Layer.provide(BotActionGuard.layerAllowAll)),
     // These tests have no bots, so nothing is held.
     McpHttpServer.layerProjectRegistration.pipe(Layer.provide(BotActionGuard.layerAllowAll)),
   ).pipe(
@@ -661,6 +666,8 @@ const makeLaptop = (
   /** The laptop's links from before a restart, which keep their sessions there. */
   kept?: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>,
   replayOptions?: ProviderReplayHarness.ProviderReplayHarnessOptions,
+  /** `bots`: the server's own guard, which holds what a bot's thread tries; else nothing is held. */
+  guard: "none" | "bots" = "none",
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -691,7 +698,13 @@ const makeLaptop = (
       Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
       Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
     );
+    const layerGuard: Layer.Layer<
+      BotActionGuard.BotActionGuard,
+      never,
+      Orchestrator.OrchestratorV2 | ProjectionStore.ProjectionStoreV2
+    > = guard === "bots" ? BotGuard.layer : BotActionGuard.layerAllowAll;
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
+      Layer.provide(layerGuard),
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
@@ -2446,6 +2459,152 @@ it.effect("a local task runs in this thread's project", () =>
       });
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.content)).toContain("invalid_request");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const botGuardedLaptop = (
+  offers: SubscriptionRef.SubscriptionRef<
+    ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+  >,
+) =>
+  Effect.gen(function* () {
+    const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+    const a = yield* makeLaptop(database, offers, undefined, undefined, "bots");
+    return { a, sql: Context.get(database, SqlClient.SqlClient) };
+  });
+
+/** The same call each time, so a permit for it fits exactly this target and brief. */
+const delegateArgs = (task: string, environmentId: string = box.environmentId) => ({
+  task,
+  target: { environmentId, providerInstanceId: instanceId, model: "gpt-5.4" },
+  mode: "async",
+  clientRequestId: "suite-on-box",
+});
+
+const markParentAsBot = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>) =>
+  Effect.gen(function* () {
+    yield* laptopEnv.orchestrator.dispatch({
+      type: "thread.commander.mark",
+      commandId: CommandId.make("command:mark:laptop-parent"),
+      threadId: parentThreadId,
+    });
+    const bot = yield* laptopEnv.projections.getLiveBotByThread(parentThreadId);
+    if (bot === null) return yield* Effect.die("The parent thread was not marked as a bot.");
+    return bot.id;
+  });
+
+const heldCount = (sql: SqlClient.SqlClient) =>
+  sql<{ readonly total: number }>`
+    SELECT COUNT(*) AS total FROM orchestration_v2_projection_bot_held_actions
+  `.pipe(Effect.map((rows) => rows[0]?.total));
+
+it.effect(
+  "a bot's task for another environment is held: nothing leaves, and only the approved call goes",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const { a } = yield* botGuardedLaptop(offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        const botId = yield* markParentAsBot(a);
+        const suite = "Run the full suite on the box.";
+
+        const held = yield* a.call("delegate_task", delegateArgs(suite));
+        expect(held.isError).toBe(true);
+        expect(JSON.stringify(held.content)).toContain("capability_denied");
+        // The call stopped before it reached the link: the box saw nothing, and no task exists.
+        expect(yield* Ref.get(thread.launches)).toBe(0);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(
+          0,
+        );
+        const pending = yield* a.projections.listBotHeldActions({
+          botId,
+          statuses: ["pending"],
+        });
+        expect(pending.map((row) => [row.ruleId, row.category])).toEqual([
+          ["t3-delegate-remote", "spend"],
+        ]);
+
+        yield* a.orchestrator.dispatch({
+          type: "bot.held-action.resolve",
+          commandId: CommandId.make("command:approve:laptop-delegate"),
+          threadId: parentThreadId,
+          heldActionId: pending[0]!.id,
+          resolution: "approve",
+        });
+        // The permit is for this brief and this target: changing either is held again.
+        const reworded = yield* a.call("delegate_task", delegateArgs(`${suite}!`));
+        expect(JSON.stringify(reworded.content)).toContain("capability_denied");
+        const elsewhere = yield* a.call(
+          "delegate_task",
+          delegateArgs(suite, "environment-elsewhere"),
+        );
+        expect(JSON.stringify(elsewhere.content)).toContain("capability_denied");
+        expect(yield* Ref.get(thread.launches)).toBe(0);
+
+        const approved = yield* a.call("delegate_task", delegateArgs(suite));
+        expect(approved.isError, JSON.stringify(approved.content)).toBe(false);
+        expect(yield* Ref.get(thread.launches)).toBe(1);
+        const statuses = (yield* a.projections.listBotHeldActions({ botId })).map(
+          (row) => row.status,
+        );
+        expect(statuses.filter((status) => status === "consumed")).toHaveLength(1);
+        // The permit was spent: the same call again is held, and nothing more leaves.
+        const again = yield* a.call("delegate_task", delegateArgs(suite));
+        expect(JSON.stringify(again.content)).toContain("capability_denied");
+        expect(yield* Ref.get(thread.launches)).toBe(1);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a thread no bot owns still delegates to another environment, and leaves no record", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const { a, sql } = yield* botGuardedLaptop(offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+
+      const delegated = yield* delegateToBox(a);
+      expect(delegated.status).toBe("running");
+      expect(yield* Ref.get(thread.launches)).toBe(1);
+      expect(yield* heldCount(sql)).toBe(0);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a bot's task that stays here is not held: the guard follows its child to the bot", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const { a, sql } = yield* botGuardedLaptop(offers);
+      yield* seedParent(a);
+      yield* markParentAsBot(a);
+
+      // A local task runs in the parent's project, so the local handler refuses these itself,
+      // which a held call never reaches; naming this environment changes nothing.
+      for (const target of [
+        { projectId: "project:elsewhere" },
+        { environmentId: laptop.environmentId, projectId: "project:elsewhere" },
+      ]) {
+        const result = yield* a.call("delegate_task", { task: "Run it here.", target });
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result.content)).toContain("invalid_request");
+        expect(JSON.stringify(result.content)).not.toContain("capability_denied");
+      }
+      expect(yield* heldCount(sql)).toBe(0);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

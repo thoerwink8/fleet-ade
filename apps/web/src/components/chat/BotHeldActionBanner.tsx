@@ -16,6 +16,7 @@ import { ShieldQuestionIcon } from "lucide-react";
 import { useState } from "react";
 
 import { useProject } from "../../state/entities";
+import { useLinkedEnvironments } from "../../state/peerLinks";
 import { ThreadContextChip } from "../ThreadContextChip";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -26,6 +27,7 @@ import {
   HELD_ACTION_PERMIT_NOTE,
   HELD_ACTION_READ_ONLY_REASON,
   heldActionOrigin,
+  heldActionNamesEnvironment,
   heldActionProjectId,
   heldActionShown,
   heldActionOutcomeText,
@@ -44,7 +46,11 @@ function HeldActionBody(props: {
   const project = useProject(
     projectId === null ? null : scopeProjectRef(environmentId, ProjectId.make(projectId)),
   );
-  const shown = heldActionShown(held, project?.title ?? null);
+  // Listing the links probes each linked computer, so only a task for one asks.
+  const linkedEnvironments = useLinkedEnvironments(
+    heldActionNamesEnvironment(held) ? environmentId : null,
+  );
+  const shown = heldActionShown(held, project?.title ?? null, linkedEnvironments);
   const origin = heldActionOrigin({
     originThreadId: held.threadId,
     currentThreadId: props.currentThreadId,

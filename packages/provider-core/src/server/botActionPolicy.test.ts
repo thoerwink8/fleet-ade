@@ -169,6 +169,25 @@ describe("classifyBotAction", () => {
     }
   });
 
+  it("holds delegate_task when it leaves this environment, and when that is not known", () => {
+    const rule = (decision: ReturnType<typeof classifyBotAction>) =>
+      decision.decision === "hold" ? [decision.category, decision.ruleId] : decision.decision;
+    const delegate = { kind: "t3-tool", name: "delegate_task" } as const;
+    assert.deepStrictEqual(rule(classifyBotAction({ ...delegate, remote: true })), [
+      "spend",
+      "t3-delegate-remote",
+    ]);
+    // A caller that cannot say where it goes is held: the only wrong answer is letting it through.
+    assert.deepStrictEqual(rule(classifyBotAction(delegate)), ["spend", "t3-delegate-remote"]);
+    // A local task keeps its lineage to the bot, so the guard already follows it.
+    assert.strictEqual(classifyBotAction({ ...delegate, remote: false }).decision, "allow");
+    // `remote: false` relaxes only the tool that is held for leaving; the others stay held.
+    assert.deepStrictEqual(
+      rule(classifyBotAction({ kind: "t3-tool", name: "fleet_task_create", remote: false })),
+      ["spend", "t3-fleet-task-create"],
+    );
+  });
+
   it("reports delete and spend categories and a short summary", () => {
     const spend = classifyBotAction({ kind: "shell", command: "fly scale count 3" });
     const drop = classifyBotAction({ kind: "shell", command: `rm -rf /x/${"a".repeat(400)}` });

@@ -8,7 +8,15 @@ import { splitFirstShellCommand, tokenizeShellCommand } from "./shellTokens.ts";
 export type BotAction =
   | { readonly kind: "shell"; readonly command: string }
   | { readonly kind: "mcp"; readonly server: string; readonly tool: string }
-  | { readonly kind: "t3-tool"; readonly name: string };
+  | {
+      readonly kind: "t3-tool";
+      readonly name: string;
+      /**
+       * Whether the call leaves this environment, for the tools held only when it does. The
+       * policy cannot tell by itself, so a caller that leaves it out is held.
+       */
+      readonly remote?: boolean;
+    };
 
 export type BotActionCategory = "delete" | "spend";
 
@@ -22,13 +30,19 @@ export type BotActionDecision =
     };
 
 /**
- * Held names map to their rule here. `fleet_task_create` is held because a subtask thread
- * starts full-access with no lineage to the bot, so the bot would otherwise borrow it to
- * run what the guard holds.
+ * Held names map to their rule here. A subtask thread (`fleet_task_create`) and a task started in
+ * another environment (`delegate_task`) have no lineage to the bot, so the bot would borrow them
+ * to run what the guard holds. A local child names the bot as its parent, so it is not held.
  */
 const T3_TOOL_RULES: Record<
   string,
-  { readonly category: BotActionCategory; readonly ruleId: string; readonly description: string }
+  {
+    readonly category: BotActionCategory;
+    readonly ruleId: string;
+    readonly description: string;
+    /** Held only when the call leaves this environment, or when that is not known. */
+    readonly onlyRemote?: true;
+  }
 > = {
   t3_project_delete: {
     category: "delete",
@@ -39,6 +53,12 @@ const T3_TOOL_RULES: Record<
     category: "spend",
     ruleId: "t3-fleet-task-create",
     description: "Our own tool that starts a fleet subtask",
+  },
+  delegate_task: {
+    category: "spend",
+    ruleId: "t3-delegate-remote",
+    description: "Our own tool that starts a task in another environment",
+    onlyRemote: true,
   },
 };
 
@@ -74,9 +94,9 @@ export function classifyBotAction(action: BotAction): BotActionDecision {
       const rule = Object.hasOwn(T3_TOOL_RULES, action.name)
         ? T3_TOOL_RULES[action.name]
         : undefined;
-      return rule === undefined
-        ? ALLOW
-        : hold(rule.category, rule.ruleId, rule.description, action.name);
+      if (rule === undefined) return ALLOW;
+      if (rule.onlyRemote === true && action.remote === false) return ALLOW;
+      return hold(rule.category, rule.ruleId, rule.description, action.name);
     }
   }
 }

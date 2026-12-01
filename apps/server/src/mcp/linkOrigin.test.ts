@@ -119,7 +119,7 @@ const layerLaunches = Layer.effect(
 );
 
 const layerTools = Layer.mergeAll(
-  McpHttpServer.layerOrchestratorToolkit,
+  McpHttpServer.layerOrchestratorToolkit.pipe(Layer.provide(BotActionGuard.layerAllowAll)),
   McpHttpServer.layerThreadToolkit,
   // These tests have no bots, so nothing is held.
   McpHttpServer.layerProjectRegistration.pipe(Layer.provide(BotActionGuard.layerAllowAll)),

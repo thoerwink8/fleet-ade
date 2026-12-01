@@ -1,6 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
-  type EnvironmentId,
+  EnvironmentId,
   mcpClientScopes,
   type OrchestrationV2LinkOrigin,
   OrchestratorMcpEnvironmentTarget,
@@ -457,6 +457,25 @@ const heldTargetOf = (params: object): string =>
     ? params.projectId
     : JSON.stringify(params);
 
+/**
+ * Whether a held call leaves this environment, for the one tool whose hold depends on it. The
+ * policy cannot read an environment id, so it is answered here; any other tool says nothing and
+ * is held whatever it targets.
+ */
+const leavesThisEnvironment = (
+  scope: McpInvocationContext.McpInvocationScope,
+  name: string,
+  params: object,
+): { readonly remote?: boolean } => {
+  if (name !== "delegate_task") return {};
+  const target = "target" in params ? params.target : undefined;
+  const environmentId =
+    Predicate.hasProperty(target, "environmentId") && typeof target.environmentId === "string"
+      ? EnvironmentId.make(target.environmentId)
+      : undefined;
+  return { remote: PeerForwarding.remoteTarget(scope, environmentId) !== undefined };
+};
+
 const heldForBots = Effect.fn("McpToolAccess.heldForBots")(function* (
   guard: Context.Service.Shape<typeof BotActionGuard.BotActionGuard>,
   name: string,
@@ -467,7 +486,11 @@ const heldForBots = Effect.fn("McpToolAccess.heldForBots")(function* (
   // A permit is for one project, not for the tool: the target is part of what was approved.
   const target = heldTargetOf(params);
   const verdict = yield* guard
-    .check({ threadId: scope.thread.threadId, action: { kind: "t3-tool", name }, target })
+    .check({
+      threadId: scope.thread.threadId,
+      action: { kind: "t3-tool", name, ...leavesThisEnvironment(scope, name, params) },
+      target,
+    })
     .pipe(
       Effect.mapError(
         () =>
