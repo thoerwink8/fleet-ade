@@ -61,6 +61,7 @@ import { FleetBoardEmbed } from "./FleetBoardEmbed";
 import { FleetCoordinatorSection } from "./FleetCoordinatorSection";
 import { FleetBoardRow } from "./FleetBoardRow";
 import { FleetRowDetail } from "./FleetRowDetail";
+import { useFleetTaskControl } from "./useFleetTaskControl";
 
 export interface FleetSearch {
   readonly q?: string | undefined;
@@ -310,6 +311,7 @@ export function FleetBoardPage() {
       !sessionReadError &&
       !sourceDisconnected &&
       fleetSourceCandidates.length === 0);
+  const taskControl = useFleetTaskControl(sourceEnvironmentId, connectedIds);
   const retry = useFleetSummaryRetry(sourceEnvironmentId);
   const retrySession = useEnvironmentSessionRetry(fallbackSourceId);
   const [retryPending, setRetryPending] = useState(false);
@@ -725,6 +727,9 @@ export function FleetBoardPage() {
                                   now={now}
                                   selected={search.row === key}
                                   onSelect={handleOpenRow}
+                                  controls={taskControl.shared}
+                                  entry={taskControl.entries.get(key)}
+                                  onControl={taskControl.run}
                                 />
                               );
                             })}
@@ -764,6 +769,9 @@ export function FleetBoardPage() {
                                         now={now}
                                         selected={search.row === key}
                                         onSelect={handleOpenRow}
+                                        controls={taskControl.shared}
+                                        entry={taskControl.entries.get(key)}
+                                        onControl={taskControl.run}
                                       />
                                     );
                                   })}
@@ -799,6 +807,9 @@ export function FleetBoardPage() {
         isMobile={isMobile}
         now={now}
         onClose={handleCloseDetail}
+        controls={taskControl.shared}
+        entry={search.row === undefined ? undefined : taskControl.entries.get(search.row)}
+        onControl={taskControl.run}
       />
 
       <Sheet open={filtersOpen} onOpenChange={setFiltersOpen}>

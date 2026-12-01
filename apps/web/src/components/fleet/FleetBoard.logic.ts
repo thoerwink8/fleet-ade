@@ -1,4 +1,4 @@
-import type { FleetSummaryRow } from "@t3tools/contracts";
+import type { FleetSummaryRow, FleetTaskControlRefusal } from "@t3tools/contracts";
 export const FLEET_BOARD_STATUSES = ["needsYou", "stuck", "working", "done"] as const;
 export type FleetBoardStatus = (typeof FLEET_BOARD_STATUSES)[number];
 
@@ -156,16 +156,7 @@ export function groupFleetRows(rows: readonly FleetSummaryRow[], name: (id: stri
 
 type FleetTaskControlSignal =
   | { readonly outcome: "done" | "already" }
-  | {
-      readonly outcome: "refused";
-      readonly reason:
-        | "still-running"
-        | "completed"
-        | "parent-ended"
-        | "not-coordinator"
-        | "no-machine"
-        | "not-subtask";
-    };
+  | { readonly outcome: "refused"; readonly reason: FleetTaskControlRefusal };
 
 export type FleetTaskSignals = {
   readonly machineName?: string;
@@ -173,6 +164,7 @@ export type FleetTaskSignals = {
   readonly canOperate?: boolean;
   readonly machineConnected?: boolean;
   readonly stopping?: boolean;
+  readonly redispatching?: boolean;
   readonly controlResult?: FleetTaskControlSignal;
 };
 export type FleetTaskAction = {
@@ -260,6 +252,8 @@ export function fleetTaskActions(
   const gate = (action: FleetTaskAction): FleetTaskAction => {
     if (signals.stopping)
       return { ...action, label: "正在停止", enabled: false, disabledReason: "正在停止" };
+    if (signals.redispatching)
+      return { ...action, label: "正在重派", enabled: false, disabledReason: "正在重派" };
     if (signals.coordinatorConnected !== true)
       return { ...action, enabled: false, disabledReason: "没连上协调者", replacement: "去连接" };
     if (signals.canOperate !== true)
@@ -301,3 +295,79 @@ export const fleetTaskAttemptText = (row: FleetSummaryRow) =>
   isSubtask(row) && row.attempt !== undefined ? `第 ${row.attempt} 次` : null;
 export const fleetTaskLocationText = (row: FleetSummaryRow, machineName: string) =>
   row.staleReason === "awaiting machine" ? null : `在 ${machineName}`;
+
+/** What one click on a row left behind, until the board catches up or the entry goes stale. */
+export type FleetTaskControlEntry =
+  | { readonly phase: "pending"; readonly kind: "stop" | "redispatch"; readonly attempt: number }
+  | { readonly phase: "stopped"; readonly attempt: number; readonly at: number }
+  | {
+      readonly phase: "refused";
+      readonly attempt: number;
+      readonly at: number;
+      readonly result: Extract<FleetTaskControlSignal, { outcome: "refused" }>;
+    }
+  | {
+      readonly phase: "failed";
+      readonly attempt: number;
+      readonly at: number;
+      readonly message: string;
+    };
+
+/** How long an answered click keeps shaping the row; the board clock ticks by the minute, so the real wait can run a minute longer. */
+export const FLEET_CONTROL_ENTRY_MS = 120_000;
+
+const entryLive = (
+  entry: Extract<FleetTaskControlEntry, { at: number }>,
+  row: FleetSummaryRow,
+  now: number,
+) => entry.attempt === row.attempt && now - entry.at < FLEET_CONTROL_ENTRY_MS;
+
+export function fleetTaskControlSignals(
+  row: FleetSummaryRow,
+  entry: FleetTaskControlEntry | undefined,
+  now: number,
+): Pick<FleetTaskSignals, "stopping" | "redispatching" | "controlResult"> {
+  if (entry === undefined) return {};
+  if (entry.phase === "pending")
+    return entry.kind === "stop" ? { stopping: true } : { redispatching: true };
+  if (!entryLive(entry, row, now)) return {};
+  if (entry.phase === "stopped") return row.taskStatus === "cancelled" ? {} : { stopping: true };
+  if (entry.phase === "refused") return { controlResult: entry.result };
+  return {};
+}
+
+const REFUSAL_NOTE: Partial<Record<FleetTaskControlRefusal, string>> = {
+  "still-running": "还在运行，等它停下后再重派",
+  completed: "已完成，不能再操作",
+  "no-machine": "没有能接手的电脑，等空位",
+  "not-subtask": "这一行不是子任务",
+};
+
+/** The sentence a failed or refused click leaves on the row; the signals already carry parent-ended and not-coordinator. */
+export function fleetTaskControlNote(
+  row: FleetSummaryRow,
+  entry: FleetTaskControlEntry | undefined,
+  now: number,
+): string | null {
+  if (entry === undefined || entry.phase === "pending" || entry.phase === "stopped") return null;
+  if (!entryLive(entry, row, now)) return null;
+  return entry.phase === "failed" ? entry.message : (REFUSAL_NOTE[entry.result.reason] ?? null);
+}
+
+export function fleetTaskControlEntry(
+  kind: "stop" | "redispatch",
+  attempt: number,
+  now: number,
+  outcome: FleetTaskControlSignal | { readonly failure: string } | null,
+): FleetTaskControlEntry | undefined {
+  if (outcome === null) return undefined;
+  if ("failure" in outcome)
+    return {
+      phase: "failed",
+      attempt,
+      at: now,
+      message: `${kind === "stop" ? "无法停止" : "无法重派"}：${outcome.failure}`,
+    };
+  if (outcome.outcome === "refused") return { phase: "refused", attempt, at: now, result: outcome };
+  return kind === "stop" ? { phase: "stopped", attempt, at: now } : undefined;
+}

@@ -105,6 +105,23 @@ export class FleetSummary extends Context.Service<
       previousHolder?: string,
     ) => Effect.Effect<void, FleetSummaryError>;
     /**
+     * The holder whose read-time synthesized row exists for this claim right
+     * now, read on the passed client; undefined when the board shows no such row.
+     */
+    readonly synthesizedHolderOf: (
+      sql: SqlClient.SqlClient,
+      key: FleetClaimKey,
+    ) => Effect.Effect<string | undefined, FleetSummaryError>;
+    /**
+     * Record that the synthesized row of `holder` is gone as a tombstone, inside
+     * the caller's transaction; the publish is buffered with `sql.afterCommit`.
+     */
+    readonly announceRemovedRow: (
+      sql: SqlClient.SqlClient,
+      key: FleetClaimKey,
+      holder: string,
+    ) => Effect.Effect<void, FleetSummaryError>;
+    /**
      * Run a write transaction that calls `announceAssignedRow` under the same
      * lock as every other writer, so its commit and publish cannot interleave
      * with another writer's. The lock is not reentrant: never nest it.
@@ -610,6 +627,27 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
     },
     Effect.mapError((error: unknown) => (isFleetSummaryError(error) ? error : storageError(error))),
   );
+  const synthesizedHolderOf = Effect.fn("FleetSummary.synthesizedHolderOf")(
+    function* (client: SqlClient.SqlClient, key: FleetClaimKey) {
+      const [assignment] = yield* pendingAssignments(client, key);
+      return assignment?.holder_environment;
+    },
+    Effect.mapError((error: unknown) => (isFleetSummaryError(error) ? error : storageError(error))),
+  );
+
+  const announceRemovedRow = Effect.fn("FleetSummary.announceRemovedRow")(
+    function* (client: SqlClient.SqlClient, key: FleetClaimKey, holder: string) {
+      const revision = yield* nextRevisionOn(client);
+      const tombstone: FleetSummaryChangeEvent = {
+        type: "tombstone",
+        revision,
+        key: { environmentId: holder, repo: key.repo, issue: key.issue, taskId: key.taskId },
+      };
+      yield* recordChangeOn(client)(revision, tombstone);
+      yield* client.afterCommit(publish([tombstone]));
+    },
+    Effect.mapError((error: unknown) => (isFleetSummaryError(error) ? error : storageError(error))),
+  );
   // The previous session-lookup migration missed deleted sessions. Run this
   // independently even if it completed; rows for deleted connections are derived
   // data and may be discarded, including completed rows. Keep linked environments.
@@ -960,6 +998,8 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
     sweepStale,
     cleanupDone,
     announceAssignedRow,
+    synthesizedHolderOf,
+    announceRemovedRow,
     withPublishLock: publishLock.withPermits(1),
     setAwaitingMachine,
     setRedispatchCapped,

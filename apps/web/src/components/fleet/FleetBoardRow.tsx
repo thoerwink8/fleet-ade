@@ -1,28 +1,32 @@
 import { fleetSummaryRowKey } from "@t3tools/client-runtime/state/fleet-summary";
-import type { EnvironmentId, FleetSummaryRow, ThreadId } from "@t3tools/contracts";
-import { Link } from "@tanstack/react-router";
+import type { FleetSummaryRow } from "@t3tools/contracts";
 import { ChevronRightIcon } from "lucide-react";
 import { memo } from "react";
 
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
 import {
+  type FleetTaskControlEntry,
+  type FleetTaskSignals,
   fleetReason,
   fleetStaleReason,
   fleetStatusAge,
+  fleetTaskActions,
+  fleetTaskControlNote,
+  fleetTaskControlSignals,
+  fleetTaskStateText,
   isFleetOfflineRow,
 } from "./FleetBoard.logic";
+import { FleetTaskActionButton } from "./FleetTaskActionButton";
+import type { FleetTaskControlKind } from "./useFleetTaskControl";
 
-function rowStatusBadge(row: FleetSummaryRow): {
-  variant: "dot-attention" | "dot-active" | "dot-blocked" | "dot-done";
-  label: string;
-} {
-  if (row.needsYou) return { variant: "dot-attention", label: "等你处理" };
-  if (row.phase === "stuck") return { variant: "dot-blocked", label: "出错了" };
-  if (row.phase === "working") return { variant: "dot-active", label: "运行中" };
-  return { variant: "dot-done", label: "已完成" };
-}
+const BADGE_VARIANT = {
+  运行中: "dot-active",
+  等你处理: "dot-attention",
+  出错了: "dot-blocked",
+  已完成: "dot-done",
+  已停止: "secondary",
+} as const;
 
 export const FleetBoardRow = memo(function FleetBoardRow({
   row,
@@ -31,6 +35,9 @@ export const FleetBoardRow = memo(function FleetBoardRow({
   now,
   selected,
   onSelect,
+  controls,
+  entry,
+  onControl,
 }: {
   row: FleetSummaryRow;
   machineName: string;
@@ -39,19 +46,33 @@ export const FleetBoardRow = memo(function FleetBoardRow({
   now: number;
   selected: boolean;
   onSelect: (key: string) => void;
+  /** What the coordinator connection allows, shared by every row. */
+  controls: Pick<FleetTaskSignals, "coordinatorConnected" | "canOperate">;
+  entry: FleetTaskControlEntry | undefined;
+  onControl: (kind: FleetTaskControlKind, row: FleetSummaryRow) => void;
 }) {
   const key = fleetSummaryRowKey(row);
   const staleText = fleetStaleReason(row);
   const offline = isFleetOfflineRow(row);
   const age = fleetStatusAge(row.updatedAt, now, row.needsYou);
-  const status = rowStatusBadge(row);
-  const reasonText =
-    staleText !== null
+  const signals: FleetTaskSignals = {
+    machineName,
+    machineConnected,
+    ...controls,
+    ...fleetTaskControlSignals(row, entry, now),
+  };
+  const state = fleetTaskStateText(row, signals);
+  const isSubtask = row.parentTaskId !== undefined;
+  const reasonText = isSubtask
+    ? (state.reason ?? staleText ?? "")
+    : staleText !== null
       ? staleText
       : row.needsYou || row.phase === "stuck"
         ? fleetReason(row.reason)
         : "";
   const bodyLine = reasonText || row.lastProgress;
+  const note = fleetTaskControlNote(row, entry, now);
+  const actions = fleetTaskActions(row, signals).board;
   const repoIssue =
     row.repo !== undefined && row.issue !== undefined
       ? `${row.repo} #${row.issue}`
@@ -78,7 +99,7 @@ export const FleetBoardRow = memo(function FleetBoardRow({
       >
         <div className="flex min-w-0 items-center gap-2">
           {offline ? <Badge variant="secondary">最后已知</Badge> : null}
-          <Badge variant={status.variant}>{status.label}</Badge>
+          <Badge variant={BADGE_VARIANT[state.badge]}>{state.badge}</Badge>
           <span className="min-w-0 flex-1 truncate text-title font-medium">{row.title}</span>
           {age ? (
             <span className="hidden shrink-0 text-xs text-muted-foreground tabular-nums sm:inline">
@@ -93,25 +114,17 @@ export const FleetBoardRow = memo(function FleetBoardRow({
         {metaTail ? (
           <div className="min-w-0 truncate text-xs text-muted-foreground/80">{metaTail}</div>
         ) : null}
+        {note !== null ? (
+          <div role="status" className="min-w-0 text-xs text-warning">
+            {note}
+          </div>
+        ) : null}
       </button>
-      {row.needsYou && machineConnected && row.threadId !== undefined ? (
-        <Button
-          variant="warning-outline"
-          size="xs"
-          className="shrink-0"
-          render={
-            <Link
-              to="/$environmentId/$threadId"
-              params={{
-                environmentId: row.environmentId as EnvironmentId,
-                threadId: row.threadId as ThreadId,
-              }}
-            />
-          }
-        >
-          去处理
-        </Button>
-      ) : null}
+      {actions.map((action) => (
+        <div key={action.kind} className="shrink-0">
+          <FleetTaskActionButton action={action} row={row} size="xs" onControl={onControl} />
+        </div>
+      ))}
       <ChevronRightIcon aria-hidden className="me-2 size-3.5 shrink-0 text-muted-foreground/60" />
     </div>
   );

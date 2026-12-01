@@ -12,6 +12,9 @@ import {
   fleetStatusCounts,
   fleetTaskActions,
   fleetTaskAttemptText,
+  fleetTaskControlEntry,
+  fleetTaskControlNote,
+  fleetTaskControlSignals,
   fleetTaskLocationText,
   fleetTaskStateText,
   groupFleetRows,
@@ -586,4 +589,128 @@ it("does not invent a session for a legacy row without a thread", () => {
       connected,
     ),
   ).toEqual({ board: [], detail: [] });
+});
+
+const AT = Date.parse("2026-01-01T00:00:00Z");
+
+it("shows redispatching on the button and nothing else while a redispatch is in flight", () => {
+  const failed = subtask({ taskStatus: "failed", attempt: 1 });
+  expect(fleetTaskActions(failed, { ...connected, redispatching: true })).toEqual({
+    board: [{ kind: "redispatch", label: "正在重派", enabled: false, disabledReason: "正在重派" }],
+    detail: [
+      { kind: "redispatch", label: "正在重派", enabled: false, disabledReason: "正在重派" },
+      open,
+    ],
+  });
+});
+
+it.each([
+  {
+    name: "stop in flight",
+    entry: { phase: "pending", kind: "stop", attempt: 2 },
+    want: { stopping: true },
+  },
+  {
+    name: "redispatch in flight",
+    entry: { phase: "pending", kind: "redispatch", attempt: 2 },
+    want: { redispatching: true },
+  },
+  {
+    name: "stop accepted, holder still reporting running",
+    entry: { phase: "stopped", attempt: 2, at: AT },
+    want: { stopping: true },
+  },
+  {
+    name: "stop accepted but the entry is two minutes old",
+    entry: { phase: "stopped", attempt: 2, at: AT - 120_000 },
+    want: {},
+  },
+  {
+    name: "stop accepted for an older attempt",
+    entry: { phase: "stopped", attempt: 1, at: AT },
+    want: {},
+  },
+  {
+    name: "refused:not-coordinator",
+    entry: {
+      phase: "refused",
+      attempt: 2,
+      at: AT,
+      result: { outcome: "refused", reason: "not-coordinator" },
+    },
+    want: { controlResult: { outcome: "refused", reason: "not-coordinator" } },
+  },
+  { name: "failed call", entry: { phase: "failed", attempt: 2, at: AT, message: "x" }, want: {} },
+  { name: "no click yet", entry: undefined, want: {} },
+] as const)("control signals: $name", ({ entry, want }) => {
+  expect(fleetTaskControlSignals(subtask(), entry, AT)).toEqual(want);
+});
+
+it("stops reading a stop as in flight once the row itself says cancelled", () => {
+  const entry = { phase: "stopped", attempt: 2, at: AT } as const;
+  expect(fleetTaskControlSignals(subtask({ taskStatus: "cancelled" }), entry, AT)).toEqual({});
+  expect(fleetTaskStateText(subtask({ taskStatus: "cancelled" }), {}).badge).toBe("已停止");
+});
+
+it("never leaves a pending entry once the call settled: every outcome maps to a non-pending entry", () => {
+  for (const kind of ["stop", "redispatch"] as const) {
+    for (const outcome of [
+      { outcome: "done" },
+      { outcome: "already" },
+      { outcome: "refused", reason: "still-running" },
+      { failure: "offline" },
+    ] as const) {
+      expect(fleetTaskControlEntry(kind, 2, AT, outcome)?.phase).not.toBe("pending");
+    }
+  }
+  expect(fleetTaskControlEntry("stop", 2, AT, null)).toBeUndefined();
+  expect(fleetTaskControlEntry("redispatch", 2, AT, { outcome: "done" })).toBeUndefined();
+  expect(fleetTaskControlEntry("stop", 2, AT, { outcome: "done" })).toEqual({
+    phase: "stopped",
+    attempt: 2,
+    at: AT,
+  });
+});
+
+it.each([
+  { reason: "still-running", note: "还在运行，等它停下后再重派" },
+  { reason: "completed", note: "已完成，不能再操作" },
+  { reason: "no-machine", note: "没有能接手的电脑，等空位" },
+  { reason: "not-subtask", note: "这一行不是子任务" },
+  { reason: "parent-ended", note: null },
+  { reason: "not-coordinator", note: null },
+] as const)("refused:$reason leaves the note $note", ({ reason, note }) => {
+  const entry = fleetTaskControlEntry("redispatch", 2, AT, { outcome: "refused", reason });
+  expect(fleetTaskControlNote(subtask(), entry, AT)).toBe(note);
+});
+
+it("shows why a call failed, then drops the note after two minutes or for another attempt", () => {
+  const entry = fleetTaskControlEntry("stop", 2, AT, { failure: "连接断开" });
+  expect(fleetTaskControlNote(subtask(), entry, AT)).toBe("无法停止：连接断开");
+  expect(fleetTaskControlNote(subtask(), entry, AT + 120_000)).toBeNull();
+  expect(fleetTaskControlNote(subtask({ attempt: 3 }), entry, AT)).toBeNull();
+});
+
+it("renders refused:parent-ended and refused:not-coordinator through the pure functions", () => {
+  const ended = fleetTaskControlEntry("redispatch", 2, AT, {
+    outcome: "refused",
+    reason: "parent-ended",
+  });
+  const failed = subtask({ taskStatus: "failed" });
+  const signals = { ...connected, ...fleetTaskControlSignals(failed, ended, AT) };
+  expect(fleetTaskStateText(failed, signals)).toEqual({ badge: "出错了", reason: "父活已结束" });
+  expect(fleetTaskActions(failed, signals).board).toEqual([]);
+  const moved = fleetTaskControlEntry("redispatch", 2, AT, {
+    outcome: "refused",
+    reason: "not-coordinator",
+  });
+  const movedSignals = { ...connected, ...fleetTaskControlSignals(failed, moved, AT) };
+  expect(fleetTaskActions(failed, movedSignals).board).toEqual([
+    {
+      kind: "redispatch",
+      label: "重派",
+      enabled: false,
+      disabledReason: "协调者换了，交回后再操作",
+    },
+  ]);
 });

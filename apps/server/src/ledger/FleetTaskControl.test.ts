@@ -400,6 +400,86 @@ it.effect.each(["failed", "interrupted"] as const)(
     ),
 );
 
+const stopAssigned = (prepare: string) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* seed;
+      yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+      const control = yield* FleetTaskControl.FleetTaskControl;
+      const summary = yield* FleetSummary.FleetSummary;
+      assert.strictEqual(
+        (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+        "done",
+      );
+      if (prepare !== "") yield* setRow("child", prepare);
+      const live = yield* summary.subscribe({ cursor: yield* snapshotRevision(summary) });
+      assert.strictEqual(
+        (yield* control.stop(key("child", yield* attemptOf("child")))).outcome,
+        "done",
+      );
+      // Guarantees the live stream terminates even if the stop wrote no change.
+      yield* summary.report("machine-b", unblock);
+      const events = yield* Stream.runCollect(
+        live.pipe(
+          Stream.takeUntil((event) => event.type === "upsert" && event.row.threadId === "unblock"),
+        ),
+      );
+      const snapshot = yield* firstEvent(yield* summary.subscribe({}));
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      return { events, snapshot };
+    }).pipe(Effect.provide(ledgerLayer)),
+  );
+
+it.effect(
+  "stopping an unpicked assignment tombstones its synthesized row for live subscribers",
+  () =>
+    Effect.gen(function* () {
+      const { events, snapshot } = yield* stopAssigned("");
+      const tombstone = events.find((event) => event.type === "tombstone");
+      assert(tombstone?.type === "tombstone", "an open board must be told to drop the stopped row");
+      assert.strictEqual(tombstone.key.environmentId, "machine-b");
+      assert.strictEqual(tombstone.key.taskId, "child");
+      assert.strictEqual(
+        snapshot.rows.some((row) => row.taskId === "child"),
+        false,
+        "the next snapshot no longer carries the row the tombstone removed",
+      );
+    }),
+);
+
+it.effect.each(["failed", "interrupted"] as const)(
+  "stopping an assignment that was picked up and then %s tombstones its synthesized row",
+  (status) =>
+    Effect.gen(function* () {
+      const { events } = yield* stopAssigned(
+        `picked_up = 1, task_status = '${status}', pickup_failure = 'diverged'`,
+      );
+      const tombstone = events.find((event) => event.type === "tombstone");
+      assert(tombstone?.type === "tombstone", "the failed row must go");
+      assert.strictEqual(tombstone.key.environmentId, "machine-b");
+      assert.strictEqual(tombstone.key.taskId, "child");
+    }),
+);
+
+it.effect("stopping a running subtask whose holder reported its own row tombstones nothing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* seed;
+      const control = yield* FleetTaskControl.FleetTaskControl;
+      const summary = yield* FleetSummary.FleetSummary;
+      const live = yield* summary.subscribe({ cursor: yield* snapshotRevision(summary) });
+      assert.strictEqual(
+        (yield* control.stop(key("child", yield* attemptOf("child")))).outcome,
+        "done",
+      );
+      yield* summary.report("machine-b", unblock);
+      const change = yield* firstEvent(live);
+      assert(change?.type === "upsert");
+      assert.strictEqual(change.row.threadId, "unblock");
+    }).pipe(Effect.provide(ledgerLayer)),
+  ),
+);
+
 it.effect("重派被拒时不记变更：revision 不前进，订阅方收不到合成行", () =>
   Effect.scoped(
     Effect.gen(function* () {
