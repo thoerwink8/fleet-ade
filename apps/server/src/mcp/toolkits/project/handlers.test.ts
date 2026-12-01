@@ -1,4 +1,5 @@
 import type { FleetSummaryWriteResult } from "@t3tools/contracts";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
 import {
@@ -85,6 +86,8 @@ const clientLaunchHarness = (input: {
     model: input.overrideModel === undefined ? modelSelection : null,
   };
   const layerDependencies = Layer.mergeAll(
+    // These tests have no bots, so nothing is held.
+    BotActionGuard.layerAllowAll,
     Layer.mock(FleetSummaryReporter.FleetSummaryReporter)({}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(input.providers ?? []),

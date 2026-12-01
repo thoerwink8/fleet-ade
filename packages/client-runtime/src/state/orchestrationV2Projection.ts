@@ -390,6 +390,9 @@ export function applyOrchestrationV2ProjectionEvent(
       };
     case "provider-thread.updated":
       return { ...base, providerThreads: upsertEntity(base.providerThreads, event.payload) };
+    case "bot.action-held":
+      // Held actions are not thread state; the client reads them on their own.
+      return projection;
     case "provider-turn-usage.recorded":
       // Usage rows never render in the client projection; keep the same reference.
       return projection;

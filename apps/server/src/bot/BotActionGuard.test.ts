@@ -1,0 +1,855 @@
+import { assert, it } from "@effect/vitest";
+import {
+  BotHeldActionId,
+  BotId,
+  CommandId,
+  EnvironmentId,
+  EventId,
+  type OrchestrationV2BotHeldAction,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ServerCommand,
+  OrchestratorMcpFailure,
+  RunId,
+  MessageId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as BotActionGuardTag from "@t3tools/provider-core/server/BotActionGuard";
+import type { BotAction } from "@t3tools/provider-core/server/botActionPolicy";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as BotActionGuard from "./BotActionGuard.ts";
+import * as BotHeldActionReactor from "./BotHeldActionReactor.ts";
+
+const instanceId = ProviderInstanceId.make("codex");
+const modelSelection = { instanceId, model: "gpt-5.1-codex" };
+const adapter = {
+  instanceId,
+  driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: () => Effect.die("No provider process needed for the bot guard"),
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+const layerDatabase = SqlitePersistence.layerMemory;
+const layerBase = Layer.mergeAll(
+  layerDatabase,
+  ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+  EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "bot-guard" },
+    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    { databaseLayer: layerDatabase, runEffectWorker: false },
+  ),
+);
+const layerTest = Layer.mergeAll(BotActionGuard.layer, BotHeldActionReactor.layer).pipe(
+  Layer.provideMerge(layerBase),
+);
+
+const projectId = ProjectId.make("project:bot-guard");
+const FORCE_PUSH: BotAction = { kind: "shell", command: "git push --force origin main" };
+const RESET_HARD: BotAction = { kind: "shell", command: "git reset --hard HEAD~1" };
+const RM_RF: BotAction = { kind: "shell", command: "rm -rf /tmp/build" };
+const DELETE_PROJECT: BotAction = { kind: "t3-tool", name: "t3_project_delete" };
+
+const startBot = Effect.fn("BotActionGuard.test.startBot")(function* (key: string) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const threadId = ThreadId.make(`thread:${key}`);
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`create-${key}`),
+    threadId,
+    projectId,
+    title: key,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  yield* orchestrator.dispatch({
+    type: "thread.commander.mark",
+    commandId: CommandId.make(`mark-${key}`),
+    threadId,
+  });
+  return { threadId, botId: BotId.make(`bot:mark-${key}`) };
+});
+
+const startPlainThread = Effect.fn("BotActionGuard.test.startPlainThread")(function* (key: string) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const threadId = ThreadId.make(`thread:${key}`);
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`create-${key}`),
+    threadId,
+    projectId,
+    title: key,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  return threadId;
+});
+
+/** A delegated child of `parentId`: its lineage points up, and nothing marks it as a bot. */
+const startChildOf = Effect.fn("BotActionGuard.test.startChildOf")(function* (
+  parentId: ThreadId,
+  key: string,
+  /** `root`: only the lineage root names the bot's thread; the parent link is gone. */
+  shape: "parent" | "root" = "parent",
+) {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const parent = yield* projections.getThread(parentId);
+  const threadId = ThreadId.make(`thread:${key}`);
+  const now = yield* DateTime.now;
+  yield* projections.apply({
+    id: EventId.make(`event:${key}:created`),
+    type: "thread.created",
+    threadId,
+    occurredAt: now,
+    payload: {
+      ...parent,
+      id: threadId,
+      title: key,
+      lineage: {
+        rootThreadId: parent.lineage.rootThreadId,
+        parentThreadId: shape === "root" ? null : parentId,
+        relationshipToParent: shape === "root" ? null : "subagent",
+      },
+    },
+  });
+  return threadId;
+});
+
+const heldRows = (botId: BotId) =>
+  Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
+    projections.listBotHeldActions({ botId }),
+  );
+
+const heldRowCount = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly total: number }>`
+    SELECT COUNT(*) AS total FROM orchestration_v2_projection_bot_held_actions
+  `;
+  return rows[0]?.total;
+});
+
+const resolve = (
+  threadId: ThreadId,
+  heldActionId: BotHeldActionId,
+  resolution: "approve" | "decline",
+  commandId: string,
+) =>
+  Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+    orchestrator.dispatch({
+      type: "bot.held-action.resolve",
+      commandId: CommandId.make(commandId),
+      threadId,
+      heldActionId,
+      resolution,
+    }),
+  );
+
+const heldIdOf = (verdict: BotActionGuardTag.BotActionGuardVerdict): BotHeldActionId => {
+  assert.equal(verdict.decision, "hold");
+  return BotHeldActionId.make(verdict.decision === "hold" ? verdict.heldActionId : "");
+};
+
+it.effect("a thread counts as a bot's through its row, its rotation or its lineage", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const { threadId: botThread, botId } = yield* startBot("owner");
+    const child = yield* startChildOf(botThread, "owner-child");
+    const grandchild = yield* startChildOf(child, "owner-grandchild");
+    const plain = yield* startPlainThread("plain");
+    const rootOnly = yield* startChildOf(botThread, "owner-root-only", "root");
+
+    // The bot's own thread, a child, and a grandchild all act for the bot.
+    const own = yield* guard.check({ threadId: botThread, action: FORCE_PUSH });
+    const fromChild = yield* guard.check({ threadId: child, action: RESET_HARD });
+    const fromGrandchild = yield* guard.check({ threadId: grandchild, action: DELETE_PROJECT });
+    assert.equal(own.decision, "hold");
+    assert.equal(fromChild.decision, "hold");
+    assert.equal(fromGrandchild.decision, "hold");
+    const fromRootOnly = yield* guard.check({
+      threadId: rootOnly,
+      action: { kind: "shell", command: "git branch -D old" },
+    });
+    assert.equal(fromRootOnly.decision, "hold");
+
+    // After a rotation the old thread still acts for the bot through `rotatedTo`.
+    const successor = ThreadId.make("thread:owner-next");
+    yield* orchestrator.dispatch({
+      type: "bot.rotate-session",
+      commandId: CommandId.make("rotate-owner"),
+      botId,
+      threadId: botThread,
+      targetThreadId: successor,
+      reason: "manual",
+    });
+    const fromRotated = yield* guard.check({ threadId: botThread, action: RM_RF });
+    const fromSuccessor = yield* guard.check({
+      threadId: successor,
+      action: { kind: "shell", command: "git clean -fdx" },
+    });
+    assert.equal(fromRotated.decision, "hold");
+    assert.equal(fromSuccessor.decision, "hold");
+
+    const rows = yield* heldRows(botId);
+    assert.deepEqual(
+      rows.map((row) => [row.threadId, row.category, row.status]),
+      [
+        [botThread, "delete", "pending"],
+        [child, "delete", "pending"],
+        [grandchild, "delete", "pending"],
+        [rootOnly, "delete", "pending"],
+        [botThread, "delete", "pending"],
+        [successor, "delete", "pending"],
+      ],
+    );
+
+    // Once the bot is retired, the thread it left no longer acts for it, and holds no record.
+    yield* orchestrator.dispatch({
+      type: "thread.commander.unmark",
+      commandId: CommandId.make("unmark-owner"),
+      threadId: successor,
+    });
+    const rowsBeforeRetire = (yield* heldRows(botId)).length;
+    const fromRetired = yield* guard.check({
+      threadId: botThread,
+      action: { kind: "shell", command: "terraform destroy" },
+    });
+    assert.deepEqual(fromRetired, { decision: "allow" });
+    assert.lengthOf(yield* heldRows(botId), rowsBeforeRetire);
+
+    // A thread that is no bot's passes, and nothing is recorded for it.
+    const before = yield* heldRowCount;
+    const fromPlain = yield* guard.check({ threadId: plain, action: FORCE_PUSH });
+    assert.deepEqual(fromPlain, { decision: "allow" });
+    assert.equal(yield* heldRowCount, before);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a bot thread's ordinary commands pass without a record", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const { threadId } = yield* startBot("ordinary");
+    const verdict = yield* guard.check({
+      threadId,
+      action: { kind: "shell", command: "git push -u origin feature" },
+    });
+    assert.deepEqual(verdict, { decision: "allow" });
+    assert.equal(yield* heldRowCount, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("the same action held twice keeps one pending record and one id", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const { threadId, botId } = yield* startBot("dedupe");
+    const child = yield* startChildOf(threadId, "dedupe-child");
+    const first = yield* guard.check({ threadId, action: FORCE_PUSH });
+    const again = yield* guard.check({ threadId, action: FORCE_PUSH });
+    const fromChild = yield* guard.check({ threadId: child, action: FORCE_PUSH });
+    const other = yield* guard.check({ threadId, action: RESET_HARD });
+    assert.equal(heldIdOf(again), heldIdOf(first));
+    assert.equal(heldIdOf(fromChild), heldIdOf(first));
+    assert.notEqual(heldIdOf(other), heldIdOf(first));
+    const rows = yield* heldRows(botId);
+    assert.deepEqual(
+      rows.map((row) => row.status),
+      ["pending", "pending"],
+    );
+    // The refusal names the id and tells the model not to retry or reshape the action.
+    assert.include(first.decision === "hold" ? first.message : "", heldIdOf(first));
+    for (const phrase of [
+      "Do not retry",
+      "do not split it up or rewrite it as a script",
+      "open items",
+      "continue with other work",
+    ]) {
+      assert.include(first.decision === "hold" ? first.message : "", phrase);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "an approval is one permit: of two racing callers one passes, and it lapses in a day",
+  () =>
+    Effect.gen(function* () {
+      const guard = yield* BotActionGuardTag.BotActionGuard;
+      const { threadId, botId } = yield* startBot("permit");
+      const held = yield* guard.check({ threadId, action: FORCE_PUSH });
+      const heldId = heldIdOf(held);
+      yield* resolve(threadId, heldId, "approve", "approve-permit");
+
+      const raced = yield* Effect.all(
+        [
+          guard.check({ threadId, action: FORCE_PUSH }),
+          guard.check({ threadId, action: FORCE_PUSH }),
+        ],
+        { concurrency: 2 },
+      );
+      assert.deepEqual(raced.map((verdict) => verdict.decision).toSorted(), ["allow", "hold"]);
+      const afterRace = yield* heldRows(botId);
+      assert.deepEqual(
+        afterRace.map((row) => row.status),
+        ["consumed", "pending"],
+      );
+
+      // Another approval, left unused past 24 hours, no longer lets the action through.
+      const newest = afterRace[1]!;
+      yield* resolve(threadId, newest.id, "approve", "approve-permit-late");
+      yield* TestClock.adjust("25 hours");
+      const late = yield* guard.check({ threadId, action: FORCE_PUSH });
+      assert.equal(late.decision, "hold");
+      const afterLapse = yield* heldRows(botId);
+      assert.deepEqual(
+        afterLapse.map((row) => row.status),
+        ["consumed", "expired", "pending"],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a permit runs a day from the approval and matches the command as written", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const { threadId, botId } = yield* startBot("window");
+    const held = yield* guard.check({ threadId, action: RESET_HARD });
+    // The maintainer answers long after the bot asked; the day counts from the answer.
+    yield* TestClock.adjust("30 hours");
+    yield* resolve(threadId, heldIdOf(held), "approve", "approve-window");
+    yield* TestClock.adjust("1 hour");
+    const padded = yield* guard.check({
+      threadId,
+      action: { kind: "shell", command: `  ${RESET_HARD.command}  ` },
+    });
+    assert.deepEqual(padded, { decision: "allow" });
+    assert.deepEqual(
+      (yield* heldRows(botId)).map((row) => row.status),
+      ["consumed"],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("approving the delete of one project allows no other", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const { threadId, botId } = yield* startBot("targets");
+    const first = yield* guard.check({ threadId, action: DELETE_PROJECT, target: "project:a" });
+    assert.include(first.decision === "hold" ? first.message : "", "project:a");
+    yield* resolve(threadId, heldIdOf(first), "approve", "approve-target");
+    const other = yield* guard.check({ threadId, action: DELETE_PROJECT, target: "project:b" });
+    assert.equal(other.decision, "hold");
+    assert.include(other.decision === "hold" ? other.message : "", "project:b");
+    const same = yield* guard.check({ threadId, action: DELETE_PROJECT, target: "project:a" });
+    assert.deepEqual(same, { decision: "allow" });
+    assert.deepEqual(
+      (yield* heldRows(botId)).map((row) => row.status),
+      ["consumed", "pending"],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("two permit spends racing on one approval commit exactly one consumed event", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const { threadId, botId } = yield* startBot("spend");
+    const heldId = heldIdOf(yield* guard.check({ threadId, action: RESET_HARD }));
+    yield* resolve(threadId, heldId, "approve", "approve-spend");
+    const spend = (commandId: string) =>
+      orchestrator.dispatch({
+        type: "bot.held-action.consume",
+        commandId: CommandId.make(commandId),
+        threadId,
+        heldActionId: heldId,
+      });
+    const results = yield* Effect.all([spend("spend-a"), spend("spend-b")], { concurrency: 2 });
+    const consumed = results
+      .flatMap((result) => result.storedEvents)
+      .filter(
+        ({ event }) => event.type === "bot.action-held" && event.payload.status === "consumed",
+      );
+    assert.lengthOf(consumed, 1);
+    assert.deepEqual(
+      (yield* heldRows(botId)).map((row) => row.status),
+      ["consumed"],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "approving and declining tell the bot's current thread, not the thread it was held on",
+  () =>
+    Effect.gen(function* () {
+      const guard = yield* BotActionGuardTag.BotActionGuard;
+      const reactor = yield* BotHeldActionReactor.BotHeldActionReactor;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const { threadId: first, botId } = yield* startBot("answer");
+      // Held from a child task, so the answer has to find the bot rather than the origin.
+      const child = yield* startChildOf(first, "answer-child");
+      const approvedHold = yield* guard.check({ threadId: child, action: FORCE_PUSH });
+      const declinedHold = yield* guard.check({ threadId: child, action: RESET_HARD });
+      const second = ThreadId.make("thread:answer-next");
+      yield* orchestrator.dispatch({
+        type: "bot.rotate-session",
+        commandId: CommandId.make("rotate-answer"),
+        botId,
+        threadId: first,
+        targetThreadId: second,
+        reason: "manual",
+      });
+
+      // An answer sent from a thread the action was not held on is refused and changes nothing.
+      const elsewhere = yield* startPlainThread("answer-elsewhere");
+      const misdirected = yield* resolve(
+        elsewhere,
+        heldIdOf(approvedHold),
+        "approve",
+        "approve-misdirected",
+      ).pipe(Effect.flip);
+      assert.equal(misdirected._tag, "OrchestratorDispatchError");
+      assert.deepEqual(
+        (yield* heldRows(botId)).map((row) => row.status),
+        ["pending", "pending"],
+      );
+
+      // The bot is mid-turn: the answer has to wait its turn rather than steer or restart it.
+      const busyRun = RunId.make("run:answer-busy");
+      const busyAt = yield* DateTime.now;
+      yield* projections.apply({
+        id: EventId.make("event:answer-busy"),
+        type: "run.created",
+        threadId: second,
+        runId: busyRun,
+        occurredAt: busyAt,
+        payload: {
+          id: busyRun,
+          threadId: second,
+          ordinal: 50,
+          providerInstanceId: instanceId,
+          modelSelection,
+          providerThreadId: null,
+          userMessageId: MessageId.make("message:answer-busy"),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "running",
+          requestedAt: busyAt,
+          startedAt: busyAt,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+
+      const approved = yield* resolve(child, heldIdOf(approvedHold), "approve", "approve-answer");
+      const declined = yield* resolve(child, heldIdOf(declinedHold), "decline", "decline-answer");
+      for (const stored of [...approved.storedEvents, ...declined.storedEvents]) {
+        yield* reactor.handle(stored.event);
+      }
+
+      const records = yield* projections.getThreadRecords(second, ["messages", "runs"]);
+      const messages = records.messages;
+      const approvedMessage = messages.find((message) => message.id.endsWith(":approved"));
+      assert.equal(
+        records.runs.find((run) => run.userMessageId === approvedMessage?.id)?.status,
+        "queued",
+      );
+      const answers = messages.filter((message) =>
+        message.id.startsWith("message:bot-held-action:"),
+      );
+      assert.lengthOf(answers, 2);
+      const textOf = (status: "approved" | "declined") =>
+        answers.find((message) => message.id.endsWith(`:${status}`))?.text ?? "";
+      assert.match(textOf("approved"), /may redo it/);
+      assert.match(textOf("approved"), /24 hours/);
+      assert.match(textOf("declined"), /another approach/);
+      for (const origin of [child, first]) {
+        const elsewhere = (yield* projections.getThreadRecords(origin, ["messages"])).messages;
+        assert.lengthOf(
+          elsewhere.filter((message) => message.id.startsWith("message:bot-held-action:")),
+          0,
+        );
+      }
+
+      // Answering twice changes nothing: a repeat approve is a no-op and a late decline is refused.
+      const repeat = yield* resolve(
+        child,
+        heldIdOf(approvedHold),
+        "approve",
+        "approve-answer-again",
+      );
+      assert.lengthOf(repeat.storedEvents, 0);
+      const flipped = yield* resolve(
+        child,
+        heldIdOf(approvedHold),
+        "decline",
+        "decline-answer-late",
+      ).pipe(Effect.flip);
+      assert.equal(flipped._tag, "OrchestratorDispatchError");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("the answer is a queued message on the bot's current thread, nothing else", () =>
+  Effect.gen(function* () {
+    const dispatched: Array<OrchestrationV2ServerCommand> = [];
+    const now = yield* DateTime.now;
+    const bot = {
+      id: BotId.make("bot:mock"),
+      name: "Mock",
+      status: "active" as const,
+      currentThreadId: ThreadId.make("thread:mock-current"),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const held: OrchestrationV2BotHeldAction = {
+      id: BotHeldActionId.make("bot-held:mock"),
+      botId: bot.id,
+      threadId: ThreadId.make("thread:mock-origin"),
+      category: "delete",
+      ruleId: "rule",
+      summary: "Force push",
+      fingerprint: "print",
+      status: "approved",
+      createdAt: now,
+      resolvedAt: now,
+      consumedAt: null,
+      expiredAt: null,
+      updatedAt: now,
+    };
+    const eventFor = (record: OrchestrationV2BotHeldAction): OrchestrationV2DomainEvent => ({
+      id: EventId.make(`event:mock:${record.status}`),
+      type: "bot.action-held",
+      threadId: record.threadId,
+      occurredAt: now,
+      payload: record,
+    });
+    const reactor = yield* BotHeldActionReactor.BotHeldActionReactor.pipe(
+      Effect.provide(
+        BotHeldActionReactor.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(Orchestrator.OrchestratorV2)({
+                dispatch: (command) =>
+                  Effect.sync(() => {
+                    dispatched.push(command);
+                    return { sequence: 1, storedEvents: [] };
+                  }),
+              }),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                getBot: () => Effect.succeed(bot),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    yield* reactor.handle(eventFor(held));
+    // Only an answer is a message: a new hold, a spent permit and a lapse tell the bot nothing.
+    for (const status of ["pending", "consumed", "expired"] as const) {
+      yield* reactor.handle(eventFor({ ...held, status }));
+    }
+    assert.lengthOf(dispatched, 1);
+    const [command] = dispatched;
+    assert.equal(command?.type, "message.dispatch");
+    if (command?.type !== "message.dispatch") return;
+    assert.equal(command.threadId, bot.currentThreadId);
+    assert.deepEqual(command.dispatchMode, { type: "queue_after_active" });
+    assert.equal(command.createdBy, "agent");
+    assert.equal(command.creationSource, "server");
+  }),
+);
+
+it.effect("a retired bot is told nothing and records nothing more", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const reactor = yield* BotHeldActionReactor.BotHeldActionReactor;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { threadId, botId } = yield* startBot("gone");
+    const held = yield* guard.check({ threadId, action: FORCE_PUSH });
+    yield* orchestrator.dispatch({
+      type: "thread.commander.unmark",
+      commandId: CommandId.make("unmark-gone"),
+      threadId,
+    });
+    const approved = yield* resolve(threadId, heldIdOf(held), "approve", "approve-gone");
+    for (const stored of approved.storedEvents) yield* reactor.handle(stored.event);
+    const messages = (yield* projections.getThreadRecords(threadId, ["messages"])).messages;
+    assert.lengthOf(
+      messages.filter((message) => message.id.startsWith("message:bot-held-action:")),
+      0,
+    );
+
+    const refused = yield* orchestrator
+      .dispatch({
+        type: "bot.held-action.record",
+        commandId: CommandId.make("record-gone"),
+        threadId,
+        heldActionId: BotHeldActionId.make("bot-held:gone"),
+        botId,
+        category: "delete",
+        ruleId: "rule",
+        summary: "summary",
+        fingerprint: "print",
+      })
+      .pipe(Effect.flip);
+    assert.equal(refused._tag, "OrchestratorDispatchError");
+    assert.lengthOf(yield* heldRows(botId), 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a pending held action never stops a rotation or shows up as a runtime request", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { threadId, botId } = yield* startBot("quiet");
+    const held = yield* guard.check({ threadId, action: FORCE_PUSH });
+    assert.equal(held.decision, "hold");
+
+    // Everything rotation and idle compaction read about the thread stays empty of it.
+    const records = yield* projections.getThreadRecords(threadId, [
+      "runtimeRequests",
+      "runs",
+      "messages",
+      "contextTransfers",
+    ]);
+    assert.deepEqual(records.runtimeRequests, []);
+    const next = ThreadId.make("thread:quiet-next");
+    const rotated = yield* orchestrator.dispatch({
+      type: "bot.rotate-session",
+      commandId: CommandId.make("rotate-quiet"),
+      botId,
+      threadId,
+      targetThreadId: next,
+      reason: "manual",
+    });
+    assert.isUndefined(rotated.replayed);
+    assert.equal((yield* projections.getBot(botId))?.currentThreadId, next);
+    // The record outlives the rotation: its owner is the bot.
+    assert.deepEqual(
+      (yield* heldRows(botId)).map((row) => row.status),
+      ["pending"],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a held action does not move the thread's own activity time", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { threadId } = yield* startBot("activity");
+    const before = (yield* projections.getThread(threadId)).updatedAt;
+    yield* TestClock.adjust("1 minute");
+    yield* guard.check({ threadId, action: FORCE_PUSH });
+    const after = (yield* projections.getThread(threadId)).updatedAt;
+    assert.equal(DateTime.toEpochMillis(after), DateTime.toEpochMillis(before));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const DeleteToolkit = Toolkit.make(
+  Tool.make("t3_project_delete", {
+    parameters: Schema.Struct({ projectId: Schema.String }),
+    success: Schema.Struct({ ran: Schema.String }),
+    failure: OrchestratorMcpFailure,
+    failureMode: "return",
+    dependencies: [McpInvocationContext.McpInvocationContext],
+  }),
+);
+
+const mcpClient = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "mcp-test", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "mcp-test", version: "1" },
+  },
+  getClient: Effect.die("unused"),
+});
+
+const threadCaller = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+  environmentId: EnvironmentId.make("environment"),
+  requestNamespace: `provider:${threadId}`,
+  thread: {
+    threadId,
+    providerSessionId: `provider:${threadId}`,
+    providerInstanceId: instanceId,
+  },
+  client: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 0,
+});
+
+const DeleteOutcome = Schema.fromJsonString(
+  Schema.Struct({
+    code: Schema.optional(Schema.String),
+    message: Schema.optional(Schema.String),
+    ran: Schema.optional(Schema.String),
+  }),
+);
+
+const callDelete = (threadId: ThreadId, project: string) =>
+  McpServer.McpServer.pipe(
+    Effect.flatMap((server) =>
+      server.callTool({ name: "t3_project_delete", arguments: { projectId: project } }),
+    ),
+    Effect.map(({ content }) =>
+      content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+    ),
+    Effect.flatMap(Schema.decodeUnknownEffect(DeleteOutcome)),
+    Effect.provideService(McpInvocationContext.McpInvocationContext, threadCaller(threadId)),
+    Effect.provideService(McpSchema.McpServerClient, mcpClient),
+  );
+
+/** Runs `body` against an in-process MCP server whose only tool is a counting `t3_project_delete`. */
+const withDeleteTool = <A, E, R>(
+  guardLayer: Layer.Layer<BotActionGuardTag.BotActionGuard>,
+  body: (deleted: ReadonlyArray<string>) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const deleted: Array<string> = [];
+    const handlers = McpToolAccess.toLayer(DeleteToolkit, {
+      t3_project_delete: McpToolAccess.reads((input) =>
+        Effect.sync(() => {
+          deleted.push(input.projectId);
+          return { ran: "deleted" };
+        }),
+      ),
+    });
+    return yield* body(deleted).pipe(
+      Effect.provide(
+        McpHttpServer.toolkitRegistration(DeleteToolkit, handlers).pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(guardLayer),
+        ),
+      ),
+    );
+  });
+
+it.effect("a bot calling t3_project_delete is held, the project stays, a record waits", () =>
+  Effect.gen(function* () {
+    const { threadId: botThread, botId } = yield* startBot("mcp-bot");
+    const plainThread = yield* startPlainThread("mcp-plain");
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    yield* withDeleteTool(Layer.succeed(BotActionGuardTag.BotActionGuard, guard), (deleted) =>
+      Effect.gen(function* () {
+        const held = yield* callDelete(botThread, "project:a");
+        assert.equal(held.code, "capability_denied");
+        assert.include(held.message ?? "", "held");
+        assert.include(held.message ?? "", "project:a");
+        assert.deepEqual(deleted, []);
+        const rows = yield* heldRows(botId);
+        assert.deepEqual(
+          rows.map((row) => [row.ruleId, row.category, row.status]),
+          [["t3-project-delete", "delete", "pending"]],
+        );
+        // The same tool from a thread no bot owns runs as before.
+        assert.equal((yield* callDelete(plainThread, "project:a")).ran, "deleted");
+        assert.deepEqual(deleted, ["project:a"]);
+        assert.lengthOf(yield* heldRows(botId), 1);
+
+        // The maintainer approves deleting A; deleting B is held again and A goes through once.
+        yield* resolve(botThread, rows[0]!.id, "approve", "approve-mcp-a");
+        const other = yield* callDelete(botThread, "project:b");
+        assert.equal(other.code, "capability_denied");
+        assert.deepEqual(deleted, ["project:a"]);
+        assert.equal((yield* callDelete(botThread, "project:a")).ran, "deleted");
+        assert.deepEqual(deleted, ["project:a", "project:a"]);
+        assert.equal((yield* callDelete(botThread, "project:a")).code, "capability_denied");
+      }),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a guard that cannot answer stops a bot's t3_project_delete", () =>
+  Effect.gen(function* () {
+    const { threadId } = yield* startBot("mcp-broken");
+    const broken = Layer.succeed(BotActionGuardTag.BotActionGuard, {
+      check: () =>
+        Effect.fail(
+          new BotActionGuardTag.BotActionGuardError({ threadId, cause: "projection unreadable" }),
+        ),
+    });
+    yield* withDeleteTool(broken, (deleted) =>
+      Effect.gen(function* () {
+        const outcome = yield* callDelete(threadId, "project:a");
+        assert.equal(outcome.code, "orchestration_error");
+        assert.deepEqual(deleted, []);
+      }),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a toolkit with a held tool does not build without a guard", () =>
+  Effect.gen(function* () {
+    const handlers = McpToolAccess.toLayer(DeleteToolkit, {
+      t3_project_delete: McpToolAccess.reads(() => Effect.succeed({ ran: "deleted" })),
+    });
+    const exit = yield* McpHttpServer.toolkitRegistration(DeleteToolkit, handlers).pipe(
+      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.build,
+      Effect.scoped,
+      Effect.exit,
+    );
+    assert.isTrue(Exit.isFailure(exit));
+    assert.include(String(exit), "no BotActionGuard was provided");
+  }),
+);
+
+it.effect("an agent cannot reach the held-action answer through any MCP tool", () =>
+  Effect.gen(function* () {
+    const scan = yield* Effect.promise(async () => {
+      const { readdir, readFile } = await import("node:fs/promises");
+      const { join } = await import("node:path");
+      const root = join(import.meta.dirname, "..", "mcp");
+      const offenders: Array<string> = [];
+      const walk = async (directory: string): Promise<void> => {
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
+          const path = join(directory, entry.name);
+          if (entry.isDirectory()) {
+            await walk(path);
+          } else if (/\.tsx?$/u.test(entry.name) && !/\.test\.tsx?$/u.test(entry.name)) {
+            if (/bot\.held-action|heldAction/u.test(await readFile(path, "utf8"))) {
+              offenders.push(path);
+            }
+          }
+        }
+      };
+      await walk(root);
+      return offenders;
+    });
+    assert.deepEqual(scan, []);
+  }),
+);

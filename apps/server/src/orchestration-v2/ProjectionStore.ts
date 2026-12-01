@@ -62,6 +62,8 @@ import {
   OrchestrationV2AppThreadJson as OrchestrationV2AppThreadJsonSchema,
   applyBotEventToThreadBot,
   OrchestrationV2BotJson as OrchestrationV2BotJsonSchema,
+  OrchestrationV2BotHeldActionJson as OrchestrationV2BotHeldActionJsonSchema,
+  type OrchestrationV2BotHeldAction,
   OrchestrationV2CheckpointJson as OrchestrationV2CheckpointJsonSchema,
   OrchestrationV2CheckpointScopeJson as OrchestrationV2CheckpointScopeJsonSchema,
   OrchestrationV2ContextHandoffJson as OrchestrationV2ContextHandoffJsonSchema,
@@ -79,6 +81,7 @@ import {
   OrchestrationV2SubagentJson as OrchestrationV2SubagentJsonSchema,
   OrchestrationV2TurnItemJson as OrchestrationV2TurnItemJsonSchema,
   orchestrationV2RunWorkStartedAt,
+  BotHeldActionId,
   BotId,
   RunId,
   MessageId,
@@ -574,6 +577,20 @@ export interface ProjectionStoreV2Shape {
   /** The bot row by id, retired ones included; null when no such bot exists. */
   readonly getBot: (
     botId: BotId,
+  ) => Effect.Effect<OrchestrationV2Bot | null, ProjectionStoreV2Error>;
+  /** The held action by id, whatever its status. */
+  readonly getBotHeldAction: (
+    heldActionId: BotHeldActionId,
+  ) => Effect.Effect<OrchestrationV2BotHeldAction | null, ProjectionStoreV2Error>;
+  /** A bot's held actions, oldest first; all of them without `statuses`. */
+  readonly listBotHeldActions: (input: {
+    readonly botId: BotId;
+    readonly statuses?: ReadonlyArray<OrchestrationV2BotHeldAction["status"]>;
+    readonly fingerprint?: string;
+  }) => Effect.Effect<ReadonlyArray<OrchestrationV2BotHeldAction>, ProjectionStoreV2Error>;
+  /** The bot whose current thread this is, paused included; retired bots are absent. */
+  readonly getLiveBotByThread: (
+    threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2Bot | null, ProjectionStoreV2Error>;
   /** The active bot whose current thread this is. Paused and retired bots are absent. */
   readonly getActiveBotByThread: (
@@ -1148,6 +1165,9 @@ export function applyToProjection(
     case "provider-turn-usage.recorded":
       // Usage rows live in their own table; the snapshot projection carries nothing for them.
       return projection;
+    case "bot.action-held":
+      // Held actions belong to the bot, in their own table, not to the thread snapshot.
+      return projection;
     case "context-handoff.updated":
       return {
         ...base,
@@ -1366,6 +1386,12 @@ const decodePullRequestThread = Schema.decodeUnknownEffect(
 
 const decodeBotPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2BotJsonSchema),
+);
+const encodeBotHeldActionPayload = Schema.encodeEffect(
+  Schema.fromJsonString(OrchestrationV2BotHeldActionJsonSchema),
+);
+const decodeBotHeldActionPayload = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OrchestrationV2BotHeldActionJsonSchema),
 );
 const decodeThreadPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
@@ -2478,6 +2504,53 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               });
               break;
             }
+            case "bot.action-held": {
+              const payloadJson = yield* encodeBotHeldActionPayload(event.payload);
+              const payload = parseEncodedPayload(payloadJson);
+              yield* sql`
+              INSERT INTO orchestration_v2_projection_bot_held_actions (
+                held_action_id,
+                bot_id,
+                origin_thread_id,
+                category,
+                rule_id,
+                summary,
+                fingerprint,
+                status,
+                created_at,
+                resolved_at,
+                consumed_at,
+                expired_at,
+                updated_at,
+                payload_json
+              )
+              VALUES (
+                ${event.payload.id},
+                ${event.payload.botId},
+                ${event.payload.threadId},
+                ${event.payload.category},
+                ${event.payload.ruleId},
+                ${event.payload.summary},
+                ${event.payload.fingerprint},
+                ${event.payload.status},
+                ${stringField(payload, "createdAt")},
+                ${nullableStringField(payload, "resolvedAt")},
+                ${nullableStringField(payload, "consumedAt")},
+                ${nullableStringField(payload, "expiredAt")},
+                ${stringField(payload, "updatedAt")},
+                ${payloadJson}
+              )
+              ON CONFLICT(held_action_id)
+              DO UPDATE SET
+                status = excluded.status,
+                resolved_at = excluded.resolved_at,
+                consumed_at = excluded.consumed_at,
+                expired_at = excluded.expired_at,
+                updated_at = excluded.updated_at,
+                payload_json = excluded.payload_json
+            `;
+              break;
+            }
             case "bot.created":
             case "bot.retired":
             case "bot.paused":
@@ -3577,6 +3650,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             event.type !== "bot.paused" &&
             event.type !== "bot.resumed" &&
             event.type !== "bot.current-thread-changed" &&
+            event.type !== "bot.action-held" &&
             event.type !== "thread.visited" &&
             event.type !== "thread.marked-unread" &&
             event.type !== "thread.metadata-updated" &&
@@ -9401,6 +9475,45 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       return row === undefined ? null : yield* decodeBotPayload(row.payload_json);
     }, Effect.mapError(shellSnapshotReadError));
 
+    const getBotHeldAction: ProjectionStoreV2Shape["getBotHeldAction"] = Effect.fn(
+      "ProjectionStore.getBotHeldAction",
+    )(function* (heldActionId) {
+      const rows = yield* sql<PayloadRow>`
+          SELECT payload_json
+          FROM orchestration_v2_projection_bot_held_actions
+          WHERE held_action_id = ${heldActionId}
+        `;
+      const row = rows[0];
+      return row === undefined ? null : yield* decodeBotHeldActionPayload(row.payload_json);
+    }, Effect.mapError(shellSnapshotReadError));
+
+    const listBotHeldActions: ProjectionStoreV2Shape["listBotHeldActions"] = Effect.fn(
+      "ProjectionStore.listBotHeldActions",
+    )(function* (input) {
+      if (input.statuses?.length === 0) return [];
+      const rows = yield* sql<PayloadRow>`
+          SELECT payload_json
+          FROM orchestration_v2_projection_bot_held_actions
+          WHERE bot_id = ${input.botId}
+            AND ${input.fingerprint === undefined ? sql`1` : sql`fingerprint = ${input.fingerprint}`}
+            AND ${input.statuses === undefined ? sql`1` : sql`status IN ${sql.in(input.statuses)}`}
+          ORDER BY created_at ASC, rowid ASC
+        `;
+      return yield* Effect.forEach(rows, (row) => decodeBotHeldActionPayload(row.payload_json));
+    }, Effect.mapError(shellSnapshotReadError));
+
+    const getLiveBotByThread: ProjectionStoreV2Shape["getLiveBotByThread"] = Effect.fn(
+      "ProjectionStore.getLiveBotByThread",
+    )(function* (threadId) {
+      const rows = yield* sql<PayloadRow>`
+          SELECT payload_json
+          FROM orchestration_v2_projection_bots
+          WHERE current_thread_id = ${threadId} AND status <> 'retired'
+        `;
+      const row = rows[0];
+      return row === undefined ? null : yield* decodeBotPayload(row.payload_json);
+    }, Effect.mapError(shellSnapshotReadError));
+
     const getActiveBotByThread: ProjectionStoreV2Shape["getActiveBotByThread"] = Effect.fn(
       "ProjectionStore.getActiveBotByThread",
     )(function* (threadId) {
@@ -9753,6 +9866,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       countThreads: readOnReader(countThreads),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       getBot: readOnReader(getBot),
+      getBotHeldAction: readOnReader(getBotHeldAction),
+      listBotHeldActions: readOnReader(listBotHeldActions),
+      getLiveBotByThread: readOnReader(getLiveBotByThread),
       getActiveBotByThread: readOnReader(getActiveBotByThread),
       getThreadTrash: readOnReader(getThreadTrash),
       getThreadTrashCascade: readOnReader(getThreadTrashCascade),

@@ -40,6 +40,7 @@ import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as BotActionGuard from "../bot/BotActionGuard.ts";
 import * as ProviderContinuationService from "./ProviderContinuationService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
@@ -382,7 +383,13 @@ const layerMcpAppRequestsProvided = McpAppRequests.layer.pipe(
   ),
 );
 
+// Adapters and MCP tools read the guard from here, so it must stay in what `layer` exposes.
+const layerBotActionGuardProvided = BotActionGuard.layer.pipe(
+  Layer.provide(Layer.merge(layerOrchestratorProvided, ProjectionStore.layer)),
+);
+
 export const layer = Layer.mergeAll(
+  layerBotActionGuardProvided,
   layerCommandOutputHubProvided,
   layerCheckpointRollbackServiceProvided,
   layerOrchestratorProvided,
