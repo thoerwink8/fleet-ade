@@ -13,7 +13,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
-import { EnvironmentId, type FleetSummaryError, type FleetSummaryEvent } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts";
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 import * as FleetRedispatch from "./FleetRedispatch.ts";
@@ -235,7 +235,7 @@ it.effect("接线：状态上报和扫陈旧发布的行，订阅的是同一个
         WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'`;
       assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
       const latest = (
-        live: Stream.Stream<FleetSummaryEvent, FleetSummaryError>,
+        live: Effect.Success<ReturnType<typeof summary.subscribe>>,
         sentinel: string,
       ) =>
         Effect.gen(function* () {

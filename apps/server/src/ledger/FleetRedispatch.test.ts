@@ -1,6 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import type { FleetSummaryError, FleetSummaryEvent } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -686,11 +685,9 @@ it.effect("a status report waits for the summary publish lock before it commits"
   ),
 );
 
-const takeLive = (
-  summary: FleetSummary.FleetSummary["Service"],
-  live: Stream.Stream<FleetSummaryEvent, FleetSummaryError>,
-  count: number,
-) =>
+type LiveEvents = Effect.Success<ReturnType<FleetSummary.FleetSummary["Service"]["subscribe"]>>;
+
+const takeLive = (summary: FleetSummary.FleetSummary["Service"], live: LiveEvents, count: number) =>
   Effect.gen(function* () {
     yield* summary.report("machine-b", unblockReport);
     return yield* Stream.runCollect(live.pipe(Stream.take(count)));
