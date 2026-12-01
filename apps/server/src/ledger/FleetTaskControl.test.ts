@@ -130,6 +130,7 @@ it.effect("refused 原因：still-running、parent-ended、no-machine、complete
   Effect.gen(function* () {
     yield* seed;
     const control = yield* FleetTaskControl.FleetTaskControl;
+    const summary = yield* FleetSummary.FleetSummary;
     const attempt = yield* attemptOf("child");
 
     // Lease still held: redispatch would run two copies.
@@ -143,7 +144,10 @@ it.effect("refused 原因：still-running、parent-ended、no-machine、complete
 
     // No machine: the only declaring heartbeat is older than the online window.
     yield* TestClock.adjust("200 seconds");
+    const revisionBefore = yield* snapshotRevision(summary);
     assert.strictEqual(reasonOf(yield* control.redispatch(key("child", attempt))), "no-machine");
+    // Nothing was assigned, so no synthesized row and no change recorded.
+    assert.strictEqual(yield* snapshotRevision(summary), revisionBefore);
     assert.strictEqual((yield* rowOf("child")).task_status, "failed");
 
     // Completed: neither control touches it.
@@ -293,4 +297,33 @@ it.effect("从重派之前的 revision 续传，回放里带着这条合成行�
       assert.strictEqual(replayed.row.parentTaskId, "root");
     }).pipe(Effect.provide(ledgerLayer)),
   ),
+);
+
+it.effect("重派写入过期：行已被别的写入方派走时回 already，不记变更", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+    const sql = yield* SqlClient.SqlClient;
+    // A racing writer assigns the row between this call's read and its write: the
+    // trigger lands that assignment and drops the write, which then matches no row.
+    yield* sql`
+      CREATE TEMP TRIGGER racing_writer BEFORE UPDATE ON node_claims
+      WHEN OLD.task_id = 'child' AND NEW.claimed_by = 'redispatch'
+      BEGIN
+        UPDATE node_claims SET claimed_by = 'redispatch', holder_environment = 'machine-b',
+          lease_until = '2999-01-01T00:00:00.000Z', state = 'running', attempt = attempt + 1,
+          picked_up = 0
+        WHERE task_id = 'child';
+        SELECT RAISE(IGNORE);
+      END
+    `;
+    const control = yield* FleetTaskControl.FleetTaskControl;
+    const summary = yield* FleetSummary.FleetSummary;
+    const attempt = yield* attemptOf("child");
+    const before = yield* snapshotRevision(summary);
+    assert.strictEqual((yield* control.redispatch(key("child", attempt))).outcome, "already");
+    // The racing writer's assignment is the racing writer's to announce.
+    assert.strictEqual(yield* attemptOf("child"), attempt + 1);
+    assert.strictEqual(yield* snapshotRevision(summary), before);
+  }).pipe(Effect.provide(ledgerLayer)),
 );

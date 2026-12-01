@@ -174,6 +174,14 @@ const snapshotOf = (
     },
   );
 
+const revisionOf = (summary: FleetSummary.FleetSummary["Service"]) =>
+  Effect.gen(function* () {
+    const pages = yield* Stream.runCollect((yield* summary.subscribe({})).pipe(Stream.take(1)));
+    const event = pages[0];
+    if (event?.type !== "snapshot") throw new Error("Expected snapshot");
+    return event.revision;
+  });
+
 /** Force one lease expired without aging anything else in the fixture. */
 const expireLease = (sql: SqlClient.SqlClient, taskId: string) =>
   sql`UPDATE node_claims SET lease_until = '1970-01-01T00:00:00.000Z'
@@ -283,6 +291,43 @@ it.effect("决策 tick 重派后：订阅方收到合成行变更，回放也带
       assert(replayed?.type === "upsert", "the replay must start with the synthesized-row upsert");
       assert.strictEqual(replayed.row.taskId, "child-dead");
       assert.strictEqual(replayed.row.environmentId, "machine-b");
+    }),
+  ),
+);
+
+it.effect("决策 tick：写入过期（快照后被别的写入方改过）的行不记变更，只记真正派出的那一行", () =>
+  withLedger(({ claims, redispatch, summary, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-a", "child-b"]);
+      yield* expireLease(sql, "child-a");
+      yield* expireLease(sql, "child-b");
+      // Assigning child-a moves child-b the way a racing writer would: after the
+      // tick read its rows, child-b is already assigned elsewhere, so the
+      // assignment write for child-b finds a changed row and answers stale.
+      yield* sql`
+        CREATE TEMP TRIGGER racing_writer AFTER UPDATE ON node_claims
+        WHEN NEW.task_id = 'child-a' AND NEW.claimed_by = 'redispatch'
+        BEGIN
+          UPDATE node_claims SET claimed_by = 'redispatch',
+            holder_environment = 'machine-b', lease_until = '2999-01-01T00:00:00.000Z',
+            state = 'running', attempt = attempt + 1, picked_up = 0
+          WHERE task_id = 'child-b';
+        END
+      `.pipe(Effect.orDie);
+      const revisionBefore = yield* revisionOf(summary);
+      const result = yield* redispatch.tick;
+      assert.deepEqual(
+        result.assigned.map((entry) => entry.taskId),
+        ["child-a"],
+      );
+      assert.deepEqual(result.awaitingMachine, []);
+      // Only the assigned row is announced: the stale one is the racing writer's.
+      assert.strictEqual(yield* revisionOf(summary), revisionBefore + 1);
+      const changes = yield* sql<{ readonly row_id: string }>`
+        SELECT row_id FROM fleet_summary_changes WHERE revision > ${revisionBefore}
+      `;
+      assert.strictEqual(changes.length, 1);
+      assert(changes[0]?.row_id.includes("child-a"));
     }),
   ),
 );
@@ -588,13 +633,16 @@ it.effect("选机：只选在线且没满额的机器，同一轮内的分配立
   ),
 );
 it.effect("等机器：协调者不靠自己在跑算在线，要自己声明过才是兜底，没有别的机器时派给它", () =>
-  withLedger(({ claims, redispatch, sql }) =>
+  withLedger(({ claims, redispatch, summary, sql }) =>
     Effect.gen(function* () {
       yield* claims.claim(caller("machine-a"), claimInput("root", "claim-root"));
       yield* claims.claim(caller("machine-a"), claimInput("child-a", "claim-a", "root"));
       yield* TestClock.adjust("91 seconds");
+      const revisionBefore = yield* revisionOf(summary);
       const undeclared = yield* redispatch.tick;
       assert.deepEqual(undeclared.assigned, []);
+      // No machine, nothing assigned: no synthesized row, no change recorded.
+      assert.strictEqual(yield* revisionOf(summary), revisionBefore);
       assert.deepEqual(
         undeclared.awaitingMachine.map((entry) => entry.taskId),
         ["child-a"],

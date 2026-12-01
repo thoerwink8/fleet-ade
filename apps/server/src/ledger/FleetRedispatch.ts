@@ -158,25 +158,30 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
         continue;
       }
       if (parentEnded(row)) continue;
-      const outcome = yield* sql
-        .withTransaction(
-          Effect.gen(function* () {
-            const assigned = yield* FleetTasks.assign(
-              sql,
-              fleetClaims.requireCoordinator,
-              fleetId,
-              row,
-              { activeLeaseCap },
-            );
-            if (assigned.outcome === "assigned") {
-              yield* summary.announceAssignedRow(sql, {
-                repo: row.repo,
-                issue: row.issue,
-                taskId: row.task_id,
-              });
-            }
-            return assigned;
-          }),
+      // Lock outside the transaction: the announced change publishes on commit and
+      // must not interleave with another writer's publish. The tick holds no
+      // summary lock itself, and announce never takes it, so no re-entry.
+      const outcome = yield* summary
+        .withPublishLock(
+          sql.withTransaction(
+            Effect.gen(function* () {
+              const assigned = yield* FleetTasks.assign(
+                sql,
+                fleetClaims.requireCoordinator,
+                fleetId,
+                row,
+                { activeLeaseCap },
+              );
+              if (assigned.outcome === "assigned") {
+                yield* summary.announceAssignedRow(sql, {
+                  repo: row.repo,
+                  issue: row.issue,
+                  taskId: row.task_id,
+                });
+              }
+              return assigned;
+            }),
+          ),
         )
         .pipe(Effect.mapError(asFleetClaimsError));
       if (outcome.outcome === "assigned") {

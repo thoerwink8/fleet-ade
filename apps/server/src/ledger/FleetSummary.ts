@@ -103,6 +103,12 @@ export class FleetSummary extends Context.Service<
       sql: SqlClient.SqlClient,
       key: FleetClaimKey,
     ) => Effect.Effect<void, FleetSummaryError>;
+    /**
+     * Run a write transaction that calls `announceAssignedRow` under the same
+     * lock as every other writer, so its commit and publish cannot interleave
+     * with another writer's. The lock is not reentrant: never nest it.
+     */
+    readonly withPublishLock: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     /** Task rows without their exact live lease become stale; recovery clears it. */
     readonly sweepStale: Effect.Effect<void, FleetSummaryError>;
     readonly cleanupDone: Effect.Effect<void, FleetSummaryError>;
@@ -332,7 +338,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   // `pendingAssignments` is the only source of synthesized rows: the change a
   // redispatch publishes is built from this same query, so a live event and the
   // next snapshot carry the same row.
-  const pendingAssignments = (sql: SqlClient.SqlClient, now: string) =>
+  const pendingAssignments = (sql: SqlClient.SqlClient, now: string, key?: FleetClaimKey) =>
     sql<PendingAssignment>`
       SELECT claim.holder_environment, claim.repo, claim.issue, claim.task_id,
         claim.parent_task_id, claim.task_status, claim.attempt, spec.title AS spec_title
@@ -342,6 +348,9 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
       WHERE claim.claimed_by = ${FleetTasks.REDISPATCH_HOLDER} AND claim.picked_up = 0
         AND claim.state = 'running' AND claim.lease_until > ${now}
         AND claim.holder_environment IS NOT NULL AND claim.parent_task_id IS NOT NULL
+        AND (${key?.repo ?? null} IS NULL OR claim.repo = ${key?.repo ?? null})
+        AND (${key?.issue ?? null} IS NULL OR claim.issue = ${key?.issue ?? null})
+        AND (${key?.taskId ?? null} IS NULL OR claim.task_id = ${key?.taskId ?? null})
         AND NOT EXISTS (
           SELECT 1 FROM fleet_summary_rows AS reported
           WHERE reported.environment_id = claim.holder_environment
@@ -542,7 +551,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   const announceAssignedRow = Effect.fn("FleetSummary.announceAssignedRow")(
     function* (client: SqlClient.SqlClient, key: FleetClaimKey) {
       const now = DateTime.formatIso(yield* DateTime.now);
-      const pending = yield* pendingAssignments(client, now);
+      const pending = yield* pendingAssignments(client, now, key);
       const assignment = pending.find(
         (row) => row.repo === key.repo && row.issue === key.issue && row.task_id === key.taskId,
       );
@@ -891,6 +900,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
     sweepStale,
     cleanupDone,
     announceAssignedRow,
+    withPublishLock: publishLock.withPermits(1),
     setAwaitingMachine,
     setRedispatchCapped,
   });
