@@ -32,7 +32,7 @@ const fromFleetClaimsError = (error: FleetClaimsError) =>
         : "orchestration_error",
     message:
       error.reason === "not-coordinator"
-        ? `${error.message} Fleet lease writes are accepted by the current coordinator only.`
+        ? `fleet-claims:not-coordinator ${error.message} Fleet lease writes are accepted by the current coordinator only.`
         : error.message,
   });
 

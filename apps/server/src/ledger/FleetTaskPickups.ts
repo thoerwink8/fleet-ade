@@ -9,10 +9,10 @@ const encodeSpec = Schema.encodeSync(Schema.fromJsonString(FleetTaskSpec));
 const decodeSpec = Schema.decodeUnknownOption(Schema.fromJsonString(FleetTaskSpec));
 
 /**
- * One subtask assignment this machine was handed in a heartbeat receipt and has
- * not picked up yet. The row is only a record: nothing here starts work, and a
- * repeated or lost receipt upserts the same `(repo, issue, task_id)` key, so the
- * newest attempt replaces its predecessors and an older one never replaces it.
+ * One subtask assignment this machine was handed in a heartbeat receipt, plus the
+ * executor's progress on it. A newer attempt may replace the row while the
+ * executor still has a session open for the older attempt, so the bump copies
+ * the opened thread into `previous_thread_id` for the stop side.
  */
 export interface FleetTaskPickup {
   readonly coordinator: string;
@@ -24,7 +24,13 @@ export interface FleetTaskPickup {
   readonly fencing: string;
   readonly leaseUntil: string;
   readonly spec: FleetTaskSpec | null;
+  readonly phase: "accepted" | "opened";
+  readonly threadId: string | null;
+  readonly previousThreadId: string | null;
+  readonly tries: number;
+  readonly reason: string | null;
   readonly receivedAt: string;
+  readonly updatedAt: string;
 }
 
 export const migrate = Effect.gen(function* () {
@@ -40,16 +46,46 @@ export const migrate = Effect.gen(function* () {
       fencing TEXT NOT NULL,
       lease_until TEXT NOT NULL,
       spec_json TEXT,
+      phase TEXT NOT NULL DEFAULT 'accepted',
+      thread_id TEXT,
+      previous_thread_id TEXT,
+      tries INTEGER NOT NULL DEFAULT 0,
+      reason TEXT,
       received_at TEXT NOT NULL,
+      updated_at TEXT,
       PRIMARY KEY (repo, issue, task_id)
     )
   `;
+  const columns = (yield* sql`PRAGMA table_info(fleet_task_pickups)`) as readonly {
+    readonly name: string;
+  }[];
+  // Additive-only migration: existing rows keep every value they already had.
+  if (!columns.some((column) => column.name === "phase")) {
+    yield* sql`ALTER TABLE fleet_task_pickups ADD COLUMN phase TEXT NOT NULL DEFAULT 'accepted'`;
+  }
+  if (!columns.some((column) => column.name === "thread_id")) {
+    yield* sql`ALTER TABLE fleet_task_pickups ADD COLUMN thread_id TEXT`;
+  }
+  if (!columns.some((column) => column.name === "previous_thread_id")) {
+    yield* sql`ALTER TABLE fleet_task_pickups ADD COLUMN previous_thread_id TEXT`;
+  }
+  if (!columns.some((column) => column.name === "tries")) {
+    yield* sql`ALTER TABLE fleet_task_pickups ADD COLUMN tries INTEGER NOT NULL DEFAULT 0`;
+  }
+  if (!columns.some((column) => column.name === "reason")) {
+    yield* sql`ALTER TABLE fleet_task_pickups ADD COLUMN reason TEXT`;
+  }
+  if (!columns.some((column) => column.name === "updated_at")) {
+    yield* sql`ALTER TABLE fleet_task_pickups ADD COLUMN updated_at TEXT`;
+  }
+  yield* sql`UPDATE fleet_task_pickups SET updated_at = received_at WHERE updated_at IS NULL`;
 });
 
 /**
- * Attempts only grow for one claim row, so the upsert is idempotent: the same or a
- * newer attempt replaces the row, and a receipt that arrives late for an older
- * attempt leaves the newer record alone.
+ * Attempts only grow for one claim row, so the upsert is idempotent: a repeated
+ * receipt of the attempt in progress refreshes the lease and spec but leaves the
+ * phase alone. A strictly newer attempt re-arms the row and rolls the opened
+ * thread over into `previous_thread_id`; a late receipt writes nothing.
  */
 export const record = Effect.fn("FleetTaskPickups.record")(function* (
   sql: SqlClient.SqlClient,
@@ -60,13 +96,14 @@ export const record = Effect.fn("FleetTaskPickups.record")(function* (
   yield* sql`
     INSERT INTO fleet_task_pickups (
       coordinator, repo, issue, task_id, parent_task_id, attempt, fencing, lease_until,
-      spec_json, received_at
+      spec_json, received_at, updated_at
     )
     VALUES (
       ${coordinator}, ${assignment.repo}, ${assignment.issue}, ${assignment.taskId},
       ${assignment.parentTaskId ?? null}, ${assignment.attempt}, ${assignment.fencing},
       ${assignment.leaseUntil},
-      ${assignment.spec === undefined ? null : encodeSpec(assignment.spec)}, ${receivedAt}
+      ${assignment.spec === undefined ? null : encodeSpec(assignment.spec)}, ${receivedAt},
+      ${receivedAt}
     )
     ON CONFLICT(repo, issue, task_id) DO UPDATE SET
       coordinator = excluded.coordinator,
@@ -75,8 +112,62 @@ export const record = Effect.fn("FleetTaskPickups.record")(function* (
       fencing = excluded.fencing,
       lease_until = excluded.lease_until,
       spec_json = excluded.spec_json,
-      received_at = excluded.received_at
+      received_at = excluded.received_at,
+      updated_at = excluded.received_at,
+      phase = CASE WHEN excluded.attempt > attempt THEN 'accepted' ELSE phase END,
+      thread_id = CASE WHEN excluded.attempt > attempt THEN NULL ELSE thread_id END,
+      previous_thread_id = CASE WHEN excluded.attempt > attempt
+        THEN COALESCE(thread_id, previous_thread_id) ELSE previous_thread_id END,
+      tries = CASE WHEN excluded.attempt > attempt THEN 0 ELSE tries END,
+      reason = CASE WHEN excluded.attempt > attempt THEN NULL ELSE reason END
     WHERE excluded.attempt >= fleet_task_pickups.attempt
+  `;
+});
+
+/**
+ * The executor opened this attempt's session. The attempt equality in WHERE keeps
+ * a slow pickup from marking a newer attempt's row with the old thread id; nothing
+ * matches in that case and the new attempt stays accepted for its own pickup.
+ */
+export const markOpened = Effect.fn("FleetTaskPickups.markOpened")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly repo: string;
+    readonly issue: number;
+    readonly taskId: string;
+    readonly attempt: number;
+    readonly threadId: string;
+  },
+) {
+  const updatedAt = DateTime.formatIso(yield* DateTime.now);
+  yield* sql`
+    UPDATE fleet_task_pickups SET
+      phase = 'opened', thread_id = ${input.threadId}, updated_at = ${updatedAt}
+    WHERE repo = ${input.repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
+      AND attempt = ${input.attempt}
+  `;
+});
+
+/**
+ * One failed pickup round counted against this attempt, reason overwritten by the
+ * newest failure. Rows past this attempt or already opened ignore the write.
+ */
+export const recordRetry = Effect.fn("FleetTaskPickups.recordRetry")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly repo: string;
+    readonly issue: number;
+    readonly taskId: string;
+    readonly attempt: number;
+    readonly reason: string;
+  },
+) {
+  const updatedAt = DateTime.formatIso(yield* DateTime.now);
+  yield* sql`
+    UPDATE fleet_task_pickups SET
+      tries = tries + 1, reason = ${input.reason}, updated_at = ${updatedAt}
+    WHERE repo = ${input.repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
+      AND attempt = ${input.attempt} AND phase = 'accepted'
   `;
 });
 
@@ -90,13 +181,19 @@ interface PickupRow {
   readonly fencing: string;
   readonly lease_until: string;
   readonly spec_json: string | null;
+  readonly phase: string;
+  readonly thread_id: string | null;
+  readonly previous_thread_id: string | null;
+  readonly tries: number;
+  readonly reason: string | null;
   readonly received_at: string;
+  readonly updated_at: string;
 }
 
 export const list = Effect.fn("FleetTaskPickups.list")(function* (sql: SqlClient.SqlClient) {
   const rows = yield* sql<PickupRow>`
     SELECT coordinator, repo, issue, task_id, parent_task_id, attempt, fencing, lease_until,
-      spec_json, received_at
+      spec_json, phase, thread_id, previous_thread_id, tries, reason, received_at, updated_at
     FROM fleet_task_pickups
     ORDER BY repo, issue, task_id
   `;
@@ -127,7 +224,13 @@ export const list = Effect.fn("FleetTaskPickups.list")(function* (sql: SqlClient
       fencing: row.fencing,
       leaseUntil: row.lease_until,
       spec,
+      phase: row.phase === "opened" ? "opened" : "accepted",
+      threadId: row.thread_id,
+      previousThreadId: row.previous_thread_id,
+      tries: row.tries,
+      reason: row.reason,
       receivedAt: row.received_at,
+      updatedAt: row.updated_at,
     });
   }
   return pickups;
