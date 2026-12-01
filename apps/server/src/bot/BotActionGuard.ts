@@ -27,13 +27,13 @@ const MAX_THREAD_HOPS = 32;
 type Held = Extract<BotActionDecision, { decision: "hold" }>;
 
 /** Same action text, same fingerprint. The bot's id is not in it: permits are looked up per bot. */
-const fingerprintOf = (action: BotAction): string => {
+const fingerprintOf = (action: BotAction, target: string | undefined): string => {
   const identity =
     action.kind === "shell"
       ? ["shell", action.command.trim()]
       : action.kind === "mcp"
         ? ["mcp", action.server, action.tool]
-        : ["t3-tool", action.name];
+        : ["t3-tool", action.name, target ?? null];
   return NodeCrypto.createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 };
 
@@ -148,12 +148,17 @@ const make = Effect.gen(function* () {
   });
 
   const check = Effect.fn("BotActionGuard.check")(
-    function* ({ threadId, action }: BotActionGuard.BotActionGuardInput) {
+    function* ({ threadId, action, target }: BotActionGuard.BotActionGuardInput) {
       const bot = yield* botOfThread(threadId);
       if (bot === null) return { decision: "allow" } as const;
-      const decision = classifyBotAction(action);
-      if (decision.decision === "allow") return { decision: "allow" } as const;
-      const fingerprint = fingerprintOf(action);
+      const classified = classifyBotAction(action);
+      if (classified.decision === "allow") return { decision: "allow" } as const;
+      // The record says which object it was, so the maintainer approves that one.
+      const decision =
+        target === undefined
+          ? classified
+          : { ...classified, summary: `${classified.summary} (target: ${target})` };
+      const fingerprint = fingerprintOf(action, target);
       if (yield* consumePermit(bot.id, fingerprint)) return { decision: "allow" } as const;
       const heldActionId = yield* recordHold(bot.id, threadId, decision, fingerprint);
       return {

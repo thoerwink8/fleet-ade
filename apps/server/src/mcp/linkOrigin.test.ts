@@ -1,3 +1,4 @@
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -120,7 +121,8 @@ const layerLaunches = Layer.effect(
 const layerTools = Layer.mergeAll(
   McpHttpServer.layerOrchestratorToolkit,
   McpHttpServer.layerThreadToolkit,
-  McpHttpServer.layerProjectRegistration,
+  // These tests have no bots, so nothing is held.
+  McpHttpServer.layerProjectRegistration.pipe(Layer.provide(BotActionGuard.layerAllowAll)),
 ).pipe(
   Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),

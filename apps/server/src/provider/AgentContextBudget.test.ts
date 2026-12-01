@@ -1,3 +1,4 @@
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -57,6 +58,8 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(McpProviderSessions)({}),
   Layer.mock(OrchestratorV2)({}),
   Layer.mock(PeerForwarding)({}),
+  // Only the advertised text is read here, so nothing is ever held.
+  BotActionGuard.layerAllowAll,
   Layer.mock(PeerLinkRequests)({}),
   Layer.mock(PeerLinks)({}),
   Layer.mock(PreviewBrowser)({}),

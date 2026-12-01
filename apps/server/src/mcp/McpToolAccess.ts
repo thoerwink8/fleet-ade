@@ -451,14 +451,23 @@ const linksUnavailable = new OrchestratorMcpFailure({
  * Our own tools a bot may not run without a maintainer. A bot caller gets the guard's refusal
  * as the tool's failure and the tool does nothing; every other caller goes straight through.
  */
+/** What a held tool acts on: the project it names, else the whole argument list. */
+const heldTargetOf = (params: object): string =>
+  "projectId" in params && typeof params.projectId === "string"
+    ? params.projectId
+    : JSON.stringify(params);
+
 const heldForBots = Effect.fn("McpToolAccess.heldForBots")(function* (
   guard: Context.Service.Shape<typeof BotActionGuard.BotActionGuard>,
   name: string,
+  params: object,
 ) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   if (scope.thread === undefined) return;
+  // A permit is for one project, not for the tool: the target is part of what was approved.
+  const target = heldTargetOf(params);
   const verdict = yield* guard
-    .check({ threadId: scope.thread.threadId, action: { kind: "t3-tool", name } })
+    .check({ threadId: scope.thread.threadId, action: { kind: "t3-tool", name }, target })
     .pipe(
       Effect.mapError(
         () =>
@@ -535,14 +544,18 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
   }
-  const guard = yield* BotActionGuard.BotActionGuard;
+  // Not a default allow: a toolkit with a held tool fails to build when the guard is missing.
+  const guard = yield* Effect.serviceOption(BotActionGuard.BotActionGuard);
   for (const name of BOT_HELD_T3_TOOL_NAMES) {
     const inner = handlers[name] as
       | ((params: object) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)
       | undefined;
     if (inner === undefined) continue;
+    if (Option.isNone(guard)) {
+      return yield* Effect.die(`${name} is held for bots but no BotActionGuard was provided.`);
+    }
     handlers[name] = (params: object) =>
-      heldForBots(guard, name).pipe(Effect.flatMap(() => inner(params)));
+      heldForBots(guard.value, name, params).pipe(Effect.flatMap(() => inner(params)));
   }
   return handlers as Toolkit.HandlersFrom<Tools>;
 });

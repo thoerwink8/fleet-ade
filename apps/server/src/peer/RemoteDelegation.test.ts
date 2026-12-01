@@ -1,3 +1,4 @@
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -549,7 +550,8 @@ const boxToolkitLayer = (thread: BoxThread) => {
   });
   return Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
-    McpHttpServer.layerProjectRegistration,
+    // These tests have no bots, so nothing is held.
+    McpHttpServer.layerProjectRegistration.pipe(Layer.provide(BotActionGuard.layerAllowAll)),
   ).pipe(
     Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
     Layer.provide(NodeCrypto.layer),

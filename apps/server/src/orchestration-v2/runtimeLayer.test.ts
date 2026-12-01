@@ -2,6 +2,7 @@ import { PullRequestProviderError } from "@t3tools/source-control-core/server/Pu
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -1152,6 +1153,38 @@ const layerSharedApplicationDataPlaneTest = Layer.mergeAll(
 );
 
 it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
+  it.effect("provides the real bot guard, not one that allows everything", () =>
+    Effect.gen(function* () {
+      const guard = yield* BotActionGuard.BotActionGuard;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-bot-guard-thread");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-bot-guard-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId: ProjectId.make("runtime-bot-guard-project"),
+        title: "Bot guard",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.commander.mark",
+        commandId: CommandId.make("runtime-bot-guard-mark"),
+        threadId,
+      });
+      const verdict = yield* guard.check({
+        threadId,
+        action: { kind: "shell", command: "git push --force origin main" },
+      });
+      assert.equal(verdict.decision, "hold");
+    }),
+  );
+
   it.effect("marks a concurrency-blocked run until its slot is released", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
