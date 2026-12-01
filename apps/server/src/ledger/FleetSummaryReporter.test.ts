@@ -2261,6 +2261,43 @@ it.effect.each([
     ),
 );
 
+// quarantine: #105 a subtask thread that has not started its first turn (shell idle) is reported completed and released
+it.effect.fails(
+  "a freshly opened subtask thread whose shell is idle is not reported as finished",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("subtask-fresh-idle");
+        const fixture = yield* finishingFixture(
+          "file:subtask-fresh-idle?mode=memory&cache=shared",
+          threadId,
+          "idle",
+        );
+        const context = yield* fixture.build();
+        const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+        yield* reporter.trackTask(
+          threadId,
+          {
+            fleetId: "coordinator",
+            repo: "example/one",
+            issue: 7,
+            taskId: "subtask",
+            attempt: 1,
+            fencing: "1",
+          },
+          { subtask: true },
+        );
+        yield* TestClock.adjust("15 seconds");
+        // The executor registers the lease before it creates the thread, and a new thread
+        // reads `idle` until its first turn starts. Nothing has run, so nothing may be
+        // reported as completed and the lease must stay.
+        const tools = (yield* Ref.get(fixture.calls)).map((call) => call.tool);
+        expect(tools).not.toContain("fleet_report_status");
+        expect(tools).not.toContain("fleet_release");
+      }),
+    ),
+);
+
 it.effect("a stale terminal report marks the subtask lost and never releases it", () =>
   Effect.scoped(
     Effect.gen(function* () {
