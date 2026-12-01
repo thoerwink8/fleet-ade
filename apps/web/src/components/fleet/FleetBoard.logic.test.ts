@@ -10,6 +10,10 @@ import {
   fleetStaleReason,
   fleetStatusAge,
   fleetStatusCounts,
+  fleetTaskActions,
+  fleetTaskAttemptText,
+  fleetTaskLocationText,
+  fleetTaskStateText,
   groupFleetRows,
 } from "./FleetBoard.logic.ts";
 
@@ -160,7 +164,7 @@ it("formats reasons, ages and machine names", () => {
   );
   expect(fleetStaleReason({ stale: false, staleReason: "lease lost" })).toBeNull();
   expect(fleetStaleReason({ stale: true, staleReason: "awaiting machine" })).toBe(
-    "等机器 · 没有可用的执行机",
+    "出错了 · 等空位，没有能接手的电脑",
   );
   expect(fleetStaleReason({ stale: true, staleReason: "redispatch cap reached" })).toBe(
     "重试到头 · 不再自动重派",
@@ -170,4 +174,393 @@ it("formats reasons, ages and machine names", () => {
   expect(fleetStatusAge(at, now, true)).toBe("状态截至 2 分钟前");
   expect(fleetStatusAge(at, now, false)).toBe("2 分钟前");
   expect(fleetStatusAge("not-a-date", now, true)).toBe("");
+});
+
+const subtask = (input: Partial<FleetSummaryRow> = {}) =>
+  row({
+    repo: "owner/repo",
+    issue: 105,
+    taskId: "child",
+    parentTaskId: "root",
+    attempt: 2,
+    taskStatus: "working",
+    ...input,
+  });
+const connected = { coordinatorConnected: true, canOperate: true, machineConnected: true };
+const stop = { kind: "stop", label: "停止", enabled: true };
+const redispatch = { kind: "redispatch", label: "重派", enabled: true };
+const open = { kind: "open-session", label: "打开会话", enabled: true, threadId: "thread" };
+const stopping = { kind: "stop", label: "正在停止", enabled: false, disabledReason: "正在停止" };
+
+it.each([
+  {
+    name: "R",
+    row: subtask(),
+    signals: {},
+    badge: "运行中",
+    reason: null,
+    board: [],
+    detail: [open, stop],
+  },
+  {
+    name: "P1",
+    row: subtask({ reason: "awaiting pickup", threadId: undefined }),
+    signals: {},
+    badge: "运行中",
+    reason: "已交给 甲电脑，等它接手",
+    board: [],
+    detail: [{ ...open, threadId: "fleet:owner/repo:105:child:a2" }, stop],
+  },
+  {
+    name: "needsYou",
+    row: subtask({ needsYou: true, phase: "stuck", reason: "waiting:command" }),
+    signals: {},
+    badge: "等你处理",
+    reason: "等你批准命令",
+    board: [{ ...open, kind: "handle", label: "去处理" }],
+    detail: [open, stop],
+  },
+  {
+    name: "stopping",
+    row: subtask(),
+    signals: { stopping: true },
+    badge: "运行中",
+    reason: "正在停止",
+    board: [],
+    detail: [stopping],
+  },
+  {
+    name: "C",
+    row: subtask({ taskStatus: "cancelled", needsYou: true }),
+    signals: {},
+    badge: "已停止",
+    reason: null,
+    board: [redispatch],
+    detail: [redispatch, open],
+  },
+  {
+    name: "P0 lease lost",
+    row: subtask({ stale: true, staleReason: "lease lost", needsYou: true }),
+    signals: {},
+    badge: "出错了",
+    reason: "甲电脑 已不在处理这一步",
+    board: [redispatch],
+    detail: [redispatch, open],
+  },
+  {
+    name: "P0 missed pickup",
+    row: subtask({ reason: "awaiting pickup", threadId: undefined }),
+    signals: { pickupExpired: true },
+    badge: "出错了",
+    reason: "甲电脑 没接手",
+    board: [redispatch],
+    detail: [redispatch],
+  },
+  {
+    name: "no computer",
+    row: subtask({ stale: true, staleReason: "awaiting machine", threadId: undefined }),
+    signals: {},
+    badge: "出错了",
+    reason: "等空位，没有能接手的电脑",
+    board: [redispatch],
+    detail: [redispatch],
+  },
+  {
+    name: "no computer with a session",
+    row: subtask({ stale: true, staleReason: "awaiting machine" }),
+    signals: {},
+    badge: "出错了",
+    reason: "等空位，没有能接手的电脑",
+    board: [redispatch],
+    detail: [redispatch],
+  },
+  {
+    name: "unexpired pickup on a running task",
+    row: subtask(),
+    signals: { pickupExpired: true },
+    badge: "运行中",
+    reason: null,
+    board: [],
+    detail: [open, stop],
+  },
+  {
+    name: "legacy done",
+    row: row({ phase: "done" }),
+    signals: {},
+    badge: "已完成",
+    reason: null,
+    board: [],
+    detail: [open],
+  },
+  {
+    name: "legacy stuck",
+    row: row({ phase: "stuck", reason: "tests failed\nlog" }),
+    signals: {},
+    badge: "出错了",
+    reason: "tests failed",
+    board: [],
+    detail: [open],
+  },
+  {
+    name: "legacy stopping",
+    row: row({}),
+    signals: { stopping: true },
+    badge: "运行中",
+    reason: "正在停止",
+    board: [],
+    detail: [],
+  },
+  {
+    name: "pickup without a parent task",
+    row: row({
+      reason: "awaiting pickup",
+      threadId: undefined,
+      repo: "owner/repo",
+      issue: 105,
+      taskId: "child",
+      attempt: 2,
+    }),
+    signals: {},
+    badge: "运行中",
+    reason: "已交给 甲电脑，等它接手",
+    board: [],
+    detail: [],
+  },
+  {
+    name: "pickup without a repo",
+    row: subtask({ reason: "awaiting pickup", threadId: undefined, repo: undefined }),
+    signals: {},
+    badge: "运行中",
+    reason: "已交给 甲电脑，等它接手",
+    board: [],
+    detail: [stop],
+  },
+  {
+    name: "pickup without an issue",
+    row: subtask({ reason: "awaiting pickup", threadId: undefined, issue: undefined }),
+    signals: {},
+    badge: "运行中",
+    reason: "已交给 甲电脑，等它接手",
+    board: [],
+    detail: [stop],
+  },
+  {
+    name: "pickup without a task id",
+    row: subtask({ reason: "awaiting pickup", threadId: undefined, taskId: undefined }),
+    signals: {},
+    badge: "运行中",
+    reason: "已交给 甲电脑，等它接手",
+    board: [],
+    detail: [stop],
+  },
+  {
+    name: "pickup without an attempt",
+    row: subtask({ reason: "awaiting pickup", threadId: undefined, attempt: undefined }),
+    signals: {},
+    badge: "运行中",
+    reason: "已交给 甲电脑，等它接手",
+    board: [],
+    detail: [stop],
+  },
+  {
+    name: "running without a pickup reason keeps no invented thread",
+    row: subtask({ threadId: undefined }),
+    signals: {},
+    badge: "运行中",
+    reason: null,
+    board: [],
+    detail: [stop],
+  },
+  {
+    name: "X failed",
+    row: subtask({ taskStatus: "failed", phase: "done" }),
+    signals: {},
+    badge: "出错了",
+    reason: "失败了（第 2 次）",
+    board: [redispatch],
+    detail: [redispatch, open],
+  },
+  {
+    name: "X diverged",
+    row: subtask({ taskStatus: "interrupted", phase: "done" }),
+    signals: { pickupFailure: "diverged" as const },
+    badge: "出错了",
+    reason: "分支和远端分叉",
+    board: [redispatch],
+    detail: [redispatch, open],
+  },
+  {
+    name: "X unreadable",
+    row: subtask({ taskStatus: "failed", phase: "done" }),
+    signals: { pickupFailure: "unreadable" as const },
+    badge: "出错了",
+    reason: "读不到远端",
+    board: [redispatch],
+    detail: [redispatch, open],
+  },
+  {
+    name: "X interrupted without a pickup reason",
+    row: subtask({ taskStatus: "interrupted", phase: "done" }),
+    signals: {},
+    badge: "出错了",
+    reason: "失败了（第 2 次）",
+    board: [redispatch],
+    detail: [redispatch, open],
+  },
+  {
+    name: "X failed on a later attempt",
+    row: subtask({ taskStatus: "failed", phase: "done", attempt: 5 }),
+    signals: {},
+    badge: "出错了",
+    reason: "失败了（第 5 次）",
+    board: [redispatch],
+    detail: [redispatch, open],
+  },
+  {
+    name: "X failed without an attempt",
+    row: subtask({ taskStatus: "failed", phase: "done", attempt: undefined }),
+    signals: {},
+    badge: "出错了",
+    reason: null,
+    board: [redispatch],
+    detail: [redispatch, open],
+  },
+  {
+    name: "parent chain ended",
+    row: subtask({ stale: true, staleReason: "lease lost" }),
+    signals: { controlResult: { outcome: "refused", reason: "parent-ended" } as const },
+    badge: "出错了",
+    reason: "父活已结束",
+    board: [],
+    detail: [],
+  },
+  {
+    name: "D",
+    row: subtask({ taskStatus: "completed", phase: "working" }),
+    signals: {},
+    badge: "已完成",
+    reason: null,
+    board: [],
+    detail: [open],
+  },
+  {
+    name: "legacy session",
+    row: row({ needsYou: true, phase: "stuck", reason: "waiting:command" }),
+    signals: {},
+    badge: "等你处理",
+    reason: "等你批准命令",
+    board: [{ ...open, kind: "handle", label: "去处理" }],
+    detail: [open],
+  },
+])("presents $name on the fleet board", ({ row, signals, badge, reason, board, detail }) => {
+  expect(fleetTaskStateText(row, { machineName: "甲电脑", ...signals })).toEqual({ badge, reason });
+  expect(fleetTaskActions(row, { ...connected, ...signals })).toEqual({ board, detail });
+});
+
+it.each([
+  {
+    name: "coordinator disconnected",
+    signals: { coordinatorConnected: false, canOperate: false },
+    expected: { ...stop, enabled: false, disabledReason: "没连上协调者", replacement: "去连接" },
+  },
+  {
+    name: "no operate permission",
+    signals: { canOperate: false },
+    expected: { ...stop, enabled: false, disabledReason: "没有操作权限", replacement: "去连接" },
+  },
+  { name: "stopping", signals: { stopping: true }, expected: stopping },
+  {
+    name: "refused:not-coordinator",
+    signals: { controlResult: { outcome: "refused", reason: "not-coordinator" } as const },
+    expected: { ...stop, enabled: false, disabledReason: "协调者换了，交回后再操作" },
+  },
+])("gates task control: $name", ({ name, signals, expected }) => {
+  expect(fleetTaskActions(subtask(), { ...connected, ...signals }).detail).toEqual(
+    name === "stopping" ? [expected] : [open, expected],
+  );
+  if (name !== "stopping") {
+    const unavailable = { ...expected, kind: "redispatch", label: "重派" };
+    expect(
+      fleetTaskActions(subtask({ taskStatus: "cancelled" }), { ...connected, ...signals }),
+    ).toEqual({
+      board: [unavailable],
+      detail: [unavailable, open],
+    });
+  }
+});
+
+it("keeps coordinator controls available when only the session's computer is disconnected", () => {
+  expect(
+    fleetTaskActions(subtask({ needsYou: true }), { ...connected, machineConnected: false }),
+  ).toEqual({
+    board: [],
+    detail: [{ ...open, enabled: false, disabledReason: "没连上这台电脑" }, stop],
+  });
+});
+
+it.each([
+  { name: "assigned", row: subtask(), attempt: "第 2 次", location: "在 甲电脑" },
+  { name: "legacy", row: row({}), attempt: null, location: "在 甲电脑" },
+  {
+    name: "legacy with an attempt",
+    row: row({ attempt: 2 }),
+    attempt: null,
+    location: "在 甲电脑",
+  },
+  {
+    name: "subtask without an attempt",
+    row: subtask({ attempt: undefined }),
+    attempt: null,
+    location: "在 甲电脑",
+  },
+  {
+    name: "later attempt",
+    row: subtask({ attempt: 7 }),
+    attempt: "第 7 次",
+    location: "在 甲电脑",
+  },
+  {
+    name: "unplaced",
+    row: subtask({ stale: true, staleReason: "awaiting machine" }),
+    attempt: "第 2 次",
+    location: null,
+  },
+])("formats drawer details: $name", ({ row, attempt, location }) => {
+  expect(fleetTaskAttemptText(row)).toBe(attempt);
+  expect(fleetTaskLocationText(row, "甲电脑")).toBe(location);
+});
+
+it("names an unnamed computer in the pickup wording", () => {
+  expect(
+    fleetTaskStateText(subtask({ reason: "awaiting pickup", threadId: undefined })).reason,
+  ).toBe("已交给 未命名电脑，等它接手");
+});
+
+it("keeps controls unavailable until coordinator permissions are known", () => {
+  expect(fleetTaskActions(subtask(), {}).detail).toEqual([
+    open,
+    { ...stop, enabled: false, disabledReason: "没连上协调者", replacement: "去连接" },
+  ]);
+});
+
+it("shows stopping while disconnected instead of offering a second action", () => {
+  expect(
+    fleetTaskActions(subtask(), { ...connected, coordinatorConnected: false, stopping: true })
+      .detail,
+  ).toEqual([stopping]);
+});
+
+it("shows the assigned computer for a task awaiting pickup", () => {
+  expect(
+    fleetTaskLocationText(subtask({ reason: "awaiting pickup", threadId: undefined }), "甲电脑"),
+  ).toBe("在 甲电脑");
+});
+
+it("does not invent a session for a legacy row without a thread", () => {
+  expect(
+    fleetTaskActions(
+      row({ repo: "owner/repo", issue: 105, taskId: "root", attempt: 2, threadId: undefined }),
+      connected,
+    ),
+  ).toEqual({ board: [], detail: [] });
 });
