@@ -8,12 +8,26 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type OrchestrationV2ServerCommand,
+} from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import * as FleetSummaryReporter from "./FleetSummaryReporter.ts";
 import * as FleetTaskExecutor from "./FleetTaskExecutor.ts";
 import * as FleetRedispatch from "./FleetRedispatch.ts";
 import * as FleetTaskPickups from "./FleetTaskPickups.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SessionOpening from "../pipeline/sessionOpening.ts";
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { SessionOpener } from "../pipeline/sessionOpening.ts";
@@ -23,6 +37,27 @@ import {
   makeFakeWorktreeGit,
   type FakeWorktreeGit,
 } from "../pipeline/worktreeGit.testkit.ts";
+
+const crashInstanceId = ProviderInstanceId.make("instance-1");
+const crashAdapter = {
+  instanceId: crashInstanceId,
+  driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: () => Effect.die("No provider process needed for the crash window test"),
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+
+const crashDatabaseLayer = SqlitePersistence.layerMemory;
+const crashHarnessLayer = Layer.mergeAll(
+  crashDatabaseLayer,
+  ProjectionStore.layer.pipe(Layer.provide(crashDatabaseLayer)),
+  EffectOutbox.layer.pipe(Layer.provide(crashDatabaseLayer)),
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "fleet-executor-crash" },
+    ProviderAdapterRegistry.layerFromAdapters([crashAdapter]),
+    { databaseLayer: crashDatabaseLayer, runEffectWorker: false },
+  ),
+);
 
 const assignment = {
   coordinator: "coordinator",
@@ -257,7 +292,6 @@ it.effect("a diverged worktree counts a try with its reason and never opens a se
     }).pipe(Effect.provide(executorLayer(":memory:", events, fake)));
   }),
 );
-
 const workerExecutorLayer = (polls: Ref.Ref<number>) =>
   Layer.mergeAll(
     Layer.succeed(FleetTaskExecutor.FleetTaskExecutor, {
@@ -296,4 +330,85 @@ it.effect("the polling worker polls at the configured interval while the switch 
     yield* TestClock.adjust("8 seconds");
     expect(yield* Ref.get(polls)).toBe(2);
   }),
+);
+
+it.effect(
+  "a crash before markOpened replays the same command ids and never duplicates the session",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+      const dispatchResults = yield* Ref.make<
+        ReadonlyArray<Orchestrator.OrchestratorV2DispatchResult>
+      >([]);
+      const spied: Orchestrator.OrchestratorV2["Service"] = {
+        ...orchestrator,
+        dispatch: (command) =>
+          Ref.update(dispatched, (items) => [...items, command]).pipe(
+            Effect.andThen(
+              orchestrator
+                .dispatch(command)
+                .pipe(
+                  Effect.tap((result) =>
+                    Ref.update(dispatchResults, (items) => [...items, result]),
+                  ),
+                ),
+            ),
+          ),
+      };
+      const openLayer = SessionOpening.liveOpener.pipe(
+        Layer.provide(Layer.succeed(Orchestrator.OrchestratorV2, spied)),
+      );
+      const fake = unpushedFixture();
+
+      // The test shares one in-memory database for pickups and the orchestrator;
+      // production splits them, but the receipt dedupe under test lives entirely
+      // in the orchestration database either way.
+      yield* FleetTaskPickups.migrate;
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+      const executor = yield* FleetTaskExecutor.FleetTaskExecutor.pipe(
+        Effect.provide(
+          FleetTaskExecutor.layer.pipe(
+            Layer.provideMerge(reporterLayer([])),
+            Layer.provideMerge(projectsLayer),
+            Layer.provideMerge(gitLayer(fake, [])),
+            Layer.provideMerge(fakeWorktreeDriverLayer(fake)),
+            Layer.provideMerge(openLayer),
+          ),
+        ),
+      );
+
+      yield* executor.poll();
+      expect((yield* Ref.get(dispatched)).length).toBe(2);
+
+      // The first poll pushed nothing in this fixture; the reuse path needs the
+      // branch's remote head to match its local tip, or re-preparation rejects.
+      const pushedSha = "e02f4d147eac462e561f60c47c7d1b1e222acb89";
+      fake.remoteHeads.set(branch, pushedSha);
+      fake.localShas.set(branch, pushedSha);
+
+      // Simulate the crash: opener succeeded, markOpened never ran.
+      yield* sql`UPDATE fleet_task_pickups SET phase = 'accepted', thread_id = NULL`;
+      yield* executor.poll();
+
+      const commands = yield* Ref.get(dispatched);
+      const creates = commands.filter((command) => command.type === "thread.create");
+      const messages = commands.filter((command) => command.type === "message.dispatch");
+      expect(creates).toHaveLength(2);
+      expect(creates[0]?.commandId).toBe(creates[1]?.commandId);
+      expect(creates[0]?.commandId).toBe(`pipeline:create:${threadId}`);
+      expect(messages).toHaveLength(2);
+      expect(messages[0]?.commandId).toBe(messages[1]?.commandId);
+
+      // The replays deduplicated at the command receipt: the orchestrator itself
+      // reports both retried commands as replays instead of re-committing events.
+      const results = yield* Ref.get(dispatchResults);
+      expect(results).toHaveLength(4);
+      expect(results[2]?.replayed).toBe(true);
+      expect(results[3]?.replayed).toBe(true);
+      expect(results[0]?.replayed).toBeUndefined();
+      const rows = yield* FleetTaskPickups.list(sql);
+      expect(rows[0]).toMatchObject({ phase: "opened", threadId, tries: 0 });
+    }).pipe(Effect.provide(crashHarnessLayer)),
 );
