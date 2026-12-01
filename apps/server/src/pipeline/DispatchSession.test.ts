@@ -246,6 +246,7 @@ describe("fleet lease binding", () => {
       untrack: () => Effect.void,
       handle: () => Effect.void,
       heartbeatNow: () => Effect.void,
+      subtaskLeases: () => Effect.succeed([]),
       start: () => Effect.void,
     });
     return run(

@@ -103,6 +103,17 @@ interface TrackedTask {
 
 const keyFor = (threadId: string, coordinator: string) => `${threadId}\n${coordinator}`;
 
+/** One live subtask registration; `lost` means its lease is gone and its session must stop. */
+export interface SubtaskLease {
+  readonly threadId: ThreadId;
+  readonly coordinator: EnvironmentId;
+  readonly repo: string;
+  readonly issue: number;
+  readonly taskId: string;
+  readonly attempt: number;
+  readonly lost: boolean;
+}
+
 /** Reports registered local shells to their coordinators; failed sends remain pending. */
 export class FleetSummaryReporter extends Context.Service<
   FleetSummaryReporter,
@@ -143,6 +154,12 @@ export class FleetSummaryReporter extends Context.Service<
     readonly untrack: (threadId: ThreadId) => Effect.Effect<void>;
     readonly handle: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
     readonly heartbeatNow: () => Effect.Effect<void>;
+    /**
+     * Every subtask registration not yet tombstoned, read from memory. Each lost
+     * flag was written to the ledger before the memory was updated, so a lease
+     * seen lost here is lost after a restart too.
+     */
+    readonly subtaskLeases: () => Effect.Effect<ReadonlyArray<SubtaskLease>>;
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
   }
 >()("t3/ledger/FleetSummaryReporter") {}
@@ -551,7 +568,9 @@ const make = Effect.gen(function* () {
       return;
     }
     if (entry.kind === "task" && phaseFromSessionRun(shell.status) === "done" && !entry.released) {
-      const finishing = entry.finishing ? entry : { ...entry, finishing: true, lost: false };
+      const finishing = entry.finishing
+        ? entry
+        : { ...entry, finishing: true, lost: entry.subtask === true && entry.lost === true };
       if (finishing !== entry) {
         yield* persist(finishing);
         yield* Ref.update(tracked, (current) => new Map(current).set(key, finishing));
@@ -942,6 +961,30 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const subtaskLeases: FleetSummaryReporter["Service"]["subtaskLeases"] = () =>
+    Effect.map(Ref.get(tracked), (items) =>
+      [...items.values()].flatMap((entry) =>
+        entry.subtask === true &&
+        !entry.deleting &&
+        entry.repo !== undefined &&
+        entry.issue !== undefined &&
+        entry.taskId !== undefined &&
+        entry.attempt !== undefined
+          ? [
+              {
+                threadId: entry.threadId,
+                coordinator: entry.coordinator,
+                repo: entry.repo,
+                issue: entry.issue,
+                taskId: entry.taskId,
+                attempt: entry.attempt,
+                lost: entry.lost === true,
+              },
+            ]
+          : [],
+      ),
+    );
+
   let sequence = 0;
   const heartbeatNow = () =>
     sendLane.withPermits(1)(
@@ -1190,6 +1233,7 @@ const make = Effect.gen(function* () {
     untrack,
     handle,
     heartbeatNow,
+    subtaskLeases,
     start,
   });
 });

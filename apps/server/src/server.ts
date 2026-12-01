@@ -560,6 +560,7 @@ const layerFleetRedispatchConfig = Layer.succeed(FleetRedispatch.FleetRedispatch
 const layerFleetTaskExecutor = FleetTaskExecutor.layerWorker.pipe(
   Layer.provideMerge(FleetTaskExecutor.layer),
   Layer.provide(liveOpener),
+  Layer.provide(ProjectionStoreV2.layer),
   // Pickup rows live in the ledger database the reporter writes them into.
   Layer.provide(LedgerDb.layer),
   Layer.provide(layerFleetRedispatchConfig),

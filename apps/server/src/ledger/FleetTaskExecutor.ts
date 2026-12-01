@@ -1,9 +1,10 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Semaphore from "effect/Semaphore";
 import * as SqlError from "effect/sql/SqlError";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -12,6 +13,8 @@ import * as FleetTaskPickups from "./FleetTaskPickups.ts";
 import * as FleetRedispatch from "./FleetRedispatch.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { SessionOpener, projectForRepository } from "../pipeline/sessionOpening.ts";
 import { parseWorktreeCheckouts, prepareTaskWorktree } from "../pipeline/taskWorktree.ts";
@@ -32,19 +35,29 @@ const threadIdFor = (pickup: {
 }): ThreadId =>
   ThreadId.make(`fleet:${pickup.repo}:${pickup.issue}:${pickup.taskId}:a${pickup.attempt}`);
 
+const LEASE_LOST_REASON = "租约已丢失";
+
+/** Failed stop rounds after which every round also force-stops the thread. */
+const FORCE_STOP_AFTER_ROUNDS = 3;
+
+const sameTask = (
+  a: { readonly repo: string; readonly issue: number; readonly taskId: string },
+  b: { readonly repo: string; readonly issue: number; readonly taskId: string },
+) => a.repo === b.repo && a.issue === b.issue && a.taskId === b.taskId;
+
 const instructions = (branch: string, message: string) =>
   `工作分支 \`${branch}\`；每次提交后 \`git push origin HEAD:${branch}\`；不许 \`--force\`，不开 PR；被拒先 \`git pull --ff-only\`，还推不上就停下说明。\n\n${message}`;
 
 /**
  * Picks up subtask assignments left in `fleet_task_pickups` by the heartbeat.
- * The loop reads the table itself instead of riding the reporter's send lane: a
- * synchronous wait inside that lane would deadlock the renewals this pickup
- * depends on. The same loop serves live receipts and restart recovery.
+ * It reads the table itself, not through the reporter's send lane: waiting there
+ * would deadlock the renewals pickup depends on. Each round first stops sessions
+ * whose lease is lost or attempt replaced, under one lock.
  */
 export class FleetTaskExecutor extends Context.Service<
   FleetTaskExecutor,
   {
-    /** One pass over every `accepted` pickup row. Rows are taken one at a time. */
+    /** One reconcile pass, then one pass over every `accepted` pickup row, one at a time. */
     readonly poll: () => Effect.Effect<void, SqlError.SqlError>;
   }
 >()("t3/ledger/FleetTaskExecutor") {}
@@ -56,6 +69,86 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const git = yield* GitWorkflowService.GitWorkflowService;
   const driver = yield* GitVcsDriver.GitVcsDriver;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const lane = yield* Semaphore.make(1);
+  // Failed stops per thread, kept until the session is confirmed down.
+  const stopFailures = new Map<string, { readonly rounds: number; readonly failure: string }>();
+
+  /** True only once the session is confirmed not running; every other answer is retried. */
+  const ensureDown = Effect.fn("FleetTaskExecutor.ensureDown")(function* (id: ThreadId) {
+    const previous = stopFailures.get(id);
+    const rounds = previous?.rounds ?? 0;
+    const failure = yield* Effect.gen(function* () {
+      const shell = yield* projections.getThreadShell(id);
+      if (shell === null) return undefined;
+      const result = yield* threadManagement.interruptThread({
+        projectId: shell.projectId,
+        threadId: id,
+        commandId: CommandId.make(`fleet-lease-stop:${id}:${rounds}`),
+        reason:
+          previous === undefined
+            ? LEASE_LOST_REASON
+            : `${LEASE_LOST_REASON}；停会话失败：${previous.failure}`,
+      });
+      return result.type === "interrupt_requested" ? "已请求中断，会话还没停下" : undefined;
+    }).pipe(Effect.catch((error) => Effect.succeed(error.message)));
+    if (failure === undefined) {
+      stopFailures.delete(id);
+      return true;
+    }
+    stopFailures.set(id, { rounds: rounds + 1, failure });
+    yield* Effect.logWarning("fleet.executor.stop-failed", {
+      threadId: id,
+      rounds: rounds + 1,
+      failure,
+    });
+    if (rounds + 1 >= FORCE_STOP_AFTER_ROUNDS) {
+      yield* threadManagement.forceStopThread({ threadId: id }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("fleet.executor.force-stop-failed", {
+            threadId: id,
+            failure: error.message,
+          }),
+        ),
+      );
+    }
+    return false;
+  });
+
+  /**
+   * Marks the rows of lost leases stopped, then stops and untracks every
+   * registration that is lost or replaced.
+   */
+  const reconcileLeases = Effect.fn("FleetTaskExecutor.reconcileLeases")(function* () {
+    const leases = yield* reporter.subtaskLeases();
+    for (const lease of leases) {
+      if (!lease.lost) continue;
+      yield* FleetTaskPickups.markStopped(sql, {
+        repo: lease.repo,
+        issue: lease.issue,
+        taskId: lease.taskId,
+        attempt: lease.attempt,
+        reason: LEASE_LOST_REASON,
+      });
+    }
+    const rows = yield* FleetTaskPickups.list(sql);
+    for (const lease of leases) {
+      const row = rows.find((candidate) => sameTask(candidate, lease));
+      const retired =
+        lease.lost ||
+        (row !== undefined &&
+          (row.attempt > lease.attempt ||
+            (row.attempt === lease.attempt && (row.phase === "stopped" || row.phase === "lost"))));
+      if (!retired) continue;
+      if (yield* ensureDown(lease.threadId)) yield* reporter.untrack(lease.threadId);
+    }
+  });
+
+  const leasesOf = (row: FleetTaskPickups.FleetTaskPickup) =>
+    Effect.map(reporter.subtaskLeases(), (leases) =>
+      leases.filter((lease) => sameTask(lease, row)),
+    );
 
   const retry = (
     pickup: FleetTaskPickups.FleetTaskPickup,
@@ -106,6 +199,9 @@ const make = Effect.gen(function* () {
   const pickup = Effect.fn("FleetTaskExecutor.pickup")(function* (
     row: FleetTaskPickups.FleetTaskPickup,
   ) {
+    // An older attempt of this task still registered means its session may still
+    // run; the next round tries again once the reconcile has confirmed it down.
+    if ((yield* leasesOf(row)).some((lease) => lease.attempt < row.attempt)) return;
     // Registration first and durable: the lease renews while the worktree is
     // prepared, and a crash anywhere below reconciles on the next pass. The
     // heartbeat right after return starts the renewal clock now, not at the
@@ -129,6 +225,11 @@ const make = Effect.gen(function* () {
         row.phase === "reporting-failed" ? "failed" : "interrupted",
         row.reason ?? "",
       );
+    }
+    // The heartbeat is where a lost lease becomes visible; nothing is built for it.
+    if ((yield* leasesOf(row)).some((lease) => lease.attempt === row.attempt && lease.lost)) {
+      yield* FleetTaskPickups.markStopped(sql, { ...row, reason: LEASE_LOST_REASON });
+      return;
     }
     if (row.spec === null) return yield* retry(row, "no-spec");
     const parsed = parseRepo(row.repo);
@@ -201,36 +302,48 @@ const make = Effect.gen(function* () {
         row,
         `开会话失败：${Cause.prettyErrors(opened.cause)[0]?.message ?? "未知错误"}`,
       );
-    yield* FleetTaskPickups.markOpened(sql, {
+    const applied = yield* FleetTaskPickups.markOpened(sql, {
       repo: row.repo,
       issue: row.issue,
       taskId: row.taskId,
       attempt: row.attempt,
       threadId: threadIdFor(row),
     });
+    // The session is up either way. A row that moved on meanwhile (a newer
+    // attempt) or a lease lost during the open makes it one to stop right now.
+    if (
+      !applied ||
+      (yield* leasesOf(row)).some((lease) => lease.attempt === row.attempt && lease.lost)
+    )
+      yield* reconcileLeases();
   });
 
   const poll: FleetTaskExecutor["Service"]["poll"] = Effect.fn("FleetTaskExecutor.poll")(
     function* () {
-      const rows = yield* FleetTaskPickups.list(sql);
-      for (const row of rows) {
-        if (
-          row.phase !== "accepted" &&
-          row.phase !== "reporting-failed" &&
-          row.phase !== "reporting-interrupted"
-        )
-          continue;
-        yield* pickup(row).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("fleet.executor.pickup-failed", {
-              repo: row.repo,
-              issue: row.issue,
-              taskId: row.taskId,
-              cause: Cause.pretty(cause),
-            }),
-          ),
-        );
-      }
+      yield* lane.withPermits(1)(
+        Effect.gen(function* () {
+          yield* reconcileLeases();
+          const rows = yield* FleetTaskPickups.list(sql);
+          for (const row of rows) {
+            if (
+              row.phase !== "accepted" &&
+              row.phase !== "reporting-failed" &&
+              row.phase !== "reporting-interrupted"
+            )
+              continue;
+            yield* pickup(row).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("fleet.executor.pickup-failed", {
+                  repo: row.repo,
+                  issue: row.issue,
+                  taskId: row.taskId,
+                  cause: Cause.pretty(cause),
+                }),
+              ),
+            );
+          }
+        }),
+      );
     },
   );
 
