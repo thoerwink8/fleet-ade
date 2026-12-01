@@ -2190,6 +2190,7 @@ const finishingFixture = (
     return {
       build,
       calls,
+      shells,
       statusOutcome,
       failRelease,
       firstSummaryUpsert,
@@ -3313,4 +3314,148 @@ it.effect("a real peer not-coordinator refusal freezes the subtask deadline", ()
       ).toEqual([{ deleting: 0 }]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const seedRegistration = (
+  observer: NodeSqlite.DatabaseSync,
+  row: {
+    readonly threadId: string;
+    readonly taskId: string;
+    readonly deleting: number;
+    readonly subtask: 0 | 1;
+    readonly attempt?: number;
+  },
+) =>
+  observer
+    .prepare(
+      `INSERT INTO fleet_summary_registrations
+        (thread_id, kind, coordinator, repo, issue, task_id, sent, deleting, attempt, fencing, subtask, status_reported)
+       VALUES (?, 'task', 'coordinator', 'example/one', 7, ?, NULL, ?, ?, 'fence', ?, 0)`,
+    )
+    .run(row.threadId, row.taskId, row.deleting, row.attempt ?? 2, row.subtask);
+
+const readDeleting = (filename: string, threadId: string) => {
+  const observer = new NodeSqlite.DatabaseSync(filename, { readOnly: true });
+  const rows = observer
+    .prepare("SELECT deleting FROM fleet_summary_registrations WHERE thread_id = ?")
+    .all(threadId) as unknown as ReadonlyArray<{ deleting: number }>;
+  observer.close();
+  return rows.map((row) => row.deleting);
+};
+
+it.effect(
+  "subtaskLeases lists live subtask registrations from the ledger, lost ones included",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-subtask-leases-" });
+        const filename = path.join(directory, "ledger.sqlite");
+        const fixture = yield* finishingFixture(filename, ThreadId.make("unused"));
+        // The first build creates the table; the rows land before the restart.
+        yield* Effect.scoped(fixture.build());
+        const observer = new NodeSqlite.DatabaseSync(filename);
+        seedRegistration(observer, { threadId: "live", taskId: "t-live", deleting: 0, subtask: 1 });
+        seedRegistration(observer, { threadId: "lost", taskId: "t-lost", deleting: 2, subtask: 1 });
+        seedRegistration(observer, {
+          threadId: "lost-finishing",
+          taskId: "t-lost-finishing",
+          deleting: 7,
+          subtask: 1,
+        });
+        seedRegistration(observer, {
+          threadId: "tombstoned",
+          taskId: "t-gone",
+          deleting: 1,
+          subtask: 1,
+        });
+        seedRegistration(observer, { threadId: "root", taskId: "t-root", deleting: 2, subtask: 0 });
+        observer.close();
+
+        const reporter = Context.get(
+          yield* fixture.build(),
+          FleetSummaryReporter.FleetSummaryReporter,
+        );
+        const leases = yield* reporter.subtaskLeases();
+        expect(leases.toSorted((a, b) => a.threadId.localeCompare(b.threadId))).toEqual([
+          {
+            threadId: "live",
+            coordinator: "coordinator",
+            repo: "example/one",
+            issue: 7,
+            taskId: "t-live",
+            attempt: 2,
+            lost: false,
+          },
+          {
+            threadId: "lost",
+            coordinator: "coordinator",
+            repo: "example/one",
+            issue: 7,
+            taskId: "t-lost",
+            attempt: 2,
+            lost: true,
+          },
+          {
+            threadId: "lost-finishing",
+            coordinator: "coordinator",
+            repo: "example/one",
+            issue: 7,
+            taskId: "t-lost-finishing",
+            attempt: 2,
+            lost: true,
+          },
+        ]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect(
+  "a lost subtask whose session ends reports nothing and stays refused; a root does not",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-lost-finish-" });
+        const filename = path.join(directory, "ledger.sqlite");
+        const subtaskThread = ThreadId.make("lost-subtask");
+        const rootThread = ThreadId.make("lost-root");
+        const fixture = yield* finishingFixture(filename, subtaskThread);
+        yield* Effect.scoped(fixture.build());
+        const observer = new NodeSqlite.DatabaseSync(filename);
+        seedRegistration(observer, {
+          threadId: subtaskThread,
+          taskId: "subtask",
+          deleting: 2,
+          subtask: 1,
+        });
+        seedRegistration(observer, {
+          threadId: rootThread,
+          taskId: "root",
+          deleting: 2,
+          subtask: 0,
+          attempt: 1,
+        });
+        observer.close();
+        yield* Ref.update(fixture.shells, (map) =>
+          new Map(map).set(rootThread, shell(rootThread, "completed")),
+        );
+        // Releasing the root fails, so its transitional row stays readable.
+        yield* Ref.set(fixture.failRelease, true);
+
+        const reporter = Context.get(
+          yield* fixture.build(),
+          FleetSummaryReporter.FleetSummaryReporter,
+        );
+        yield* reporter.handle(fakeEvent(subtaskThread, "run.updated"));
+        expect(finishedSubtaskCalls(yield* Ref.get(fixture.calls))).toEqual([]);
+        expect(readDeleting(filename, subtaskThread)).toEqual([7]);
+
+        yield* reporter.handle(fakeEvent(rootThread, "run.updated"));
+        expect(finishedSubtaskCalls(yield* Ref.get(fixture.calls))).toEqual(["fleet_release"]);
+        expect(readDeleting(filename, rootThread)).toEqual([4]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
 );

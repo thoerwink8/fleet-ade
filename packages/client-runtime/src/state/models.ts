@@ -1,10 +1,13 @@
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestsOf } from "../threadPullRequests.ts";
 import type {
+  BotHeldActionId,
   ThreadLinkedPullRequest,
   EnvironmentId,
   MessageId,
   OrchestrationProjectShell,
+  OrchestrationV2BotHeldActionCategory,
+  OrchestrationV2BotHeldActionTarget,
   OrchestrationV2ProviderGoal,
   OrchestrationV2RunStatus,
   OrchestrationV2ProviderFailureClass,
@@ -144,6 +147,18 @@ function threadRunStatusIsActive(status: ThreadRuntimeSummary["status"]): boolea
   );
 }
 
+/** An action a bot tried that waits for a maintainer, as the bot's thread row carries it. */
+export interface ThreadHeldAction {
+  readonly id: BotHeldActionId;
+  /** The thread the bot tried it from; the answer command goes there. */
+  readonly threadId: ThreadId;
+  readonly category: OrchestrationV2BotHeldActionCategory;
+  /** Model-facing English; a client words the `action` itself and shows this only without one. */
+  readonly summary: string;
+  readonly action?: OrchestrationV2BotHeldActionTarget;
+  readonly createdAt: string;
+}
+
 export interface EnvironmentThreadShell {
   readonly environmentId: EnvironmentId;
   readonly id: ThreadId;
@@ -166,7 +181,10 @@ export interface EnvironmentThreadShell {
   readonly blockedOnThreadWait?: boolean;
   readonly latestUserMessageAt: string | null;
   readonly latestUserAuthoredMessageAt?: string | null;
+  /** True while a request, a subagent's or a held bot action waits for approval. */
   readonly hasPendingApprovals: boolean;
+  /** The bot's pending held actions; only on its current thread, absent when there are none. */
+  readonly heldActions?: ReadonlyArray<ThreadHeldAction>;
   readonly hasPendingUserInput: boolean;
   readonly pendingUserInputAt?: string | null;
   readonly pendingSubagentRequest?: PendingSubagentRequest | null;
@@ -293,6 +311,14 @@ export function presentThreadShell(
           assistantMessageId: null,
         } satisfies ThreadRunSummary);
   const runtime = shellRuntime(thread);
+  const heldActions = (thread.heldActions ?? []).map((held): ThreadHeldAction => ({
+    id: held.id,
+    threadId: held.threadId,
+    category: held.category,
+    summary: held.summary,
+    ...(held.action === undefined ? {} : { action: held.action }),
+    createdAt: iso(held.createdAt),
+  }));
   return {
     environmentId,
     id: thread.id,
@@ -323,9 +349,11 @@ export function presentThreadShell(
       ? {}
       : { latestUserAuthoredMessageAt: nullableIso(thread.latestUserAuthoredMessageAt) }),
     hasPendingApprovals:
-      thread.pendingRuntimeRequest !== null &&
-      thread.pendingRuntimeRequest.kind !== "user_input" &&
-      thread.pendingRuntimeRequest.kind !== "auth_refresh",
+      (thread.pendingRuntimeRequest !== null &&
+        thread.pendingRuntimeRequest.kind !== "user_input" &&
+        thread.pendingRuntimeRequest.kind !== "auth_refresh") ||
+      heldActions.length > 0,
+    ...(heldActions.length === 0 ? {} : { heldActions }),
     // Async questions count too, so a thread with any open question leaves Working.
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
     pendingUserInputAt:

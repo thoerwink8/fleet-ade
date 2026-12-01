@@ -28,9 +28,15 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as CoordinatorTerm from "../ledger/coordinatorTerm.ts";
+import * as FleetClaims from "../ledger/FleetClaims.ts";
+import * as FleetRedispatch from "../ledger/FleetRedispatch.ts";
+import * as FleetTaskControl from "../ledger/FleetTaskControl.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -377,6 +383,27 @@ it.effect("approving the delete of one project allows no other", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a record keeps what the bot tried as fields, for clients that word it themselves", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const { threadId, botId } = yield* startBot("fields");
+    yield* guard.check({ threadId, action: FORCE_PUSH });
+    yield* guard.check({ threadId, action: DELETE_PROJECT, target: "project:a" });
+    yield* guard.check({
+      threadId,
+      action: { kind: "mcp", server: "stripe", tool: "create_charge_payment" },
+    });
+    assert.deepEqual(
+      (yield* heldRows(botId)).map((row) => row.action),
+      [
+        { kind: "shell", command: "git push --force origin main" },
+        { kind: "t3-tool", name: "t3_project_delete", target: "project:a" },
+        { kind: "mcp", server: "stripe", tool: "create_charge_payment" },
+      ],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("two permit spends racing on one approval commit exactly one consumed event", () =>
   Effect.gen(function* () {
     const guard = yield* BotActionGuardTag.BotActionGuard;
@@ -663,6 +690,52 @@ it.effect("a pending held action never stops a rotation or shows up as a runtime
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "the pending held actions ride the shell of the bot's current thread until answered",
+  () =>
+    Effect.gen(function* () {
+      const guard = yield* BotActionGuardTag.BotActionGuard;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, botId } = yield* startBot("shell");
+      const plain = yield* startPlainThread("shell-plain");
+      const shellOf = (id: ThreadId) => orchestrator.getThreadShell(id);
+      assert.isUndefined((yield* shellOf(threadId))?.heldActions);
+
+      const forcePush = heldIdOf(yield* guard.check({ threadId, action: FORCE_PUSH }));
+      const resetHard = heldIdOf(yield* guard.check({ threadId, action: RESET_HARD }));
+      assert.deepEqual(
+        (yield* shellOf(threadId))?.heldActions?.map((held) => held.id),
+        [forcePush, resetHard],
+      );
+      assert.isUndefined((yield* shellOf(plain))?.heldActions);
+
+      // The record belongs to the bot: after a rotation the card is on the new thread, from the old one's id.
+      const next = ThreadId.make("thread:shell-next");
+      yield* orchestrator.dispatch({
+        type: "bot.rotate-session",
+        commandId: CommandId.make("rotate-shell"),
+        botId,
+        threadId,
+        targetThreadId: next,
+        reason: "manual",
+      });
+      assert.isUndefined((yield* shellOf(threadId))?.heldActions);
+      const moved = (yield* shellOf(next))?.heldActions ?? [];
+      assert.deepEqual(
+        moved.map((held) => [held.id, held.threadId]),
+        [
+          [forcePush, threadId],
+          [resetHard, threadId],
+        ],
+      );
+
+      // Declining or approving takes a card off the shell; the answer lands on the bot, not the old thread.
+      yield* resolve(threadId, forcePush, "decline", "decline-shell");
+      yield* resolve(threadId, resetHard, "approve", "approve-shell");
+      assert.isUndefined((yield* shellOf(next))?.heldActions);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a held action does not move the thread's own activity time", () =>
   Effect.gen(function* () {
     const guard = yield* BotActionGuardTag.BotActionGuard;
@@ -790,6 +863,150 @@ it.effect("a bot calling t3_project_delete is held, the project stays, a record 
         assert.equal((yield* callDelete(botThread, "project:a")).code, "capability_denied");
       }),
     );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+/** The real fleet task toolkit on its own ledger, behind `guardLayer`. */
+const withFleetTaskTool = <A, E, R>(
+  guardLayer: Layer.Layer<BotActionGuardTag.BotActionGuard>,
+  body: Effect.Effect<A, E, R>,
+) =>
+  body.pipe(
+    Effect.provide(
+      McpHttpServer.layerFleetTasksToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(guardLayer),
+        Layer.provideMerge(FleetTaskControl.layerForTest()),
+        Layer.provide(
+          Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true }),
+        ),
+        Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(
+          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("coordinator")),
+          }),
+        ),
+      ),
+    ),
+  );
+
+const seedFleetRoot = Effect.gen(function* () {
+  const terms = yield* CoordinatorTerm.CoordinatorTerm;
+  const claims = yield* FleetClaims.FleetClaims;
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO repos (owner, name) VALUES ('example', 'one')`;
+  yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 1, "coordinator");
+  yield* claims.claim(
+    { sessionId: "machine-a", environmentId: "machine-a" },
+    { repo: "example/one", issue: 7, taskId: "root", idempotencyKey: "claim-root" },
+  );
+  yield* claims.heartbeat("machine-b", {
+    sequence: 1,
+    leases: [],
+    accepts: { repos: ["example/one"] },
+  });
+});
+
+const fleetSpecCount = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{
+    readonly total: number;
+  }>`SELECT COUNT(*) AS total FROM fleet_task_specs`;
+  return rows[0]?.total;
+});
+
+const fleetTaskInput = {
+  repo: "example/one",
+  issue: 7,
+  taskId: "child-a",
+  parentTaskId: "root",
+  title: "Child A",
+  message: "do the thing",
+};
+
+const FleetCreateOutcome = Schema.fromJsonString(
+  Schema.Struct({
+    code: Schema.optional(Schema.String),
+    outcome: Schema.optional(Schema.String),
+  }),
+);
+
+const callFleetCreate = (threadId: ThreadId, args: Record<string, unknown>) =>
+  McpServer.McpServer.pipe(
+    Effect.flatMap((server) => server.callTool({ name: "fleet_task_create", arguments: args })),
+    Effect.map(({ content }) =>
+      content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+    ),
+    Effect.flatMap(Schema.decodeUnknownEffect(FleetCreateOutcome)),
+    Effect.provideService(McpInvocationContext.McpInvocationContext, threadCaller(threadId)),
+    Effect.provideService(McpSchema.McpServerClient, mcpClient),
+  );
+
+it.effect(
+  "a bot thread or its child calling fleet_task_create is held until the same call is approved",
+  () =>
+    Effect.gen(function* () {
+      const { threadId: botThread, botId } = yield* startBot("fleet-bot");
+      const child = yield* startChildOf(botThread, "fleet-bot-child");
+      const guard = yield* BotActionGuardTag.BotActionGuard;
+      yield* withFleetTaskTool(
+        Layer.succeed(BotActionGuardTag.BotActionGuard, guard),
+        Effect.gen(function* () {
+          yield* seedFleetRoot;
+          const fromBot = yield* callFleetCreate(botThread, fleetTaskInput);
+          assert.equal(fromBot.code, "capability_denied");
+          assert.equal(yield* fleetSpecCount, 0);
+          const fromChild = yield* callFleetCreate(child, fleetTaskInput);
+          assert.equal(fromChild.code, "capability_denied");
+          assert.equal(yield* fleetSpecCount, 0);
+          const rows = yield* heldRows(botId);
+          assert.deepEqual(
+            rows.map((row) => [row.ruleId, row.category, row.status]),
+            [["t3-fleet-task-create", "spend", "pending"]],
+          );
+
+          // The permit is for these arguments: a changed message is held again.
+          yield* resolve(botThread, rows[0]!.id, "approve", "approve-fleet-create");
+          const changed = yield* callFleetCreate(botThread, {
+            ...fleetTaskInput,
+            message: "do the thing!",
+          });
+          assert.equal(changed.code, "capability_denied");
+          assert.equal(yield* fleetSpecCount, 0);
+
+          const approved = yield* callFleetCreate(botThread, fleetTaskInput);
+          assert.equal(approved.outcome, "created");
+          assert.equal(yield* fleetSpecCount, 1);
+          assert.deepEqual(
+            (yield* heldRows(botId)).map((row) => row.status),
+            ["consumed", "pending"],
+          );
+        }),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a thread no bot owns creates fleet tasks as before and leaves no record", () =>
+  Effect.gen(function* () {
+    const plainThread = yield* startPlainThread("fleet-plain");
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    yield* withFleetTaskTool(
+      Layer.succeed(BotActionGuardTag.BotActionGuard, guard),
+      Effect.gen(function* () {
+        yield* seedFleetRoot;
+        const created = yield* callFleetCreate(plainThread, fleetTaskInput);
+        assert.equal(created.outcome, "created");
+        assert.equal(yield* fleetSpecCount, 1);
+      }),
+    );
+    const rows = yield* Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) =>
+        sql<{
+          readonly total: number;
+        }>`SELECT COUNT(*) AS total FROM orchestration_v2_projection_bot_held_actions`,
+    );
+    assert.equal(rows[0]?.total, 0);
   }).pipe(Effect.provide(layerTest)),
 );
 

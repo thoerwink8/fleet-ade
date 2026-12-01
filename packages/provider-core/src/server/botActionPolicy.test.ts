@@ -154,10 +154,19 @@ describe("classifyBotAction", () => {
       "delete",
       "t3-project-delete",
     ]);
-    assert.strictEqual(
-      classifyBotAction({ kind: "t3-tool", name: "t3_project_update" }).decision,
-      "allow",
-    );
+    const create = classifyBotAction({ kind: "t3-tool", name: "fleet_task_create" });
+    assert.deepStrictEqual(create.decision === "hold" ? [create.category, create.ruleId] : null, [
+      "spend",
+      "t3-fleet-task-create",
+    ]);
+    for (const name of [
+      "t3_project_update",
+      "fleet_task_stop",
+      "fleet_task_redispatch",
+      "toString",
+    ]) {
+      assert.strictEqual(classifyBotAction({ kind: "t3-tool", name }).decision, "allow", name);
+    }
   });
 
   it("reports delete and spend categories and a short summary", () => {

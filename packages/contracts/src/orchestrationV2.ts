@@ -695,6 +695,19 @@ export const OrchestrationV2BotHeldActionStatus = Schema.Literals([
 ]);
 export type OrchestrationV2BotHeldActionStatus = typeof OrchestrationV2BotHeldActionStatus.Type;
 
+/** What a bot tried, as fields a client can word itself; `summary` is model-facing English. */
+export const OrchestrationV2BotHeldActionTarget = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("shell"), command: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("mcp"), server: Schema.String, tool: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("t3-tool"),
+    name: Schema.String,
+    /** What the tool acts on, such as the project id of a delete. */
+    target: Schema.optional(Schema.String),
+  }),
+]);
+export type OrchestrationV2BotHeldActionTarget = typeof OrchestrationV2BotHeldActionTarget.Type;
+
 /**
  * An action a bot tried that waits for a maintainer: it deletes or spends. Owned by the bot, not
  * by a thread, and deliberately not a runtime request, so a pending one never stops session
@@ -708,6 +721,8 @@ export const OrchestrationV2BotHeldAction = Schema.Struct({
   category: OrchestrationV2BotHeldActionCategory,
   ruleId: TrimmedNonEmptyString,
   summary: Schema.String,
+  /** Absent on records written before it existed; clients fall back to `summary`. */
+  action: Schema.optional(OrchestrationV2BotHeldActionTarget),
   /** Same action text, same fingerprint: a permit applies only to a repeat of what was approved. */
   fingerprint: TrimmedNonEmptyString,
   status: OrchestrationV2BotHeldActionStatus,
@@ -2550,6 +2565,11 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Computed from the bots projection on servers with migration 108; the wire shape is unchanged. */
   commander: Schema.optional(Schema.Boolean),
+  /**
+   * The bot's pending held actions, from whichever thread it tried them, on the shell of the
+   * thread the bot works on now. Absent when there are none, and off a bot's current thread.
+   */
+  heldActions: Schema.optional(Schema.Array(OrchestrationV2BotHeldAction)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -3208,6 +3228,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummaryJson),
+  heldActions: Schema.optional(Schema.Array(OrchestrationV2BotHeldActionJson)),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummaryJson),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
@@ -4215,6 +4236,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     category: OrchestrationV2BotHeldActionCategory,
     ruleId: TrimmedNonEmptyString,
     summary: Schema.String,
+    action: Schema.optional(OrchestrationV2BotHeldActionTarget),
     fingerprint: TrimmedNonEmptyString,
   }),
   /**

@@ -560,6 +560,7 @@ const layerFleetRedispatchConfig = Layer.succeed(FleetRedispatch.FleetRedispatch
 const layerFleetTaskExecutor = FleetTaskExecutor.layerWorker.pipe(
   Layer.provideMerge(FleetTaskExecutor.layer),
   Layer.provide(liveOpener),
+  Layer.provide(ProjectionStoreV2.layer),
   // Pickup rows live in the ledger database the reporter writes them into.
   Layer.provide(LedgerDb.layer),
   Layer.provide(layerFleetRedispatchConfig),
@@ -777,7 +778,7 @@ const layerMakeRoutes = Layer.mergeAll(
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
-    // The switch hides fleet_task_create. Identity is the fleet id stamped on new tasks.
+    // The switch hides the fleet task tools. Identity is the fleet id stamped on new tasks.
     Layer.provide(layerFleetRedispatchConfig),
     Layer.provide(ServerEnvironment.layerIdentity),
   ),

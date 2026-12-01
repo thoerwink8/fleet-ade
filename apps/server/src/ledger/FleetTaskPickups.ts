@@ -131,9 +131,9 @@ export const record = Effect.fn("FleetTaskPickups.record")(function* (
 });
 
 /**
- * The executor opened this attempt's session. The attempt equality in WHERE keeps
- * a slow pickup from marking a newer attempt's row with the old thread id; nothing
- * matches in that case and the new attempt stays accepted for its own pickup.
+ * The executor opened this attempt's session. Attempt and phase in WHERE keep a
+ * slow pickup from marking a newer attempt's row or reviving a stopped one.
+ * Returns whether the row was written.
  */
 export const markOpened = Effect.fn("FleetTaskPickups.markOpened")(function* (
   sql: SqlClient.SqlClient,
@@ -146,12 +146,41 @@ export const markOpened = Effect.fn("FleetTaskPickups.markOpened")(function* (
   },
 ) {
   const updatedAt = DateTime.formatIso(yield* DateTime.now);
-  yield* sql`
+  const written = yield* sql`
     UPDATE fleet_task_pickups SET
       phase = 'opened', thread_id = ${input.threadId}, updated_at = ${updatedAt}
     WHERE repo = ${input.repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
-      AND attempt = ${input.attempt}
+      AND attempt = ${input.attempt} AND phase = 'accepted'
+    RETURNING task_id
   `;
+  return written.length > 0;
+});
+
+/**
+ * The lease of this attempt is gone, so its work is over. Only a row still
+ * accepted or opened at exactly this attempt changes: a row reporting its terminal
+ * status owns its own ending, and a newer attempt's row is not this lease's.
+ * Returns whether the row was written.
+ */
+export const markStopped = Effect.fn("FleetTaskPickups.markStopped")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly repo: string;
+    readonly issue: number;
+    readonly taskId: string;
+    readonly attempt: number;
+    readonly reason: string;
+  },
+) {
+  const updatedAt = DateTime.formatIso(yield* DateTime.now);
+  const written = yield* sql`
+    UPDATE fleet_task_pickups SET phase = 'stopped', reason = ${input.reason},
+      updated_at = ${updatedAt}
+    WHERE repo = ${input.repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
+      AND attempt = ${input.attempt} AND phase IN ('accepted', 'opened')
+    RETURNING task_id
+  `;
+  return written.length > 0;
 });
 
 /**

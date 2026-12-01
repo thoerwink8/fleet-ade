@@ -1500,7 +1500,10 @@ export interface SidebarResolvedThreadState extends SidebarRowPresentation {
 
 export type SidebarThreadStateInput = SidebarRowPresentationThread &
   ThreadSnoozeShell &
-  Pick<SidebarThreadSummary, "commander" | "pinnedAt" | "settledOverride" | "settledAt">;
+  Pick<
+    SidebarThreadSummary,
+    "commander" | "pinnedAt" | "settledOverride" | "settledAt" | "heldActions"
+  >;
 
 /** Compute sidebar section, attention membership, and row presentation from a single judgment. */
 export function resolveSidebarThreadState(input: {
@@ -1533,7 +1536,9 @@ export function resolveSidebarThreadState(input: {
   let section: SidebarSection;
   let attention: (ThreadAttention & { readonly demoted: boolean }) | null = null;
 
-  if (thread.commander === true) {
+  // A bot with held actions waits for you like any thread that needs an answer, so it counts
+  // under 等你处理 instead of staying in the commander section.
+  if (thread.commander === true && (thread.heldActions?.length ?? 0) === 0) {
     section = "commander";
   } else {
     const rawAttention = resolveThreadAttention(thread, lastVisitedAt);

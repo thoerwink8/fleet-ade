@@ -6,6 +6,7 @@ import {
   CommandId,
   type OrchestrationV2Bot,
   type OrchestrationV2BotHeldAction,
+  type OrchestrationV2BotHeldActionTarget,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
@@ -155,6 +156,7 @@ const make = Effect.gen(function* () {
     botId: OrchestrationV2Bot["id"],
     threadId: ThreadId,
     held: Held,
+    action: OrchestrationV2BotHeldActionTarget,
     fingerprint: string,
   ) {
     const heldActionId = BotHeldActionId.make(`bot-held:${yield* randomUuidV4}`);
@@ -170,6 +172,7 @@ const make = Effect.gen(function* () {
       category: held.category,
       ruleId: held.ruleId,
       summary: held.summary,
+      action,
       fingerprint,
     });
     // A repeat hit records nothing new; the id the model is told is the pending one.
@@ -196,7 +199,13 @@ const make = Effect.gen(function* () {
           : { ...classified, summary: `${classified.summary} (target: ${target})` };
       const fingerprint = fingerprintOf(action, target);
       if (yield* consumePermit(botId, fingerprint)) return { decision: "allow" } as const;
-      const heldActionId = yield* recordHold(botId, threadId, decision, fingerprint);
+      const heldActionId = yield* recordHold(
+        botId,
+        threadId,
+        decision,
+        action.kind === "t3-tool" && target !== undefined ? { ...action, target } : action,
+        fingerprint,
+      );
       return {
         decision: "hold",
         heldActionId,
