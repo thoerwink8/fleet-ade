@@ -10,6 +10,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
@@ -155,6 +156,7 @@ const serverLayerWithControl = (
   control: FleetTaskControl.FleetTaskControl["Service"],
 ) =>
   McpHttpServer.layerFleetTasksToolkit.pipe(
+    Layer.provide(BotActionGuard.layerAllowAll),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(FleetClaims.layerForTest()),
     Layer.provide(Layer.succeed(FleetTaskControl.FleetTaskControl, control)),
@@ -207,6 +209,7 @@ const serverLayerWithoutContextMiddleware = (
   control: FleetTaskControl.FleetTaskControl["Service"],
 ) =>
   McpHttpServer.layerFleetTasksToolkit.pipe(
+    Layer.provide(BotActionGuard.layerAllowAll),
     Layer.provideMerge(layerScopeLossMcpServer),
     Layer.provideMerge(FleetClaims.layerForTest()),
     Layer.provide(Layer.succeed(FleetTaskControl.FleetTaskControl, control)),
@@ -220,6 +223,7 @@ const serverLayerWithoutContextMiddleware = (
   );
 
 const serverLayerRealControl = McpHttpServer.layerFleetTasksToolkit.pipe(
+  Layer.provide(BotActionGuard.layerAllowAll),
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provideMerge(FleetTaskControl.layerForTest()),
   Layer.provide(Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true })),
@@ -258,6 +262,7 @@ const input = {
 };
 
 const registrationLayer = McpHttpServer.layerFleetTasksToolkit.pipe(
+  Layer.provide(BotActionGuard.layerAllowAll),
   Layer.provideMerge(FleetTaskControl.layerForTest()),
 );
 
@@ -350,7 +355,7 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
       const registrationsContext = yield* Layer.build(FleetTaskControl.layerForTest());
       const terms = Context.get(registrationsContext, CoordinatorTerm.CoordinatorTerm);
       const serverLayer = McpHttpServer.layerMcpTransport(
-        McpHttpServer.layerFleetTasksToolkit,
+        McpHttpServer.layerFleetTasksToolkit.pipe(Layer.provide(BotActionGuard.layerAllowAll)),
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
