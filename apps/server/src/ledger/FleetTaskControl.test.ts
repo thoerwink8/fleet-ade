@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
-import { FleetTaskControlResult } from "@t3tools/contracts";
+import { type FleetSummaryEvent, FleetTaskControlResult } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -396,6 +396,168 @@ it.effect.each(["failed", "interrupted"] as const)(
         assert(tombstone?.type === "tombstone", "the failed row of the old holder must go");
         assert.strictEqual(tombstone.key.environmentId, "machine-b");
         assert.strictEqual(tombstone.key.taskId, "child");
+      }).pipe(Effect.provide(ledgerLayer)),
+    ),
+);
+
+it.effect(
+  "redispatching a stopped reported row to the same machine keeps the new row live through the next sweep",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* seed;
+        const sql = yield* SqlClient.SqlClient;
+        const claims = yield* FleetClaims.FleetClaims;
+        const control = yield* FleetTaskControl.FleetTaskControl;
+        const summary = yield* FleetSummary.FleetSummary;
+        yield* sql`DELETE FROM fleet_environment_heartbeats WHERE environment_id = 'machine-b'`;
+        yield* claims.heartbeat("machine-a", {
+          sequence: 1,
+          leases: [],
+          accepts: { repos: ["example/one"] },
+        });
+        yield* summary.report("machine-a", {
+          type: "upsert-task",
+          repo: "example/one",
+          issue: 7,
+          taskId: "child",
+          threadId: "child-thread",
+          title: "child",
+          sessionRun: "running",
+          reason: "working",
+          needsYou: false,
+          lastProgress: "",
+        });
+        yield* sql`UPDATE fleet_summary_rows SET attempt = 1 WHERE task_id = 'child'`;
+        yield* control.stop(key("child", yield* attemptOf("child")));
+        const live = yield* summary.subscribe({ cursor: yield* snapshotRevision(summary) });
+        assert.strictEqual(
+          (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+          "done",
+        );
+        yield* summary.sweepStale;
+        yield* summary.report("machine-b", unblock);
+        const events = yield* Stream.runCollect(
+          live.pipe(
+            Stream.takeUntil(
+              (event) => event.type === "upsert" && event.row.threadId === "unblock",
+            ),
+          ),
+        );
+        assert.strictEqual(
+          events.some((event) => event.type === "tombstone"),
+          false,
+        );
+        const snapshot = yield* firstEvent(yield* summary.subscribe({}));
+        if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+        const row = snapshot.rows.find((candidate) => candidate.taskId === "child");
+        assert(row !== undefined, "the new attempt stays on the board");
+        assert.strictEqual(row.attempt, 2);
+      }).pipe(Effect.provide(ledgerLayer)),
+    ),
+);
+
+const stopAssigned = (prepare: string) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* seed;
+      yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+      const control = yield* FleetTaskControl.FleetTaskControl;
+      const summary = yield* FleetSummary.FleetSummary;
+      assert.strictEqual(
+        (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+        "done",
+      );
+      if (prepare !== "") yield* setRow("child", prepare);
+      const live = yield* summary.subscribe({ cursor: yield* snapshotRevision(summary) });
+      assert.strictEqual(
+        (yield* control.stop(key("child", yield* attemptOf("child")))).outcome,
+        "done",
+      );
+      // Guarantees the live stream terminates even if the stop wrote no change.
+      yield* summary.report("machine-b", unblock);
+      const events = yield* Stream.runCollect(
+        live.pipe(
+          Stream.takeUntil((event) => event.type === "upsert" && event.row.threadId === "unblock"),
+        ),
+      );
+      const snapshot = yield* firstEvent(yield* summary.subscribe({}));
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      return { events, snapshot };
+    }).pipe(Effect.provide(ledgerLayer)),
+  );
+
+const stoppedUpsert = (
+  events: ReadonlyArray<FleetSummaryEvent>,
+  snapshot: Extract<FleetSummaryEvent, { type: "snapshot" }>,
+) => {
+  const upsert = events.find((event) => event.type === "upsert" && event.row.taskId === "child");
+  assert(upsert?.type === "upsert", "an open board must be told the row is stopped");
+  assert.strictEqual(upsert.row.taskStatus, "cancelled");
+  assert.strictEqual(
+    events.some((event) => event.type === "tombstone"),
+    false,
+  );
+  const kept = snapshot.rows.find((row) => row.taskId === "child");
+  assert(kept !== undefined, "the stopped row stays in the next snapshot");
+  assert.strictEqual(kept.taskStatus, "cancelled");
+  return upsert.row;
+};
+
+it.effect("stopping an unpicked assignment upserts its synthesized row as stopped", () =>
+  Effect.gen(function* () {
+    const { events, snapshot } = yield* stopAssigned("");
+    const row = stoppedUpsert(events, snapshot);
+    assert.strictEqual(row.environmentId, "machine-b");
+  }),
+);
+
+it.effect.each(["failed", "interrupted"] as const)(
+  "stopping an assignment that was picked up and then %s upserts its synthesized row as stopped",
+  (status) =>
+    Effect.gen(function* () {
+      const { events, snapshot } = yield* stopAssigned(
+        `picked_up = 1, task_status = '${status}', pickup_failure = 'diverged'`,
+      );
+      stoppedUpsert(events, snapshot);
+    }),
+);
+
+it.effect(
+  "stopping a running subtask whose holder reported its own row upserts that row as stopped",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* seed;
+        const control = yield* FleetTaskControl.FleetTaskControl;
+        const summary = yield* FleetSummary.FleetSummary;
+        yield* summary.report("machine-a", {
+          type: "upsert-task",
+          repo: "example/one",
+          issue: 7,
+          taskId: "child",
+          threadId: "child-thread",
+          title: "child",
+          sessionRun: "running",
+          reason: "working",
+          needsYou: false,
+          lastProgress: "",
+        });
+        const live = yield* summary.subscribe({ cursor: yield* snapshotRevision(summary) });
+        assert.strictEqual(
+          (yield* control.stop(key("child", yield* attemptOf("child")))).outcome,
+          "done",
+        );
+        const change = yield* firstEvent(live);
+        assert(change?.type === "upsert");
+        assert.strictEqual(change.row.threadId, "child-thread");
+        assert.strictEqual(change.row.taskStatus, "cancelled");
+        const snapshot = yield* firstEvent(yield* summary.subscribe({}));
+        if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+        assert.strictEqual(
+          snapshot.rows.find((row) => row.taskId === "child")?.taskStatus,
+          "cancelled",
+        );
       }).pipe(Effect.provide(ledgerLayer)),
     ),
 );

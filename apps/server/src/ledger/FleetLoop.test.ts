@@ -400,8 +400,7 @@ it.effect("redispatches an expired pickup to B after A stops", () =>
   ),
 );
 
-// quarantine: #105 the executor untracks the stopped lease before its cancellation is ever reported, so the board row is deleted instead of showing it stopped.
-it.effect.fails("a maintainer stop reaches the executor and the coordinator board", () =>
+it.effect("a maintainer stop reaches the executor and the coordinator board", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { c, a } = yield* setup;
@@ -416,7 +415,7 @@ it.effect.fails("a maintainer stop reaches the executor and the coordinator boar
       yield* a.executor.poll();
       expect(yield* a.reporter.subtaskLeases()).toEqual([]);
       expect(yield* snapshot(c.summary)).toContainEqual(
-        expect.objectContaining({ ...key, taskStatus: "cancelled" }),
+        expect.objectContaining({ ...key, taskStatus: "cancelled", threadId: id }),
       );
     }),
   ),

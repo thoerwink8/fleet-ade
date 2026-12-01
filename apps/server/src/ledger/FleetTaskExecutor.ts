@@ -164,7 +164,9 @@ const make = Effect.gen(function* () {
           (row.attempt > lease.attempt ||
             (row.attempt === lease.attempt && (row.phase === "stopped" || row.phase === "lost"))));
       if (!retired) continue;
-      if (yield* ensureDown(lease.threadId)) yield* reporter.untrack(lease.threadId);
+      // A lost lease keeps its last board row: a stopped subtask must still read as stopped there.
+      if (yield* ensureDown(lease.threadId))
+        yield* reporter.untrack(lease.threadId, lease.lost ? { keepRow: true } : undefined);
     }
   });
 
