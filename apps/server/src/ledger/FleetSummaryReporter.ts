@@ -152,8 +152,15 @@ export class FleetSummaryReporter extends Context.Service<
     >;
     /** Register unleased work for one coordinator and report its current shell. */
     readonly trackAdhoc: (threadId: ThreadId, coordinator: EnvironmentId) => Effect.Effect<void>;
-    /** Send tombstones to every coordinator; forget a registration once acknowledged. */
-    readonly untrack: (threadId: ThreadId) => Effect.Effect<void>;
+    /**
+     * Send tombstones to every coordinator; forget a registration once acknowledged.
+     * `keepRow` forgets the registration without a tombstone, for a stopped
+     * subtask whose last board row must stay as it is.
+     */
+    readonly untrack: (
+      threadId: ThreadId,
+      options?: { readonly keepRow?: boolean },
+    ) => Effect.Effect<void>;
     readonly handle: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
     readonly heartbeatNow: () => Effect.Effect<void>;
     /**
@@ -691,7 +698,7 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const untrack: FleetSummaryReporter["Service"]["untrack"] = (threadId) =>
+  const untrack: FleetSummaryReporter["Service"]["untrack"] = (threadId, options) =>
     Effect.suspend(() => {
       // A pending registration this deletes can never land, so its durable
       // waiters would hang forever; cancel them instead.
@@ -714,6 +721,17 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             for (const [key, entry] of yield* Ref.get(tracked)) {
               if (entry.threadId !== threadId) continue;
+              if (options?.keepRow === true) {
+                yield* sql`DELETE FROM fleet_summary_registrations WHERE thread_id = ${entry.threadId} AND coordinator = ${entry.coordinator}`.pipe(
+                  Effect.orDie,
+                );
+                yield* Ref.update(tracked, (current) => {
+                  const next = new Map(current);
+                  next.delete(key);
+                  return next;
+                });
+                continue;
+              }
               const pending = { ...entry, deleting: true, lost: false };
               yield* persist(pending);
               yield* Ref.update(tracked, (current) => new Map(current).set(key, pending));

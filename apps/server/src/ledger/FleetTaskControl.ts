@@ -126,26 +126,16 @@ const make = Effect.fn("FleetTaskControl.make")(function* (activeLeaseCap: numbe
             return { outcome: "already", claim: claimOf(row) };
           if (row.task_status === "completed") return refused("completed", row);
           if (row.task_status === "cancelled") return { outcome: "already", claim: claimOf(row) };
-          const synthesizedHolder = yield* summary
-            .synthesizedHolderOf(sql, { repo: row.repo, issue: row.issue, taskId: row.task_id })
-            .pipe(Effect.mapError(asFleetClaimsError));
           yield* sql`
           UPDATE node_claims SET task_status = 'cancelled', state = 'released'
           WHERE repo = ${row.repo} AND issue = ${row.issue} AND task_id = ${row.task_id}
             AND attempt = ${input.expectedAttempt}
             AND task_status NOT IN ('completed', 'cancelled')
         `;
-          // Stopping ends the synthesized row (the claim leaves `running`), so an open
-          // board is told to drop it instead of waiting for the next snapshot.
-          if (synthesizedHolder !== undefined) {
-            yield* summary
-              .announceRemovedRow(
-                sql,
-                { repo: row.repo, issue: row.issue, taskId: row.task_id },
-                synthesizedHolder,
-              )
-              .pipe(Effect.mapError(asFleetClaimsError));
-          }
+          // The row stays on the board as stopped: an open board is told now, not at its next snapshot.
+          yield* summary
+            .announceStoppedRow(sql, { repo: row.repo, issue: row.issue, taskId: row.task_id })
+            .pipe(Effect.mapError(asFleetClaimsError));
           const after = yield* readRow(input);
           return { outcome: "done", claim: claimOf(after ?? row) } as const;
         }),
