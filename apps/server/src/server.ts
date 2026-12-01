@@ -553,8 +553,8 @@ export const layerFleetSummaryReporter = FleetSummaryReporter.layer.pipe(
   Layer.provide(FleetClaims.layer),
   Layer.provide(layerServerEnvironment),
 );
-// One instance feeds the redispatch scheduler and the task pickup executor, so
-// the same switch gates both loops.
+// The switch gates the automatic redispatch tick and the create tool's
+// visibility; the pickup executor runs either way, or receipts go unanswered.
 const layerFleetRedispatchConfig = Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, {
   enabled: process.env.T3CODE_FLEET_REDISPATCH === "1",
 });
@@ -564,7 +564,6 @@ const layerFleetTaskExecutor = FleetTaskExecutor.layerWorker.pipe(
   Layer.provide(ProjectionStoreV2.layer),
   // Pickup rows live in the ledger database the reporter writes them into.
   Layer.provide(LedgerDb.layer),
-  Layer.provide(layerFleetRedispatchConfig),
   Layer.provideMerge(layerFleetSummaryReporter),
 );
 const layerDispatchSession = DispatchSession.layerWorker.pipe(

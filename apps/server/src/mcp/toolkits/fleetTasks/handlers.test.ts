@@ -25,6 +25,7 @@ import * as FleetTasks from "../../../ledger/FleetTasks.ts";
 import * as FleetRedispatch from "../../../ledger/FleetRedispatch.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as FleetTaskControl from "../../../ledger/FleetTaskControl.ts";
 import * as PeerChallengeRegistry from "../../../peer/PeerChallengeRegistry.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
@@ -119,7 +120,8 @@ const controlDouble = () => {
     stop: [],
     redispatch: [],
   };
-  const calls: Record<"stop" | "redispatch", Array<FleetTaskControlInput>> = {
+  const calls: Record<"create" | "stop" | "redispatch", Array<unknown>> = {
+    create: [],
     stop: [],
     redispatch: [],
   };
@@ -145,6 +147,11 @@ const controlDouble = () => {
     queues,
     calls,
     control: FleetTaskControl.FleetTaskControl.of({
+      create: (createInput) =>
+        Effect.sync(() => {
+          calls.create.push(createInput);
+          return { outcome: "created" as const, dispatch: "no-machine" as const };
+        }),
       stop: handle("stop"),
       redispatch: handle("redispatch"),
     }),
@@ -463,7 +470,7 @@ it.effect("调用一次：结果码原样映射，refused 经过真实编码和�
     expect(create).toHaveBeenCalledTimes(1);
     const [, , passedFleetId, passedInput] = create.mock.calls[0]!;
     expect(passedFleetId).toBe(environmentId);
-    expect(passedInput).toEqual(input);
+    expect(passedInput).toEqual({ ...input, activeLeaseCap: FleetTasks.MACHINE_ACTIVE_LEASE_CAP });
     expect(created.isError).toBe(false);
     expect(created.result).toEqual({
       outcome: "created",
@@ -626,4 +633,47 @@ it.effect("同一条 stop 调两次：第一次 done，第二次回幂等结果�
     expect(second.result).toMatchObject({ outcome: "already" });
     expect(decodeFleetTaskControlResult(second.result)).toEqual(second.result);
   }).pipe(Effect.provide(serverLayerRealControl)),
+);
+
+/**
+ * The toolkit as server.ts wires it: the ambient SqlClient is the orchestration
+ * database, which has no fleet tables, while the fleet services carry their own
+ * ledger and never export its SqlClient. The seed and the services share one
+ * in-memory ledger through sqlite's shared cache.
+ */
+const splitLedgerFile = "file:split-ledger?mode=memory&cache=shared";
+const seededLedgerServices = Layer.mergeAll(
+  Layer.effect(FleetClaims.FleetClaims, FleetClaims.FleetClaims),
+  Layer.effect(CoordinatorTerm.CoordinatorTerm, CoordinatorTerm.CoordinatorTerm),
+  Layer.effect(FleetTaskControl.FleetTaskControl, FleetTaskControl.FleetTaskControl),
+).pipe(
+  Layer.provide(
+    Layer.effectDiscard(seedRoot).pipe(
+      Layer.provideMerge(FleetTaskControl.layerForTest(splitLedgerFile)),
+    ),
+  ),
+);
+
+const serverLayerSplitDatabases = McpHttpServer.layerFleetTasksToolkit.pipe(
+  Layer.provide(BotActionGuard.layerAllowAll),
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(seededLedgerServices),
+  Layer.provide(Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true })),
+  Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+  Layer.provide(
+    Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+      getEnvironmentId: Effect.succeed(environmentId),
+    }),
+  ),
+  Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+);
+
+it.effect(
+  "fleet_task_create writes to the fleet ledger when the ambient database is another one",
+  () =>
+    Effect.gen(function* () {
+      const created = yield* call(coordinatorSession, "fleet_task_create", input);
+      expect(created.isError).toBe(false);
+      expect(created.result).toMatchObject({ outcome: "created", dispatch: "assigned" });
+    }).pipe(Effect.provide(serverLayerSplitDatabases)),
 );

@@ -1863,3 +1863,25 @@ it.effect("协调者重启：指派只看行，新实例给同一台机器的回
     }),
   ),
 );
+
+it.effect("决策 tick：创建时没有电脑接的子任务（attempt 0），电脑出现后自动派出", () =>
+  withLedger(({ claims, redispatch, sql, terms }) =>
+    Effect.gen(function* () {
+      yield* claims.claim(caller("machine-a"), claimInput("root", "claim-root"));
+      const created = yield* FleetTasks.create(sql, claims.requireCoordinator, "coordinator", {
+        repo: "example/one",
+        issue: 7,
+        taskId: "child-wait",
+        parentTaskId: "root",
+        title: "Child",
+        message: "do the thing",
+      }).pipe(Effect.provideService(CoordinatorTerm.CoordinatorTerm, terms));
+      assert.deepEqual(created, { outcome: "created", dispatch: "no-machine" });
+      yield* presence(claims, "machine-b");
+      const result = yield* redispatch.tick;
+      assert.strictEqual(result.assigned.length, 1);
+      assert.strictEqual(result.assigned[0]?.taskId, "child-wait");
+      assert.strictEqual(result.assigned[0]?.attempt, 1);
+    }),
+  ),
+);
