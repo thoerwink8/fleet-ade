@@ -173,11 +173,17 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
                 { activeLeaseCap },
               );
               if (assigned.outcome === "assigned") {
-                yield* summary.announceAssignedRow(sql, {
-                  repo: row.repo,
-                  issue: row.issue,
-                  taskId: row.task_id,
-                });
+                yield* summary.announceAssignedRow(
+                  sql,
+                  {
+                    repo: row.repo,
+                    issue: row.issue,
+                    taskId: row.task_id,
+                  },
+                  row.claimed_by === FleetTasks.REDISPATCH_HOLDER && row.picked_up === 0
+                    ? (row.holder_environment ?? undefined)
+                    : undefined,
+                );
               }
               return assigned;
             }),

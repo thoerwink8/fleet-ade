@@ -102,6 +102,7 @@ export class FleetSummary extends Context.Service<
     readonly announceAssignedRow: (
       sql: SqlClient.SqlClient,
       key: FleetClaimKey,
+      previousHolder?: string,
     ) => Effect.Effect<void, FleetSummaryError>;
     /**
      * Run a write transaction that calls `announceAssignedRow` under the same
@@ -557,7 +558,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   // the assignment commit or roll back together. Publishing waits for the
   // commit, so subscribers never see a rolled-back row.
   const announceAssignedRow = Effect.fn("FleetSummary.announceAssignedRow")(
-    function* (client: SqlClient.SqlClient, key: FleetClaimKey) {
+    function* (client: SqlClient.SqlClient, key: FleetClaimKey, previousHolder?: string) {
       const now = DateTime.formatIso(yield* DateTime.now);
       const pending = yield* pendingAssignments(client, key);
       const assignment = pending.find(
@@ -571,7 +572,23 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
         row: synthesizeRow(assignment, now, revision),
       };
       yield* recordChangeOn(client)(revision, event);
-      yield* client.afterCommit(publish([event]));
+      const events: Array<FleetSummaryChangeEvent> = [event];
+      if (previousHolder !== undefined && previousHolder !== assignment.holder_environment) {
+        const tombstoneRevision = yield* nextRevisionOn(client);
+        const tombstone: FleetSummaryChangeEvent = {
+          type: "tombstone",
+          revision: tombstoneRevision,
+          key: {
+            environmentId: previousHolder,
+            repo: key.repo,
+            issue: key.issue,
+            taskId: key.taskId,
+          },
+        };
+        yield* recordChangeOn(client)(tombstoneRevision, tombstone);
+        events.push(tombstone);
+      }
+      yield* client.afterCommit(publish(events));
     },
     Effect.mapError((error: unknown) => (isFleetSummaryError(error) ? error : storageError(error))),
   );
