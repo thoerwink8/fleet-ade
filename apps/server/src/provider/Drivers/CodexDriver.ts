@@ -1,5 +1,5 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
-import { CodexSettings, ProviderDriverKind } from "@t3tools/contracts";
+import { CodexSettings, isSecretReference, ProviderDriverKind } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import type * as Signature from "effect/crypto/Signature";
@@ -33,6 +33,7 @@ import {
   withCodexAppServerClient,
 } from "../CodexProvider.ts";
 import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
+import { checkCodexRelay } from "../codexRelayCheck.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import { applyCodexModelCatalog } from "../codexModelCatalog.ts";
@@ -167,6 +168,26 @@ export const CodexDriver: ProviderDriver<
     enabled,
     config,
   }) {
+    if (config.relay !== undefined) {
+      // Managed Codex signs requests with its own token; a relay would take that token's traffic elsewhere.
+      if (config.setupMode === "managed") {
+        return yield* new ProviderDriverError({
+          driver: DRIVER_KIND,
+          instanceId,
+          detail:
+            "A relay works only with an existing Codex install; remove the relay or switch this account off managed setup.",
+        });
+      }
+      // The registry reads a referenced secret only from a top-level setting, so a relay key held by
+      // a secret provider would reach Codex as no key at all.
+      if (isSecretReference(config.relay.apiKey)) {
+        return yield* new ProviderDriverError({
+          driver: DRIVER_KIND,
+          instanceId,
+          detail: "The relay key cannot come from a secret provider yet; enter the key itself.",
+        });
+      }
+    }
     if (config.setupMode === "managed")
       return yield* makeManagedCodexProvider({
         instanceId,
@@ -266,8 +287,14 @@ export const CodexDriver: ProviderDriver<
       ),
     );
 
+    const relayCheck =
+      effectiveConfig.relay === undefined
+        ? undefined
+        : checkCodexRelay(effectiveConfig.relay).pipe(
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+          );
     const checkProvider = Effect.zipWith(
-      checkCodexProviderStatus(effectiveConfig, undefined, processEnv),
+      checkCodexProviderStatus(effectiveConfig, undefined, processEnv, undefined, relayCheck),
       currentCatalog,
       (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
       { concurrent: true },
@@ -325,6 +352,7 @@ export const CodexDriver: ProviderDriver<
               binaryPath: effectiveConfig.binaryPath,
               homePath: effectiveConfig.homePath,
               launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+              ...(effectiveConfig.relay ? { relay: effectiveConfig.relay } : {}),
               cwd,
               environment: processEnv,
             }).pipe(
@@ -357,6 +385,7 @@ export const CodexDriver: ProviderDriver<
               binaryPath: effectiveConfig.binaryPath,
               homePath: effectiveConfig.homePath,
               launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+              ...(effectiveConfig.relay ? { relay: effectiveConfig.relay } : {}),
               cwd: process.cwd(),
               environment: processEnv,
             });
