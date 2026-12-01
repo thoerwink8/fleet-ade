@@ -1864,8 +1864,7 @@ it.effect("协调者重启：指派只看行，新实例给同一台机器的回
   ),
 );
 
-// quarantine: #105 a subtask created with no machine free (attempt 0) is skipped by the tick as "assigned but never picked up", so it waits for a manual redispatch even after a machine appears
-it.effect.fails("决策 tick：创建时没有电脑接的子任务（attempt 0），电脑出现后自动派出", () =>
+it.effect("决策 tick：创建时没有电脑接的子任务（attempt 0），电脑出现后自动派出", () =>
   withLedger(({ claims, redispatch, sql, terms }) =>
     Effect.gen(function* () {
       yield* claims.claim(caller("machine-a"), claimInput("root", "claim-root"));

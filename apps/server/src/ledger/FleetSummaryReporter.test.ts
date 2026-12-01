@@ -19,6 +19,7 @@ import {
   type PeerLinkSummary,
   type Project,
   ProjectId,
+  RunId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
@@ -2261,41 +2262,86 @@ it.effect.each([
     ),
 );
 
-// quarantine: #105 a subtask thread that has not started its first turn (shell idle) is reported completed and released
-it.effect.fails(
-  "a freshly opened subtask thread whose shell is idle is not reported as finished",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const threadId = ThreadId.make("subtask-fresh-idle");
-        const fixture = yield* finishingFixture(
-          "file:subtask-fresh-idle?mode=memory&cache=shared",
+it.effect("a freshly opened subtask thread whose shell is idle is not reported as finished", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("subtask-fresh-idle");
+      const fixture = yield* finishingFixture(
+        "file:subtask-fresh-idle?mode=memory&cache=shared",
+        threadId,
+        "idle",
+      );
+      const context = yield* fixture.build();
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      yield* reporter.trackTask(
+        threadId,
+        {
+          fleetId: "coordinator",
+          repo: "example/one",
+          issue: 7,
+          taskId: "subtask",
+          attempt: 1,
+          fencing: "1",
+        },
+        { subtask: true },
+      );
+      yield* TestClock.adjust("15 seconds");
+      // The executor registers the lease before it creates the thread, and a new thread
+      // reads `idle` until its first turn starts. Nothing has run, so nothing may be
+      // reported as completed and the lease must stay.
+      const tools = (yield* Ref.get(fixture.calls)).map((call) => call.tool);
+      expect(tools).not.toContain("fleet_report_status");
+      expect(tools).not.toContain("fleet_release");
+    }),
+  ),
+);
+
+it.effect("a subtask thread idle after a completed turn is still reported as finished", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("subtask-idle-after-turn");
+      const fixture = yield* finishingFixture(
+        "file:subtask-idle-after-turn?mode=memory&cache=shared",
+        threadId,
+        "idle",
+      );
+      // A shell with a run on record: the turn machinery engaged and ended,
+      // so the same `idle` status is the end of work, not a thread yet to start.
+      yield* Ref.update(fixture.shells, (map) =>
+        new Map(map).set(
           threadId,
-          "idle",
-        );
-        const context = yield* fixture.build();
-        const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
-        yield* reporter.trackTask(
-          threadId,
-          {
-            fleetId: "coordinator",
-            repo: "example/one",
-            issue: 7,
-            taskId: "subtask",
-            attempt: 1,
-            fencing: "1",
-          },
-          { subtask: true },
-        );
-        yield* TestClock.adjust("15 seconds");
-        // The executor registers the lease before it creates the thread, and a new thread
-        // reads `idle` until its first turn starts. Nothing has run, so nothing may be
-        // reported as completed and the lease must stay.
-        const tools = (yield* Ref.get(fixture.calls)).map((call) => call.tool);
-        expect(tools).not.toContain("fleet_report_status");
-        expect(tools).not.toContain("fleet_release");
-      }),
-    ),
+          shell(threadId, "idle", {
+            latestRunId: RunId.make("run-1"),
+            turnCount: 1,
+          }),
+        ),
+      );
+      const context = yield* fixture.build();
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      yield* reporter.trackTask(
+        threadId,
+        {
+          fleetId: "coordinator",
+          repo: "example/one",
+          issue: 7,
+          taskId: "subtask",
+          attempt: 1,
+          fencing: "1",
+        },
+        { subtask: true },
+      );
+      yield* Deferred.await(fixture.finalUpsert);
+      expect(finishedSubtaskCalls(yield* Ref.get(fixture.calls))).toEqual([
+        "fleet_report_status",
+        "fleet_release",
+        "fleet_summary_report:idle",
+      ]);
+      const statusCall = (yield* Ref.get(fixture.calls)).find(
+        (call) => call.tool === "fleet_report_status",
+      );
+      expect(statusCall?.arguments).toMatchObject({ status: "completed" });
+    }),
+  ),
 );
 
 it.effect("a stale terminal report marks the subtask lost and never releases it", () =>

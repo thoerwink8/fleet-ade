@@ -150,8 +150,10 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
       // One attempt budget for every state, or an unworked row spins forever.
       if (row.attempt >= FLEET_TASK_ATTEMPT_CAP) continue;
       // Assigned but never picked up: the target cannot execute, so moving on to
-      // the next machine would only burn the budget and hide that.
+      // the next machine would only burn the budget and hide that. Attempt 0 is
+      // different: no machine was ever assigned, so the row is waiting for one.
       if (
+        row.attempt > 0 &&
         row.task_status === "working" &&
         row.claimed_by === FleetTasks.REDISPATCH_HOLDER &&
         row.picked_up === 0

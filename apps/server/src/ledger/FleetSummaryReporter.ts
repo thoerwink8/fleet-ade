@@ -562,7 +562,14 @@ const make = Effect.gen(function* () {
       ),
     );
     if (shell === null) return;
-    if ((entry.lost || entry.finishing) && phaseFromSessionRun(shell.status) !== "done") return;
+    // `idle` is the shell of a thread with no runs at all: a subtask reads it
+    // between its lease registration and its first turn. Only with a run on
+    // record can a thread have finished; every non-idle status is one run's.
+    const finished =
+      phaseFromSessionRun(shell.status) === "done" &&
+      (shell.status !== "idle" || shell.latestRunId !== null);
+
+    if ((entry.lost || entry.finishing) && !finished) return;
     if (entry.kind === "adhoc" && phaseFromSessionRun(shell.status) === "done") {
       const pending = { ...entry, deleting: true };
       yield* persist(pending);
@@ -581,7 +588,7 @@ const make = Effect.gen(function* () {
       }
       return;
     }
-    if (entry.kind === "task" && phaseFromSessionRun(shell.status) === "done" && !entry.released) {
+    if (entry.kind === "task" && finished && !entry.released) {
       const finishing = entry.finishing
         ? entry
         : { ...entry, finishing: true, lost: entry.subtask === true && entry.lost === true };
