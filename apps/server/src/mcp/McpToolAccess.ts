@@ -458,22 +458,20 @@ const heldTargetOf = (params: object): string =>
     : JSON.stringify(params);
 
 /**
- * Whether a held call leaves this environment, for the one tool whose hold depends on it. The
- * policy cannot read an environment id, so it is answered here; any other tool says nothing and
- * is held whatever it targets.
+ * Whether a held call leaves this environment. The policy cannot read an environment id, so it
+ * is answered here; it only matters to a tool the policy holds for leaving, and a call that names
+ * no environment stays here.
  */
 const leavesThisEnvironment = (
   scope: McpInvocationContext.McpInvocationScope,
-  name: string,
   params: object,
-): { readonly remote?: boolean } => {
-  if (name !== "delegate_task") return {};
+): boolean => {
   const target = "target" in params ? params.target : undefined;
   const environmentId =
     Predicate.hasProperty(target, "environmentId") && typeof target.environmentId === "string"
       ? EnvironmentId.make(target.environmentId)
       : undefined;
-  return { remote: PeerForwarding.remoteTarget(scope, environmentId) !== undefined };
+  return PeerForwarding.remoteTarget(scope, environmentId) !== undefined;
 };
 
 const heldForBots = Effect.fn("McpToolAccess.heldForBots")(function* (
@@ -488,7 +486,7 @@ const heldForBots = Effect.fn("McpToolAccess.heldForBots")(function* (
   const verdict = yield* guard
     .check({
       threadId: scope.thread.threadId,
-      action: { kind: "t3-tool", name, ...leavesThisEnvironment(scope, name, params) },
+      action: { kind: "t3-tool", name, remote: leavesThisEnvironment(scope, params) },
       target,
     })
     .pipe(

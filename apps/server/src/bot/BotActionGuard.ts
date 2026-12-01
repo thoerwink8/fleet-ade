@@ -203,10 +203,7 @@ const make = Effect.gen(function* () {
         botId,
         threadId,
         decision,
-        // Only the fields a client words itself from: whether it left this environment is not one.
-        action.kind === "t3-tool"
-          ? { kind: action.kind, name: action.name, ...(target === undefined ? {} : { target }) }
-          : action,
+        action.kind === "t3-tool" && target !== undefined ? { ...action, target } : action,
         fingerprint,
       );
       return {
