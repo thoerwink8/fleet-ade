@@ -24,6 +24,7 @@ import * as FleetRedispatch from "../../../ledger/FleetRedispatch.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as FleetTaskControl from "../../../ledger/FleetTaskControl.ts";
+import * as PeerChallengeRegistry from "../../../peer/PeerChallengeRegistry.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpSessionRegistry from "../../McpSessionRegistry.ts";
@@ -84,18 +85,7 @@ const linkedSession = (caller: string): McpInvocationContext.McpInvocationScope 
   capabilities: new Set(["orchestration"]),
   issuedAt: 1,
 });
-const serverLayer = (enabled: boolean) =>
-  McpHttpServer.layerFleetTasksToolkit.pipe(
-    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-    Layer.provideMerge(FleetClaims.layerForTest()),
-    Layer.provide(Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled })),
-    Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
-    Layer.provide(
-      Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
-        getEnvironmentId: Effect.succeed(environmentId),
-      }),
-    ),
-  );
+
 const call = (
   scope: McpInvocationContext.McpInvocationScope,
   name: "fleet_task_create" | "fleet_task_stop" | "fleet_task_redispatch",
@@ -118,6 +108,8 @@ const call = (
     const isError = outcome.success.isError === true;
     return { isError, text, result: isError ? undefined : JSON.parse(text) };
   });
+
+const isFleetClaimsError = Schema.is(FleetClaimsError);
 
 /** A recording `FleetTaskControl` stand-in: typed in full, returning queued results. */
 const controlDouble = () => {
@@ -143,7 +135,7 @@ const controlDouble = () => {
     calls[method].push(input);
     const queued = queues[method].shift();
     if (queued !== undefined) {
-      return queued instanceof FleetClaimsError ? Effect.fail(queued) : Effect.succeed(queued);
+      return isFleetClaimsError(queued) ? Effect.fail(queued) : Effect.succeed(queued);
     }
     return Effect.succeed(fallback);
   };
@@ -216,11 +208,44 @@ const registrationLayer = McpHttpServer.layerFleetTasksToolkit.pipe(
   Layer.provideMerge(FleetTaskControl.layerForTest()),
 );
 
-it.effect("开关关着：工具列表里没有 fleet_task_create", () =>
+const listTools = (httpClient: HttpClient.HttpClient, token: string) =>
+  Effect.gen(function* () {
+    const headers = {
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${token}`,
+    };
+    const initialize = yield* httpClient.post("/mcp", {
+      headers,
+      body: HttpBody.text(
+        `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+        "application/json",
+      ),
+    });
+    const listed = yield* httpClient.post("/mcp", {
+      headers: {
+        ...headers,
+        "mcp-session-id": initialize.headers["mcp-session-id"]!,
+        "mcp-protocol-version": "2025-06-18",
+      },
+      body: HttpBody.text(
+        `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+        "application/json",
+      ),
+    });
+    const body = (yield* listed.json) as {
+      readonly result: { readonly tools: ReadonlyArray<{ readonly name: string }> };
+    };
+    return body.result.tools.map((tool) => tool.name);
+  });
+
+it.effect("开关关着：三个工具都不出现，别的工具不受影响", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const serverLayer = McpHttpServer.layerMcpTransport(
-        Layer.mergeAll(registrationLayer, McpHttpServer.layerFleetClaimsToolkit),
+        McpHttpServer.layerFleetClaimsToolkit.pipe(
+          Layer.provideMerge(registrationLayer),
+          Layer.provide(PeerChallengeRegistry.layer),
+        ),
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
@@ -253,47 +278,19 @@ it.effect("开关关着：工具列表里没有 fleet_task_create", () =>
         Layer.build,
       );
       const httpClient = yield* HttpClient.HttpClient;
-      const listTools = (token: string) =>
-        Effect.gen(function* () {
-          const headers = {
-            accept: "application/json, text/event-stream",
-            authorization: `Bearer ${token}`,
-          };
-          const initialize = yield* httpClient.post("/mcp", {
-            headers,
-            body: HttpBody.text(
-              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
-              "application/json",
-            ),
-          });
-          const listed = yield* httpClient.post("/mcp", {
-            headers: {
-              ...headers,
-              "mcp-session-id": initialize.headers["mcp-session-id"]!,
-              "mcp-protocol-version": "2025-06-18",
-            },
-            body: HttpBody.text(
-              `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
-              "application/json",
-            ),
-          });
-          const body = (yield* listed.json) as {
-            readonly result: { readonly tools: ReadonlyArray<{ readonly name: string }> };
-          };
-          return body.result.tools.map((tool) => tool.name);
-        });
-      const names = yield* listTools("coordinatorToken");
+      const names = yield* listTools(httpClient, "coordinatorToken");
       expect(names).not.toContain("fleet_task_create");
       expect(names).not.toContain("fleet_task_stop");
       expect(names).not.toContain("fleet_task_redispatch");
       // The gate hides its own toolkit only: over a link, unrelated fleet tools stay listed.
-      const linkedNames = yield* listTools("linkedToken");
+      const linkedNames = yield* listTools(httpClient, "linkedToken");
       expect(linkedNames).toContain("fleet_claim");
       expect(linkedNames).not.toContain("fleet_task_stop");
       expect(linkedNames).not.toContain("fleet_task_redispatch");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
 it.effect("开关开着：协调者本机会话看得到，关联过来的会话和协调者在别处时的本机会话看不到", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -310,7 +307,6 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
           }),
         ),
         Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
-
         Layer.provide(
           Layer.mock(McpHttpServer.McpClientAuthenticator)({
             authenticate: (request) =>
@@ -321,7 +317,15 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
               ),
           }),
         ),
-        Layer.provide(Layer.succeedContext(registrationsContext)),
+        Layer.provide(
+          Layer.succeedContext(
+            Context.pick(
+              SqlClient.SqlClient,
+              FleetClaims.FleetClaims,
+              FleetTaskControl.FleetTaskControl,
+            )(registrationsContext),
+          ),
+        ),
         Layer.provide(
           Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true }),
         ),
@@ -335,48 +339,22 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
         Layer.build,
       );
       const httpClient = yield* HttpClient.HttpClient;
-      const listedTools = (token: string) =>
-        Effect.gen(function* () {
-          const headers = {
-            accept: "application/json, text/event-stream",
-            authorization: `Bearer ${token}`,
-          };
-          const initialize = yield* httpClient.post("/mcp", {
-            headers,
-            body: HttpBody.text(
-              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
-              "application/json",
-            ),
-          });
-          const listed = yield* httpClient.post("/mcp", {
-            headers: {
-              ...headers,
-              "mcp-session-id": initialize.headers["mcp-session-id"]!,
-              "mcp-protocol-version": "2025-06-18",
-            },
-            body: HttpBody.text(
-              `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
-              "application/json",
-            ),
-          });
-          const body = (yield* listed.json) as {
-            readonly result: { readonly tools: ReadonlyArray<{ readonly name: string }> };
-          };
-          return body.result.tools.map((tool) => tool.name);
-        });
 
-      expect(yield* listedTools("coordinatorToken")).toContain("fleet_task_create");
-      expect(yield* listedTools("coordinatorToken")).toContain("fleet_task_stop");
-      expect(yield* listedTools("coordinatorToken")).toContain("fleet_task_redispatch");
-      expect(yield* listedTools("linkedToken")).not.toContain("fleet_task_create");
-      expect(yield* listedTools("linkedToken")).not.toContain("fleet_task_stop");
-      expect(yield* listedTools("linkedToken")).not.toContain("fleet_task_redispatch");
+      // This machine is the coordinator at term 1: its own session sees all three.
+      yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 1, "coordinator");
+      expect(yield* listTools(httpClient, "coordinatorToken")).toContain("fleet_task_create");
+      expect(yield* listTools(httpClient, "coordinatorToken")).toContain("fleet_task_stop");
+      expect(yield* listTools(httpClient, "coordinatorToken")).toContain("fleet_task_redispatch");
+      expect(yield* listTools(httpClient, "linkedToken")).not.toContain("fleet_task_create");
+      expect(yield* listTools(httpClient, "linkedToken")).not.toContain("fleet_task_stop");
+      expect(yield* listTools(httpClient, "linkedToken")).not.toContain("fleet_task_redispatch");
       // The coordinator moves to another machine: the same local session loses the tool.
-      yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 1, "machine-b");
-
-      expect(yield* listedTools("coordinatorToken")).not.toContain("fleet_task_stop");
-      expect(yield* listedTools("coordinatorToken")).not.toContain("fleet_task_redispatch");
-      expect(yield* listedTools("coordinatorToken")).not.toContain("fleet_task_create");
+      yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 2, "machine-b");
+      expect(yield* listTools(httpClient, "coordinatorToken")).not.toContain("fleet_task_create");
+      expect(yield* listTools(httpClient, "coordinatorToken")).not.toContain("fleet_task_stop");
+      expect(yield* listTools(httpClient, "coordinatorToken")).not.toContain(
+        "fleet_task_redispatch",
+      );
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -408,7 +386,7 @@ it.effect("调用一次：结果码原样映射，refused 经过真实编码和�
       outcome: "refused",
       reason: "spec-mismatch",
     });
-  }).pipe(Effect.provide(serverLayer(true))),
+  }).pipe(Effect.provide(serverLayerRealControl)),
 );
 
 it.effect("同 key 同 message 调两次：第二次回 existing", () =>
@@ -417,7 +395,7 @@ it.effect("同 key 同 message 调两次：第二次回 existing", () =>
     const first = yield* call(coordinatorSession, "fleet_task_create", input);
     const second = yield* call(coordinatorSession, "fleet_task_create", input);
     expect(second.result).toEqual({ ...first.result, outcome: "existing" });
-  }).pipe(Effect.provide(serverLayer(true))),
+  }).pipe(Effect.provide(serverLayerRealControl)),
 );
 
 const controlInput = {
