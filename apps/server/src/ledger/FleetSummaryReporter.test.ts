@@ -1,5 +1,5 @@
 import type { FleetSummaryWriteResult } from "@t3tools/contracts";
-import { FleetSummaryError } from "@t3tools/contracts";
+import { FleetSummaryError, phaseFromSessionRun } from "@t3tools/contracts";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
@@ -2292,6 +2292,47 @@ it.effect("a freshly opened subtask thread whose shell is idle is not reported a
       const tools = (yield* Ref.get(fixture.calls)).map((call) => call.tool);
       expect(tools).not.toContain("fleet_report_status");
       expect(tools).not.toContain("fleet_release");
+    }),
+  ),
+);
+
+const summarySessionRuns = (
+  calls: ReadonlyArray<{ tool: string; arguments: Record<string, unknown> }>,
+) =>
+  calls
+    .filter((call) => call.tool === "fleet_summary_report")
+    .map((call) => String(call.arguments.sessionRun));
+
+it.effect("a fresh subtask thread is shown on the board as working, never as finished", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("subtask-fresh-board");
+      const fixture = yield* finishingFixture(
+        "file:subtask-fresh-board?mode=memory&cache=shared",
+        threadId,
+        "idle",
+      );
+      const context = yield* fixture.build();
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      yield* reporter.trackTask(
+        threadId,
+        {
+          fleetId: "coordinator",
+          repo: "example/one",
+          issue: 7,
+          taskId: "subtask",
+          attempt: 1,
+          fencing: "1",
+        },
+        { subtask: true },
+      );
+      yield* TestClock.adjust("15 seconds");
+      // `idle` maps to the finished phase on the coordinator, so a never-run
+      // subtask must not report it before its first turn.
+      const runs = summarySessionRuns(yield* Ref.get(fixture.calls));
+      expect(runs.length).toBeGreaterThan(0);
+      expect(runs).not.toContain("idle");
+      expect(runs.map((run) => phaseFromSessionRun(run as never))).not.toContain("done");
     }),
   ),
 );

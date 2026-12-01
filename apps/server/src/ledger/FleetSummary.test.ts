@@ -1212,6 +1212,23 @@ it.effect("创建时没电脑接的子任务（attempt 0）读出合成行：等
   ),
 );
 
+it.effect("等空位的行不算没人接手：清扫不为它发错过接手的事件", () =>
+  serviceTest(
+    Effect.gen(function* () {
+      const summary = yield* FleetSummary.FleetSummary;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO node_claims (
+          fleet_id, repo, issue, task_id, claimed_by, holder_environment, lease_until, executor,
+          state, fencing, attempt, parent_task_id, task_status, picked_up)
+        VALUES ('coordinator', 'example/one', 7, 'child-sweep', 'redispatch', NULL,
+          '1970-01-01T00:00:00.000Z', 'fleet', 'running', '0', 0, 'root', 'working', 0)`;
+      const before = yield* revisionOf(summary);
+      yield* summary.sweepStale;
+      expect(yield* revisionOf(summary)).toBe(before);
+    }),
+  ),
+);
+
 it.effect("attempt-0 行派出去后，旧的等空位合成行被墓碑掉", () =>
   serviceTest(
     Effect.gen(function* () {
