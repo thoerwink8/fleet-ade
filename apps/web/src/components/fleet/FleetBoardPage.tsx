@@ -52,6 +52,8 @@ import {
   defaultFleetSource,
   disambiguateMachineNames,
   filterFleetRows,
+  fleetMachineConnected,
+  fleetMachineIds,
   fleetMachineName,
   fleetBoardStatusOf,
   fleetStatusCounts,
@@ -326,11 +328,11 @@ export function FleetBoardPage() {
   const serverConfigs = useServerConfigs();
   const directory = new Map(identities.map((identity) => [identity.environmentId, identity.label]));
   const allRows = [...summary.rows.values()];
-  const machineIds = [...new Set(allRows.map((row) => row.environmentId))];
+  const machineIds = fleetMachineIds(allRows);
   const knownMachineIds = [
     ...new Set([
       ...environments.map((environment) => environment.environmentId as string),
-      ...machineIds,
+      ...allRows.map((row) => row.environmentId),
     ]),
   ];
   const disambiguatedNames = disambiguateMachineNames(knownMachineIds, (environmentId) =>
@@ -379,7 +381,7 @@ export function FleetBoardPage() {
   const selectedRow = search.row === undefined ? null : (summary.rows.get(search.row) ?? null);
   const selectedMachineName = selectedRow === null ? "" : machineName(selectedRow.environmentId);
   const selectedMachineConnected =
-    selectedRow !== null && connectedIds.has(selectedRow.environmentId as EnvironmentId);
+    selectedRow !== null && fleetMachineConnected(selectedRow, connectedIds);
 
   const machineFilterVisible = machineIds.length >= 2 || search.machine !== undefined;
   const repoFilterVisible = repoNames.length >= 2 || search.repo !== undefined;
@@ -723,9 +725,7 @@ export function FleetBoardPage() {
                                   key={key}
                                   row={row}
                                   machineName={machineName(row.environmentId)}
-                                  machineConnected={connectedIds.has(
-                                    row.environmentId as EnvironmentId,
-                                  )}
+                                  machineConnected={fleetMachineConnected(row, connectedIds)}
                                   now={now}
                                   selected={search.row === key}
                                   onSelect={handleOpenRow}
@@ -765,9 +765,7 @@ export function FleetBoardPage() {
                                         key={key}
                                         row={row}
                                         machineName={machineName(row.environmentId)}
-                                        machineConnected={connectedIds.has(
-                                          row.environmentId as EnvironmentId,
-                                        )}
+                                        machineConnected={fleetMachineConnected(row, connectedIds)}
                                         now={now}
                                         selected={search.row === key}
                                         onSelect={handleOpenRow}

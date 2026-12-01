@@ -25,6 +25,27 @@ export function fleetMachineName(
   return linked.get(id) || directory.get(id) || "未命名电脑";
 }
 
+/** The waiting row of a subtask nobody could take: keyed by the sentinel, not by a machine. */
+export const isFleetAwaitingRow = (row: Pick<FleetSummaryRow, "environmentId">): boolean =>
+  row.environmentId === FLEET_AWAITING_MACHINE_ID;
+
+/** Whether the row's machine is connected here. The waiting row has no machine to connect. */
+export const fleetMachineConnected = (
+  row: Pick<FleetSummaryRow, "environmentId">,
+  connectedIds: ReadonlySet<string>,
+): boolean => isFleetAwaitingRow(row) || connectedIds.has(row.environmentId);
+
+/** The machines the rows come from, for the machine filter: the waiting row is not one. */
+export const fleetMachineIds = (
+  rows: readonly Pick<FleetSummaryRow, "environmentId">[],
+): string[] => [
+  ...new Set(rows.filter((row) => !isFleetAwaitingRow(row)).map((row) => row.environmentId)),
+];
+
+/** The row's attempt; the waiting row is sent without one, which means attempt 0. */
+export const fleetRowAttempt = (row: Pick<FleetSummaryRow, "environmentId" | "attempt">) =>
+  row.attempt ?? (isFleetAwaitingRow(row) ? 0 : undefined);
+
 /** Appends a short environment id suffix when two machines share the same display name. */
 export function disambiguateMachineNames(
   ids: readonly string[],
@@ -312,7 +333,7 @@ export function fleetTaskActions(
 }
 
 export const fleetTaskAttemptText = (row: FleetSummaryRow) =>
-  isSubtask(row) && row.attempt !== undefined ? `第 ${row.attempt} 次` : null;
+  isSubtask(row) && fleetRowAttempt(row) !== undefined ? `第 ${fleetRowAttempt(row)} 次` : null;
 export const fleetTaskLocationText = (row: FleetSummaryRow, machineName: string) =>
   row.staleReason === "awaiting machine" ? null : `在 ${machineName}`;
 
@@ -340,7 +361,7 @@ const entryLive = (
   entry: Extract<FleetTaskControlEntry, { at: number }>,
   row: FleetSummaryRow,
   now: number,
-) => entry.attempt === row.attempt && now - entry.at < FLEET_CONTROL_ENTRY_MS;
+) => entry.attempt === fleetRowAttempt(row) && now - entry.at < FLEET_CONTROL_ENTRY_MS;
 
 export function fleetTaskControlSignals(
   row: FleetSummaryRow,

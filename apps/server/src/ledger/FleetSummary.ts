@@ -245,7 +245,9 @@ const synthesizeRow = (
     stale,
     ...(staleReason === undefined ? {} : { staleReason }),
     revision,
-    attempt: assignment.attempt,
+    // Attempt 0 (no machine ever assigned) stays off the wire: the sentinel key
+    // already says it, and an older client decodes only positive attempts.
+    ...(assignment.attempt > 0 ? { attempt: assignment.attempt } : {}),
     taskStatus: assignment.task_status,
     parentTaskId: assignment.parent_task_id,
   };

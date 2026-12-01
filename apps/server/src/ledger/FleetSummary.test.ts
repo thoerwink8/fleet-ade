@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import * as Stream from "effect/Stream";
@@ -13,6 +14,7 @@ import {
   EnvironmentId,
   FLEET_SUMMARY_PAGE_SIZE,
   FLEET_SUMMARY_PROGRESS_LIMIT,
+  FleetSummaryRow,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeReads from "./nodeReads.ts";
@@ -1180,7 +1182,9 @@ it.effect("announce 所在事务回滚：订阅方收不到，变更行和 revis
   ),
 );
 
-it.effect("创建时没电脑接的子任务（attempt 0）读出合成行：等空位，attempt 为 0", () =>
+const decodeRow = Schema.decodeUnknownEffect(FleetSummaryRow);
+
+it.effect("创建时没电脑接的子任务（attempt 0）读出合成行：等空位，attempt 不上线", () =>
   serviceTest(
     Effect.gen(function* () {
       const summary = yield* FleetSummary.FleetSummary;
@@ -1201,13 +1205,16 @@ it.effect("创建时没电脑接的子任务（attempt 0）读出合成行：等
           issue: 7,
           taskId: "child-wait",
           title: "Child wait",
-          attempt: 0,
           taskStatus: "working",
           parentTaskId: "root",
           stale: true,
           staleReason: "awaiting machine",
         },
       ]);
+      // Attempt 0 stays off the wire: an older client decodes the row against a
+      // positive-only attempt, and the sentinel key already says it is waiting.
+      assert.strictEqual("attempt" in rows[0]!, false);
+      yield* decodeRow(JSON.parse(JSON.stringify(rows[0])));
     }),
   ),
 );

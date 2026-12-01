@@ -90,8 +90,7 @@ export const FleetSummaryRow = Schema.Struct({
   stale: Schema.Boolean,
   staleReason: Schema.optional(Schema.String),
   revision: NonNegativeInt,
-  /** 0 names a subtask nobody could take yet; real attempts start at 1. */
-  attempt: Schema.optional(NonNegativeInt),
+  attempt: Schema.optional(PositiveInt),
   taskStatus: Schema.optional(FleetTaskStatus),
   parentTaskId: Schema.optional(TrimmedNonEmptyString),
 });

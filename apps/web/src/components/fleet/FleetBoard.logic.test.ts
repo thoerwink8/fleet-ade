@@ -5,8 +5,11 @@ import {
   disambiguateMachineNames,
   filterFleetRows,
   fleetFullReason,
+  fleetMachineConnected,
+  fleetMachineIds,
   fleetMachineName,
   fleetReason,
+  fleetRowAttempt,
   fleetStaleReason,
   fleetStatusAge,
   fleetBoardStatusOf,
@@ -19,6 +22,7 @@ import {
   fleetTaskLocationText,
   fleetTaskStateText,
   groupFleetRows,
+  isFleetAwaitingRow,
 } from "./FleetBoard.logic.ts";
 
 const row = (input: Partial<FleetSummaryRow>): FleetSummaryRow => ({
@@ -811,7 +815,7 @@ it("attempt-0 row keyed by the sentinel: awaiting-machine state, redispatch on b
   const waiting = subtask({
     environmentId: "awaiting-machine",
     threadId: undefined,
-    attempt: 0,
+    attempt: undefined,
     stale: true,
     staleReason: "awaiting machine",
     reason: "awaiting pickup",
@@ -827,4 +831,47 @@ it("attempt-0 row keyed by the sentinel: awaiting-machine state, redispatch on b
   expect(fleetMachineName("awaiting-machine", new Map(), new Map())).toBe("等空位");
   expect(fleetTaskAttemptText(waiting)).toBe("第 0 次");
   expect(fleetTaskLocationText(waiting, "未命名电脑")).toBeNull();
+});
+
+const waitingRow = () =>
+  subtask({
+    environmentId: "awaiting-machine",
+    threadId: undefined,
+    attempt: undefined,
+    stale: true,
+    staleReason: "awaiting machine",
+    reason: "awaiting pickup",
+  });
+
+it("tells the waiting row from machine rows, and never asks it to be connected", () => {
+  expect(isFleetAwaitingRow(waitingRow())).toBe(true);
+  expect(isFleetAwaitingRow(subtask())).toBe(false);
+  const none = new Set<string>();
+  expect(fleetMachineConnected(waitingRow(), none)).toBe(true);
+  expect(
+    fleetTaskActions(waitingRow(), {
+      ...connected,
+      machineConnected: fleetMachineConnected(waitingRow(), none),
+    }),
+  ).toEqual({ board: [redispatch], detail: [redispatch] });
+  expect(fleetMachineConnected(subtask({ environmentId: "a" }), none)).toBe(false);
+  expect(fleetMachineConnected(subtask({ environmentId: "a" }), new Set(["a"]))).toBe(true);
+});
+
+it("reads an absent attempt on the waiting row as 0, and leaves other rows as reported", () => {
+  expect(fleetRowAttempt(waitingRow())).toBe(0);
+  expect(fleetRowAttempt(subtask({ attempt: 3 }))).toBe(3);
+  expect(fleetRowAttempt(subtask({ attempt: undefined }))).toBeUndefined();
+  expect(fleetTaskAttemptText(waitingRow())).toBe("第 0 次");
+});
+
+it("keeps the waiting row out of the machine filter options but not out of the board", () => {
+  const rows = [
+    subtask({ environmentId: "a" }),
+    subtask({ environmentId: "b" }),
+    waitingRow(),
+    subtask({ environmentId: "a", taskId: "other" }),
+  ];
+  expect(fleetMachineIds(rows)).toEqual(["a", "b"]);
+  expect(filterFleetRows(rows, {})).toHaveLength(4);
 });
