@@ -792,7 +792,7 @@ const make = Effect.gen(function* () {
               ),
             );
             const waiter = durableWaiters.get(key);
-            if (waiter !== undefined) {
+            if (waiter !== undefined && !pendingTracks.has(key)) {
               durableWaiters.delete(key);
               yield* Deferred.done(waiter, landed);
             }
