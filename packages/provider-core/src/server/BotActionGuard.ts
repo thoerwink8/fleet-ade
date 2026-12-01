@@ -61,3 +61,40 @@ export const layerAllowAll = Layer.succeed(BotActionGuard, {
     return { decision: "allow" } as const;
   }),
 });
+
+type BotActionGuardShape = Context.Service.Shape<typeof BotActionGuard>;
+
+const GUARD_NOT_INSTALLED = "No bot guard has been installed in this process.";
+
+type BotActionGuardLinkShape = {
+  readonly install: (guard: BotActionGuardShape) => Effect.Effect<void>;
+  readonly check: BotActionGuardShape["check"];
+};
+
+const makeLink = (): BotActionGuardLinkShape => {
+  let installed: BotActionGuardShape | undefined;
+  return {
+    install: (guard) =>
+      Effect.sync(() => {
+        installed = guard;
+      }),
+    check: (input) =>
+      installed === undefined
+        ? Effect.fail(
+            new BotActionGuardError({ threadId: input.threadId, cause: GUARD_NOT_INSTALLED }),
+          )
+        : installed.check(input),
+  };
+};
+
+/**
+ * Adapters hold this link, not the guard: the guard needs the orchestrator, which needs them.
+ * The runtime installs the real guard. Until then every check fails, which callers refuse.
+ * Share one layer reference so both sides see the same link.
+ */
+export class BotActionGuardLink extends Context.Reference<BotActionGuardLinkShape>(
+  "@t3tools/provider-core/server/BotActionGuard/BotActionGuardLink",
+  { defaultValue: makeLink },
+) {}
+
+export const layerLink = Layer.sync(BotActionGuardLink, makeLink);

@@ -246,7 +246,9 @@ import {
   type BackgroundWorkReport,
   backgroundWorkNotification,
 } from "@t3tools/provider-core/server/notification";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { type ClaudeBotActionGuard, makeClaudeBotActionHook } from "./ClaudeBotActionHook.ts";
 import {
   makeSubagentChildThread,
   makeSubagentConversationArtifacts,
@@ -2049,6 +2051,7 @@ export function makeClaudeQueryOptions(input: {
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly permissionMode?: PermissionMode;
   readonly canUseTool?: CanUseTool;
+  readonly hooks?: ClaudeQueryOptions["hooks"];
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
@@ -2160,6 +2163,7 @@ export function makeClaudeQueryOptions(input: {
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
     ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
+    ...(input.hooks === undefined ? {} : { hooks: input.hooks }),
     ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
       : {}),
@@ -5386,6 +5390,8 @@ export interface ClaudeAdapterV2Options {
     ) => Effect.Effect<void>;
   };
   readonly installationGate?: ProviderInstallationGate.ProviderInstallationGate["Service"];
+  /** Asked before a shell command or third-party MCP tool runs. Absent: no hook is installed. */
+  readonly botActionGuard?: ClaudeBotActionGuard;
 }
 
 export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
@@ -12631,6 +12637,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   allowDangerouslySkipPermissions: queryPolicy.allowDangerouslySkipPermissions,
                 }),
             canUseTool,
+            // The guard is asked at each call, so a long session that becomes a bot's is covered.
+            ...(adapterOptions.botActionGuard === undefined
+              ? {}
+              : {
+                  hooks: {
+                    PreToolUse: [
+                      makeClaudeBotActionHook({
+                        threadId: turnInput.threadId,
+                        guard: adapterOptions.botActionGuard,
+                        run: runPromise,
+                      }),
+                    ],
+                  },
+                }),
             onUserDialog,
             onElicitation,
             supportedDialogKinds: ["resume_return"],
@@ -14196,6 +14216,7 @@ export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
     const queryRunner = yield* ClaudeAgentSdkQueryRunner;
     const serverConfig = yield* ServerConfig.ServerConfig;
     const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+    const botActionGuard = yield* BotActionGuard.BotActionGuardLink;
     const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
     const baseEnvironment = yield* mergeClaudeProcessEnvironment(
       config,
@@ -14220,6 +14241,7 @@ export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
       idAllocator,
       queryRunner,
       continuationRequests,
+      botActionGuard,
       installationGate,
       ...hooks,
     });

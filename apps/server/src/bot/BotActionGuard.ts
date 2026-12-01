@@ -179,3 +179,14 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(BotActionGuard.BotActionGuard, make);
+
+/** The guard the server runs: it is also installed into the link the adapters hold. */
+export const layerLinked = Layer.effect(
+  BotActionGuard.BotActionGuard,
+  Effect.gen(function* () {
+    const guard = yield* make;
+    const link = yield* BotActionGuard.BotActionGuardLink;
+    yield* link.install(guard);
+    return guard;
+  }),
+);
