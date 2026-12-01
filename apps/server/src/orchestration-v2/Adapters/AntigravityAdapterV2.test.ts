@@ -160,6 +160,7 @@ describe("Antigravity bot native mode", () => {
     readonly env: Readonly<Record<string, string>>;
     readonly modes: Array<string>;
     readonly modeConfigs: Array<string>;
+    readonly launches?: Array<string>;
     readonly prompted?: Deferred.Deferred<void>;
   }) =>
     Effect.gen(function* () {
@@ -174,16 +175,21 @@ describe("Antigravity bot native mode", () => {
         instanceId: input.instanceId,
         selfInvocation: yield* resolveSelfInvocation(),
         makeRuntime: (runtimeInput) =>
-          makeAntigravityAcpRuntime({
-            ...runtimeInput,
-            childProcessSpawner,
-            spawn: {
-              command: process.execPath,
-              args: [mockAgentPath],
-              cwd: runtimeInput.cwd,
-              env: input.env,
-            },
+          Effect.sync(() => {
+            input.launches?.push(runtimeInput.runtimePolicy.runtimeMode);
           }).pipe(
+            Effect.andThen(
+              makeAntigravityAcpRuntime({
+                ...runtimeInput,
+                childProcessSpawner,
+                spawn: {
+                  command: process.execPath,
+                  args: [mockAgentPath],
+                  cwd: runtimeInput.cwd,
+                  env: input.env,
+                },
+              }),
+            ),
             Effect.provideService(SecureRandom.SecureRandom, crypto),
             Effect.map((runtime) => ({
               ...runtime,
@@ -383,6 +389,131 @@ describe("Antigravity bot native mode", () => {
       assert.deepEqual(modes.slice(beforeBot), ["default"]);
       assert.deepEqual(modeConfigs.slice(beforeBotConfig), []);
       yield* Fiber.interrupt(turn);
+    }).pipe(Effect.provide(Layer.mergeAll(layerSession, BotActionGuard.layerLink))),
+  );
+
+  const botPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    cwd: process.cwd(),
+  });
+  // An opened bot session whose agent starts in full access, plus a thread on another native session.
+  const openBotSession = (name: string) =>
+    Effect.gen(function* () {
+      const link = yield* BotActionGuard.BotActionGuardLink;
+      const asked: Array<ThreadId> = [];
+      yield* link.install({
+        check: () => Effect.succeed({ decision: "allow" }),
+        ownership: (threadId) => {
+          asked.push(threadId);
+          return Effect.succeed({ kind: "bot" });
+        },
+      });
+      const instanceId = ProviderInstanceId.make(name);
+      const modes: Array<string> = [];
+      const launches: Array<string> = [];
+      const prompted = yield* Deferred.make<void>();
+      const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+      const threadId = ThreadId.make(name);
+      const adapter = yield* observedAdapter({
+        instanceId,
+        env: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_INITIAL_MODE: "yolo" },
+        modes,
+        modeConfigs: [],
+        launches,
+        prompted,
+      });
+      const session = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make(name),
+        modelSelection,
+        runtimePolicy: botPolicy,
+      });
+      const providerThread = yield* session.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy: botPolicy,
+      });
+      const otherSession = {
+        ...providerThread,
+        nativeThreadRef: {
+          driver: providerThread.nativeThreadRef!.driver,
+          nativeId: "other-session",
+          strength: "strong" as const,
+        },
+      };
+      return {
+        session,
+        modes,
+        launches,
+        asked,
+        prompted,
+        modelSelection,
+        threadId,
+        instanceId,
+        otherSession,
+      };
+    });
+
+  it.live("keeps asking when a bot turn loads another native session", () =>
+    Effect.gen(function* () {
+      const bot = yield* openBotSession("antigravity-bot-turn-load");
+      const before = bot.modes.length;
+      const turn = yield* bot.session
+        .startTurn(
+          makeTurnInput({
+            threadId: bot.threadId,
+            providerThread: bot.otherSession,
+            instanceId: bot.instanceId,
+            runtimePolicy: botPolicy,
+            modelSelection: bot.modelSelection,
+            now: yield* DateTime.now,
+          }),
+        )
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(bot.prompted);
+      assert.deepEqual(bot.modes.slice(before), ["default"]);
+      yield* Fiber.interrupt(turn);
+    }).pipe(Effect.provide(Layer.mergeAll(layerSession, BotActionGuard.layerLink))),
+  );
+
+  it.live("keeps asking when a bot thread is resumed on another native session", () =>
+    Effect.gen(function* () {
+      const bot = yield* openBotSession("antigravity-bot-resume");
+      const before = bot.modes.length;
+      yield* bot.session.resumeThread({
+        providerThread: bot.otherSession,
+        modelSelection: bot.modelSelection,
+        runtimePolicy: botPolicy,
+      });
+      assert.deepEqual(bot.modes.slice(before), ["default"]);
+    }).pipe(Effect.provide(Layer.mergeAll(layerSession, BotActionGuard.layerLink))),
+  );
+
+  it.live("does not ask the guard about a provider thread with no app thread", () =>
+    Effect.gen(function* () {
+      const bot = yield* openBotSession("antigravity-bot-orphan");
+      const before = bot.asked.length;
+      yield* bot.session.resumeThread({
+        providerThread: { ...bot.otherSession, appThreadId: null },
+        modelSelection: bot.modelSelection,
+        runtimePolicy: botPolicy,
+      });
+      assert.deepEqual(bot.asked.slice(before), []);
+    }).pipe(Effect.provide(Layer.mergeAll(layerSession, BotActionGuard.layerLink))),
+  );
+
+  it.live("keeps asking when a bot thread gets a replacement runtime", () =>
+    Effect.gen(function* () {
+      const bot = yield* openBotSession("antigravity-bot-replace");
+      const before = bot.launches.length;
+      yield* bot.session.ensureThread({
+        threadId: bot.threadId,
+        modelSelection: bot.modelSelection,
+        runtimePolicy: botPolicy,
+        forceNewNativeThread: true,
+      });
+      assert.deepEqual(bot.launches.slice(before), ["approval-required"]);
     }).pipe(Effect.provide(Layer.mergeAll(layerSession, BotActionGuard.layerLink))),
   );
 });
