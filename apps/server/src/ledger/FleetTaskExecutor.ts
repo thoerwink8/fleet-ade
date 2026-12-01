@@ -72,9 +72,11 @@ const make = Effect.gen(function* () {
   const pickup = Effect.fn("FleetTaskExecutor.pickup")(function* (
     row: FleetTaskPickups.FleetTaskPickup,
   ) {
-    // Registration first: the lease renews while the worktree is prepared, and the
-    // registration is durable, so a crash anywhere below reconciles on the next pass.
-    yield* reporter.trackTask(
+    // Registration first and durable: the lease renews while the worktree is
+    // prepared, and a crash anywhere below reconciles on the next pass. The
+    // heartbeat right after return starts the renewal clock now, not at the
+    // next periodic round.
+    yield* reporter.trackTaskDurable(
       threadIdFor(row),
       {
         fleetId: row.coordinator,
@@ -86,6 +88,7 @@ const make = Effect.gen(function* () {
       },
       { subtask: true },
     );
+    yield* reporter.heartbeatNow();
     if (row.spec === null) return yield* retry(row, "no-spec");
     const parsed = parseRepo(row.repo);
     if (parsed === undefined) return yield* retry(row, "repo-not-owner-name");
