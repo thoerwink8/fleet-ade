@@ -1,7 +1,6 @@
 import type { ThreadId } from "@t3tools/contracts";
 import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import type { BotAction } from "@t3tools/provider-core/server/botActionPolicy";
-import { tokenizeShellCommand } from "@t3tools/provider-core/server/shellTokens";
 import * as Effect from "effect/Effect";
 import type * as Context from "effect/Context";
 import * as EffectAcpErrors from "effect-acp/errors";
@@ -40,7 +39,7 @@ export const checkBotAction = Effect.fn("AcpAdapter.checkBotAction")(function* (
 function shellCommand(command: string, args: ReadonlyArray<string> | undefined): string {
   return [command, ...(args ?? [])]
     .map((token) =>
-      tokenizeShellCommand(token)?.length === 1 ? token : `'${token.replaceAll("'", "'\\''")}'`,
+      /^[a-zA-Z0-9_@%+=:,./-]+$/u.test(token) ? token : `'${token.replaceAll("'", "'\\''")}'`,
     )
     .join(" ");
 }
