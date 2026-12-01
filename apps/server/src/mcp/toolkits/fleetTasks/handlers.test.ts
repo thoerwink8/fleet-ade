@@ -322,6 +322,7 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
             Context.pick(
               SqlClient.SqlClient,
               FleetClaims.FleetClaims,
+              CoordinatorTerm.CoordinatorTerm,
               FleetTaskControl.FleetTaskControl,
             )(registrationsContext),
           ),
