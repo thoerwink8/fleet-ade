@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 
 /** The headers Codex or the HTTP stack owns; a relay cannot override them. */
@@ -88,3 +89,45 @@ export const CodexRelay = Schema.Struct({
     .pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 export type CodexRelay = typeof CodexRelay.Type;
+
+/** What a relay check found, as a category only: nothing the relay sent back is ever included. */
+export const CodexRelayCheckResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("available"),
+    reason: Schema.Literals(["ok", "request_rejected", "rate_limited"]),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("unreachable"),
+    reason: Schema.Literals([
+      "timeout",
+      "connection",
+      "not_found",
+      "server_error",
+      "unexpected_status",
+    ]),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("unauthorized"),
+    reason: Schema.Literals(["key_rejected", "forbidden"]),
+  }),
+]);
+export type CodexRelayCheckResult = typeof CodexRelayCheckResult.Type;
+
+export const TestCodexRelayInput = Schema.Struct({
+  /**
+   * The saved instance whose stored credentials stand in for any redacted key or sensitive header
+   * value in `relay`, so a form with unsaved edits can be tested without retyping them.
+   */
+  instanceId: Schema.optional(ProviderInstanceId),
+  relay: CodexRelay,
+});
+export type TestCodexRelayInput = typeof TestCodexRelayInput.Type;
+
+export class CodexRelayTestError extends Schema.TaggedError<CodexRelayTestError>()(
+  "CodexRelayTestError",
+  { detail: Schema.String },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}

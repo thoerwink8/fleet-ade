@@ -885,7 +885,7 @@ const makePendingCodexProvider = Effect.fn("CodexProvider.makePendingCodexProvid
 
 const quotePath = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 
-const CODEX_RELAY_AUTH = { status: "authenticated", type: "relay", label: "中转站" } as const;
+const CODEX_RELAY_AUTH = { status: "authenticated", type: "relay", label: "兼容接口" } as const;
 
 function relayCheckProblem(check: Exclude<CodexRelayCheck, { status: "available" }>): {
   readonly auth: ServerProvider["auth"];
@@ -895,25 +895,25 @@ function relayCheckProblem(check: Exclude<CodexRelayCheck, { status: "available"
   const unknown = { status: "unknown" } as const;
   switch (check.reason) {
     case "key_rejected":
-      return { auth: unauthenticated, message: "中转站拒绝了密钥（401）。请检查密钥后重试。" };
+      return { auth: unauthenticated, message: "兼容接口拒绝了密钥（401）。请检查密钥后重试。" };
     case "forbidden":
       return {
         auth: unauthenticated,
-        message: "中转站拒绝了这次访问（403）。请检查密钥和请求头。",
+        message: "兼容接口拒绝了这次访问（403）。请检查密钥和请求头。",
       };
     case "timeout":
-      return { auth: unknown, message: "连接中转站超时。请检查地址和网络。" };
+      return { auth: unknown, message: "连接兼容接口超时。请检查地址和网络。" };
     case "not_found":
       return {
         auth: unknown,
-        message: "中转站没有找到 /responses 接口。请检查地址，通常需要以 /v1 结尾。",
+        message: "兼容接口没有找到 /responses 接口。请检查地址，通常需要以 /v1 结尾。",
       };
     case "server_error":
-      return { auth: unknown, message: "中转站返回了服务端错误。请稍后重试。" };
+      return { auth: unknown, message: "兼容接口返回了服务端错误。请稍后重试。" };
     case "connection":
-      return { auth: unknown, message: "无法连接中转站。请检查地址和网络。" };
+      return { auth: unknown, message: "无法连接兼容接口。请检查地址和网络。" };
     case "unexpected_status":
-      return { auth: unknown, message: "中转站返回了意外的响应。请检查地址和密钥。" };
+      return { auth: unknown, message: "兼容接口返回了意外的响应。请检查地址和密钥。" };
   }
 }
 
@@ -1050,7 +1050,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
         version,
         status: "error",
         auth: relayProblem?.auth ?? { status: "unknown" },
-        message: relayProblem?.message ?? "无法连接中转站。",
+        message: relayProblem?.message ?? "无法连接兼容接口。",
       },
     });
 

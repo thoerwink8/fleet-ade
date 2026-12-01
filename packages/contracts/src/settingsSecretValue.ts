@@ -5,6 +5,9 @@ import * as SchemaAST from "effect/SchemaAST";
 import { TrimmedString } from "./baseSchemas.ts";
 import { SecretReference } from "./secretReference.ts";
 
+/** What a client holds in place of a saved credential; sending it back keeps the saved one. */
+export const SETTINGS_SECRET_PLACEHOLDER = "••••••";
+
 /**
  * A credential setting: the literal, which is kept in the secret store and redacted for
  * clients, or the secret reference to read it from, which is not itself a secret and is

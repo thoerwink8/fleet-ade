@@ -1,0 +1,337 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
+import { AlertTriangleIcon, CheckIcon, PlusIcon, XIcon } from "lucide-react";
+import { useState } from "react";
+
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Button } from "../ui/button";
+import { DraftInput, DraftTextarea } from "../ui/draft-input";
+import { Spinner } from "../ui/spinner";
+import { Switch } from "../ui/switch";
+import {
+  describeRelayCheck,
+  makeRelayHeaderRow,
+  relayFromDraft,
+  setRelayHeaderSensitive,
+  type RelayCheckPresentation,
+  type RelayFormDraft,
+  type RelayFormError,
+  type RelayHeaderRow,
+} from "./codexRelayForm.logic";
+import { SecretInput } from "./SecretInput";
+import { SecretSettingsControl, type ProviderSettingsFieldModel } from "./ProviderSettingsForm";
+import { SettingsRow } from "./settingsLayout";
+
+const API_KEY_FIELD: ProviderSettingsFieldModel = {
+  key: "apiKey",
+  control: "password",
+  label: "密钥",
+  clearWhenEmpty: "omit",
+  secret: true,
+  acceptsSecretReference: true,
+};
+
+type TestState =
+  | { readonly status: "testing"; readonly key: string }
+  | { readonly status: "done"; readonly key: string; readonly shown: RelayCheckPresentation }
+  | { readonly status: "failed"; readonly key: string; readonly detail: string };
+
+const TEST_UNAVAILABLE_DETAIL = "无法测试：没有已保存的密钥或请求头值可用，请重新填写后再试。";
+
+function RelayTestRow({
+  environmentId,
+  draft,
+  instanceId,
+  disabled,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly draft: RelayFormDraft;
+  readonly instanceId: ProviderInstanceId | undefined;
+  readonly disabled: boolean;
+}) {
+  const canTest = useAtomValue(serverEnvironment.testCodexRelay.permissionAtom(environmentId));
+  const testRelay = useAtomCommand(serverEnvironment.testCodexRelay);
+  const [state, setState] = useState<TestState | null>(null);
+  const [attempted, setAttempted] = useState(false);
+  const built = relayFromDraft(draft);
+  // A result belongs to the values it tested; editing the form hides it.
+  const key = JSON.stringify([instanceId, built.ok ? built.relay : null]);
+  const current = state?.key === key ? state : null;
+  const testing = current?.status === "testing";
+
+  const run = async () => {
+    setAttempted(true);
+    if (!built.ok) return;
+    setState({ status: "testing", key });
+    const response = await testRelay({
+      environmentId,
+      input: { ...(instanceId === undefined ? {} : { instanceId }), relay: built.relay },
+    });
+    setState(
+      response._tag === "Success"
+        ? { status: "done", key, shown: describeRelayCheck(response.value) }
+        : { status: "failed", key, detail: TEST_UNAVAILABLE_DETAIL },
+    );
+  };
+
+  return (
+    <SettingsRow
+      title="测试"
+      description="向接口发一个空请求，不消耗额度。测试的是表单里现在的值，不必先保存。"
+      status={
+        current?.status === "done" ? (
+          <span
+            role="status"
+            className={current.shown.tone === "ok" ? "text-success-foreground" : "text-destructive"}
+          >
+            {current.shown.title}：{current.shown.detail}
+          </span>
+        ) : current?.status === "failed" ? (
+          <span role="status" className="text-destructive">
+            {current.detail}
+          </span>
+        ) : !built.ok && attempted ? (
+          <span role="status" className="text-destructive">
+            {built.error}
+          </span>
+        ) : undefined
+      }
+      control={
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          disabled={disabled || !canTest || testing}
+          onClick={() => void run()}
+        >
+          {testing ? (
+            <Spinner />
+          ) : current?.status === "done" ? (
+            current.shown.tone === "ok" ? (
+              <CheckIcon />
+            ) : (
+              <AlertTriangleIcon />
+            )
+          ) : null}
+          {testing ? "正在测试…" : "测试"}
+        </Button>
+      }
+    />
+  );
+}
+
+function RelayHeaderEditor({
+  row,
+  index,
+  onChange,
+  onRemove,
+}: {
+  readonly row: RelayHeaderRow;
+  readonly index: number;
+  readonly onChange: (next: RelayHeaderRow) => void;
+  readonly onRemove: () => void;
+}) {
+  const label = `请求头 ${index + 1}`;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <DraftInput
+        size="sm"
+        font="mono"
+        className="min-w-0 flex-1 basis-32"
+        value={row.name}
+        placeholder="名称"
+        onCommit={(name) => onChange({ ...row, name })}
+        aria-label={`${label} 名称`}
+        spellCheck={false}
+      />
+      {row.sensitive ? (
+        <SecretInput
+          size="sm"
+          className="min-w-0 flex-1 basis-40"
+          configured={row.value !== ""}
+          value=""
+          onCommit={(value) => onChange({ ...row, value })}
+          aria-label={`${label} 值`}
+        />
+      ) : (
+        <DraftInput
+          size="sm"
+          font="mono"
+          className="min-w-0 flex-1 basis-40"
+          value={row.value}
+          placeholder="值"
+          onCommit={(value) => onChange({ ...row, value })}
+          aria-label={`${label} 值`}
+          spellCheck={false}
+        />
+      )}
+      <label className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <Switch
+          checked={row.sensitive}
+          onCheckedChange={(checked) => onChange(setRelayHeaderSensitive(row, Boolean(checked)))}
+          aria-label={`${label} 敏感`}
+        />
+        敏感
+      </label>
+      <Button
+        type="button"
+        size="xs"
+        icon
+        variant="danger-ghost"
+        onClick={onRemove}
+        aria-label={`移除${label}`}
+      >
+        <XIcon />
+      </Button>
+    </div>
+  );
+}
+
+/** The fields of a Codex instance that talks to an OpenAI-compatible endpoint, plus its test. */
+export function CodexRelayFields({
+  environmentId,
+  idPrefix,
+  draft,
+  onChange,
+  instanceId,
+  models,
+  readOnly = false,
+  formError,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly idPrefix: string;
+  readonly draft: RelayFormDraft;
+  readonly onChange: (next: RelayFormDraft) => void;
+  /** The saved instance whose stored credentials back any placeholder in `draft`. */
+  readonly instanceId?: ProviderInstanceId | undefined;
+  /** Manually entered model names, when this form is where they are edited. */
+  readonly models?: { readonly text: string; readonly onChange: (text: string) => void };
+  readonly readOnly?: boolean;
+  readonly formError?: RelayFormError | null | undefined;
+}) {
+  const updateHeader = (id: string, next: RelayHeaderRow) =>
+    onChange({
+      ...draft,
+      headers: draft.headers.map((row) => (row.id === id ? next : row)),
+    });
+  return (
+    <>
+      <SettingsRow
+        title={<label htmlFor={`${idPrefix}-base-url`}>接口地址</label>}
+        description={
+          <span id={`${idPrefix}-base-url-description`}>
+            OpenAI 兼容接口的地址，通常以 /v1 结尾。
+          </span>
+        }
+        status={
+          formError?.field === "address" ? (
+            <span role="alert" className="text-destructive">
+              {formError.error}
+            </span>
+          ) : undefined
+        }
+        control={
+          <DraftInput
+            id={`${idPrefix}-base-url`}
+            aria-describedby={`${idPrefix}-base-url-description`}
+            size="sm"
+            font="mono"
+            className="w-full max-w-full @min-[32rem]/settings-row:w-80"
+            value={draft.baseUrl}
+            placeholder="https://relay.example.com/v1"
+            disabled={readOnly}
+            aria-invalid={formError?.field === "address" ? true : undefined}
+            onCommit={(baseUrl) => onChange({ ...draft, baseUrl })}
+            spellCheck={false}
+          />
+        }
+      />
+      <SettingsRow
+        title="密钥"
+        description="可留空，本机代理通常不需要。保存在这台电脑上，不会再显示。"
+        control={
+          <SecretSettingsControl
+            field={API_KEY_FIELD}
+            value={{ apiKey: draft.apiKey }}
+            inputId={`${idPrefix}-api-key`}
+            descriptionId={undefined}
+            environmentId={environmentId}
+            onChange={(next) =>
+              onChange({
+                ...draft,
+                apiKey: (next?.apiKey ?? undefined) as RelayFormDraft["apiKey"],
+              })
+            }
+          />
+        }
+      />
+      <SettingsRow
+        title="额外请求头"
+        description="随每个请求一起发送。标为敏感的值和密钥一样保存，不会再显示。"
+        status={
+          formError?.field === "header" ? (
+            <span role="alert" className="text-destructive">
+              {formError.error}
+            </span>
+          ) : undefined
+        }
+        control={
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={readOnly}
+            onClick={() =>
+              onChange({ ...draft, headers: [...draft.headers, makeRelayHeaderRow()] })
+            }
+          >
+            <PlusIcon />
+            添加请求头
+          </Button>
+        }
+      >
+        {draft.headers.length > 0 ? (
+          <div className="mt-3 min-w-0 space-y-2 pb-2">
+            {draft.headers.map((row, index) => (
+              <RelayHeaderEditor
+                key={row.id}
+                row={row}
+                index={index}
+                onChange={(next) => updateHeader(row.id, next)}
+                onRemove={() =>
+                  onChange({
+                    ...draft,
+                    headers: draft.headers.filter((entry) => entry.id !== row.id),
+                  })
+                }
+              />
+            ))}
+          </div>
+        ) : null}
+      </SettingsRow>
+      {models ? (
+        <SettingsRow
+          title={<label htmlFor={`${idPrefix}-models`}>手填模型</label>}
+          description="接口提供的模型名，每行一个。添加后可在智能体的“模型”里继续增删。"
+          control={
+            <DraftTextarea
+              id={`${idPrefix}-models`}
+              className="w-full max-w-full @min-[32rem]/settings-row:w-[min(24rem,50cqw)]"
+              value={models.text}
+              placeholder="model-name"
+              onCommit={(text) => models.onChange(text)}
+              spellCheck={false}
+            />
+          }
+        />
+      ) : null}
+      <RelayTestRow
+        environmentId={environmentId}
+        draft={draft}
+        instanceId={instanceId}
+        disabled={readOnly}
+      />
+    </>
+  );
+}

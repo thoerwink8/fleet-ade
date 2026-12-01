@@ -463,7 +463,7 @@ export const CodexSettings = makeProviderSettingsSchema(
         description: "会话启动时传给 codex app-server 的额外命令行参数。",
       }),
     ),
-    // Hidden until the add-instance form can edit it; the server already honors it.
+    // Hidden from the generated form: the object has no generic control, and CodexRelayFields edits it.
     relay: Schema.optionalKey(CodexRelay).pipe(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),

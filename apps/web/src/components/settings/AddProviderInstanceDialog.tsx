@@ -64,6 +64,14 @@ import { resolveOfficialAcpRegistryIconUrl } from "./AcpRegistryIcon";
 import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
 import { MultipleAccountsNote } from "./MultipleAccountsNote";
 import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
+import { CodexRelayFields } from "./CodexRelayFields";
+import {
+  customModelsFromText,
+  emptyRelayDraft,
+  relayFromDraft,
+  type RelayFormDraft,
+  type RelayFormError,
+} from "./codexRelayForm.logic";
 import { useSecretSources } from "./SecretSourceInput";
 
 const INSTANCE_ID_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
@@ -75,6 +83,9 @@ const DRIVER_OPTIONS = providerClients.definitions.filter(
 const FEATURED_DRIVER_OPTIONS = DRIVER_OPTIONS.filter((option) => option.featured !== false);
 const MORE_DRIVER_OPTIONS = DRIVER_OPTIONS.filter((option) => option.featured === false);
 const EMPTY_CONFIG_DRAFT: Record<string, unknown> = {};
+const CODEX_DRIVER_KIND = ProviderDriverKind.make("codex");
+const RELAY_DEFAULT_LABEL = "Codex 兼容接口";
+const RELAY_DEFAULT_INSTANCE_ID = "codex_relay";
 function validateInstanceId(id: string, existing: ReadonlySet<string>): string | null {
   if (id.length === 0) return "请输入智能体 ID。";
   if (id.length > 64) return "智能体 ID 不能超过 64 个字符。";
@@ -180,6 +191,10 @@ export function AddProviderInstanceDialog({
   const [configByDriver, setConfigByDriver] = useState<Record<string, Record<string, unknown>>>({});
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  // Set while adding a Codex agent that reaches an OpenAI-compatible endpoint instead of signing in.
+  const [relayDraft, setRelayDraft] = useState<RelayFormDraft | null>(null);
+  const [relayModelsText, setRelayModelsText] = useState("");
+  const [relayError, setRelayError] = useState<RelayFormError | null>(null);
   const [createdInstanceId, setCreatedInstanceId] = useState<ProviderInstanceId | null>(null);
 
   // Reserve Codex/Claude default ids because they run before configuration; other unconfigured slots are
@@ -255,6 +270,7 @@ export function AddProviderInstanceDialog({
     });
   };
   const selectDriver = (value: string) => {
+    if (value !== driver) setRelayDraft(null);
     setDriver(ProviderDriverKind.make(value));
     setIsManualAcpConfiguration(false);
     setHasAttemptedSubmit(false);
@@ -378,16 +394,61 @@ export function AddProviderInstanceDialog({
     setHasAttemptedSubmit(false);
   };
 
+  const handleRelayConfiguration = () => {
+    setDriver(CODEX_DRIVER_KIND);
+    setRelayDraft((existing) => existing ?? emptyRelayDraft());
+    setIdentityByDriver((existing) =>
+      updateProviderIdentityDraft(existing, CODEX_DRIVER_KIND, {
+        label: RELAY_DEFAULT_LABEL,
+        instanceIdOverride: existingIds.has(RELAY_DEFAULT_INSTANCE_ID)
+          ? null
+          : RELAY_DEFAULT_INSTANCE_ID,
+      }),
+    );
+    setHasAttemptedSubmit(false);
+    setWizardStep(1);
+  };
+
+  const handleOfficialCodexConfiguration = () => {
+    if (relayDraft !== null) {
+      setRelayDraft(null);
+      setRelayError(null);
+      setIdentityByDriver((existing) =>
+        updateProviderIdentityDraft(existing, CODEX_DRIVER_KIND, {
+          label: driverOption.label,
+          instanceIdOverride: null,
+        }),
+      );
+    }
+    navigateToStep(1);
+  };
+
   const handleSave = async () => {
     if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
     if (isSaving || createdInstanceId) return;
     setHasAttemptedSubmit(true);
     if (instanceIdError !== null || (isAcpRegistry && acpSelectionError !== null)) return;
 
+    let relayConfig: Record<string, unknown> | undefined;
+    if (relayDraft !== null) {
+      const built = relayFromDraft(relayDraft);
+      if (!built.ok) {
+        setRelayError({ field: built.field, error: built.error });
+        setWizardStep(2);
+        return;
+      }
+      const customModels = customModelsFromText(relayModelsText);
+      relayConfig = {
+        setupMode: "existing",
+        relay: built.relay,
+        ...(customModels.length > 0 ? { customModels } : {}),
+      };
+    }
     const config =
-      driver === "codex"
+      relayConfig ??
+      (driver === "codex"
         ? { ...configByDriver[driver], setupMode: "existing" }
-        : (configByDriver[driver] ?? {});
+        : (configByDriver[driver] ?? {}));
     const hasConfig = Object.keys(config).length > 0;
     const normalizedAccentColor = normalizeProviderAccentColor(accentColor);
 
@@ -701,7 +762,21 @@ export function AddProviderInstanceDialog({
                 />
               </SettingsGroup>
 
-              {!isAcpRegistry && driverSettingsFields.length > 0 ? (
+              {relayDraft !== null && driver === "codex" ? (
+                <SettingsGroup variant="plain" className={cn(wizardStep !== 2 && "hidden")}>
+                  <CodexRelayFields
+                    environmentId={environmentId}
+                    idPrefix="add-provider-codex-relay"
+                    draft={relayDraft}
+                    onChange={(next) => {
+                      setRelayDraft(next);
+                      setRelayError(null);
+                    }}
+                    models={{ text: relayModelsText, onChange: setRelayModelsText }}
+                    formError={relayError}
+                  />
+                </SettingsGroup>
+              ) : !isAcpRegistry && driverSettingsFields.length > 0 ? (
                 <SettingsGroup variant="plain" className={cn(wizardStep !== 2 && "hidden")}>
                   <ProviderSettingsForm
                     definition={driverOption}
@@ -738,8 +813,11 @@ export function AddProviderInstanceDialog({
               </Button>
               {wizardStep === 0 && driver === "codex" ? (
                 <>
-                  <Button variant="secondary" size="sm" onClick={() => navigateToStep(1)}>
+                  <Button variant="secondary" size="sm" onClick={handleOfficialCodexConfiguration}>
                     手动配置
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={handleRelayConfiguration}>
+                    通过兼容接口
                   </Button>
                   <ChatGptConnectionButton
                     size="sm"

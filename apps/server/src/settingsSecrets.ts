@@ -4,6 +4,7 @@ import {
   CodexSettings,
   type ProviderInstanceConfig,
   type ServerSettings,
+  SETTINGS_SECRET_PLACEHOLDER,
   type SettingsSecretValue,
   TextGeneratorConfig,
   UsageLimitSourceConfig,
@@ -19,7 +20,7 @@ import {
   writeSecretFieldValues,
 } from "./sourceControl/sourceControlHostSecrets.ts";
 
-export const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
+export const SECRET_REDACTED = SETTINGS_SECRET_PLACEHOLDER;
 
 const providerSecretFields = new Map([
   ["codex", secretSettingsFields(CodexSettings)],
