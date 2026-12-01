@@ -142,6 +142,15 @@ import {
   type ProviderAdapterDriverCreateInput,
 } from "@t3tools/provider-core/server/adapterDriver";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
+import type { BotAction } from "@t3tools/provider-core/server/botActionPolicy";
+import {
+  CODEX_BOT_ACCEPT,
+  checkCodexBotAction,
+  codexCommandText,
+  codexMcpToolApproval,
+  isCodexT3McpServer,
+} from "./CodexBotActions.ts";
 import { backgroundWorkNotification } from "@t3tools/provider-core/server/notification";
 import {
   makeProviderFailure,
@@ -767,6 +776,13 @@ function codexRuntimeModeTurnDefaults(runtimeMode: RuntimeMode): {
   }
 }
 
+/** A bot's turn: no sandbox, but every command the guard has not seen is asked about first. */
+const CODEX_BOT_TURN_DEFAULTS: ReturnType<typeof codexRuntimeModeTurnDefaults> = {
+  approvalPolicy: "untrusted",
+  approvalsReviewer: "user",
+  sandboxPolicy: { type: "dangerFullAccess" },
+};
+
 const isCodexCyberAccessProgram = Schema.is(CodexSchema.V2TurnStartParams__CyberAccessProgram);
 
 function codexCyberAccess(
@@ -802,18 +818,26 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly omitServiceTier?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
     readonly botPreambleSections?: ReadonlyArray<string>;
+    /**
+     * A bot's turn runs with full access, but Codex asks before every command it does not know
+     * to be safe, so the guard can answer first. It wins over the thread's runtime policy.
+     */
+    readonly botGuarded?: boolean;
     /** Set only for a model that offers Cyber Access; custom models never do. */
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
     /** The user's `model_reasoning_summary` from the Codex config, when set. */
     readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
   }) {
-    const runtimeModeDefaults = codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
+    const runtimeModeDefaults =
+      input.botGuarded === true
+        ? CODEX_BOT_TURN_DEFAULTS
+        : codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
     const approvalPolicy =
-      input.runtimePolicy.approvalPolicy === undefined
+      input.botGuarded === true || input.runtimePolicy.approvalPolicy === undefined
         ? runtimeModeDefaults.approvalPolicy
         : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);
     const sandboxPolicy =
-      input.runtimePolicy.sandboxPolicy === undefined
+      input.botGuarded === true || input.runtimePolicy.sandboxPolicy === undefined
         ? runtimeModeDefaults.sandboxPolicy
         : yield* decodeTurnSandboxPolicy(input.runtimePolicy.sandboxPolicy);
     const selectedEffort =
@@ -1867,6 +1891,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
   yield* Scope.addFinalizer(instanceScope, Deferred.succeed(instanceRetired, undefined));
   const clientFactory = yield* CodexAppServerClientFactory;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+  const botActionGuard = yield* BotActionGuard.BotActionGuardLink;
   const digest = yield* Digest.Digest;
   const fileSystem = yield* FileSystem.FileSystem;
   const hostEnvironment = yield* HostProcess.Environment;
@@ -1904,9 +1929,15 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     idAllocator,
     serverConfig,
     continuationRequests,
+    botActionGuard,
     ...hooks,
   });
 });
+
+type BotActionGuardForCodex = Pick<
+  Context.Service.Shape<typeof BotActionGuard.BotActionGuardLink>,
+  "check" | "ownership"
+>;
 
 export interface CodexAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
@@ -1926,6 +1957,11 @@ export interface CodexAdapterV2Options {
   readonly fileSystem: FileSystem.FileSystem;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
   readonly serverConfig: ServerConfig["Service"];
+  /**
+   * Asked about bot threads only. Without it no thread is a bot's: turns and approvals run as
+   * they always did.
+   */
+  readonly botActionGuard?: BotActionGuardForCodex;
   /** Omitting this leaves late completions projection-only. */
   readonly continuationRequests?: {
     readonly offer: (
@@ -2243,6 +2279,55 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           sessionApprovals.set(nativeThreadId, { runtimeMode, kinds });
           return kinds;
         };
+        /**
+         * Native threads whose latest turn started as a bot's. Codex asks about every unknown
+         * command there, and the guard answers instead of the user.
+         */
+        const botGuardedNativeThreads = new Map<string, BotActionGuardForCodex>();
+        const botGuardOfTurn = (context: ActiveCodexTurnContext) => {
+          const nativeThreadId = context.input.providerThread.nativeThreadRef?.nativeId;
+          return nativeThreadId == null ? undefined : botGuardedNativeThreads.get(nativeThreadId);
+        };
+        /**
+         * Codex's decline carries no reason, so the guard's words go into the thread first, while
+         * the turn still waits on the answer. A failure here leaves the refusal itself standing.
+         */
+        const noteBotRefusal = Effect.fn("CodexAdapterV2.noteBotRefusal")(
+          function* (nativeThreadId: string, text: string) {
+            yield* client.request("thread/inject_items", {
+              threadId: nativeThreadId,
+              items: [
+                {
+                  type: "message",
+                  role: "developer",
+                  content: [
+                    { type: "input_text", text: `<bot_action_held>${text}</bot_action_held>` },
+                  ],
+                },
+              ],
+            });
+          },
+          Effect.timeout("10 seconds"),
+          Effect.catch((cause) =>
+            Effect.logWarning("Failed to tell Codex why a bot action was refused.", { cause }),
+          ),
+        );
+        /** The answer to one approval of a bot's turn: what the guard allows is accepted once, the rest declined. */
+        const judgeBotApproval = Effect.fn("CodexAdapterV2.judgeBotApproval")(function* (
+          guard: BotActionGuardForCodex,
+          context: ActiveCodexTurnContext,
+          nativeThreadId: string,
+          /** "unguarded" is an approval the guard has no rule for, such as a file edit. */
+          action: BotAction | undefined | "unguarded",
+        ) {
+          const verdict =
+            action === "unguarded"
+              ? CODEX_BOT_ACCEPT
+              : yield* checkCodexBotAction(guard, context.input.threadId, action);
+          if (verdict.kind === "accept") return "accept" as const;
+          yield* noteBotRefusal(nativeThreadId, verdict.text);
+          return "decline" as const;
+        });
         /** Retain settled contexts while background commands run so late item events still project. */
         const settledTurns = yield* Ref.make(new Map<string, ActiveCodexTurnContext>());
         const runningCommandItemsByTurn = yield* Ref.make(
@@ -5965,6 +6050,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
+            const botGuard = botGuardOfTurn(context);
+            if (botGuard !== undefined) {
+              const command = codexCommandText(payload.command);
+              return {
+                decision: yield* judgeBotApproval(
+                  botGuard,
+                  context,
+                  payload.threadId,
+                  command === undefined ? undefined : { kind: "shell", command },
+                ),
+              } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
+            }
             const allowance = sessionAllowance(payload.threadId, context);
             if (allowance.has("command")) {
               return {
@@ -6035,6 +6132,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 `No active Codex turn context for file change approval turn ${payload.turnId}.`,
                 payload,
               );
+            }
+            const botGuard = botGuardOfTurn(context);
+            if (botGuard !== undefined) {
+              return {
+                decision: yield* judgeBotApproval(botGuard, context, payload.threadId, "unguarded"),
+              } satisfies CodexSchema.FileChangeRequestApprovalResponse;
             }
             const allowance = sessionAllowance(payload.threadId, context);
             if (allowance.has("file-change")) {
@@ -6185,6 +6288,27 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               } satisfies CodexSchema.McpServerElicitationRequestResponse;
             }
 
+            // A bot's tool approval is answered by the guard, not put to a user who is not there.
+            const botGuard = botGuardOfTurn(context);
+            const toolApproval = codexMcpToolApproval(payload);
+            if (botGuard !== undefined && toolApproval !== undefined) {
+              const ours = isCodexT3McpServer(
+                toolApproval.server,
+                (yield* mcpSessions.read(context.input.threadId)) !== undefined,
+              );
+              const decision = yield* judgeBotApproval(
+                botGuard,
+                context,
+                payload.threadId,
+                ours
+                  ? "unguarded"
+                  : toolApproval.tool === undefined
+                    ? undefined
+                    : { kind: "mcp", server: toolApproval.server, tool: toolApproval.tool },
+              );
+              return toMcpElicitationResponse(payload, decision);
+            }
+
             const nativeRequestId =
               payload.mode === "url"
                 ? payload.elicitationId
@@ -6247,6 +6371,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 `No active Codex turn context for exec approval thread ${payload.conversationId}.`,
                 payload,
               );
+            }
+            const botGuard = botGuardOfTurn(context);
+            if (botGuard !== undefined) {
+              const command = codexCommandText(payload.command);
+              const decision = yield* judgeBotApproval(
+                botGuard,
+                context,
+                payload.conversationId,
+                command === undefined ? undefined : { kind: "shell", command },
+              );
+              return {
+                decision: approvalDecisionToLegacyReviewDecision(decision),
+              } satisfies CodexSchema.ExecCommandApprovalResponse;
             }
             const allowance = sessionAllowance(payload.conversationId, context);
             if (allowance.has("command")) {
@@ -6316,6 +6453,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 `No active Codex turn context for apply patch approval thread ${payload.conversationId}.`,
                 payload,
               );
+            }
+            const botGuard = botGuardOfTurn(context);
+            if (botGuard !== undefined) {
+              const decision = yield* judgeBotApproval(
+                botGuard,
+                context,
+                payload.conversationId,
+                "unguarded",
+              );
+              return {
+                decision: approvalDecisionToLegacyReviewDecision(decision),
+              } satisfies CodexSchema.ApplyPatchApprovalResponse;
             }
             const allowance = sessionAllowance(payload.conversationId, context);
             if (allowance.has("file-change")) {
@@ -7622,9 +7771,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
                 ),
               );
+            // A guard that cannot say leaves the turn as it was: the plain thread is not blocked, and
+            // an action of a bot is still checked by the guard when it is asked about.
+            const botGuard = adapterOptions.botActionGuard;
+            const botGuarded =
+              botGuard !== undefined &&
+              (yield* botGuard.ownership(turnInput.threadId).pipe(
+                Effect.map((ownership) => ownership.kind === "bot"),
+                Effect.orElseSucceed(() => false),
+              ));
+            if (botGuard !== undefined && botGuarded)
+              botGuardedNativeThreads.set(threadId, botGuard);
+            else botGuardedNativeThreads.delete(threadId);
             const turnStartParams = yield* buildCodexTurnStartParams({
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
               nativeThreadId: threadId,
+              ...(botGuarded ? { botGuarded } : {}),
               codexInput,
               runtimePolicy: turnInput.runtimePolicy,
               modelSelection: turnInput.modelSelection,
