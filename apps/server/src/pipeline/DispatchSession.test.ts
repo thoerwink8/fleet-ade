@@ -244,6 +244,7 @@ describe("fleet lease binding", () => {
       reportStatus: () => Effect.succeed("untracked" as const),
       untrack: () => Effect.void,
       handle: () => Effect.void,
+      heartbeatNow: () => Effect.void,
       start: () => Effect.void,
     });
     return run(
