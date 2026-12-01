@@ -3884,6 +3884,52 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       }).pipe(Effect.provide(layerBotGuardTest)),
   );
 
+  it.effect("declines a held bot action when Codex never answers the refusal note", () =>
+    Effect.gen(function* () {
+      const scenario = "bot-guard-note-hangs";
+      const row: BotGuardRow = {
+        name: "the refusal note never returns",
+        route: "command",
+        command: forcePush,
+        guard: "hold",
+        answer: "decline",
+      };
+      const guard: NonNullable<CodexAdapterV2.CodexAdapterV2Options["botActionGuard"]> = {
+        ownership: () => Effect.succeed({ kind: "bot" }),
+        check: () =>
+          Effect.succeed({
+            decision: "hold",
+            heldActionId: "bot-held:fixture",
+            message: heldMessage,
+          }),
+      };
+      const noteSent = yield* Deferred.make<void>();
+      // The transcript has no note entries: the request hangs here instead of reaching the replay.
+      const harness = yield* makeCodexReplayHarness(
+        botGuardTranscript(row, scenario, undefined),
+        undefined,
+        (method) =>
+          method === "thread/inject_items"
+            ? Deferred.succeed(noteSent, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.void,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        guard,
+      );
+      const turn = yield* runBotTurn(harness, botPrompt).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.await(noteSent);
+      // The decline is an expected outbound frame of the transcript, so the turn ends only if it was sent.
+      yield* TestClock.adjust("10 seconds");
+      yield* Fiber.join(turn);
+      assert.equal(harness.terminalEvents()[0]?.status, "completed");
+    }).pipe(Effect.provide(layerBotGuardTest)),
+  );
+
   it.effect(
     "holds a bot's force push through the real guard, tells the model the held id, and writes one record",
     () =>
