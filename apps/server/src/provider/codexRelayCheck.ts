@@ -1,5 +1,6 @@
 import { settingsSecretLiteral, type CodexRelay } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 /** Why a relay check came out as it did; a category only, never anything the other side sent. */
@@ -17,6 +18,24 @@ export type CodexRelayCheck =
   | { readonly status: "unauthorized"; readonly reason: "key_rejected" | "forbidden" };
 
 const CODEX_RELAY_CHECK_TIMEOUT = "15 seconds";
+/** More than this many models in a list is a catalog nobody can pick from; the rest are dropped. */
+export const MAX_CODEX_RELAY_MODELS = 500;
+/** A model list is a few kilobytes; a reply past this is not one, and is discarded unread. */
+const MAX_RELAY_MODELS_BYTES = 1024 * 1024;
+const MAX_RELAY_MODEL_ID_LENGTH = 200;
+
+/** The key and extra headers every request to the relay carries, whichever endpoint it is for. */
+const relayRequestHeaders = (relay: CodexRelay): Record<string, string> => {
+  const apiKey = settingsSecretLiteral(relay.apiKey);
+  return {
+    ...Object.fromEntries(
+      relay.headers
+        .filter((header) => header.value !== "")
+        .map((header) => [header.name, header.value]),
+    ),
+    ...(apiKey === "" ? {} : { authorization: `Bearer ${apiKey}` }),
+  };
+};
 
 const classifyStatus = (status: number): CodexRelayCheck => {
   if (status >= 200 && status < 300) return { status: "available", reason: "ok" };
@@ -42,16 +61,8 @@ const classifyStatus = (status: number): CodexRelayCheck => {
 export const checkCodexRelay = Effect.fn("CodexRelay.check")(
   function* (relay: CodexRelay) {
     const http = yield* HttpClient.HttpClient;
-    const apiKey = settingsSecretLiteral(relay.apiKey);
     const request = HttpClientRequest.post(`${relay.baseUrl}/responses`).pipe(
-      HttpClientRequest.setHeaders({
-        ...Object.fromEntries(
-          relay.headers
-            .filter((header) => header.value !== "")
-            .map((header) => [header.name, header.value]),
-        ),
-        ...(apiKey === "" ? {} : { authorization: `Bearer ${apiKey}` }),
-      }),
+      HttpClientRequest.setHeaders(relayRequestHeaders(relay)),
       HttpClientRequest.bodyText("{}", "application/json"),
     );
     const response = yield* http.execute(request).pipe(
@@ -72,5 +83,75 @@ export const checkCodexRelay = Effect.fn("CodexRelay.check")(
         status: "unreachable",
         reason: "connection",
       })),
+    ),
+);
+
+/** The model ids of an OpenAI-format `/models` reply, or none when it is not one. */
+function parseCodexRelayModels(text: string): ReadonlyArray<string> {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  const data = typeof body === "object" && body !== null ? (body as { data?: unknown }).data : null;
+  if (!Array.isArray(data)) return [];
+  const ids = new Set<string>();
+  for (const entry of data) {
+    if (ids.size >= MAX_CODEX_RELAY_MODELS) break;
+    const id = typeof entry === "object" && entry !== null ? (entry as { id?: unknown }).id : null;
+    if (typeof id !== "string") continue;
+    const trimmed = id.trim();
+    if (trimmed === "" || trimmed.length > MAX_RELAY_MODEL_ID_LENGTH) continue;
+    ids.add(trimmed);
+  }
+  return [...ids];
+}
+
+/**
+ * `GET {base}/models` with the same key, headers, deadline, and refusal to follow a redirect as the
+ * check. Whatever goes wrong (no such endpoint, another format, too large, too slow) gives no
+ * models rather than an error: the instance then offers only the models typed in by hand.
+ */
+export const fetchCodexRelayModels = Effect.fn("CodexRelay.fetchModels")(
+  function* (relay: CodexRelay) {
+    const http = yield* HttpClient.HttpClient;
+    const request = HttpClientRequest.get(`${relay.baseUrl}/models`).pipe(
+      HttpClientRequest.setHeaders({ accept: "application/json", ...relayRequestHeaders(relay) }),
+    );
+    const response = yield* http
+      .execute(request)
+      .pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+      );
+    if (response.status < 200 || response.status >= 300) return [];
+    const declared = Number(response.headers["content-length"]);
+    if (Number.isFinite(declared) && declared > MAX_RELAY_MODELS_BYTES) return [];
+    let received = 0;
+    let tooLarge = false;
+    const chunks = yield* response.stream.pipe(
+      Stream.takeWhile((chunk) => {
+        received += chunk.byteLength;
+        tooLarge = received > MAX_RELAY_MODELS_BYTES;
+        return !tooLarge;
+      }),
+      Stream.runCollect,
+    );
+    if (tooLarge) return [];
+    const decoder = new TextDecoder();
+    let text = "";
+    for (const chunk of chunks) text += decoder.decode(chunk, { stream: true });
+    text += decoder.decode();
+    return parseCodexRelayModels(text);
+  },
+  (effect) =>
+    effect.pipe(
+      Effect.scoped,
+      Effect.timeoutOrElse({
+        duration: CODEX_RELAY_CHECK_TIMEOUT,
+        orElse: () => Effect.succeed<ReadonlyArray<string>>([]),
+      }),
+      Effect.orElseSucceed((): ReadonlyArray<string> => []),
     ),
 );

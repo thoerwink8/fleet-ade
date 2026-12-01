@@ -867,6 +867,82 @@ it.layer(
         }),
       );
 
+      const modelSlugs = (status: { readonly models: ReadonlyArray<{ readonly slug: string }> }) =>
+        status.models.map((model) => model.slug);
+
+      it.effect("offers the models the relay listed and the typed-in ones, not Codex's own", () =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(
+            decodeCodexSettings({
+              ...relaySettings,
+              customModels: ["typed-b", "relay-a"],
+            }),
+            () => Effect.succeed(makeCodexProbeSnapshot()),
+            undefined,
+            undefined,
+            relayAvailable,
+            Effect.succeed(["relay-a", "relay-b"]),
+          );
+
+          assert.deepStrictEqual(modelSlugs(status), ["relay-a", "relay-b", "typed-b"]);
+          assert.notInclude(modelSlugs(status), "gpt-live-codex");
+          const typed = status.models.find((model) => model.slug === "typed-b");
+          assert.isTrue(typed?.isCustom);
+          const listed = status.models.find((model) => model.slug === "relay-a");
+          assert.isFalse(listed?.isCustom);
+          // Reasoning options still reach a model the relay listed.
+          assert.deepStrictEqual(listed?.capabilities, codexModelCapabilities);
+        }),
+      );
+
+      it.effect("offers only the typed-in models when the relay listed none", () =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(
+            decodeCodexSettings({ ...relaySettings, customModels: ["typed-b"] }),
+            () => Effect.succeed(makeCodexProbeSnapshot()),
+            undefined,
+            undefined,
+            relayAvailable,
+            Effect.succeed([]),
+          );
+
+          assert.deepStrictEqual(modelSlugs(status), ["typed-b"]);
+          assert.strictEqual(status.status, "ready");
+          assert.isUndefined(status.message);
+        }),
+      );
+
+      it.effect("lists models without an official default among them", () =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(
+            relaySettings,
+            () => Effect.succeed(makeCodexProbeSnapshot()),
+            undefined,
+            undefined,
+            relayAvailable,
+            Effect.succeed(["relay-a"]),
+          );
+
+          assert.deepStrictEqual(modelSlugs(status), ["relay-a"]);
+          assert.notInclude(JSON.stringify(status), "relay-key-value");
+        }),
+      );
+
+      it.effect("leaves an official instance's models alone, whatever a relay listing says", () =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(
+            decodeCodexSettings({ ...defaultCodexSettings, customModels: ["typed-b"] }),
+            () => Effect.succeed(makeCodexProbeSnapshot()),
+            undefined,
+            undefined,
+            undefined,
+            Effect.succeed(["relay-a"]),
+          );
+
+          assert.deepStrictEqual(modelSlugs(status), ["gpt-live-codex", "typed-b"]);
+        }),
+      );
+
       it.effect("hands the relay to the app-server probe", () =>
         Effect.gen(function* () {
           let probed: unknown;

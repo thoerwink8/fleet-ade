@@ -1,4 +1,4 @@
-import { SETTINGS_SECRET_PLACEHOLDER } from "@t3tools/contracts";
+import { ProviderInstanceId, SETTINGS_SECRET_PLACEHOLDER } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -8,6 +8,7 @@ import {
   relayDraftFromConfig,
   relayFromDraft,
   setRelayHeaderSensitive,
+  shouldRefreshModelsAfterTest,
   type RelayFormDraft,
 } from "./codexRelayForm.logic";
 
@@ -160,5 +161,25 @@ describe("describeRelayCheck", () => {
     expect(shown.tone).toBe(tone);
     expect(shown.title).toBe(title);
     expect(shown.detail.length).toBeGreaterThan(0);
+  });
+});
+
+describe("shouldRefreshModelsAfterTest", () => {
+  const saved = ProviderInstanceId.make("codex_relay");
+
+  it.each([
+    [{ status: "available", reason: "ok" }, true],
+    [{ status: "available", reason: "rate_limited" }, true],
+    [{ status: "unreachable", reason: "connection" }, false],
+    [{ status: "unreachable", reason: "not_found" }, false],
+    [{ status: "unauthorized", reason: "key_rejected" }, false],
+  ] as const)("for a saved instance and the result %j is %s", (result, expected) => {
+    expect(shouldRefreshModelsAfterTest(result, saved)).toBe(expected);
+  });
+
+  it("is false for an instance that is not saved yet", () => {
+    expect(shouldRefreshModelsAfterTest({ status: "available", reason: "ok" }, undefined)).toBe(
+      false,
+    );
   });
 });
