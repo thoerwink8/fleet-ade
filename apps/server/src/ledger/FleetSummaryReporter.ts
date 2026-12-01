@@ -11,6 +11,7 @@ import {
   FleetClaimStatusResult,
   FleetClaimLeaseResult,
   type FleetClaimsError,
+  type FleetPickupFailure,
   type FleetSummaryError,
   type OrchestratorMcpFailure,
   type FleetClaim,
@@ -144,6 +145,7 @@ export class FleetSummaryReporter extends Context.Service<
       threadId: ThreadId,
       coordinator: EnvironmentId,
       status: FleetTaskStatus,
+      pickupFailure?: FleetPickupFailure,
     ) => Effect.Effect<
       "recorded" | "stale" | "untracked",
       FleetClaimsError | OrchestratorMcpFailure
@@ -309,7 +311,11 @@ const make = Effect.gen(function* () {
         ? "interrupted"
         : "completed";
 
-  const sendTaskStatus = (entry: TrackedTask, status: FleetTaskStatus) => {
+  const sendTaskStatus = (
+    entry: TrackedTask,
+    status: FleetTaskStatus,
+    pickupFailure?: FleetPickupFailure,
+  ) => {
     const input = {
       repo: entry.repo!,
       issue: entry.issue!,
@@ -317,6 +323,7 @@ const make = Effect.gen(function* () {
       attempt: entry.attempt!,
       fencing: entry.fencing!,
       status,
+      ...(pickupFailure === undefined ? {} : { pickupFailure }),
     };
     const send: Effect.Effect<FleetClaimStatusResult, FleetClaimsError | OrchestratorMcpFailure> =
       entry.coordinator === selfId
@@ -881,7 +888,7 @@ const make = Effect.gen(function* () {
 
   const reportStatus: FleetSummaryReporter["Service"]["reportStatus"] = Effect.fn(
     "FleetSummaryReporter.reportStatus",
-  )((threadId, coordinator, status) =>
+  )((threadId, coordinator, status, pickupFailure) =>
     sendLane.withPermits(1)(
       Effect.gen(function* () {
         const key = keyFor(threadId, coordinator);
@@ -896,7 +903,7 @@ const make = Effect.gen(function* () {
           entry.fencing === undefined
         )
           return "untracked" as const;
-        const result = yield* sendTaskStatus(entry, status);
+        const result = yield* sendTaskStatus(entry, status, pickupFailure);
         if (result.outcome === "stale" && entry.lost !== true) yield* markLost(key, entry);
         return result.outcome;
       }),

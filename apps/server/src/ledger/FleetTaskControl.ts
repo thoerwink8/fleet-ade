@@ -158,11 +158,15 @@ const make = Effect.fn("FleetTaskControl.make")(function* (activeLeaseCap: numbe
           });
           if (outcome.outcome === "assigned") {
             yield* summary
-              .announceAssignedRow(sql, {
-                repo: row.repo,
-                issue: row.issue,
-                taskId: row.task_id,
-              })
+              .announceAssignedRow(
+                sql,
+                {
+                  repo: row.repo,
+                  issue: row.issue,
+                  taskId: row.task_id,
+                },
+                FleetTasks.synthesizedHolder(row),
+              )
               .pipe(Effect.mapError(asFleetClaimsError));
           }
           if (outcome.outcome === "no-machine") return refused("no-machine", row);
@@ -195,7 +199,6 @@ export const layerForTest = (
   Layer.effect(FleetTaskControl, make(activeLeaseCap)).pipe(
     // The summary shares the claims connection: announced changes and claim
     // writes commit in one transaction, like production's single ledger client.
-    Layer.provideMerge(FleetSummary.layerShared()),
     Layer.provideMerge(FleetClaims.layerForTest(filename, fleetId)),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {

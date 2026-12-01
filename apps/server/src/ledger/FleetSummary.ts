@@ -102,6 +102,7 @@ export class FleetSummary extends Context.Service<
     readonly announceAssignedRow: (
       sql: SqlClient.SqlClient,
       key: FleetClaimKey,
+      previousHolder?: string,
     ) => Effect.Effect<void, FleetSummaryError>;
     /**
      * Run a write transaction that calls `announceAssignedRow` under the same
@@ -188,8 +189,17 @@ interface PendingAssignment {
   readonly parent_task_id: string;
   readonly task_status: FleetTaskStatus;
   readonly attempt: number;
+  readonly lease_until: string;
+  readonly pickup_failure: string | null;
   readonly spec_title: string | null;
 }
+
+/**
+ * An assignment nobody picked up before its lease ran out. A reported failure is
+ * a different story, so only a task still marked working counts.
+ */
+const missedPickup = (assignment: PendingAssignment, now: string) =>
+  assignment.task_status === "working" && assignment.lease_until <= now;
 
 /** Read-time only: the new holder has not reported yet, so nothing is stored for it. */
 const synthesizeRow = (
@@ -207,12 +217,24 @@ const synthesizeRow = (
   needsYou: false,
   lastProgress: "",
   updatedAt: now,
-  stale: false,
+  stale: assignment.pickup_failure !== null || missedPickup(assignment, now),
+  ...(assignment.pickup_failure !== null
+    ? { staleReason: assignment.pickup_failure }
+    : missedPickup(assignment, now)
+      ? { staleReason: "missed pickup" }
+      : {}),
   revision,
   attempt: assignment.attempt,
   taskStatus: assignment.task_status,
   parentTaskId: assignment.parent_task_id,
 });
+
+const keyOfAssignment = (assignment: PendingAssignment) =>
+  `${assignment.holder_environment}
+${assignment.repo}
+${assignment.issue}
+${assignment.task_id}
+${assignment.attempt}`;
 
 const keyOfRow = (row: FleetSummaryRow): FleetSummaryTombstoneKey => ({
   environmentId: row.environmentId,
@@ -301,7 +323,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
     summary.row_id, summary.environment_id, summary.kind, summary.repo, summary.issue,
     summary.task_id, summary.thread_id, summary.title, summary.phase, summary.reason,
     summary.needs_you, summary.last_progress, summary.branch, summary.commit_sha,
-    summary.updated_at, summary.stale, summary.stale_reason, summary.revision,
+    summary.updated_at, summary.stale, COALESCE(claim.pickup_failure, summary.stale_reason) AS stale_reason, summary.revision,
     CASE WHEN claim.parent_task_id IS NOT NULL THEN COALESCE(summary.attempt, claim.attempt)
       ELSE summary.attempt END AS attempt,
     CASE WHEN claim.parent_task_id IS NOT NULL THEN claim.task_status END AS task_status,
@@ -320,6 +342,10 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   const hub = yield* PubSub.unbounded<FleetSummaryChangeEvent>();
   const publishLock = yield* Semaphore.make(1);
   const awaitingMachine = yield* Ref.make<ReadonlySet<string>>(new Set());
+  // Missed pickups already published live. A synthesized row is never stored, so
+  // the sweep is the only thing that can notice its lease running out; without
+  // this set it would republish the same row every round.
+  const announcedMissed = yield* Ref.make<ReadonlySet<string>>(new Set());
   const redispatchCapped = yield* Ref.make<ReadonlySet<string>>(new Set());
   const setAwaitingMachine = (tasks: ReadonlyArray<FleetClaimKey>) =>
     Ref.set(
@@ -338,15 +364,16 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   // `pendingAssignments` is the only source of synthesized rows: the change a
   // redispatch publishes is built from this same query, so a live event and the
   // next snapshot carry the same row.
-  const pendingAssignments = (sql: SqlClient.SqlClient, now: string, key?: FleetClaimKey) =>
+  const pendingAssignments = (sql: SqlClient.SqlClient, key?: FleetClaimKey) =>
     sql<PendingAssignment>`
       SELECT claim.holder_environment, claim.repo, claim.issue, claim.task_id,
-        claim.parent_task_id, claim.task_status, claim.attempt, spec.title AS spec_title
+        claim.parent_task_id, claim.task_status, claim.attempt, claim.lease_until, claim.pickup_failure, spec.title AS spec_title
       FROM node_claims AS claim
       LEFT JOIN fleet_task_specs AS spec
         ON spec.repo = claim.repo AND spec.issue = claim.issue AND spec.task_id = claim.task_id
-      WHERE claim.claimed_by = ${FleetTasks.REDISPATCH_HOLDER} AND claim.picked_up = 0
-        AND claim.state = 'running' AND claim.lease_until > ${now}
+      WHERE claim.claimed_by = ${FleetTasks.REDISPATCH_HOLDER}
+        AND (claim.picked_up = 0 OR claim.task_status IN ('failed', 'interrupted'))
+        AND claim.state = 'running'
         AND claim.holder_environment IS NOT NULL AND claim.parent_task_id IS NOT NULL
         AND (${key?.repo ?? null} IS NULL OR claim.repo = ${key?.repo ?? null})
         AND (${key?.issue ?? null} IS NULL OR claim.issue = ${key?.issue ?? null})
@@ -372,7 +399,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
             WHERE NOT EXISTS (${supersedingClaim})
             ORDER BY summary.row_id
           `;
-          const pending = yield* pendingAssignments(sql, now);
+          const pending = yield* pendingAssignments(sql);
           const rows = [
             ...stored.map(toRow),
             ...pending.map((assignment) => synthesizeRow(assignment, now, current.revision)),
@@ -549,9 +576,9 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   // the assignment commit or roll back together. Publishing waits for the
   // commit, so subscribers never see a rolled-back row.
   const announceAssignedRow = Effect.fn("FleetSummary.announceAssignedRow")(
-    function* (client: SqlClient.SqlClient, key: FleetClaimKey) {
+    function* (client: SqlClient.SqlClient, key: FleetClaimKey, previousHolder?: string) {
       const now = DateTime.formatIso(yield* DateTime.now);
-      const pending = yield* pendingAssignments(client, now, key);
+      const pending = yield* pendingAssignments(client, key);
       const assignment = pending.find(
         (row) => row.repo === key.repo && row.issue === key.issue && row.task_id === key.taskId,
       );
@@ -563,7 +590,23 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
         row: synthesizeRow(assignment, now, revision),
       };
       yield* recordChangeOn(client)(revision, event);
-      yield* client.afterCommit(publish([event]));
+      const events: Array<FleetSummaryChangeEvent> = [event];
+      if (previousHolder !== undefined && previousHolder !== assignment.holder_environment) {
+        const tombstoneRevision = yield* nextRevisionOn(client);
+        const tombstone: FleetSummaryChangeEvent = {
+          type: "tombstone",
+          revision: tombstoneRevision,
+          key: {
+            environmentId: previousHolder,
+            repo: key.repo,
+            issue: key.issue,
+            taskId: key.taskId,
+          },
+        };
+        yield* recordChangeOn(client)(tombstoneRevision, tombstone);
+        events.push(tombstone);
+      }
+      yield* client.afterCommit(publish(events));
     },
     Effect.mapError((error: unknown) => (isFleetSummaryError(error) ? error : storageError(error))),
   );
@@ -771,7 +814,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
       const heartbeatCutoff = DateTime.formatIso(
         DateTime.makeUnsafe(DateTime.toEpochMillis(nowDate) - FLEET_ENVIRONMENT_HEARTBEAT_TTL_MS),
       );
-      const events = yield* sql
+      const swept = yield* sql
         .withTransaction(
           Effect.gen(function* () {
             const rows = yield* sql<
@@ -850,11 +893,28 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
               yield* recordChange(revision, event);
               changes.push(event);
             }
-            return changes;
+            const alreadyAnnounced = yield* Ref.get(announcedMissed);
+            const missed = new Set<string>();
+            for (const assignment of yield* pendingAssignments(sql)) {
+              if (!missedPickup(assignment, now)) continue;
+              const missedKey = keyOfAssignment(assignment);
+              missed.add(missedKey);
+              if (alreadyAnnounced.has(missedKey)) continue;
+              const revision = yield* nextRevision;
+              const event: FleetSummaryChangeEvent = {
+                type: "upsert",
+                revision,
+                row: synthesizeRow(assignment, now, revision),
+              };
+              yield* recordChange(revision, event);
+              changes.push(event);
+            }
+            return { changes, missed };
           }),
         )
         .pipe(Effect.mapError(storageError));
-      yield* publish(events);
+      yield* Ref.set(announcedMissed, swept.missed);
+      yield* publish(swept.changes);
     }),
   );
 

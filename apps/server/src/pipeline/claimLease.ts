@@ -341,7 +341,10 @@ export const layerPort = (options?: {
     }),
   );
 /** Production: claims go through the fleet ledger; the run keeps the lease JSON as its token. */
+// The ledger client is provided to the port only: `FleetClaims.layer` builds its
+// summary from the ambient main client, and shadowing that with the ledger
+// client would read the peer link table from the wrong database.
 export const layerLive = fleetPortLayer.pipe(
-  Layer.provideMerge(FleetClaims.layer),
   Layer.provide(LedgerDb.layer),
+  Layer.provideMerge(FleetClaims.layer),
 );

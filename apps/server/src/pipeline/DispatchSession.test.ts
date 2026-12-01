@@ -228,7 +228,7 @@ describe("fleet lease binding", () => {
       }>,
     };
     const claimsLayer = ClaimLease.fleetPortLayer.pipe(
-      Layer.provideMerge(FleetClaims.layerShared),
+      Layer.provideMerge(FleetClaims.layerShared.pipe(Layer.orDie)),
       Layer.provide(
         Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(EnvironmentId.make("pipeline-env")),
