@@ -120,7 +120,8 @@ const controlDouble = () => {
     stop: [],
     redispatch: [],
   };
-  const calls: Record<"stop" | "redispatch", Array<FleetTaskControlInput>> = {
+  const calls: Record<"create" | "stop" | "redispatch", Array<unknown>> = {
+    create: [],
     stop: [],
     redispatch: [],
   };
@@ -146,6 +147,11 @@ const controlDouble = () => {
     queues,
     calls,
     control: FleetTaskControl.FleetTaskControl.of({
+      create: (createInput) =>
+        Effect.sync(() => {
+          calls.create.push(createInput);
+          return { outcome: "created" as const, dispatch: "no-machine" as const };
+        }),
       stop: handle("stop"),
       redispatch: handle("redispatch"),
     }),
@@ -464,7 +470,7 @@ it.effect("调用一次：结果码原样映射，refused 经过真实编码和�
     expect(create).toHaveBeenCalledTimes(1);
     const [, , passedFleetId, passedInput] = create.mock.calls[0]!;
     expect(passedFleetId).toBe(environmentId);
-    expect(passedInput).toEqual(input);
+    expect(passedInput).toEqual({ ...input, activeLeaseCap: FleetTasks.MACHINE_ACTIVE_LEASE_CAP });
     expect(created.isError).toBe(false);
     expect(created.result).toEqual({
       outcome: "created",
@@ -631,21 +637,27 @@ it.effect("同一条 stop 调两次：第一次 done，第二次回幂等结果�
 
 /**
  * The toolkit as server.ts wires it: the ambient SqlClient is the orchestration
- * database, which has no fleet tables, while FleetClaims and CoordinatorTerm carry
- * their own ledger and never export its SqlClient.
+ * database, which has no fleet tables, while the fleet services carry their own
+ * ledger and never export its SqlClient. The seed and the services share one
+ * in-memory ledger through sqlite's shared cache.
  */
+const splitLedgerFile = "file:split-ledger?mode=memory&cache=shared";
 const seededLedgerServices = Layer.mergeAll(
   Layer.effect(FleetClaims.FleetClaims, FleetClaims.FleetClaims),
   Layer.effect(CoordinatorTerm.CoordinatorTerm, CoordinatorTerm.CoordinatorTerm),
+  Layer.effect(FleetTaskControl.FleetTaskControl, FleetTaskControl.FleetTaskControl),
 ).pipe(
-  Layer.provide(Layer.effectDiscard(seedRoot).pipe(Layer.provideMerge(FleetClaims.layerForTest()))),
+  Layer.provide(
+    Layer.effectDiscard(seedRoot).pipe(
+      Layer.provideMerge(FleetTaskControl.layerForTest(splitLedgerFile)),
+    ),
+  ),
 );
 
 const serverLayerSplitDatabases = McpHttpServer.layerFleetTasksToolkit.pipe(
   Layer.provide(BotActionGuard.layerAllowAll),
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(seededLedgerServices),
-  Layer.provide(Layer.succeed(FleetTaskControl.FleetTaskControl, controlDouble().control)),
   Layer.provide(Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true })),
   Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
   Layer.provide(
@@ -656,8 +668,7 @@ const serverLayerSplitDatabases = McpHttpServer.layerFleetTasksToolkit.pipe(
   Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
 );
 
-// quarantine: #105 fleet_task_create runs FleetTasks.create on the ambient (orchestration) SqlClient, so on a real server every call fails with "Failed to prepare statement"
-it.effect.fails(
+it.effect(
   "fleet_task_create writes to the fleet ledger when the ambient database is another one",
   () =>
     Effect.gen(function* () {
