@@ -2644,6 +2644,11 @@ it.effect("fleetTask.stop and fleetTask.redispatch pass the service result over 
     };
     const refusedResult = { outcome: "refused" as const, reason: "not-subtask" as const };
     const recording = Layer.succeed(FleetTaskControl.FleetTaskControl, {
+      create: (input) =>
+        Effect.sync(() => {
+          calls.push({ method: "create", input });
+          return { outcome: "created" as const, dispatch: "no-machine" as const };
+        }),
       stop: (input) =>
         Effect.sync(() => {
           calls.push({ method: "stop", input });
