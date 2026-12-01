@@ -5,9 +5,11 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as FleetClaims from "./FleetClaims.ts";
+import * as FleetSummary from "./FleetSummary.ts";
 import * as FleetTaskControl from "./FleetTaskControl.ts";
 
 const ledgerLayer = Layer.effectDiscard(
@@ -128,6 +130,7 @@ it.effect("refused 原因：still-running、parent-ended、no-machine、complete
   Effect.gen(function* () {
     yield* seed;
     const control = yield* FleetTaskControl.FleetTaskControl;
+    const summary = yield* FleetSummary.FleetSummary;
     const attempt = yield* attemptOf("child");
 
     // Lease still held: redispatch would run two copies.
@@ -141,7 +144,10 @@ it.effect("refused 原因：still-running、parent-ended、no-machine、complete
 
     // No machine: the only declaring heartbeat is older than the online window.
     yield* TestClock.adjust("200 seconds");
+    const revisionBefore = yield* snapshotRevision(summary);
     assert.strictEqual(reasonOf(yield* control.redispatch(key("child", attempt))), "no-machine");
+    // Nothing was assigned, so no synthesized row and no change recorded.
+    assert.strictEqual(yield* snapshotRevision(summary), revisionBefore);
     assert.strictEqual((yield* rowOf("child")).task_status, "failed");
 
     // Completed: neither control touches it.
@@ -200,5 +206,124 @@ it.effect("结果经真实 Schema 编码再解码不变", () =>
       const encoded = yield* Schema.encodeEffect(wire)(result);
       assert.deepStrictEqual(yield* Schema.decodeEffect(wire)(encoded), result);
     }
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
+const firstEvent = <A, E, R>(stream: Stream.Stream<A, E, R>) =>
+  Stream.runCollect(stream.pipe(Stream.take(1))).pipe(Effect.map((events) => events[0]));
+
+const snapshotRevision = (summary: FleetSummary.FleetSummary["Service"]) =>
+  Effect.gen(function* () {
+    const event = yield* firstEvent(yield* summary.subscribe({}));
+    if (event?.type !== "snapshot") throw new Error("Expected snapshot");
+    return event.revision;
+  });
+
+const unblock = {
+  type: "upsert-adhoc" as const,
+  threadId: "unblock",
+  title: "unblock",
+  sessionRun: "running" as const,
+  reason: "working",
+  needsYou: false,
+  lastProgress: "",
+};
+
+it.effect("重派成功后订阅方收到合成行，和随后快照里的那一行逐字相等", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* seed;
+      yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+      const control = yield* FleetTaskControl.FleetTaskControl;
+      const summary = yield* FleetSummary.FleetSummary;
+      const before = yield* snapshotRevision(summary);
+      // Subscribed ahead of the write at the current revision: the first event
+      // can only arrive live, never from replay.
+      const live = yield* summary.subscribe({ cursor: before });
+      // Events buffer in the subscription: no consumer needs to run ahead.
+      const attempt = yield* attemptOf("child");
+      assert.strictEqual((yield* control.redispatch(key("child", attempt))).outcome, "done");
+      const snapshot = yield* firstEvent(yield* summary.subscribe({}));
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      const synthesized = snapshot.rows.find((row) => row.taskId === "child");
+      assert(synthesized !== undefined, "snapshot must carry the synthesized row");
+      assert.strictEqual(synthesized.environmentId, "machine-b");
+      // Guarantees the live stream terminates even if the redispatch wrote no change.
+      yield* summary.report("machine-b", unblock);
+      const change = yield* firstEvent(live);
+      assert(change?.type === "upsert", "the live change must be the synthesized-row upsert");
+      assert.deepStrictEqual(change.row, synthesized);
+    }).pipe(Effect.provide(ledgerLayer)),
+  ),
+);
+
+it.effect("重派被拒时不记变更：revision 不前进，订阅方收不到合成行", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* seed;
+      const control = yield* FleetTaskControl.FleetTaskControl;
+      const summary = yield* FleetSummary.FleetSummary;
+      const before = yield* snapshotRevision(summary);
+      const live = yield* summary.subscribe({ cursor: before });
+      // Events buffer in the subscription: no consumer needs to run ahead.
+      const attempt = yield* attemptOf("root");
+      const result = yield* control.redispatch(key("root", attempt));
+      assert.strictEqual(result.outcome, "refused");
+      assert.strictEqual(yield* snapshotRevision(summary), before);
+      yield* summary.report("machine-b", unblock);
+      const change = yield* firstEvent(live);
+      assert(change?.type === "upsert");
+      assert.strictEqual(change.row.threadId, "unblock");
+      assert.strictEqual(change.row.taskId, undefined);
+    }).pipe(Effect.provide(ledgerLayer)),
+  ),
+);
+
+it.effect("从重派之前的 revision 续传，回放里带着这条合成行变更", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* seed;
+      yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+      const control = yield* FleetTaskControl.FleetTaskControl;
+      const summary = yield* FleetSummary.FleetSummary;
+      const before = yield* snapshotRevision(summary);
+      const attempt = yield* attemptOf("child");
+      assert.strictEqual((yield* control.redispatch(key("child", attempt))).outcome, "done");
+      yield* summary.report("machine-b", unblock);
+      const replayed = yield* firstEvent(yield* summary.subscribe({ cursor: before }));
+      assert(replayed?.type === "upsert", "the replay must start with the synthesized-row upsert");
+      assert.strictEqual(replayed.row.taskId, "child");
+      assert.strictEqual(replayed.row.environmentId, "machine-b");
+      assert.strictEqual(replayed.row.parentTaskId, "root");
+    }).pipe(Effect.provide(ledgerLayer)),
+  ),
+);
+
+it.effect("重派写入过期：行已被别的写入方派走时回 already，不记变更", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+    const sql = yield* SqlClient.SqlClient;
+    // A racing writer assigns the row between this call's read and its write: the
+    // trigger lands that assignment and drops the write, which then matches no row.
+    yield* sql`
+      CREATE TEMP TRIGGER racing_writer BEFORE UPDATE ON node_claims
+      WHEN OLD.task_id = 'child' AND NEW.claimed_by = 'redispatch'
+      BEGIN
+        UPDATE node_claims SET claimed_by = 'redispatch', holder_environment = 'machine-b',
+          lease_until = '2999-01-01T00:00:00.000Z', state = 'running', attempt = attempt + 1,
+          picked_up = 0
+        WHERE task_id = 'child';
+        SELECT RAISE(IGNORE);
+      END
+    `;
+    const control = yield* FleetTaskControl.FleetTaskControl;
+    const summary = yield* FleetSummary.FleetSummary;
+    const attempt = yield* attemptOf("child");
+    const before = yield* snapshotRevision(summary);
+    assert.strictEqual((yield* control.redispatch(key("child", attempt))).outcome, "already");
+    // The racing writer's assignment is the racing writer's to announce.
+    assert.strictEqual(yield* attemptOf("child"), attempt + 1);
+    assert.strictEqual(yield* snapshotRevision(summary), before);
   }).pipe(Effect.provide(ledgerLayer)),
 );

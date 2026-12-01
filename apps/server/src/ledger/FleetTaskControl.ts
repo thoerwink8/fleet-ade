@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as FleetSummary from "./FleetSummary.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 import * as LedgerDb from "./LedgerDb.ts";
 import * as FleetTasks from "./FleetTasks.ts";
@@ -53,6 +54,7 @@ const make = Effect.fn("FleetTaskControl.make")(function* (activeLeaseCap: numbe
   const sql = yield* SqlClient.SqlClient;
   const claims = yield* FleetClaims.FleetClaims;
   const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
+  const summary = yield* FleetSummary.FleetSummary;
   const fleetId = yield* environment.getEnvironmentId;
 
   const isFleetClaimsError = Schema.is(FleetClaimsError);
@@ -134,31 +136,45 @@ const make = Effect.fn("FleetTaskControl.make")(function* (activeLeaseCap: numbe
     ),
   );
 
+  // The summary lock wraps the whole transaction: the announced change is
+  // published on commit, and must not interleave with another writer's publish.
+  // Nothing inside `guarded` takes this lock, so it is never re-entered.
   const redispatch = Effect.fn("FleetTaskControl.redispatch")((input: FleetTaskControlInput) =>
-    guarded(
-      Effect.gen(function* () {
-        const row = yield* readRow(input);
-        if (row === undefined || row.parent_task_id === null) return refused("not-subtask", row);
-        if (row.attempt !== input.expectedAttempt)
-          return { outcome: "already", claim: claimOf(row) };
-        if (row.task_status === "completed") return refused("completed", row);
-        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-        if (row.state === "running" && Date.parse(row.lease_until) > nowMs) {
-          return refused("still-running", row);
-        }
-        if (yield* parentEnded(row)) return refused("parent-ended", row);
-        const outcome = yield* FleetTasks.assign(sql, claims.requireCoordinator, fleetId, row, {
-          activeLeaseCap,
-        });
-        if (outcome.outcome === "no-machine") return refused("no-machine", row);
-        // The row was read in this transaction, so a stale write means the
-        // snapshot moved under it; the caller's view is out of date.
-        const after = yield* readRow(input);
-        return {
-          outcome: outcome.outcome === "assigned" ? "done" : "already",
-          claim: claimOf(after ?? row),
-        } as const;
-      }),
+    summary.withPublishLock(
+      guarded(
+        Effect.gen(function* () {
+          const row = yield* readRow(input);
+          if (row === undefined || row.parent_task_id === null) return refused("not-subtask", row);
+          if (row.attempt !== input.expectedAttempt)
+            return { outcome: "already", claim: claimOf(row) };
+          if (row.task_status === "completed") return refused("completed", row);
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          if (row.state === "running" && Date.parse(row.lease_until) > nowMs) {
+            return refused("still-running", row);
+          }
+          if (yield* parentEnded(row)) return refused("parent-ended", row);
+          const outcome = yield* FleetTasks.assign(sql, claims.requireCoordinator, fleetId, row, {
+            activeLeaseCap,
+          });
+          if (outcome.outcome === "assigned") {
+            yield* summary
+              .announceAssignedRow(sql, {
+                repo: row.repo,
+                issue: row.issue,
+                taskId: row.task_id,
+              })
+              .pipe(Effect.mapError(asFleetClaimsError));
+          }
+          if (outcome.outcome === "no-machine") return refused("no-machine", row);
+          // The row was read in this transaction, so a stale write means the
+          // snapshot moved under it; the caller's view is out of date.
+          const after = yield* readRow(input);
+          return {
+            outcome: outcome.outcome === "assigned" ? "done" : "already",
+            claim: claimOf(after ?? row),
+          } as const;
+        }),
+      ),
     ),
   );
 
@@ -166,6 +182,7 @@ const make = Effect.fn("FleetTaskControl.make")(function* (activeLeaseCap: numbe
 });
 
 export const layer = Layer.effect(FleetTaskControl, make(FleetTasks.MACHINE_ACTIVE_LEASE_CAP)).pipe(
+  Layer.provideMerge(FleetSummary.layer),
   Layer.provideMerge(FleetClaims.layer),
   Layer.provide(LedgerDb.layer),
 );
@@ -176,6 +193,9 @@ export const layerForTest = (
   activeLeaseCap = FleetTasks.MACHINE_ACTIVE_LEASE_CAP,
 ) =>
   Layer.effect(FleetTaskControl, make(activeLeaseCap)).pipe(
+    // The summary shares the claims connection: announced changes and claim
+    // writes commit in one transaction, like production's single ledger client.
+    Layer.provideMerge(FleetSummary.layerShared()),
     Layer.provideMerge(FleetClaims.layerForTest(filename, fleetId)),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {

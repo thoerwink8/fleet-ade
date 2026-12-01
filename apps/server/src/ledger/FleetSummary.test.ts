@@ -1126,3 +1126,56 @@ it.effect("根活行读出来照旧，三个新字段为空", () =>
     }),
   ),
 );
+
+const revisionOf = (summary: FleetSummary.FleetSummary["Service"]) =>
+  Effect.gen(function* () {
+    const snapshot = yield* first(yield* summary.subscribe({}));
+    if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+    return snapshot.revision;
+  });
+
+const changesAfter = (sql: SqlClient.SqlClient, revision: number) =>
+  sql<{ readonly n: number }>`
+    SELECT COUNT(*) AS n FROM fleet_summary_changes WHERE revision > ${revision}
+  `.pipe(Effect.map((rows) => rows[0]?.n));
+
+it.effect("announce 所在事务回滚：订阅方收不到，变更行和 revision 都回到原样", () =>
+  serviceTest(
+    Effect.gen(function* () {
+      const summary = yield* FleetSummary.FleetSummary;
+      const sql = yield* SqlClient.SqlClient;
+      yield* claimSubtask(sql, "child-r", { holder: "environment-a", attempt: 2, pickedUp: 0 });
+      const before = yield* revisionOf(summary);
+      const live = yield* summary.subscribe({ cursor: before });
+
+      const failure = yield* summary
+        .withPublishLock(
+          sql.withTransaction(
+            Effect.gen(function* () {
+              yield* summary.announceAssignedRow(sql, {
+                repo: "example/one",
+                issue: 7,
+                taskId: "child-r",
+              });
+              // The change is really written inside the transaction before it fails.
+              assert.strictEqual(yield* changesAfter(sql, before), 1);
+              return yield* Effect.fail("rolled back" as const);
+            }),
+          ),
+        )
+        .pipe(Effect.flip);
+      assert.strictEqual(failure, "rolled back");
+
+      assert.strictEqual(yield* changesAfter(sql, before), 0);
+      assert.strictEqual(yield* revisionOf(summary), before);
+      // The next real change is the first thing the subscriber sees: nothing was
+      // published for the rolled-back one.
+      yield* summary.report("environment-a", adhoc("after-rollback"));
+      const event = yield* first(live);
+      assert(event?.type === "upsert");
+      assert.strictEqual(event.row.threadId, "after-rollback");
+      assert.strictEqual(event.row.taskId, undefined);
+      assert.strictEqual(event.revision, before + 1);
+    }),
+  ),
+);

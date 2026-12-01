@@ -94,6 +94,21 @@ export class FleetSummary extends Context.Service<
       FleetSummaryError,
       Scope.Scope
     >;
+    /**
+     * Record the read-time synthesized row of a fresh assignment as a change,
+     * inside the caller's transaction on the passed client; the publish is
+     * buffered with `sql.afterCommit`. A no-op when nothing would synthesize.
+     */
+    readonly announceAssignedRow: (
+      sql: SqlClient.SqlClient,
+      key: FleetClaimKey,
+    ) => Effect.Effect<void, FleetSummaryError>;
+    /**
+     * Run a write transaction that calls `announceAssignedRow` under the same
+     * lock as every other writer, so its commit and publish cannot interleave
+     * with another writer's. The lock is not reentrant: never nest it.
+     */
+    readonly withPublishLock: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     /** Task rows without their exact live lease become stale; recovery clears it. */
     readonly sweepStale: Effect.Effect<void, FleetSummaryError>;
     readonly cleanupDone: Effect.Effect<void, FleetSummaryError>;
@@ -320,6 +335,31 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
     Effect.forEach(events, (event) => PubSub.publish(hub, event), { discard: true });
 
   /** Snapshot rows and R commit before this stream starts consuming live events. */
+  // `pendingAssignments` is the only source of synthesized rows: the change a
+  // redispatch publishes is built from this same query, so a live event and the
+  // next snapshot carry the same row.
+  const pendingAssignments = (sql: SqlClient.SqlClient, now: string, key?: FleetClaimKey) =>
+    sql<PendingAssignment>`
+      SELECT claim.holder_environment, claim.repo, claim.issue, claim.task_id,
+        claim.parent_task_id, claim.task_status, claim.attempt, spec.title AS spec_title
+      FROM node_claims AS claim
+      LEFT JOIN fleet_task_specs AS spec
+        ON spec.repo = claim.repo AND spec.issue = claim.issue AND spec.task_id = claim.task_id
+      WHERE claim.claimed_by = ${FleetTasks.REDISPATCH_HOLDER} AND claim.picked_up = 0
+        AND claim.state = 'running' AND claim.lease_until > ${now}
+        AND claim.holder_environment IS NOT NULL AND claim.parent_task_id IS NOT NULL
+        AND (${key?.repo ?? null} IS NULL OR claim.repo = ${key?.repo ?? null})
+        AND (${key?.issue ?? null} IS NULL OR claim.issue = ${key?.issue ?? null})
+        AND (${key?.taskId ?? null} IS NULL OR claim.task_id = ${key?.taskId ?? null})
+        AND NOT EXISTS (
+          SELECT 1 FROM fleet_summary_rows AS reported
+          WHERE reported.environment_id = claim.holder_environment
+            AND reported.repo = claim.repo AND reported.issue = claim.issue
+            AND reported.task_id = claim.task_id
+            AND (reported.attempt IS NULL OR reported.attempt = claim.attempt)
+        )
+    `;
+
   const snapshotPages = Effect.gen(function* () {
     const read = sql
       .withTransaction(
@@ -332,23 +372,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
             WHERE NOT EXISTS (${supersedingClaim})
             ORDER BY summary.row_id
           `;
-          const pending = yield* sql<PendingAssignment>`
-            SELECT claim.holder_environment, claim.repo, claim.issue, claim.task_id,
-              claim.parent_task_id, claim.task_status, claim.attempt, spec.title AS spec_title
-            FROM node_claims AS claim
-            LEFT JOIN fleet_task_specs AS spec
-              ON spec.repo = claim.repo AND spec.issue = claim.issue AND spec.task_id = claim.task_id
-            WHERE claim.claimed_by = ${FleetTasks.REDISPATCH_HOLDER} AND claim.picked_up = 0
-              AND claim.state = 'running' AND claim.lease_until > ${now}
-              AND claim.holder_environment IS NOT NULL AND claim.parent_task_id IS NOT NULL
-              AND NOT EXISTS (
-                SELECT 1 FROM fleet_summary_rows AS reported
-                WHERE reported.environment_id = claim.holder_environment
-                  AND reported.repo = claim.repo AND reported.issue = claim.issue
-                  AND reported.task_id = claim.task_id
-                  AND (reported.attempt IS NULL OR reported.attempt = claim.attempt)
-              )
-          `;
+          const pending = yield* pendingAssignments(sql, now);
           const rows = [
             ...stored.map(toRow),
             ...pending.map((assignment) => synthesizeRow(assignment, now, current.revision)),
@@ -484,39 +508,65 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
     return Stream.concat(Stream.fromIterable(snapshot.pages), after(snapshot.revision));
   });
 
-  const nextRevision = sql<{ readonly revision: number }>`
-    UPDATE fleet_summary_meta SET revision = revision + 1 WHERE id = 1 RETURNING revision
-  `.pipe(
-    Effect.flatMap((rows) =>
-      rows[0] === undefined
-        ? Effect.fail(
-            new FleetSummaryError({
-              reason: "storage",
-              message: "Fleet summary metadata is missing.",
-            }),
-          )
-        : Effect.succeed(rows[0].revision),
-    ),
-  );
+  const nextRevisionOn = (sql: SqlClient.SqlClient) =>
+    sql<{ readonly revision: number }>`
+      UPDATE fleet_summary_meta SET revision = revision + 1 WHERE id = 1 RETURNING revision
+    `.pipe(
+      Effect.flatMap((rows) =>
+        rows[0] === undefined
+          ? Effect.fail(
+              new FleetSummaryError({
+                reason: "storage",
+                message: "Fleet summary metadata is missing.",
+              }),
+            )
+          : Effect.succeed(rows[0].revision),
+      ),
+    );
+  const nextRevision = nextRevisionOn(sql);
 
-  const recordChange = (revision: number, event: FleetSummaryChangeEvent) => {
-    const payload = JSON.stringify(event);
-    return sql`
+  const recordChangeOn =
+    (sql: SqlClient.SqlClient) => (revision: number, event: FleetSummaryChangeEvent) => {
+      const payload = JSON.stringify(event);
+      return sql`
       INSERT INTO fleet_summary_changes (revision, event_type, row_id, payload)
       VALUES (${revision}, ${event.type}, ${
         event.type === "upsert" ? rowIdOfRow(event.row) : rowIdOfKey(event.key)
       }, ${payload})
     `.pipe(
-      Effect.andThen(
-        sql`
+        Effect.andThen(
+          sql`
           DELETE FROM fleet_summary_changes WHERE revision <= (
             SELECT MAX(revision) - ${FLEET_SUMMARY_RETENTION} FROM fleet_summary_changes
           )
         `,
-      ),
-    );
-  };
+        ),
+      );
+    };
+  const recordChange = recordChangeOn(sql);
 
+  // Runs inside the caller's write transaction on its client: the change and
+  // the assignment commit or roll back together. Publishing waits for the
+  // commit, so subscribers never see a rolled-back row.
+  const announceAssignedRow = Effect.fn("FleetSummary.announceAssignedRow")(
+    function* (client: SqlClient.SqlClient, key: FleetClaimKey) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const pending = yield* pendingAssignments(client, now, key);
+      const assignment = pending.find(
+        (row) => row.repo === key.repo && row.issue === key.issue && row.task_id === key.taskId,
+      );
+      if (assignment === undefined) return;
+      const revision = yield* nextRevisionOn(client);
+      const event: FleetSummaryChangeEvent = {
+        type: "upsert",
+        revision,
+        row: synthesizeRow(assignment, now, revision),
+      };
+      yield* recordChangeOn(client)(revision, event);
+      yield* client.afterCommit(publish([event]));
+    },
+    Effect.mapError((error: unknown) => (isFleetSummaryError(error) ? error : storageError(error))),
+  );
   // The previous session-lookup migration missed deleted sessions. Run this
   // independently even if it completed; rows for deleted connections are derived
   // data and may be discarded, including completed rows. Keep linked environments.
@@ -849,6 +899,8 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
     subscribe,
     sweepStale,
     cleanupDone,
+    announceAssignedRow,
+    withPublishLock: publishLock.withPermits(1),
     setAwaitingMachine,
     setRedispatchCapped,
   });
@@ -877,6 +929,11 @@ export const keepEnvironments = Effect.gen(function* () {
   `;
   return new Set<string>([localId, ...links.map((link) => link.environment_id)]);
 }).pipe(Effect.mapError(storageError));
+
+/** Same service on the caller's ambient SqlClient: one connection per ledger. */
+export const layerShared = (
+  keepEnvironments: KeepEnvironments = Effect.succeed(new Set<string>()),
+) => Layer.effect(FleetSummary, make(keepEnvironments));
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
