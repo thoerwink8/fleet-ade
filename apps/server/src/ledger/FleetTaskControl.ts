@@ -89,7 +89,8 @@ const make = Effect.fn("FleetTaskControl.make")(function* (activeLeaseCap: numbe
       });
       if (parent === undefined) return true;
       if (parent.task_status === "completed" || parent.task_status === "cancelled") return true;
-      if (!visited.add(parent.task_id)) return true;
+      if (visited.has(parent.task_id)) return true;
+      visited.add(parent.task_id);
       parentId = parent.parent_task_id;
     }
     return false;

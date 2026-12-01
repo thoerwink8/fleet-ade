@@ -356,9 +356,10 @@ export const create = Effect.fn("FleetTasks.create")(function* (
         ancestor =
           ancestor.parent_task_id === null ? undefined : byTask.get(ancestor.parent_task_id)
       ) {
-        if (isTerminal(ancestor.task_status) || !visited.add(ancestor.task_id)) {
+        if (isTerminal(ancestor.task_status) || visited.has(ancestor.task_id)) {
           return refused("parent-ended");
         }
+        visited.add(ancestor.task_id);
         if (ancestor.parent_task_id !== null && !byTask.has(ancestor.parent_task_id)) {
           return refused("parent-ended");
         }

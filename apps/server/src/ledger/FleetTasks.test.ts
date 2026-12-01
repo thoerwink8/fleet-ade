@@ -272,7 +272,7 @@ it.effect("create：同 key 不同 message 回 spec-mismatch，什么都不写",
   }).pipe(Effect.provide(ledgerLayer)),
 );
 
-it.effect("create：父链已结束（父、祖先已完成或取消、祖先缺失）都拒，不写任何东西", () =>
+it.effect("create：父链已结束（父、祖先已完成或取消、祖先缺失、父链成环）都拒，不写任何东西", () =>
   Effect.gen(function* () {
     yield* seedCoordinatorWithRoot;
     yield* presence("machine-b");
@@ -289,14 +289,21 @@ it.effect("create：父链已结束（父、祖先已完成或取消、祖先缺
     const grandparent = yield* createFleetTask(createInput("x2", "m", "mid"));
     assert.deepEqual(grandparent, { outcome: "refused", reason: "parent-ended" });
 
-    yield* sql`UPDATE node_claims SET task_status = 'working' WHERE task_id = 'root'`;
+    // Reset both rows; a cyclic ancestor chain ends the line too: fleet_claim
+    // accepts any parentTaskId over MCP, so this is a state production can
+    // hold. Before the cycle guard worked, create spun and never answered.
+    yield* sql`UPDATE node_claims SET task_status = 'working', parent_task_id = 'mid' WHERE task_id = 'root'`;
+    const cyclic = yield* createFleetTask(createInput("x3", "m", "mid"));
+    assert.deepEqual(cyclic, { outcome: "refused", reason: "parent-ended" });
+
+    yield* sql`UPDATE node_claims SET parent_task_id = NULL WHERE task_id = 'root'`;
     yield* sql`DELETE FROM node_claims WHERE task_id = 'root'`;
-    const missingAncestor = yield* createFleetTask(createInput("x3", "m", "mid"));
+    const missingAncestor = yield* createFleetTask(createInput("x4", "m", "mid"));
     assert.deepEqual(missingAncestor, { outcome: "refused", reason: "parent-ended" });
 
-    const unknown = yield* createFleetTask(createInput("x4", "m", "nobody"));
+    const unknown = yield* createFleetTask(createInput("x5", "m", "nobody"));
     assert.deepEqual(unknown, { outcome: "refused", reason: "parent-not-found" });
-    for (const id of ["x1", "x2", "x3", "x4"]) {
+    for (const id of ["x1", "x2", "x3", "x4", "x5"]) {
       assert.strictEqual(yield* specCount(id), 0);
       assert.strictEqual(yield* claimCount(id), 0);
     }

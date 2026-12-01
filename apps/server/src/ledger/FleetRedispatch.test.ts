@@ -802,6 +802,25 @@ it.effect("决策 tick：根租约过期不重派，子任务判断只看子任�
   ),
 );
 
+it.effect("决策 tick：父链成环的子任务算父链已结束，不重派也不挂住", () =>
+  withLedger(({ claims, redispatch, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-a"]);
+      // fleet_claim accepts any parentTaskId over MCP, so a cyclic chain is a
+      // state production can hold. Before the cycle guard worked, the tick
+      // spun in parentEnded and never returned.
+      yield* sql`UPDATE node_claims SET parent_task_id = 'child-a'
+        WHERE repo = 'example/one' AND issue = 7 AND task_id = 'root'`;
+      yield* expireLease(sql, "child-a");
+      yield* presence(claims, "machine-b", 2);
+      const result = yield* redispatch.tick;
+      assert.strictEqual(result.coordinator, true);
+      assert.deepEqual(result.assigned, []);
+      assert.strictEqual((yield* snapshotOf(sql, "child-a")).attempt, 1);
+    }),
+  ),
+);
+
 it.effect("决策 tick：已完成的子任务过期也不重派，已取消的子任务过期也不重派", () =>
   withLedger(({ claims, redispatch, sql }) =>
     Effect.gen(function* () {

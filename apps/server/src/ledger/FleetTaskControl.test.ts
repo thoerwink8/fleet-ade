@@ -161,6 +161,21 @@ it.effect("refused 原因：still-running、parent-ended、no-machine、complete
   }).pipe(Effect.provide(ledgerLayer)),
 );
 
+it.effect("parent chain 成环：redispatch 回 parent-ended，不挂住事务", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    const control = yield* FleetTaskControl.FleetTaskControl;
+    const attempt = yield* attemptOf("child");
+    // fleet_claim accepts any parentTaskId over MCP, so a cyclic chain is a
+    // state production can hold: child -> root -> child. Redispatch must answer
+    // parent-ended; before the fix it spun inside the write transaction and
+    // wedged the ledger connection.
+    yield* setRow("root", "parent_task_id = 'child'");
+    yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+    assert.strictEqual(reasonOf(yield* control.redispatch(key("child", attempt))), "parent-ended");
+  }).pipe(Effect.provide(ledgerLayer)),
+);
+
 it.effect("refused:not-coordinator：别的机器持有任期时不写，行不变", () =>
   Effect.gen(function* () {
     yield* seed;
