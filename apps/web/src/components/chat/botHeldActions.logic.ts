@@ -59,7 +59,6 @@ const decodeDelegateTask = Schema.decodeUnknownOption(
 );
 
 function fleetTaskCreateText(target: string | undefined): string | null {
-  if (target === undefined) return null;
   const input = decodeFleetTaskCreate(target);
   if (Option.isNone(input)) return null;
   const { title, repo, issue } = input.value;
@@ -86,7 +85,6 @@ function delegateTaskText(
   target: string | undefined,
   environmentNames: ReadonlyMap<string, string>,
 ): string | null {
-  if (target === undefined) return null;
   const input = decodeDelegateTask(target);
   if (Option.isNone(input)) return null;
   const { environmentId } = input.value.target;

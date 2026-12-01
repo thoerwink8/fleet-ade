@@ -83,6 +83,16 @@ describe("held action card text", () => {
       text: "建子任务：拆出登录页",
     },
     {
+      row: "fleet_task_create with only a repository shows the repository",
+      held: fleetCreate({ repo: "example/one", title: "拆出登录页" }),
+      text: "建子任务：拆出登录页（example/one）",
+    },
+    {
+      row: "fleet_task_create with only an issue number shows the number",
+      held: fleetCreate({ issue: 7, title: "拆出登录页" }),
+      text: "建子任务：拆出登录页（#7）",
+    },
+    {
       row: "delegate_task names the linked computer and opens with the brief",
       held: delegate({ task: "跑完整套测试并汇报", target: { environmentId: "environment-box" } }),
       text: "派活到 办公室电脑：跑完整套测试并汇报",
