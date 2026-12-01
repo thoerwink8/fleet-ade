@@ -42,8 +42,11 @@ function codexUpdateRequiredModels(
 export function applyCodexModelCatalog(
   draft: ServerProviderDraft,
   catalog: ModelCatalog.ProviderCatalog | undefined,
+  options: { readonly offersCodexModels?: boolean } = {},
 ): ServerProviderDraft {
-  const updateRequiredModels = codexUpdateRequiredModels(catalog, draft);
+  // A relay lists its own models; the ones this CLI is too old for are not missing from it.
+  const updateRequiredModels =
+    options.offersCodexModels === false ? [] : codexUpdateRequiredModels(catalog, draft);
   return {
     ...ModelCatalog.applyModelCatalog(draft, catalog, CODEX_MATCHING),
     ...(updateRequiredModels.length > 0 ? { updateRequiredModels } : {}),

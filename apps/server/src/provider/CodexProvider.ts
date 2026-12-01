@@ -472,6 +472,36 @@ function appendCustomCodexModels(
   return providerModelsFromSettings(models, customModels, fallbackCapabilities);
 }
 
+/**
+ * What a relay instance offers: the models its `/models` listed, then the ones typed in. The app-server
+ * lists Codex's own catalog whatever the relay is, and a relay seldom serves those, so only its
+ * capabilities (reasoning options) are borrowed, for models that have none of their own.
+ */
+function relayCodexModels(
+  appServerModels: ReadonlyArray<ServerProviderModel>,
+  listed: ReadonlyArray<string>,
+  customModels: ReadonlyArray<CustomModelSetting>,
+): ReadonlyArray<ServerProviderModel> {
+  const borrowed = appServerModels.find((model) => model.capabilities)?.capabilities ?? null;
+  // Cyber access is an OpenAI account program; a relay model has no use for it.
+  const capabilities =
+    borrowed?.optionDescriptors === undefined
+      ? borrowed
+      : {
+          ...borrowed,
+          optionDescriptors: borrowed.optionDescriptors.filter(
+            (descriptor) => descriptor.id !== "cyberAccessProgram",
+          ),
+        };
+  const fetched = [...new Set(listed)].map((slug): ServerProviderModel => ({
+    slug,
+    name: slug,
+    isCustom: false,
+    capabilities,
+  }));
+  return providerModelsFromSettings(fetched, customModels, capabilities);
+}
+
 function parseCodexSkillsListResponse(
   response: CodexSchema.V2SkillsListResponse,
   cwd: string,
@@ -983,6 +1013,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     status: "available",
     reason: "ok",
   }),
+  relayModels: Effect.Effect<ReadonlyArray<string>> = Effect.succeed([]),
 ): Effect.fn.Return<
   ServerProviderDraft,
   ServerSettingsError,
@@ -1017,6 +1048,8 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   // The relay answers on its own clock; start asking while the app-server probe runs.
   const relayChecking =
     codexSettings.relay === undefined ? undefined : yield* Effect.forkChild(relayCheck);
+  const relayListing =
+    codexSettings.relay === undefined ? undefined : yield* Effect.forkChild(relayModels);
   const probeResult = yield* probe({
     probeTimeoutMs,
     binaryPath: codexSettings.binaryPath,
@@ -1117,6 +1150,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
 
   const snapshot = probeResult.success.value;
   if (relayProblem !== undefined) return relayUnavailable(snapshot.version ?? null);
+  const relayListed = relayListing === undefined ? [] : yield* Fiber.join(relayListing);
   const accountStatus = managedAuth
     ? { status: "ready" as const, auth: managedAuth, message: undefined }
     : accountProbeStatus(
@@ -1149,7 +1183,9 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     enabled: codexSettings.enabled,
     checkedAt,
     models: pipe(
-      appendCustomCodexModels(snapshot.models ?? [], codexSettings.customModels),
+      codexSettings.relay === undefined
+        ? appendCustomCodexModels(snapshot.models ?? [], codexSettings.customModels)
+        : relayCodexModels(snapshot.models ?? [], relayListed, codexSettings.customModels),
       applyPreferredCodexDefaultModel,
       (models) => applyConfiguredCodexServiceTier(models, snapshot.serviceTier),
       (models) => applyConfiguredCodexCyberAccess(models, snapshot),

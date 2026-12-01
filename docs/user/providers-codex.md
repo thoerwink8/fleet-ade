@@ -33,6 +33,30 @@ Running `codex login` does not change a managed ChatGPT connection. In
 and complete the wizard. Then select that agent from the thread's model
 picker. See [Use multiple accounts](#use-multiple-accounts).
 
+## Use Codex through a compatible endpoint
+
+Use this when you have no ChatGPT or OpenAI login but do have an
+OpenAI-compatible address, such as a gateway you run on this computer or a
+provider's relay. Codex then sends its requests there instead of to OpenAI, and
+nothing is counted against a ChatGPT plan.
+
+In **Settings → Agents**, add a Codex agent and choose **Through a compatible
+endpoint**. Enter the address, usually ending in `/v1`, and a key if the endpoint
+needs one; a gateway on this computer often does not. Use **Test** before you
+save. For a remote computer, select it first and set the endpoint up there: each
+computer keeps its own.
+
+The key and any sensitive header values stay on the computer that runs Fleet ADE
+for that agent. They are not shown again after saving and are not sent to your
+browser.
+
+The thread's model picker lists the models the endpoint reports, plus any you add
+by hand under the agent's **Models**. It does not list Codex's own OpenAI models,
+since the endpoint may not serve them. If the endpoint does not report a model
+list, only the models you added by hand appear. On a saved agent, **Test** asks the endpoint for its
+list again, so run it after the endpoint gains a model. Your ChatGPT or Codex
+login agents are unaffected.
+
 ## Allow more time for agent checks
 
 If an authenticated Codex installation reports “Timed out while checking Codex
