@@ -1,6 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
-  type EnvironmentId,
+  EnvironmentId,
   mcpClientScopes,
   type OrchestrationV2LinkOrigin,
   OrchestratorMcpEnvironmentTarget,
@@ -457,6 +457,23 @@ const heldTargetOf = (params: object): string =>
     ? params.projectId
     : JSON.stringify(params);
 
+/**
+ * Whether a held call leaves this environment. The policy cannot read an environment id, so it
+ * is answered here; it only matters to a tool the policy holds for leaving, and a call that names
+ * no environment stays here.
+ */
+const leavesThisEnvironment = (
+  scope: McpInvocationContext.McpInvocationScope,
+  params: object,
+): boolean => {
+  const target = "target" in params ? params.target : undefined;
+  const environmentId =
+    Predicate.hasProperty(target, "environmentId") && typeof target.environmentId === "string"
+      ? EnvironmentId.make(target.environmentId)
+      : undefined;
+  return PeerForwarding.remoteTarget(scope, environmentId) !== undefined;
+};
+
 const heldForBots = Effect.fn("McpToolAccess.heldForBots")(function* (
   guard: Context.Service.Shape<typeof BotActionGuard.BotActionGuard>,
   name: string,
@@ -467,7 +484,11 @@ const heldForBots = Effect.fn("McpToolAccess.heldForBots")(function* (
   // A permit is for one project, not for the tool: the target is part of what was approved.
   const target = heldTargetOf(params);
   const verdict = yield* guard
-    .check({ threadId: scope.thread.threadId, action: { kind: "t3-tool", name }, target })
+    .check({
+      threadId: scope.thread.threadId,
+      action: { kind: "t3-tool", name, remote: leavesThisEnvironment(scope, params) },
+      target,
+    })
     .pipe(
       Effect.mapError(
         () =>

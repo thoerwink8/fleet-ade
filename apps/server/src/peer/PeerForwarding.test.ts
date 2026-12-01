@@ -230,7 +230,7 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
   servePeer(
     box,
     Layer.mergeAll(
-      McpHttpServer.layerOrchestratorToolkit,
+      McpHttpServer.layerOrchestratorToolkit.pipe(Layer.provide(BotActionGuard.layerAllowAll)),
       // These tests have no bots, so nothing is held.
       McpHttpServer.layerProjectRegistration.pipe(Layer.provide(BotActionGuard.layerAllowAll)),
       McpHttpServer.layerThreadToolkit,
@@ -294,7 +294,7 @@ const mcpClient = McpSchema.McpServerClient.of({
 const makeLaptop = Effect.gen(function* () {
   const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
   const layerHere = Layer.mergeAll(
-    McpHttpServer.layerOrchestratorToolkit,
+    McpHttpServer.layerOrchestratorToolkit.pipe(Layer.provide(BotActionGuard.layerAllowAll)),
     // These tests have no bots, so nothing is held.
     McpHttpServer.layerProjectRegistration.pipe(Layer.provide(BotActionGuard.layerAllowAll)),
     McpHttpServer.layerThreadToolkit,

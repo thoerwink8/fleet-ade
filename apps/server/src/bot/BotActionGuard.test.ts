@@ -8,6 +8,7 @@ import {
   type OrchestrationV2BotHeldAction,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ServerCommand,
+  OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpFailure,
   RunId,
   MessageId,
@@ -1007,6 +1008,195 @@ it.effect("a thread no bot owns creates fleet tasks as before and leaves no reco
         }>`SELECT COUNT(*) AS total FROM orchestration_v2_projection_bot_held_actions`,
     );
     assert.equal(rows[0]?.total, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+/** The real input of `delegate_task` behind the real guard; its handler only counts what reaches it. */
+const DelegateToolkit = Toolkit.make(
+  Tool.make("delegate_task", {
+    parameters: OrchestratorMcpDelegateTaskInput,
+    success: Schema.Struct({ ran: Schema.String }),
+    failure: OrchestratorMcpFailure,
+    failureMode: "return",
+    dependencies: [McpInvocationContext.McpInvocationContext],
+  }),
+);
+
+const withDelegateTool = <A, E, R>(
+  guardLayer: Layer.Layer<BotActionGuardTag.BotActionGuard>,
+  body: (delegated: ReadonlyArray<string>) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const delegated: Array<string> = [];
+    const handlers = McpToolAccess.toLayer(DelegateToolkit, {
+      delegate_task: McpToolAccess.reads((input) =>
+        Effect.sync(() => {
+          delegated.push(input.task);
+          return { ran: "delegated" };
+        }),
+      ),
+    });
+    return yield* body(delegated).pipe(
+      Effect.provide(
+        McpHttpServer.toolkitRegistration(DelegateToolkit, handlers).pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(guardLayer),
+        ),
+      ),
+    );
+  });
+
+const otherEnvironment = EnvironmentId.make("environment-other");
+const thisEnvironment = EnvironmentId.make("environment");
+
+const callDelegate = (threadId: ThreadId, args: Record<string, unknown>) =>
+  McpServer.McpServer.pipe(
+    Effect.flatMap((server) => server.callTool({ name: "delegate_task", arguments: args })),
+    Effect.map(({ content }) =>
+      content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+    ),
+    Effect.flatMap(Schema.decodeUnknownEffect(DeleteOutcome)),
+    Effect.provideService(McpInvocationContext.McpInvocationContext, threadCaller(threadId)),
+    Effect.provideService(McpSchema.McpServerClient, mcpClient),
+  );
+
+const delegateTo = (environmentId: EnvironmentId | undefined, task = "run the suite") => ({
+  task,
+  ...(environmentId === undefined ? {} : { target: { environmentId } }),
+});
+
+it.effect(
+  "a bot delegating to another environment is held until the same target and brief are approved",
+  () =>
+    Effect.gen(function* () {
+      const { threadId: botThread, botId } = yield* startBot("delegate-bot");
+      const child = yield* startChildOf(botThread, "delegate-bot-child");
+      const guard = yield* BotActionGuardTag.BotActionGuard;
+      yield* withDelegateTool(Layer.succeed(BotActionGuardTag.BotActionGuard, guard), (delegated) =>
+        Effect.gen(function* () {
+          const fromBot = yield* callDelegate(botThread, delegateTo(otherEnvironment));
+          assert.equal(fromBot.code, "capability_denied");
+          const fromChild = yield* callDelegate(child, delegateTo(otherEnvironment));
+          assert.equal(fromChild.code, "capability_denied");
+          assert.deepEqual(delegated, []);
+          const rows = yield* heldRows(botId);
+          assert.deepEqual(
+            rows.map((row) => [row.ruleId, row.category, row.status]),
+            [["t3-delegate-remote", "spend", "pending"]],
+          );
+          // The record keeps what the maintainer is asked about: the tool, where, and the brief.
+          const action = rows[0]!.action;
+          assert.deepEqual(action === undefined ? null : Object.keys(action).toSorted(), [
+            "kind",
+            "name",
+            "target",
+          ]);
+          assert.deepEqual(
+            JSON.parse(action?.kind === "t3-tool" ? (action.target ?? "null") : "null"),
+            { task: "run the suite", target: { environmentId: otherEnvironment } },
+          );
+
+          yield* resolve(botThread, rows[0]!.id, "approve", "approve-delegate");
+          // The permit is for this target and this brief: another of either is held again.
+          const elsewhere = yield* callDelegate(
+            botThread,
+            delegateTo(EnvironmentId.make("environment-third")),
+          );
+          assert.equal(elsewhere.code, "capability_denied");
+          const reworded = yield* callDelegate(
+            botThread,
+            delegateTo(otherEnvironment, "run the suite!"),
+          );
+          assert.equal(reworded.code, "capability_denied");
+          assert.deepEqual(delegated, []);
+
+          const approved = yield* callDelegate(botThread, delegateTo(otherEnvironment));
+          assert.equal(approved.ran, "delegated");
+          assert.deepEqual(delegated, ["run the suite"]);
+          assert.equal(
+            (yield* callDelegate(botThread, delegateTo(otherEnvironment))).code,
+            "capability_denied",
+          );
+          const statuses = (yield* heldRows(botId)).map((row) => row.status);
+          assert.equal(statuses.filter((status) => status === "consumed").length, 1);
+        }),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a bot delegating to this environment passes without a record", () =>
+  Effect.gen(function* () {
+    const { threadId: botThread, botId } = yield* startBot("delegate-local");
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    yield* withDelegateTool(Layer.succeed(BotActionGuardTag.BotActionGuard, guard), (delegated) =>
+      Effect.gen(function* () {
+        // No target, and a target that names this environment, both stay here.
+        assert.equal((yield* callDelegate(botThread, delegateTo(undefined))).ran, "delegated");
+        assert.equal(
+          (yield* callDelegate(botThread, delegateTo(thisEnvironment, "again"))).ran,
+          "delegated",
+        );
+        assert.deepEqual(delegated, ["run the suite", "again"]);
+        assert.lengthOf(yield* heldRows(botId), 0);
+      }),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a thread no bot owns delegates to another environment as before, with no record", () =>
+  Effect.gen(function* () {
+    const plainThread = yield* startPlainThread("delegate-plain");
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    yield* withDelegateTool(Layer.succeed(BotActionGuardTag.BotActionGuard, guard), (delegated) =>
+      Effect.gen(function* () {
+        const outcome = yield* callDelegate(plainThread, delegateTo(otherEnvironment));
+        assert.equal(outcome.ran, "delegated");
+        assert.deepEqual(delegated, ["run the suite"]);
+      }),
+    );
+    assert.equal(yield* heldRowCount, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a task a bot delegates here is a child the guard already follows to the bot", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const { threadId: botThread, botId } = yield* startBot("delegate-lineage");
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("start-delegate-lineage"),
+      threadId: botThread,
+      messageId: MessageId.make("message:delegate-lineage"),
+      text: "Delegate the work",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const parentRun = (yield* projections.getThreadProjection(botThread)).runs[0]!;
+    // The command `delegate_task` dispatches for a task that stays in this environment.
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request",
+      commandId: CommandId.make("delegate-lineage-child"),
+      parentThreadId: botThread,
+      parentRunId: parentRun.id,
+      parentNodeId: parentRun.rootNodeId!,
+      task: "Do the work",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    const childThreadId = (yield* projections.getThreadProjection(botThread)).subagents[0]!
+      .childThreadId!;
+    const child = yield* projections.getThread(childThreadId);
+    assert.equal(child.lineage.parentThreadId, botThread);
+    const fromChild = yield* guard.check({ threadId: childThreadId, action: DELETE_PROJECT });
+    assert.equal(fromChild.decision, "hold");
+    assert.lengthOf(yield* heldRows(botId), 1);
   }).pipe(Effect.provide(layerTest)),
 );
 
