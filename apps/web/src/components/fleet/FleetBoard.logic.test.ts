@@ -9,6 +9,7 @@ import {
   fleetReason,
   fleetStaleReason,
   fleetStatusAge,
+  fleetBoardStatusOf,
   fleetStatusCounts,
   fleetTaskActions,
   fleetTaskAttemptText,
@@ -136,6 +137,7 @@ it("counts statuses once, keeps needs-you out of phase, and marks offline rows",
     needsYou: 1,
     stuck: 1,
     working: 2,
+    stopped: 0,
     done: 1,
     offline: 1,
   });
@@ -713,4 +715,94 @@ it("renders refused:parent-ended and refused:not-coordinator through the pure fu
       disabledReason: "协调者换了，交回后再操作",
     },
   ]);
+});
+
+const boardRows = [
+  subtask({ threadId: "running", taskId: "running" }),
+  subtask({ threadId: "pickup", taskId: "pickup", reason: "awaiting pickup" }),
+  subtask({
+    threadId: "need",
+    taskId: "need",
+    needsYou: true,
+    phase: "stuck",
+    reason: "waiting:command",
+  }),
+  subtask({
+    threadId: "missed",
+    taskId: "missed",
+    reason: "awaiting pickup",
+    stale: true,
+    staleReason: "missed pickup",
+  }),
+  subtask({
+    threadId: "diverged",
+    taskId: "diverged",
+    reason: "awaiting pickup",
+    taskStatus: "failed",
+    stale: true,
+    staleReason: "diverged",
+  }),
+  subtask({
+    threadId: "failed",
+    taskId: "failed",
+    reason: "awaiting pickup",
+    taskStatus: "failed",
+  }),
+  subtask({
+    threadId: "stopped",
+    taskId: "stopped",
+    taskStatus: "cancelled",
+    stale: true,
+    staleReason: "lease lost",
+  }),
+];
+
+it("counts, filters and groups the board by the badge each row shows", () => {
+  const badge = (r: FleetSummaryRow) => fleetTaskStateText(r).badge;
+  expect(boardRows.map(badge)).toEqual([
+    "运行中",
+    "运行中",
+    "等你处理",
+    "出错了",
+    "出错了",
+    "出错了",
+    "已停止",
+  ]);
+  const members = {
+    needsYou: ["need"],
+    stuck: ["missed", "diverged", "failed"],
+    working: ["running", "pickup"],
+    stopped: ["stopped"],
+    done: [],
+  };
+  expect(fleetStatusCounts(boardRows)).toEqual({
+    needsYou: 1,
+    stuck: 3,
+    working: 2,
+    stopped: 1,
+    done: 0,
+    offline: 0,
+  });
+  for (const [status, ids] of Object.entries(members)) {
+    const found = filterFleetRows(boardRows, { status: status as keyof typeof members });
+    expect(found.map((r) => r.threadId).toSorted()).toEqual(ids.toSorted());
+    expect(found.every((r) => fleetBoardStatusOf(r) === status)).toBe(true);
+  }
+  const [group] = groupFleetRows(boardRows, (id) => id);
+  expect(group?.counts).toEqual(fleetStatusCounts(boardRows));
+  expect(group?.rows.map((r) => r.threadId)).toEqual([
+    "need",
+    "missed",
+    "diverged",
+    "failed",
+    "running",
+    "pickup",
+    "stopped",
+  ]);
+});
+
+it("counts a finished row under done even when it still needs you", () => {
+  const done = row({ phase: "done", needsYou: false });
+  expect(fleetBoardStatusOf(done)).toBe("done");
+  expect(fleetBoardStatusOf(row({ phase: "done", needsYou: true }))).toBe("needsYou");
 });

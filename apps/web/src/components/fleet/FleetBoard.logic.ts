@@ -1,5 +1,5 @@
 import type { FleetSummaryRow, FleetTaskControlRefusal } from "@t3tools/contracts";
-export const FLEET_BOARD_STATUSES = ["needsYou", "stuck", "working", "done"] as const;
+export const FLEET_BOARD_STATUSES = ["needsYou", "stuck", "working", "stopped", "done"] as const;
 export type FleetBoardStatus = (typeof FLEET_BOARD_STATUSES)[number];
 
 export type FleetBoardFilter = {
@@ -94,17 +94,35 @@ export function isFleetOfflineRow(row: Pick<FleetSummaryRow, "stale" | "staleRea
 export type FleetStatusCounts = Record<FleetBoardStatus, number> & { offline: number };
 
 export function fleetStatusCounts(rows: readonly FleetSummaryRow[]): FleetStatusCounts {
-  const counts: FleetStatusCounts = { needsYou: 0, stuck: 0, working: 0, done: 0, offline: 0 };
+  const counts: FleetStatusCounts = {
+    needsYou: 0,
+    stuck: 0,
+    working: 0,
+    stopped: 0,
+    done: 0,
+    offline: 0,
+  };
   for (const row of rows) {
-    if (row.needsYou) counts.needsYou++;
-    else counts[row.phase]++;
+    counts[fleetBoardStatusOf(row)]++;
     if (isFleetOfflineRow(row)) counts.offline++;
   }
   return counts;
 }
 
+const BOARD_STATUS_OF_BADGE = {
+  等你处理: "needsYou",
+  出错了: "stuck",
+  运行中: "working",
+  已停止: "stopped",
+  已完成: "done",
+} as const satisfies Record<ReturnType<typeof fleetTaskStateText>["badge"], FleetBoardStatus>;
+
+/** The one status a row counts under: its badge. Filter chips, group headers and the active/done split all read it. */
+export const fleetBoardStatusOf = (row: FleetSummaryRow): FleetBoardStatus =>
+  BOARD_STATUS_OF_BADGE[fleetTaskStateText(row).badge];
+
 const matchesStatus = (row: FleetSummaryRow, status: FleetBoardStatus): boolean =>
-  status === "needsYou" ? row.needsYou : !row.needsYou && row.phase === status;
+  fleetBoardStatusOf(row) === status;
 
 export function filterFleetRows(
   rows: readonly FleetSummaryRow[],
@@ -134,8 +152,7 @@ export function groupFleetRows(rows: readonly FleetSummaryRow[], name: (id: stri
     if (group) group.push(row);
     else groups.set(row.environmentId, [row]);
   }
-  const rank = (row: FleetSummaryRow) =>
-    row.needsYou ? 0 : row.phase === "stuck" ? 1 : row.phase === "working" ? 2 : 3;
+  const rank = (row: FleetSummaryRow) => FLEET_BOARD_STATUSES.indexOf(fleetBoardStatusOf(row));
   return [...groups]
     .map(([environmentId, entries]) => {
       entries.sort((a, b) => rank(a) - rank(b) || b.updatedAt.localeCompare(a.updatedAt));

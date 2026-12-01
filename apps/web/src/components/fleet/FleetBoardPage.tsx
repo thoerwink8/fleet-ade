@@ -53,6 +53,7 @@ import {
   disambiguateMachineNames,
   filterFleetRows,
   fleetMachineName,
+  fleetBoardStatusOf,
   fleetStatusCounts,
   groupFleetRows,
   type FleetBoardStatus,
@@ -77,6 +78,7 @@ const STATUS_LABELS: Record<FleetBoardStatus, string> = {
   needsYou: "等你处理",
   stuck: "出错了",
   working: "运行中",
+  stopped: "已停止",
   done: "已完成",
 };
 
@@ -357,8 +359,8 @@ export function FleetBoardPage() {
   const activeRows = new Map<string, { done: FleetSummaryRow[]; active: FleetSummaryRow[] }>();
   for (const group of groups) {
     activeRows.set(group.environmentId, {
-      done: group.rows.filter((row) => row.phase === "done" && !row.needsYou),
-      active: group.rows.filter((row) => row.phase !== "done" || row.needsYou),
+      done: group.rows.filter((row) => fleetBoardStatusOf(row) === "done"),
+      active: group.rows.filter((row) => fleetBoardStatusOf(row) !== "done"),
     });
   }
 
