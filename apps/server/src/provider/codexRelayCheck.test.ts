@@ -14,7 +14,13 @@ import {
   HttpClientResponse,
 } from "effect/http";
 
-import { checkCodexRelay, type CodexRelayCheck } from "./codexRelayCheck.ts";
+import * as Logger from "effect/Logger";
+import {
+  checkCodexRelay,
+  fetchCodexRelayModels,
+  MAX_CODEX_RELAY_MODELS,
+  type CodexRelayCheck,
+} from "./codexRelayCheck.ts";
 
 const decodeSettings = Schema.decodeUnknownSync(CodexSettings);
 const relayOf = (input: Record<string, unknown> = {}): CodexRelay => {
@@ -180,5 +186,272 @@ it.live("does not follow a redirect, which could carry the key to another origin
 
     assert.deepStrictEqual(paths, ["/v1/responses"]);
     assert.strictEqual(result.status, "unreachable");
+  }).pipe(Effect.scoped),
+);
+
+const listModels = (client: HttpClient.HttpClient, relay: CodexRelay = relayOf()) =>
+  fetchCodexRelayModels(relay).pipe(Effect.provideService(HttpClient.HttpClient, client));
+
+const modelsBody = (...ids: ReadonlyArray<unknown>) =>
+  JSON.stringify({ object: "list", data: ids.map((id) => ({ id, object: "model" })) });
+
+const transportFailure = HttpClient.make((request) =>
+  Effect.fail(
+    new HttpClientError.HttpClientError({
+      reason: new HttpClientError.TransportError({ request }),
+    }),
+  ),
+);
+
+it.effect("lists the ids of an OpenAI-format models reply, once each, in order", () =>
+  Effect.gen(function* () {
+    const models = yield* listModels(
+      respondWith(() => new Response(modelsBody("gpt-b", "gpt-a", "gpt-b", " gpt-c "))),
+    );
+    assert.deepStrictEqual(models, ["gpt-b", "gpt-a", "gpt-c"]);
+  }),
+);
+
+it.effect("asks for GET {base}/models with the key and headers the responses request carries", () =>
+  Effect.gen(function* () {
+    let seen: HttpClientRequest.HttpClientRequest | undefined;
+    yield* listModels(
+      respondWith((request) => {
+        seen = request;
+        return new Response(modelsBody("gpt-a"));
+      }),
+      relayOf({
+        apiKey: "relay-key-value",
+        headers: [
+          { name: "x-api-key", value: "header-secret-value", sensitive: true },
+          { name: "x-team", value: "blue" },
+          { name: "x-empty", value: "" },
+        ],
+      }),
+    );
+    assert.strictEqual(seen?.method, "GET");
+    assert.strictEqual(seen?.url, "https://relay.example.com/v1/models");
+    assert.strictEqual(seen?.headers.authorization, "Bearer relay-key-value");
+    assert.strictEqual(seen?.headers["x-api-key"], "header-secret-value");
+    assert.strictEqual(seen?.headers["x-team"], "blue");
+    assert.isUndefined(seen?.headers["x-empty"]);
+  }),
+);
+
+it.effect("sends no credentials the relay was not given, and no trace headers", () =>
+  Effect.gen(function* () {
+    let seen: HttpClientRequest.HttpClientRequest | undefined;
+    yield* listModels(
+      respondWith((request) => {
+        seen = request;
+        return new Response(modelsBody("gpt-a"));
+      }),
+    ).pipe(Effect.withSpan("outer"));
+    assert.isUndefined(seen?.headers.authorization);
+    assert.isUndefined(seen?.headers.traceparent);
+  }),
+);
+
+it.effect("keeps the key and header values out of the log, whatever the reply", () =>
+  Effect.gen(function* () {
+    const lines: Array<string> = [];
+    const logger = Logger.make((options) => {
+      lines.push(JSON.stringify([options.message, String(options.cause)]));
+    });
+    const relay = relayOf({
+      apiKey: "relay-key-value",
+      headers: [{ name: "x-api-key", value: "header-secret-value", sensitive: true }],
+    });
+    // The capture itself works: a line logged here is seen.
+    yield* Effect.logWarning("canary").pipe(
+      Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+    );
+    for (const status of [200, 401, 500]) {
+      yield* listModels(
+        respondWith(() => new Response("relay-key-value", { status })),
+        relay,
+      ).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+    }
+    yield* listModels(transportFailure, relay).pipe(
+      Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+    );
+    assert.notInclude(lines.join("\n"), "relay-key-value");
+    assert.notInclude(lines.join("\n"), "header-secret-value");
+  }),
+);
+
+it.effect.each([
+  ["not JSON", "<html>nope</html>"],
+  ["an empty body", ""],
+  ["a bare array", JSON.stringify([{ id: "gpt-a" }])],
+  ["no data field", JSON.stringify({ models: [{ id: "gpt-a" }] })],
+  ["data that is not a list", JSON.stringify({ data: { id: "gpt-a" } })],
+  ["null", "null"],
+] as const)("gives no models for a reply that is %s", ([_name, body]) =>
+  Effect.gen(function* () {
+    assert.deepStrictEqual(yield* listModels(respondWith(() => new Response(body))), []);
+  }),
+);
+
+it.effect("keeps only string ids from a list that mixes in other entries", () =>
+  Effect.gen(function* () {
+    const body = JSON.stringify({
+      data: [
+        { id: "gpt-a" },
+        { id: 7 },
+        { id: "" },
+        { id: "  " },
+        {},
+        null,
+        "gpt-x",
+        { id: "gpt-b" },
+      ],
+    });
+    assert.deepStrictEqual(yield* listModels(respondWith(() => new Response(body))), [
+      "gpt-a",
+      "gpt-b",
+    ]);
+  }),
+);
+
+it.effect("drops an id too long to be a model name", () =>
+  Effect.gen(function* () {
+    const models = yield* listModels(
+      respondWith(() => new Response(modelsBody("x".repeat(500), "gpt-a"))),
+    );
+    assert.deepStrictEqual(models, ["gpt-a"]);
+  }),
+);
+
+it.effect("stops at the model limit", () =>
+  Effect.gen(function* () {
+    const ids = Array.from({ length: MAX_CODEX_RELAY_MODELS + 50 }, (_, index) => `m-${index}`);
+    const models = yield* listModels(respondWith(() => new Response(modelsBody(...ids))));
+    assert.strictEqual(models.length, MAX_CODEX_RELAY_MODELS);
+    assert.strictEqual(models[0], "m-0");
+  }),
+);
+
+it.effect.each([401, 403, 404, 429, 500] as const)("gives no models for HTTP %i", (status) =>
+  Effect.gen(function* () {
+    const models = yield* listModels(
+      respondWith(() => new Response(modelsBody("gpt-a"), { status })),
+    );
+    assert.deepStrictEqual(models, []);
+  }),
+);
+
+it.effect("gives no models for a reply that declares itself too large", () =>
+  Effect.gen(function* () {
+    const models = yield* listModels(
+      respondWith(
+        () =>
+          new Response(modelsBody("gpt-a"), {
+            headers: { "content-length": String(50 * 1024 * 1024) },
+          }),
+      ),
+    );
+    assert.deepStrictEqual(models, []);
+  }),
+);
+
+it.effect("gives no models for a reply past the size limit, even when its start is a list", () =>
+  Effect.gen(function* () {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        controller.enqueue(encoder.encode(modelsBody("gpt-a")));
+        // 2 MiB of padding after a complete list, in chunks.
+        for (let index = 0; index < 32; index += 1) {
+          controller.enqueue(encoder.encode(" ".repeat(64 * 1024)));
+        }
+        controller.close();
+      },
+    });
+    assert.deepStrictEqual(yield* listModels(respondWith(() => new Response(body))), []);
+  }),
+);
+
+it.effect("stops reading a reply that never ends, and gives no models", () =>
+  Effect.gen(function* () {
+    let sent = 0;
+    const chunk = new TextEncoder().encode(" ".repeat(64 * 1024));
+    const models = yield* listModels(
+      respondWith(
+        () =>
+          new Response(
+            new ReadableStream({
+              pull: (controller) => {
+                sent += 1;
+                controller.enqueue(chunk);
+              },
+            }),
+          ),
+      ),
+    );
+    assert.deepStrictEqual(models, []);
+    // 1 MiB in 64 KiB chunks; a few more may already be queued.
+    assert.isBelow(sent, 40);
+  }),
+);
+
+it.effect("gives no models once the relay has been silent for the deadline", () =>
+  Effect.gen(function* () {
+    const fiber = yield* listModels(HttpClient.make(() => Effect.never)).pipe(Effect.forkChild);
+    yield* TestClock.adjust("14 seconds");
+    assert.isUndefined(fiber.pollUnsafe());
+    yield* TestClock.adjust("1 second");
+    assert.deepStrictEqual(yield* Fiber.join(fiber), []);
+  }),
+);
+
+it.effect("gives no models for a body that stalls partway", () =>
+  Effect.gen(function* () {
+    const fiber = yield* listModels(
+      respondWith(
+        () =>
+          new Response(
+            new ReadableStream({
+              start: (controller) => controller.enqueue(new TextEncoder().encode('{"data":[')),
+              pull: () => new Promise<void>(() => undefined),
+            }),
+          ),
+      ),
+    ).pipe(Effect.forkChild);
+    yield* TestClock.adjust("15 seconds");
+    assert.deepStrictEqual(yield* Fiber.join(fiber), []);
+  }),
+);
+
+it.effect("gives no models when the relay cannot be reached", () =>
+  Effect.gen(function* () {
+    assert.deepStrictEqual(yield* listModels(transportFailure), []);
+  }),
+);
+
+it.live("does not follow a redirect when listing models, which could carry the key elsewhere", () =>
+  Effect.gen(function* () {
+    const paths: Array<string> = [];
+    const server = yield* Effect.acquireRelease(
+      Effect.promise(
+        () =>
+          new Promise<NodeHttp.Server>((resolve) => {
+            const created = NodeHttp.createServer((request, response) => {
+              paths.push(request.url ?? "");
+              response.writeHead(302, { location: "/elsewhere" });
+              response.end();
+            });
+            created.listen(0, "127.0.0.1", () => resolve(created));
+          }),
+      ),
+      (created) => Effect.sync(() => created.close()),
+    );
+    const { port } = server.address() as { port: number };
+    const models = yield* fetchCodexRelayModels(
+      relayOf({ baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: "relay-key-value" }),
+    ).pipe(Effect.provide(FetchHttpClient.layer));
+
+    assert.deepStrictEqual(paths, ["/v1/models"]);
+    assert.deepStrictEqual(models, []);
   }).pipe(Effect.scoped),
 );

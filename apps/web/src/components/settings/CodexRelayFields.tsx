@@ -14,6 +14,7 @@ import {
   makeRelayHeaderRow,
   relayFromDraft,
   setRelayHeaderSensitive,
+  shouldRefreshModelsAfterTest,
   type RelayCheckPresentation,
   type RelayFormDraft,
   type RelayFormError,
@@ -52,6 +53,9 @@ function RelayTestRow({
 }) {
   const canTest = useAtomValue(serverEnvironment.testCodexRelay.permissionAtom(environmentId));
   const testRelay = useAtomCommand(serverEnvironment.testCodexRelay);
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
   const [state, setState] = useState<TestState | null>(null);
   const [attempted, setAttempted] = useState(false);
   const built = relayFromDraft(draft);
@@ -68,6 +72,10 @@ function RelayTestRow({
       environmentId,
       input: { ...(instanceId === undefined ? {} : { instanceId }), relay: built.relay },
     });
+    if (response._tag === "Success" && shouldRefreshModelsAfterTest(response.value, instanceId)) {
+      // The picker reads the instance's model list from the server; nothing here waits on it.
+      void refreshProviders({ environmentId, input: { instanceId } });
+    }
     setState(
       response._tag === "Success"
         ? { status: "done", key, shown: describeRelayCheck(response.value) }

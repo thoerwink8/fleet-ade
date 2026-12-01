@@ -50,6 +50,12 @@ const draft = (version: string | null, models: ReadonlyArray<ServerProviderModel
 });
 
 describe("applyCodexModelCatalog", () => {
+  it("names no model as needing an update for an endpoint that lists its own models", () => {
+    const result = applyCodexModelCatalog(draft("1.1.9"), catalog, { offersCodexModels: false });
+    assert.isUndefined(result.updateRequiredModels);
+    assert.isDefined(applyCodexModelCatalog(draft("1.1.9"), catalog).updateRequiredModels);
+  });
+
   it("names current models that need a newer Codex and are missing from discovery", () => {
     assert.deepStrictEqual(applyCodexModelCatalog(draft("1.1.9"), catalog).updateRequiredModels, [
       { slug: "gpt-next", name: "GPT Next", badge: "new", minVersion: "1.2.0" },

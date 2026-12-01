@@ -33,7 +33,7 @@ import {
   withCodexAppServerClient,
 } from "../CodexProvider.ts";
 import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
-import { checkCodexRelay } from "../codexRelayCheck.ts";
+import { checkCodexRelay, fetchCodexRelayModels } from "../codexRelayCheck.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import { applyCodexModelCatalog } from "../codexModelCatalog.ts";
@@ -293,10 +293,28 @@ export const CodexDriver: ProviderDriver<
         : checkCodexRelay(effectiveConfig.relay).pipe(
             Effect.provideService(HttpClient.HttpClient, httpClient),
           );
+    const relayModels =
+      effectiveConfig.relay === undefined
+        ? undefined
+        : fetchCodexRelayModels(effectiveConfig.relay).pipe(
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+          );
     const checkProvider = Effect.zipWith(
-      checkCodexProviderStatus(effectiveConfig, undefined, processEnv, undefined, relayCheck),
+      checkCodexProviderStatus(
+        effectiveConfig,
+        undefined,
+        processEnv,
+        undefined,
+        relayCheck,
+        relayModels,
+      ),
       currentCatalog,
-      (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
+      (draft, catalog) =>
+        stampIdentity(
+          applyCodexModelCatalog(draft, catalog, {
+            offersCodexModels: effectiveConfig.relay === undefined,
+          }),
+        ),
       { concurrent: true },
     ).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -313,7 +331,12 @@ export const CodexDriver: ProviderDriver<
         Effect.zipWith(
           makePendingCodexProvider(settings.provider),
           currentCatalog,
-          (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
+          (draft, catalog) =>
+            stampIdentity(
+              applyCodexModelCatalog(draft, catalog, {
+                offersCodexModels: effectiveConfig.relay === undefined,
+              }),
+            ),
         ),
       checkProvider,
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>

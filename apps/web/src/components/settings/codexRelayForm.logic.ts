@@ -2,6 +2,7 @@ import {
   CodexRelay,
   SETTINGS_SECRET_PLACEHOLDER,
   type CodexRelayCheckResult,
+  type ProviderInstanceId,
   type SettingsSecretValue,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -152,4 +153,16 @@ export function describeRelayCheck(result: CodexRelayCheckResult): RelayCheckPre
     case "unauthorized":
       return { tone: "error", title: "认证失败", detail };
   }
+}
+
+/**
+ * A test that got through is the moment to ask the saved instance for its model list again: the
+ * list comes from the same address. A relay that failed has no new list to offer, and an instance
+ * not saved yet has nothing to refresh.
+ */
+export function shouldRefreshModelsAfterTest(
+  result: CodexRelayCheckResult,
+  instanceId: ProviderInstanceId | undefined,
+): instanceId is ProviderInstanceId {
+  return instanceId !== undefined && describeRelayCheck(result).tone === "ok";
 }
