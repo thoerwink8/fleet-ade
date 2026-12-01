@@ -14,6 +14,7 @@ import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { GROK_ACP_CANCEL_META, GROK_ACP_INITIALIZE_META } from "@t3tools/provider-grok/testing";
 import { makeXAiPromptCompletionRuntime } from "@t3tools/provider-grok/testing";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import type { ProviderReplayGate } from "@t3tools/provider-testing/replayGate";
@@ -90,7 +91,13 @@ function layerGrokProviderAdapterRegistryReplay(
     }),
   ).pipe(
     Layer.provide(
-      Layer.mergeAll(layerHost, NodeServices.layer, NodeCrypto.layer, IdAllocator.layer),
+      Layer.mergeAll(
+        layerHost,
+        NodeServices.layer,
+        NodeCrypto.layer,
+        IdAllocator.layer,
+        BotActionGuard.layerLinkAllowAll,
+      ),
     ),
     // Held inbound lines must not outlive the scenario and wedge teardown.
     Layer.merge(
