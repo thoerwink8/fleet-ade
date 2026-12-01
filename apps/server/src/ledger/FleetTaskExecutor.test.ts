@@ -11,6 +11,10 @@ import * as TestClock from "effect/testing/TestClock";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
+  CommandId,
+  type EnvironmentId,
+  type FleetTaskStatus,
+  OrchestratorMcpFailure,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
@@ -33,6 +37,8 @@ import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexA
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { SessionOpener } from "../pipeline/sessionOpening.ts";
+import { ChildProcessSpawner } from "effect/process";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import {
   FakeWorktreeError,
   fakeWorktreeDriverLayer,
@@ -84,9 +90,18 @@ const branch = "local/7.subtask-a";
 const rootBranch = "local/7";
 
 interface PickupEvent {
-  readonly kind: "track" | "trackDurable" | "heartbeat" | "worktree" | "open";
+  readonly kind:
+    | "track"
+    | "trackDurable"
+    | "heartbeat"
+    | "worktree"
+    | "open"
+    | "report"
+    | "untrack";
   readonly threadId?: string;
   readonly subtask?: boolean;
+  readonly status?: string;
+  readonly coordinator?: string;
   readonly session?: {
     readonly threadId: string;
     readonly branch: string;
@@ -106,8 +121,15 @@ const projectsLayer = Layer.succeed(ProjectService.ProjectService, {
   listPage: () => Effect.succeed({ projects: [project], nextCursor: null }),
 } as unknown as ProjectService.ProjectService["Service"]);
 
-const reporterLayer = (events: Array<PickupEvent>, gate?: Deferred.Deferred<void>) =>
-  Layer.succeed(FleetSummaryReporter.FleetSummaryReporter, {
+/** One scripted `reportStatus` outcome; a transport failure fails the effect itself. */
+type ReportOutcome = "recorded" | "stale" | "untracked" | "transport-failure";
+const reporterLayer = (
+  events: Array<PickupEvent>,
+  gate?: Deferred.Deferred<void>,
+  script?: { outcomes: Array<ReportOutcome>; onReport?: () => Effect.Effect<void> },
+) => {
+  const outcomes = script === undefined ? undefined : [...script.outcomes];
+  return Layer.succeed(FleetSummaryReporter.FleetSummaryReporter, {
     trackTask: (id: ThreadId, _claim: unknown, options?: { readonly subtask?: boolean }) =>
       Effect.sync(() => {
         events.push({ kind: "track", threadId: id, subtask: options?.subtask ?? false });
@@ -121,18 +143,35 @@ const reporterLayer = (events: Array<PickupEvent>, gate?: Deferred.Deferred<void
         events.push({ kind: "heartbeat" });
       }),
     trackAdhoc: () => Effect.void,
-    reportStatus: () => Effect.succeed("untracked" as const),
-    untrack: () => Effect.void,
+    reportStatus: (id: ThreadId, coordinator: EnvironmentId, status: FleetTaskStatus) =>
+      Effect.gen(function* () {
+        if (script?.onReport !== undefined) yield* script.onReport();
+        events.push({ kind: "report", threadId: id, status, coordinator });
+        const outcome = outcomes?.shift() ?? "recorded";
+        if (outcome === "transport-failure") {
+          return yield* new OrchestratorMcpFailure({
+            code: "provider_unavailable",
+            message: "link down",
+          });
+        }
+        return outcome;
+      }),
+    untrack: (id: ThreadId) =>
+      Effect.sync(() => {
+        events.push({ kind: "untrack", threadId: id });
+      }),
     handle: () => Effect.void,
     start: () => Effect.void,
-  } as unknown as FleetSummaryReporter.FleetSummaryReporter["Service"]);
+  });
+};
 
-const openerLayer = (events: Array<PickupEvent>) =>
+const openerLayer = (events: Array<PickupEvent>, openError?: Orchestrator.OrchestratorV2Error) =>
   Layer.succeed(
     SessionOpener,
     SessionOpener.of({
       open: (session) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
+          if (openError !== undefined) return yield* openError;
           events.push({
             kind: "open",
             session: {
@@ -173,19 +212,50 @@ const gitLayer = (fake: FakeWorktreeGit, events: Array<PickupEvent>) =>
     listLocalBranchNames: () => Effect.succeed([...fake.branches]),
   } as unknown as GitWorkflowService.GitWorkflowService["Service"]);
 
+/** The fake driver, except `git ls-remote` exits non-zero as an unreachable remote does. */
+const lsRemoteFailingDriverLayer = (fake: FakeWorktreeGit) =>
+  Layer.effect(
+    GitVcsDriver.GitVcsDriver,
+    Effect.gen(function* () {
+      const base = yield* GitVcsDriver.GitVcsDriver;
+      return {
+        ...base,
+        execute: (input) =>
+          input.args[0] === "ls-remote"
+            ? Effect.succeed({
+                exitCode: ChildProcessSpawner.ExitCode(1),
+                stdout: "",
+                stderr: "fatal: unable to access remote",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              })
+            : base.execute(input),
+      } satisfies GitVcsDriver.GitVcsDriver["Service"];
+    }).pipe(Effect.provide(fakeWorktreeDriverLayer(fake))),
+  );
+
 // Sqlite is merged into the output so the test body reads rows with the same client.
 const executorLayer = (
   filename: string,
   events: Array<PickupEvent>,
   fake: FakeWorktreeGit,
-  gate?: Deferred.Deferred<void>,
+  options?: {
+    readonly gate?: Deferred.Deferred<void>;
+    readonly script?: { outcomes: Array<ReportOutcome>; onReport?: () => Effect.Effect<void> };
+    readonly openError?: Orchestrator.OrchestratorV2Error;
+    readonly lsRemoteFails?: boolean;
+  },
 ) =>
   FleetTaskExecutor.layer.pipe(
-    Layer.provideMerge(reporterLayer(events, gate)),
-    Layer.provideMerge(openerLayer(events)),
+    Layer.provideMerge(reporterLayer(events, options?.gate, options?.script)),
+    Layer.provideMerge(openerLayer(events, options?.openError)),
     Layer.provideMerge(projectsLayer),
     Layer.provideMerge(gitLayer(fake, events)),
-    Layer.provideMerge(fakeWorktreeDriverLayer(fake)),
+    Layer.provideMerge(
+      options?.lsRemoteFails === true
+        ? lsRemoteFailingDriverLayer(fake)
+        : fakeWorktreeDriverLayer(fake),
+    ),
     Layer.provideMerge(NodeSqliteClient.layer({ filename })),
   );
 
@@ -264,7 +334,7 @@ it.effect("the worktree is not prepared while the durable registration is still 
           "worktree",
           "open",
         ]);
-      }).pipe(Effect.provide(executorLayer(":memory:", events, fake, gate)));
+      }).pipe(Effect.provide(executorLayer(":memory:", events, fake, { gate })));
     }),
   ),
 );
@@ -314,11 +384,10 @@ it.effect("an opened row is never picked up again", () =>
   }),
 );
 
-it.effect("a diverged worktree counts a try with its reason and never opens a session", () =>
+it.effect("a diverged worktree reports interrupted and is never picked up again", () =>
   Effect.gen(function* () {
     const events: Array<PickupEvent> = [];
     const fake = unpushedFixture();
-    // Local work on a branch the remote has never seen diverges in reject mode.
     fake.branches.add(branch);
     fake.localShas.set(branch, "b02f4d147eac462e561f60c47c7d1b1e222acb89");
     yield* Effect.gen(function* () {
@@ -327,16 +396,249 @@ it.effect("a diverged worktree counts a try with its reason and never opens a se
       yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
       const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
       yield* executor.poll();
-
-      expect(events.filter((event) => event.kind === "open")).toHaveLength(0);
-      const rows = yield* FleetTaskPickups.list(sql);
-      expect(rows[0]).toMatchObject({ phase: "accepted", tries: 1, reason: "diverged" });
-
+      expect(events.filter((event) => event.kind === "report")).toEqual([
+        { kind: "report", threadId, coordinator: "coordinator", status: "interrupted" },
+      ]);
+      expect(events.filter((event) => event.kind === "open" || event.kind === "worktree")).toEqual(
+        [],
+      );
+      expect(events.filter((event) => event.kind === "untrack")).toEqual([
+        { kind: "untrack", threadId },
+      ]);
+      expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({
+        phase: "stopped",
+        reason: "这台电脑上的分支和远端分叉",
+      });
+      const count = events.length;
       yield* executor.poll();
-      const after = yield* FleetTaskPickups.list(sql);
-      expect(after[0]).toMatchObject({ tries: 2 });
+      expect(events).toHaveLength(count);
     }).pipe(Effect.provide(executorLayer(":memory:", events, fake)));
   }),
+);
+
+it.effect("unreadable remote is retried twice and failed on the third attempt", () =>
+  Effect.gen(function* () {
+    const events: Array<PickupEvent> = [];
+    const fake = unpushedFixture();
+    fake.unreadable.add(branch);
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* FleetTaskPickups.migrate;
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+      const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+      for (const tries of [1, 2]) {
+        yield* executor.poll();
+        expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({ phase: "accepted", tries });
+        expect(events.filter((event) => event.kind === "report")).toEqual([]);
+      }
+      yield* executor.poll();
+      expect(events.filter((event) => event.kind === "report")).toEqual([
+        { kind: "report", threadId, coordinator: "coordinator", status: "failed" },
+      ]);
+      expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({
+        phase: "stopped",
+        tries: 3,
+        reason: "读不到远端",
+      });
+      expect(events.filter((event) => event.kind === "untrack")).toEqual([
+        { kind: "untrack", threadId },
+      ]);
+      const count = events.length;
+      yield* executor.poll();
+      expect(events).toHaveLength(count);
+    }).pipe(Effect.provide(executorLayer(":memory:", events, fake)));
+  }),
+);
+
+it.effect("a non-zero ls-remote exit is retried twice and failed on the third attempt", () =>
+  Effect.gen(function* () {
+    const events: Array<PickupEvent> = [];
+    const fake = unpushedFixture();
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* FleetTaskPickups.migrate;
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+      const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+      for (const tries of [1, 2]) {
+        yield* executor.poll();
+        expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({ phase: "accepted", tries });
+        expect(events.filter((event) => event.kind === "report")).toEqual([]);
+      }
+      yield* executor.poll();
+      expect(events.filter((event) => event.kind === "report")).toEqual([
+        { kind: "report", threadId, coordinator: "coordinator", status: "failed" },
+      ]);
+      expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({
+        phase: "stopped",
+        tries: 3,
+        reason: "读不到远端",
+      });
+      expect(events.filter((event) => event.kind === "open" || event.kind === "worktree")).toEqual(
+        [],
+      );
+    }).pipe(Effect.provide(executorLayer(":memory:", events, fake, { lsRemoteFails: true })));
+  }),
+);
+
+it.effect("session opening failure is reported after three tries", () =>
+  Effect.gen(function* () {
+    const events: Array<PickupEvent> = [];
+    const fake = pushedFixture();
+    const error = new Orchestrator.OrchestratorDispatchError({
+      commandId: CommandId.make("open"),
+      commandType: "thread.create",
+    });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* FleetTaskPickups.migrate;
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+      const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+      for (const tries of [1, 2, 3]) {
+        yield* executor.poll();
+        if (tries < 3) expect(events.filter((event) => event.kind === "report")).toEqual([]);
+      }
+      expect(events.filter((event) => event.kind === "report")).toEqual([
+        { kind: "report", threadId, coordinator: "coordinator", status: "failed" },
+      ]);
+      expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({ phase: "stopped", tries: 3 });
+      expect((yield* FleetTaskPickups.list(sql))[0]?.reason).toContain(error.message);
+    }).pipe(Effect.provide(executorLayer(":memory:", events, fake, { openError: error })));
+  }),
+);
+
+it.effect("a stale status report marks the pickup lost and is not reported again", () =>
+  Effect.gen(function* () {
+    const events: Array<PickupEvent> = [];
+    const fake = unpushedFixture();
+    fake.branches.add(branch);
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* FleetTaskPickups.migrate;
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+      const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+      yield* executor.poll();
+      yield* executor.poll();
+      expect(events.filter((event) => event.kind === "report")).toHaveLength(1);
+      expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({ phase: "lost" });
+      // A stale report is not recorded, so there is nothing to untrack.
+      expect(events.filter((event) => event.kind === "untrack")).toEqual([]);
+      expect(events.filter((event) => event.kind === "report")).toHaveLength(1);
+    }).pipe(
+      Effect.provide(executorLayer(":memory:", events, fake, { script: { outcomes: ["stale"] } })),
+    );
+  }),
+);
+
+it.effect(
+  "an untracked status report leaves the row reporting, keeps tracking, and reports again",
+  () =>
+    Effect.gen(function* () {
+      const events: Array<PickupEvent> = [];
+      const fake = unpushedFixture();
+      fake.branches.add(branch);
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* FleetTaskPickups.migrate;
+        yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+        const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+        yield* executor.poll();
+        expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({
+          phase: "reporting-interrupted",
+        });
+        expect(events.filter((event) => event.kind === "untrack")).toEqual([]);
+        expect(events.filter((event) => event.kind === "report")).toHaveLength(1);
+        yield* executor.poll();
+        expect(events.filter((event) => event.kind === "report")).toHaveLength(2);
+        expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({ phase: "stopped" });
+      }).pipe(
+        Effect.provide(
+          executorLayer(":memory:", events, fake, { script: { outcomes: ["untracked"] } }),
+        ),
+      );
+    }),
+);
+
+it.effect("a failed status transport is retried without another pickup try", () =>
+  Effect.gen(function* () {
+    const events: Array<PickupEvent> = [];
+    const fake = unpushedFixture();
+    fake.unreadable.add(branch);
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* FleetTaskPickups.migrate;
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+      const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+      yield* executor.poll();
+      yield* executor.poll();
+      yield* executor.poll();
+      expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({
+        phase: "reporting-failed",
+        tries: 3,
+        reason: "读不到远端",
+      });
+      fake.unreadable.clear();
+      yield* executor.poll();
+      expect(events.filter((event) => event.kind === "report")).toEqual([
+        { kind: "report", threadId, coordinator: "coordinator", status: "failed" },
+        { kind: "report", threadId, coordinator: "coordinator", status: "failed" },
+      ]);
+      expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({ phase: "stopped", tries: 3 });
+      expect(events.filter((event) => event.kind === "open")).toEqual([]);
+    }).pipe(
+      Effect.provide(
+        executorLayer(":memory:", events, fake, {
+          script: { outcomes: ["transport-failure", "recorded"] },
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect(
+  "a newer attempt registered mid-report is never clobbered by the old terminal write",
+  () =>
+    Effect.gen(function* () {
+      const events: Array<PickupEvent> = [];
+      const fake = unpushedFixture();
+      // Diverged for attempt 2: the terminal write of the old attempt must miss
+      // once the heartbeat has already re-armed the row for attempt 3.
+      fake.branches.add(branch);
+      fake.localShas.set(branch, "b02f4d147eac462e561f60c47c7d1b1e222acb89");
+      const newer = {
+        ...assignment.value,
+        attempt: 3,
+        fencing: "3",
+      };
+      // The executor's client and the hook's client share one database through the
+      // named in-memory cache, so the hook needs no ambient SqlClient service.
+      const filename = "file:fleet-executor-race?mode=memory&cache=shared";
+      const hookSqlLayer = NodeSqliteClient.layer({ filename });
+      const bump = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* FleetTaskPickups.record(sql, assignment.coordinator, newer);
+      }).pipe(Effect.provide(hookSqlLayer), Effect.orDie);
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* FleetTaskPickups.migrate;
+        yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+        const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+        yield* executor.poll();
+        expect(events.filter((event) => event.kind === "report")).toEqual([
+          { kind: "report", threadId, coordinator: "coordinator", status: "interrupted" },
+        ]);
+        expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({
+          attempt: 3,
+          phase: "accepted",
+          tries: 0,
+        });
+      }).pipe(
+        Effect.provide(
+          executorLayer(filename, events, fake, {
+            script: { outcomes: ["recorded"], onReport: () => bump },
+          }),
+        ),
+      );
+    }),
 );
 const workerExecutorLayer = (polls: Ref.Ref<number>) =>
   Layer.mergeAll(

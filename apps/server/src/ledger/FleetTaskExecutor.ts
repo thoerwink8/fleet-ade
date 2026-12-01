@@ -1,4 +1,4 @@
-import { ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -69,6 +69,40 @@ const make = Effect.gen(function* () {
       reason,
     });
 
+  const reportFailure = Effect.fn("FleetTaskExecutor.reportFailure")(function* (
+    row: FleetTaskPickups.FleetTaskPickup,
+    status: "failed" | "interrupted",
+    reason: string,
+    incrementTries = false,
+  ) {
+    yield* FleetTaskPickups.setPhase(sql, {
+      ...row,
+      phase: status === "failed" ? "reporting-failed" : "reporting-interrupted",
+      reason,
+      incrementTries,
+    });
+    const outcome = yield* reporter.reportStatus(
+      threadIdFor(row),
+      EnvironmentId.make(row.coordinator),
+      status,
+    );
+    if (outcome === "untracked") return;
+    if (outcome === "recorded") yield* reporter.untrack(threadIdFor(row));
+    yield* FleetTaskPickups.setPhase(sql, {
+      ...row,
+      phase: outcome === "stale" ? "lost" : "stopped",
+      reason,
+    });
+  });
+
+  const failedTry = Effect.fn("FleetTaskExecutor.failedTry")(function* (
+    row: FleetTaskPickups.FleetTaskPickup,
+    reason: string,
+  ) {
+    if (row.tries + 1 >= 3) return yield* reportFailure(row, "failed", reason, true);
+    return yield* retry(row, reason);
+  });
+
   const pickup = Effect.fn("FleetTaskExecutor.pickup")(function* (
     row: FleetTaskPickups.FleetTaskPickup,
   ) {
@@ -89,6 +123,13 @@ const make = Effect.gen(function* () {
       { subtask: true },
     );
     yield* reporter.heartbeatNow();
+    if (row.phase === "reporting-failed" || row.phase === "reporting-interrupted") {
+      return yield* reportFailure(
+        row,
+        row.phase === "reporting-failed" ? "failed" : "interrupted",
+        row.reason ?? "",
+      );
+    }
     if (row.spec === null) return yield* retry(row, "no-spec");
     const parsed = parseRepo(row.repo);
     if (parsed === undefined) return yield* retry(row, "repo-not-owner-name");
@@ -115,13 +156,16 @@ const make = Effect.gen(function* () {
     const existing = yield* git
       .listLocalBranchNames(cwd)
       .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
-    const remoteListed = yield* driver.execute({
-      operation: "FleetTaskExecutor.remoteBranches",
-      cwd,
-      args: ["ls-remote", "--heads", "origin"],
-      allowNonZeroExit: false,
-    });
-    if (remoteListed.exitCode !== 0) return yield* retry(row, "unreadable");
+    const remoteListed = yield* driver
+      .execute({
+        operation: "FleetTaskExecutor.remoteBranches",
+        cwd,
+        args: ["ls-remote", "--heads", "origin"],
+        allowNonZeroExit: false,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (remoteListed === null || remoteListed.exitCode !== 0)
+      return yield* failedTry(row, "读不到远端");
     const remoteBranches = remoteListed.stdout
       .split("\n")
       .map((line) => /[0-9a-f]+\trefs\/heads\/(.+)$/.exec(line)?.[1])
@@ -137,8 +181,9 @@ const make = Effect.gen(function* () {
       rootBranch,
       onRemoteReadable: Effect.void,
     });
-    if (prepared.kind === "unreadable") return yield* retry(row, "unreadable");
-    if (prepared.kind === "diverged") return yield* retry(row, "diverged");
+    if (prepared.kind === "unreadable") return yield* failedTry(row, "读不到远端");
+    if (prepared.kind === "diverged")
+      return yield* reportFailure(row, "interrupted", "这台电脑上的分支和远端分叉");
     if (prepared.kind === "failed") return yield* retry(row, prepared.reason);
 
     const opened = yield* opener
@@ -151,7 +196,11 @@ const make = Effect.gen(function* () {
         text: instructions(branch, row.spec.message),
       })
       .pipe(Effect.exit);
-    if (Exit.isFailure(opened)) return yield* retry(row, "session-not-opened");
+    if (Exit.isFailure(opened))
+      return yield* failedTry(
+        row,
+        `开会话失败：${Cause.prettyErrors(opened.cause)[0]?.message ?? "未知错误"}`,
+      );
     yield* FleetTaskPickups.markOpened(sql, {
       repo: row.repo,
       issue: row.issue,
@@ -165,7 +214,12 @@ const make = Effect.gen(function* () {
     function* () {
       const rows = yield* FleetTaskPickups.list(sql);
       for (const row of rows) {
-        if (row.phase !== "accepted") continue;
+        if (
+          row.phase !== "accepted" &&
+          row.phase !== "reporting-failed" &&
+          row.phase !== "reporting-interrupted"
+        )
+          continue;
         yield* pickup(row).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("fleet.executor.pickup-failed", {
