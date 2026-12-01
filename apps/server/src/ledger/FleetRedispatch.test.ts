@@ -295,6 +295,45 @@ it.effect("决策 tick 重派后：订阅方收到合成行变更，回放也带
   ),
 );
 
+it.effect("expired unpicked assignment remains visible until redispatched", () =>
+  withLedger(({ claims, redispatch, summary, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-dead"]);
+      yield* expireLease(sql, "child-dead");
+      assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+      yield* expireLease(sql, "child-dead");
+      const pages = yield* Stream.runCollect((yield* summary.subscribe({})).pipe(Stream.take(1)));
+      const snapshot = pages[0];
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      const expired = snapshot.rows.filter((row) => row.taskId === "child-dead");
+      assert.strictEqual(expired.length, 1);
+      assert.strictEqual(expired[0]?.attempt, 2);
+      assert.strictEqual(expired[0]?.stale, true);
+      assert.strictEqual(expired[0]?.staleReason, "missed pickup");
+      yield* presence(claims, "machine-c");
+      const claimRows =
+        yield* sql<FleetTasks.ClaimRow>`SELECT * FROM node_claims WHERE task_id = 'child-dead'`;
+      const claim = claimRows[0];
+      if (claim === undefined) throw new Error("Expected claim");
+      const assigned = yield* FleetTasks.assign(
+        sql,
+        claims.requireCoordinator,
+        "coordinator",
+        claim,
+        { activeLeaseCap: 10, target: "machine-c" },
+      );
+      assert.strictEqual(assigned.outcome, "assigned");
+      const next = yield* Stream.runCollect((yield* summary.subscribe({})).pipe(Stream.take(1)));
+      const nextSnapshot = next[0];
+      if (nextSnapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      const rows = nextSnapshot.rows.filter((row) => row.taskId === "child-dead");
+      assert.strictEqual(rows.length, 1);
+      assert.strictEqual(rows[0]?.attempt, 3);
+      assert.strictEqual(rows[0]?.stale, false);
+    }),
+  ),
+);
+
 it.effect("决策 tick：写入过期（快照后被别的写入方改过）的行不记变更，只记真正派出的那一行", () =>
   withLedger(({ claims, redispatch, summary, sql }) =>
     Effect.gen(function* () {

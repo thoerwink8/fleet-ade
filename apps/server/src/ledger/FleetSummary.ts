@@ -188,6 +188,7 @@ interface PendingAssignment {
   readonly parent_task_id: string;
   readonly task_status: FleetTaskStatus;
   readonly attempt: number;
+  readonly lease_until: string;
   readonly spec_title: string | null;
 }
 
@@ -207,7 +208,8 @@ const synthesizeRow = (
   needsYou: false,
   lastProgress: "",
   updatedAt: now,
-  stale: false,
+  stale: assignment.lease_until <= now,
+  ...(assignment.lease_until <= now ? { staleReason: "missed pickup" } : {}),
   revision,
   attempt: assignment.attempt,
   taskStatus: assignment.task_status,
@@ -338,15 +340,15 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   // `pendingAssignments` is the only source of synthesized rows: the change a
   // redispatch publishes is built from this same query, so a live event and the
   // next snapshot carry the same row.
-  const pendingAssignments = (sql: SqlClient.SqlClient, now: string, key?: FleetClaimKey) =>
+  const pendingAssignments = (sql: SqlClient.SqlClient, key?: FleetClaimKey) =>
     sql<PendingAssignment>`
       SELECT claim.holder_environment, claim.repo, claim.issue, claim.task_id,
-        claim.parent_task_id, claim.task_status, claim.attempt, spec.title AS spec_title
+        claim.parent_task_id, claim.task_status, claim.attempt, claim.lease_until, spec.title AS spec_title
       FROM node_claims AS claim
       LEFT JOIN fleet_task_specs AS spec
         ON spec.repo = claim.repo AND spec.issue = claim.issue AND spec.task_id = claim.task_id
       WHERE claim.claimed_by = ${FleetTasks.REDISPATCH_HOLDER} AND claim.picked_up = 0
-        AND claim.state = 'running' AND claim.lease_until > ${now}
+        AND claim.state = 'running'
         AND claim.holder_environment IS NOT NULL AND claim.parent_task_id IS NOT NULL
         AND (${key?.repo ?? null} IS NULL OR claim.repo = ${key?.repo ?? null})
         AND (${key?.issue ?? null} IS NULL OR claim.issue = ${key?.issue ?? null})
@@ -372,7 +374,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
             WHERE NOT EXISTS (${supersedingClaim})
             ORDER BY summary.row_id
           `;
-          const pending = yield* pendingAssignments(sql, now);
+          const pending = yield* pendingAssignments(sql);
           const rows = [
             ...stored.map(toRow),
             ...pending.map((assignment) => synthesizeRow(assignment, now, current.revision)),
@@ -551,7 +553,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   const announceAssignedRow = Effect.fn("FleetSummary.announceAssignedRow")(
     function* (client: SqlClient.SqlClient, key: FleetClaimKey) {
       const now = DateTime.formatIso(yield* DateTime.now);
-      const pending = yield* pendingAssignments(client, now, key);
+      const pending = yield* pendingAssignments(client, key);
       const assignment = pending.find(
         (row) => row.repo === key.repo && row.issue === key.issue && row.task_id === key.taskId,
       );
