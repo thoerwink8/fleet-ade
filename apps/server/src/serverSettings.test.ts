@@ -2,6 +2,7 @@ import { deriveProviderInstanceConfigMap } from "./provider/ProviderInstanceRegi
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  type CodexSettings,
   DEFAULT_SERVER_SETTINGS,
   ModelSelection,
   ProjectId,
@@ -1882,6 +1883,140 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         authMethod: "oauth-personal",
         apiKey: "legacy-api-key",
       });
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect(
+    "keeps the relay key and sensitive relay headers in the secret store, and a redacted echo keeps them",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const instanceId = ProviderInstanceId.make("codex_relay");
+        const configOf = (settings: ServerSettings) =>
+          settings.providerInstances[instanceId]!.config as Record<string, unknown>;
+        const relayOf = (settings: ServerSettings) =>
+          (settings.providerInstances[instanceId]!.config as { relay: CodexSettings["relay"] })
+            .relay;
+        yield* service.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("codex"),
+              config: {
+                setupMode: "existing",
+                relay: {
+                  baseUrl: "https://relay.example.com/v1",
+                  apiKey: "relay-key-value",
+                  headers: [
+                    { name: "x-api-key", value: "header-secret-value", sensitive: true },
+                    { name: "x-team", value: "blue", sensitive: false },
+                  ],
+                },
+              },
+            },
+          },
+        });
+        const persisted = yield* fs.readFileString(config.settingsPath);
+        assert.notInclude(persisted, "relay-key-value");
+        assert.notInclude(persisted, "header-secret-value");
+        assert.include(persisted, "blue");
+
+        const saved = yield* service.getSettings;
+        assert.equal(relayOf(saved)?.apiKey, "relay-key-value");
+        assert.deepEqual(
+          relayOf(saved)?.headers.map((header) => header.value),
+          ["header-secret-value", "blue"],
+        );
+
+        const client = ServerSettingsModule.redactServerSettingsForClient(saved, {
+          secretReferences: true,
+        });
+        assert.notInclude(JSON.stringify(client), "relay-key-value");
+        assert.notInclude(JSON.stringify(client), "header-secret-value");
+        assert.equal(relayOf(client)?.apiKey, SECRET_REDACTED);
+        assert.deepEqual(
+          relayOf(client)?.headers.map((header) => header.value),
+          [SECRET_REDACTED, "blue"],
+        );
+
+        const echoed = yield* service.updateProviderInstance({
+          operation: "upsert",
+          instanceId,
+          instance: {
+            ...client.providerInstances[instanceId]!,
+            config: {
+              ...configOf(client),
+              relay: { ...relayOf(client)!, baseUrl: "https://relay2.example.com/v1/" },
+            },
+          },
+        });
+        assert.equal(relayOf(echoed)?.baseUrl, "https://relay2.example.com/v1/");
+        assert.equal(relayOf(echoed)?.apiKey, "relay-key-value");
+        assert.deepEqual(
+          relayOf(echoed)?.headers.map((header) => header.value),
+          ["header-secret-value", "blue"],
+        );
+
+        const retyped = yield* service.updateProviderInstance({
+          operation: "upsert",
+          instanceId,
+          instance: {
+            ...client.providerInstances[instanceId]!,
+            config: {
+              ...configOf(client),
+              relay: {
+                ...relayOf(client)!,
+                apiKey: "relay-key-replaced",
+                headers: [
+                  { name: "X-API-Key", value: SECRET_REDACTED, sensitive: true },
+                  { name: "x-team", value: "blue", sensitive: false },
+                ],
+              },
+            },
+          },
+        });
+        assert.equal(relayOf(retyped)?.apiKey, "relay-key-replaced");
+        assert.equal(relayOf(retyped)?.headers[0]?.value, "header-secret-value");
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("leaves a relay key that names a secret provider as the reference it is", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const instanceId = ProviderInstanceId.make("codex_relay_reference");
+      const reference = { provider: SecretProviderId.make("vault"), reference: "relay-key" };
+      const saved = yield* service.updateSettings({
+        providerInstances: {
+          [instanceId]: {
+            driver: ProviderDriverKind.make("codex"),
+            config: {
+              setupMode: "existing",
+              relay: { baseUrl: "https://relay.example.com/v1", apiKey: reference },
+            },
+          },
+        },
+      });
+      const relay = (
+        saved.providerInstances[instanceId]!.config as { relay: CodexSettings["relay"] }
+      ).relay;
+
+      assert.deepEqual(relay?.apiKey, reference);
+      assert.include(yield* fs.readFileString(config.settingsPath), "relay-key");
+
+      // Another driver's field that happens to be called relay is not a Codex credential.
+      const other = ProviderInstanceId.make("other_relay");
+      yield* service.updateSettings({
+        providerInstances: {
+          [other]: {
+            driver: ProviderDriverKind.make("someOtherDriver"),
+            config: { relay: { apiKey: "not-a-codex-secret" } },
+          },
+        },
+      });
+      assert.include(yield* fs.readFileString(config.settingsPath), "not-a-codex-secret");
     }).pipe(Effect.provide(layerServerSettings())),
   );
 

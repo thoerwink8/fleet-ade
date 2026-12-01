@@ -446,12 +446,78 @@ describe("CodexAdapterV2 native protocol logging", () => {
             params: {
               threadId: "native-1",
               id: "evt-1",
-              http_headers: { Authorization: "[REDACTED]" },
+              http_headers: "[REDACTED]",
               usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
             },
           },
         },
       });
+    }),
+  );
+});
+
+describe("CodexAdapterV2 relay protocol logging", () => {
+  it.effect("redacts a relay's header maps whole, whatever the header names are", () =>
+    Effect.gen(function* () {
+      const writes: Array<unknown> = [];
+      const protocolLogger = CodexAdapterV2.makeCodexAppServerProtocolLogger({
+        nativeEventLogger: {
+          filePath: "/tmp/events.log",
+          write: (event) =>
+            Effect.sync(() => {
+              writes.push(event);
+            }),
+          close: () => Effect.void,
+        },
+        providerSessionId: ProviderSessionId.make("provider-session-relay"),
+      });
+      assert.notEqual(protocolLogger, undefined);
+      if (protocolLogger === undefined) return;
+
+      yield* protocolLogger({
+        direction: "incoming",
+        stage: "decoded",
+        payload: {
+          id: 1,
+          result: {
+            config: {
+              model_provider: "t3_relay",
+              model_providers: {
+                t3_relay: {
+                  base_url: "https://relay.example.com/v1",
+                  env_key: "T3_RELAY_API_KEY",
+                  http_headers: {
+                    "x-api-key": "header-secret-one",
+                    "x-openai-actor-authorization": "header-secret-two",
+                    "x-team": "header-custom-three",
+                  },
+                  env_http_headers: { "x-custom-name": "T3_RELAY_HEADER_3" },
+                },
+              },
+            },
+            relay: {
+              baseUrl: "https://relay.example.com/v1",
+              apiKey: "relay-key-value",
+              headers: [{ name: "x-team", value: "header-custom-four", sensitive: false }],
+            },
+          },
+        },
+      });
+
+      const logged = JSON.stringify(writes);
+      for (const secret of [
+        "header-secret-one",
+        "header-secret-two",
+        "header-custom-three",
+        "header-custom-four",
+        "T3_RELAY_HEADER_3",
+        "relay-key-value",
+      ]) {
+        assert.notInclude(logged, secret);
+      }
+      // What explains a misrouted request stays readable.
+      assert.include(logged, "https://relay.example.com/v1");
+      assert.include(logged, "t3_relay");
     }),
   );
 });
@@ -607,7 +673,8 @@ describe("CodexAdapterV2 fork boundary", () => {
   );
 });
 
-const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
+const decodeCodexSettings = Schema.decodeSync(CodexSettings);
+const DEFAULT_CODEX_SETTINGS = decodeCodexSettings({});
 const CHATGPT_SHARING_LIMIT_MESSAGE =
   "stream disconnected before completion: The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.";
 const CODEX_TEST_MODEL_SELECTION = {
@@ -1081,6 +1148,7 @@ describe("CodexAdapterV2 session initialize", () => {
     transcript: CodexReplay.CodexAppServerReplayTranscript,
     beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"],
     compatibility?: CodexAdapterV2.CodexAdapterV2Options["compatibility"],
+    extraOptions: Partial<CodexAdapterV2.CodexAdapterV2Options> = {},
   ) =>
     Effect.gen(function* () {
       const driver = yield* CodexReplay.makeReplayDriver(
@@ -1093,6 +1161,7 @@ describe("CodexAdapterV2 session initialize", () => {
         settings: DEFAULT_CODEX_SETTINGS,
         environment: {},
         ...(compatibility === undefined ? {} : { compatibility }),
+        ...extraOptions,
         clientFactory: {
           open: (openInput) =>
             Layer.build(CodexReplay.layerReplayWithDriver(driver)).pipe(
@@ -1359,6 +1428,55 @@ describe("CodexAdapterV2 session initialize", () => {
 
       // The session manager discards a session whose open fails.
       assert.instanceOf(yield* Fiber.join(opened), ProviderAdapter.ProviderAdapterOpenSessionError);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { name: "retires a relay session when its instance is replaced", relay: true },
+    { name: "keeps a session without a relay running when its instance is replaced", relay: false },
+  ])("$name", ({ relay }) =>
+    Effect.gen(function* () {
+      const instanceRetired = yield* Deferred.make<void>();
+      // The fiber that opens a session ends long before its instance is replaced.
+      const opening = yield* openReplaySession(
+        makeCodexReplayTranscript({
+          scenario: "instance-retired",
+          entries: replayPreamble("instance-retired").slice(0, 5),
+        }),
+        undefined,
+        undefined,
+        {
+          instanceRetired,
+          settings: relay
+            ? decodeCodexSettings({
+                setupMode: "existing",
+                relay: { baseUrl: "https://relay.example.com/v1" },
+              })
+            : DEFAULT_CODEX_SETTINGS,
+        },
+      ).pipe(Effect.forkChild({ startImmediately: true }));
+      const session = yield* Fiber.join(opening);
+      const events = yield* Stream.runDrain(session.events).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+
+      yield* Deferred.succeed(instanceRetired, undefined);
+      // A round trip to the app-server gives the retirement every chance to land first.
+      yield* session.ensureThread("thread-instance-retired");
+      yield* Fiber.interrupt(events);
+      const exit = yield* Fiber.await(events);
+
+      assert.equal(Exit.hasFails(exit), relay);
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -11381,6 +11499,86 @@ describe("codexDynamicToolOutput", () => {
 });
 
 describe("CodexAdapterV2 app-server process", () => {
+  it.effect(
+    "starts a relay session's app-server with the relay in its arguments and secrets in its environment",
+    () => {
+      const spawned: Array<{
+        readonly line: string;
+        readonly env: Readonly<Record<string, unknown>>;
+      }> = [];
+      return Effect.gen(function* () {
+        const factory = yield* CodexAdapterV2.CodexAppServerClientFactory;
+        yield* factory
+          .open({
+            instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+            threadId: ThreadId.make("thread-relay-open"),
+            providerSessionId: ProviderSessionId.make("provider-session-relay-open"),
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            settings: decodeCodexSettings({
+              setupMode: "existing",
+              launchArgs: String.raw`-c model_provider=\"openai\"`,
+              relay: {
+                baseUrl: "https://relay.example.com/v1",
+                apiKey: "relay-key-value",
+                headers: [{ name: "x-api-key", value: "header-secret-value", sensitive: true }],
+              },
+            }),
+            environment: { OPENAI_API_KEY: "sk-official", PATH: "/bin" },
+          })
+          .pipe(Effect.ignore);
+
+        assert.lengthOf(spawned, 1);
+        const [launch] = spawned;
+        // Windows folds the arguments into one `cmd` string, so the command line is read as text.
+        assert.include(launch?.line, "model_providers.t3_relay.base_url");
+        assert.isAbove(
+          launch?.line.lastIndexOf("t3_relay") ?? -1,
+          launch?.line.indexOf("openai") ?? Number.MAX_SAFE_INTEGER,
+        );
+        assert.notInclude(launch?.line, "relay-key-value");
+        assert.notInclude(launch?.line, "header-secret-value");
+        assert.equal(launch?.env.T3_RELAY_API_KEY, "relay-key-value");
+        assert.equal(launch?.env.T3_RELAY_HEADER_0, "header-secret-value");
+        assert.isUndefined(launch?.env.OPENAI_API_KEY);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          CodexAdapterV2.layerAppServerClientFactory.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(
+                  ProviderEventLoggers.ProviderEventLoggers,
+                  ProviderEventLoggers.NoOpProviderEventLoggers,
+                ),
+                Layer.succeed(
+                  ChildProcessSpawner.ChildProcessSpawner,
+                  ChildProcessSpawner.make((command) =>
+                    Effect.sync(() => {
+                      if (ChildProcess.isStandardCommand(command)) {
+                        spawned.push({
+                          line: [command.command, ...command.args].join(" "),
+                          env: command.options.env ?? {},
+                        });
+                      }
+                    }).pipe(
+                      Effect.andThen(
+                        PlatformError.badArgument({
+                          module: "ChildProcessSpawner",
+                          method: "spawn",
+                          description: "The fixture has no Codex executable",
+                        }),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
   it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "stops an app-server that ignores SIGTERM within its kill deadline",
     () =>

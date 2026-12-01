@@ -187,9 +187,28 @@ it("reports native quota only for an OpenAI login on a native route", () => {
   ] as const;
   for (const [name, account, requiresOpenaiAuth, config, expected] of cases) {
     assert.strictEqual(
-      codexRoutesSpendNativeQuota({ account, requiresOpenaiAuth }, config),
+      codexRoutesSpendNativeQuota({ account, requiresOpenaiAuth }, config, undefined),
       expected,
       name,
+    );
+  }
+});
+
+it("never reports native quota for a relay instance, even with an OpenAI login left in its home", () => {
+  const chatgpt = { type: "chatgpt", email: "a@example.com", planType: "pro" } as const;
+  const relay = { baseUrl: "https://relay.example.com/v1", headers: [] };
+  for (const config of [{}, { openai_base_url: "https://chatgpt.com/x" }]) {
+    assert.strictEqual(
+      codexRoutesSpendNativeQuota({ account: chatgpt, requiresOpenaiAuth: true }, config, relay),
+      false,
+    );
+    assert.strictEqual(
+      codexRoutesSpendNativeQuota(
+        { account: chatgpt, requiresOpenaiAuth: true },
+        config,
+        undefined,
+      ),
+      true,
     );
   }
 });

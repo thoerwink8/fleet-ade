@@ -21,6 +21,7 @@ const decodeCodexSettings = (input: {
   readonly shadowHomePath?: string;
   readonly customModels?: readonly string[];
   readonly binaryPath?: string;
+  readonly relay?: { readonly baseUrl: string };
 }): CodexSettings => decodeCodexSettingsValue(input);
 
 const makeTempDir = Effect.fn("CodexHomeLayout.test.makeTempDir")(function* (prefix: string) {
@@ -60,6 +61,34 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           effectiveHomePath: shadowHome,
           continuationKey: `codex:home:${sharedHome}`,
         });
+      }),
+    );
+
+    it.effect("keeps threads from continuing across relays or between a relay and no relay", () =>
+      Effect.gen(function* () {
+        const sharedHome = yield* makeTempDir("t3code-codex-relay-home-");
+        const shadowRoot = yield* makeTempDir("t3code-codex-relay-shadow-");
+        const keyOf = (input: Parameters<typeof decodeCodexSettings>[0]) =>
+          resolveCodexHomeLayout(decodeCodexSettings({ homePath: sharedHome, ...input })).pipe(
+            Effect.map((layout) => layout.continuationKey),
+          );
+
+        const plain = yield* keyOf({});
+        const relayA = yield* keyOf({ relay: { baseUrl: "https://relay-a.example.com/v1" } });
+        const relayASpelledOtherwise = yield* keyOf({
+          relay: { baseUrl: "https://RELAY-A.example.com:443/v1/" },
+        });
+        const relayB = yield* keyOf({ relay: { baseUrl: "https://relay-b.example.com/v1" } });
+        const relayAShadowed = yield* keyOf({
+          relay: { baseUrl: "https://relay-a.example.com/v1" },
+          shadowHomePath: shadowRoot,
+        });
+
+        expect(plain).toBe(`codex:home:${sharedHome}`);
+        expect(relayA).toBe(`codex:home:${sharedHome}:relay:https://relay-a.example.com/v1`);
+        expect(relayASpelledOtherwise).toBe(relayA);
+        expect(relayAShadowed).toBe(relayA);
+        expect(relayB).not.toBe(relayA);
       }),
     );
   });

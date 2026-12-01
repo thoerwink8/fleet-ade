@@ -3,6 +3,7 @@ import { pipe } from "effect/Function";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -19,6 +20,7 @@ import * as CodexSchema from "effect-codex-app-server/schema";
 import * as CodexErrors from "effect-codex-app-server/errors";
 
 import type {
+  CodexRelay,
   CodexSettings,
   CustomModelSetting,
   ServerProvider,
@@ -37,6 +39,8 @@ import {
 } from "@t3tools/shared/model";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { codexAppServerArgs, resolveCodexLaunchArgs } from "./codexLaunchArgs.ts";
+import { applyCodexRelay } from "./codexRelay.ts";
+import type { CodexRelayCheck } from "./codexRelayCheck.ts";
 import {
   buildServerProvider,
   COMPACT_SLASH_COMMAND,
@@ -95,7 +99,9 @@ const CodexCyberAccessConfig = Schema.Struct({
 });
 const decodeCodexCyberAccessConfig = Schema.decodeUnknownOption(CodexCyberAccessConfig);
 
-function routesToNativeOpenai(config: unknown): boolean {
+function routesToNativeOpenai(config: unknown, relay: CodexRelay | undefined): boolean {
+  // A relay instance can share a home that still holds an OpenAI login; that login pays for nothing it sends.
+  if (relay !== undefined) return false;
   const decoded = decodeCodexRoutingConfig(config);
   if (Option.isNone(decoded)) return false;
   const routing = decoded.value;
@@ -118,8 +124,11 @@ function routesToNativeOpenai(config: unknown): boolean {
 export const codexRoutesSpendNativeQuota = (
   account: CodexSchema.V2GetAccountResponse,
   config: unknown,
+  relay: CodexRelay | undefined,
 ): boolean =>
-  account.requiresOpenaiAuth && account.account?.type !== "apiKey" && routesToNativeOpenai(config);
+  account.requiresOpenaiAuth &&
+  account.account?.type !== "apiKey" &&
+  routesToNativeOpenai(config, relay);
 
 const CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER = "2 seconds" as const;
 const CODEX_CATALOG_REFRESH_TIMEOUT_MS = 3_000;
@@ -624,14 +633,16 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
   readonly binaryPath: string;
   readonly homePath?: string | undefined;
   readonly launchArgs?: string | undefined;
+  readonly relay?: CodexRelay | undefined;
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv | undefined;
 }) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const environment = yield* codexProcessEnvironment(input);
+  const relay = applyCodexRelay(input.relay, yield* codexProcessEnvironment(input));
+  const environment = relay.environment;
   const spawnCommand = yield* resolveSpawnCommand(
     input.binaryPath,
-    codexAppServerArgs(input.launchArgs),
+    codexAppServerArgs(input.launchArgs, relay.configArgs),
     { env: environment, extendEnv: true },
   );
   const child = yield* spawner
@@ -695,6 +706,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   readonly binaryPath: string;
   readonly homePath?: string;
   readonly launchArgs?: string;
+  readonly relay?: CodexRelay;
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv;
   readonly skipNativeUsage?: boolean;
@@ -706,7 +718,8 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   const version = versionMatch ? versionMatch[1] : undefined;
 
   const accountResponse = yield* client.request("account/read", {});
-  if (!accountResponse.account && accountResponse.requiresOpenaiAuth) {
+  // A relay has its own credentials; Codex asking for an OpenAI login is not a reason to stop.
+  if (!accountResponse.account && accountResponse.requiresOpenaiAuth && !input.relay) {
     return {
       account: accountResponse,
       version,
@@ -740,7 +753,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
           const nativeUsage =
             !input.skipNativeUsage &&
             config !== undefined &&
-            codexRoutesSpendNativeQuota(accountResponse, config.config);
+            codexRoutesSpendNativeQuota(accountResponse, config.config, input.relay);
           const readUsage: Effect.Effect<CodexRateLimitsProbe | undefined> = nativeUsage
             ? readCodexRateLimits(client, deadlineMs)
             : Effect.undefined;
@@ -816,6 +829,7 @@ export const probeCodexSkillsForCwd = Effect.fn("probeCodexSkillsForCwd")(functi
   readonly binaryPath: string;
   readonly homePath?: string;
   readonly launchArgs?: string;
+  readonly relay?: CodexRelay;
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv;
 }) {
@@ -871,14 +885,50 @@ const makePendingCodexProvider = Effect.fn("CodexProvider.makePendingCodexProvid
 
 const quotePath = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 
+const CODEX_RELAY_AUTH = { status: "authenticated", type: "relay", label: "中转站" } as const;
+
+function relayCheckProblem(check: Exclude<CodexRelayCheck, { status: "available" }>): {
+  readonly auth: ServerProvider["auth"];
+  readonly message: string;
+} {
+  const unauthenticated = { status: "unauthenticated" } as const;
+  const unknown = { status: "unknown" } as const;
+  switch (check.reason) {
+    case "key_rejected":
+      return { auth: unauthenticated, message: "中转站拒绝了密钥（401）。请检查密钥后重试。" };
+    case "forbidden":
+      return {
+        auth: unauthenticated,
+        message: "中转站拒绝了这次访问（403）。请检查密钥和请求头。",
+      };
+    case "timeout":
+      return { auth: unknown, message: "连接中转站超时。请检查地址和网络。" };
+    case "not_found":
+      return {
+        auth: unknown,
+        message: "中转站没有找到 /responses 接口。请检查地址，通常需要以 /v1 结尾。",
+      };
+    case "server_error":
+      return { auth: unknown, message: "中转站返回了服务端错误。请稍后重试。" };
+    case "connection":
+      return { auth: unknown, message: "无法连接中转站。请检查地址和网络。" };
+    case "unexpected_status":
+      return { auth: unknown, message: "中转站返回了意外的响应。请检查地址和密钥。" };
+  }
+}
+
 function accountProbeStatus(
   { account, rateLimits }: CodexAppServerProviderSnapshot,
   codexHome: string | undefined,
+  relay: CodexRelay | undefined,
 ): {
   readonly status: Exclude<ServerProviderState, "disabled">;
   readonly auth: ServerProvider["auth"];
   readonly message?: string;
 } {
+  // Whatever login the home holds, a relay instance sends its requests with the relay's credentials.
+  if (relay !== undefined) return { status: "ready", auth: CODEX_RELAY_AUTH };
+
   const authLabel = codexAccountAuthLabel(
     account.account,
     rateLimits && "snapshot" in rateLimits ? rateLimits.snapshot.planType : undefined,
@@ -918,6 +968,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     readonly binaryPath: string;
     readonly homePath?: string;
     readonly launchArgs?: string;
+    readonly relay?: CodexRelay;
     readonly cwd: string;
     readonly environment?: NodeJS.ProcessEnv;
     readonly skipNativeUsage?: boolean;
@@ -928,6 +979,10 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   > = probeCodexAppServerProvider,
   environment?: NodeJS.ProcessEnv,
   managedAuth?: ServerProvider["auth"],
+  relayCheck: Effect.Effect<CodexRelayCheck> = Effect.succeed({
+    status: "available",
+    reason: "ok",
+  }),
 ): Effect.fn.Return<
   ServerProviderDraft,
   ServerSettingsError,
@@ -959,11 +1014,15 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     CODEX_AUTH_PROBE_TIMEOUT_MS,
     resolvedEnvironment,
   );
+  // The relay answers on its own clock; start asking while the app-server probe runs.
+  const relayChecking =
+    codexSettings.relay === undefined ? undefined : yield* Effect.forkChild(relayCheck);
   const probeResult = yield* probe({
     probeTimeoutMs,
     binaryPath: codexSettings.binaryPath,
     homePath: codexSettings.homePath,
     launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
+    ...(codexSettings.relay ? { relay: codexSettings.relay } : {}),
     cwd: process.cwd(),
     environment: resolvedEnvironment,
     ...(managedAuth ? { skipNativeUsage: true } : {}),
@@ -974,9 +1033,41 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     Effect.result,
   );
 
+  const relayOutcome = relayChecking === undefined ? undefined : yield* Fiber.join(relayChecking);
+  const relayProblem =
+    relayOutcome === undefined || relayOutcome.status === "available"
+      ? undefined
+      : relayCheckProblem(relayOutcome);
+  const relayUnavailable = (version: string | null) =>
+    buildServerProvider({
+      presentation: CODEX_PRESENTATION,
+      enabled: codexSettings.enabled,
+      checkedAt,
+      models: emptyModels,
+      skills: [],
+      probe: {
+        installed: true,
+        version,
+        status: "error",
+        auth: relayProblem?.auth ?? { status: "unknown" },
+        message: relayProblem?.message ?? "无法连接中转站。",
+      },
+    });
+
   if (Result.isFailure(probeResult)) {
     const error = probeResult.failure;
     const installed = !isCodexAppServerSpawnError(error);
+    // A relay that cannot be reached explains a failed probe better than the probe's own error.
+    if (installed && relayProblem !== undefined) {
+      return relayUnavailable(
+        yield* probeCodexCliVersion({
+          binaryPath: codexSettings.binaryPath,
+          homePath: codexSettings.homePath,
+          cwd: process.cwd(),
+          environment: resolvedEnvironment,
+        }),
+      );
+    }
     const version = installed
       ? yield* probeCodexCliVersion({
           binaryPath: codexSettings.binaryPath,
@@ -1007,6 +1098,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   }
 
   if (Option.isNone(probeResult.success)) {
+    if (relayProblem !== undefined) return relayUnavailable(null);
     return buildServerProvider({
       presentation: CODEX_PRESENTATION,
       enabled: codexSettings.enabled,
@@ -1024,6 +1116,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   }
 
   const snapshot = probeResult.success.value;
+  if (relayProblem !== undefined) return relayUnavailable(snapshot.version ?? null);
   const accountStatus = managedAuth
     ? { status: "ready" as const, auth: managedAuth, message: undefined }
     : accountProbeStatus(
@@ -1031,6 +1124,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
         codexSettings.homePath
           ? expandHomePath(codexSettings.homePath, yield* HostProcess.HomeDirectory)
           : undefined,
+        codexSettings.relay,
       );
   // Sign-in guidance still applies when Codex itself says it needs an OpenAI login.
   const usageLimits =

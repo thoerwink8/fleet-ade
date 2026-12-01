@@ -12,6 +12,7 @@ import {
   ClientSettingsSchema,
   ClientSettingsPatch,
   ClaudeSettings,
+  CodexSettings,
   BUILTIN_COMMANDER_INSTRUCTIONS,
   DEFAULT_CLIENT_SETTINGS,
   migrateClientSettings,
@@ -32,6 +33,8 @@ const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
 const decodeClientSettingsPatch = Schema.decodeUnknownSync(ClientSettingsPatch);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
+const decodeCodexSettings = Schema.decodeUnknownSync(CodexSettings);
+const encodeCodexSettings = Schema.encodeSync(CodexSettings);
 const encodeProviderInstanceEnvironment = Schema.encodeSync(ProviderInstanceEnvironment);
 const decodeProviderInstanceEnvironment = Schema.decodeSync(ProviderInstanceEnvironment);
 // The environment variable shape builds released before secret references decode.
@@ -372,6 +375,133 @@ describe("custom model settings", () => {
       "bare-slug",
       { slug: "named", name: "Named", capabilities },
     ]);
+  });
+});
+
+describe("Codex relay settings", () => {
+  const relay = (overrides: Record<string, unknown> = {}) => ({
+    baseUrl: "https://relay.example.com/v1",
+    ...overrides,
+  });
+  const decodeRelay = (overrides?: Record<string, unknown>) =>
+    decodeCodexSettings({ relay: relay(overrides) }).relay;
+
+  it("decodes settings saved before the relay existed without one", () => {
+    expect(decodeCodexSettings({ setupMode: "existing", homePath: "/tmp/codex" }).relay).toBe(
+      undefined,
+    );
+  });
+
+  it("keeps the relay out of the generated form until the form can edit it", () => {
+    expect(
+      Schema.resolveAnnotationsKey(CodexSettings.fields.relay)?.providerSettingsForm?.hidden,
+    ).toBe(true);
+  });
+
+  it.each([
+    ["https://relay.example.com/v1/", "https://relay.example.com/v1"],
+    ["https://relay.example.com/v1//", "https://relay.example.com/v1"],
+    ["  HTTP://Relay.Example.com:80/v1  ", "http://relay.example.com/v1"],
+    ["http://127.0.0.1:3425/v1", "http://127.0.0.1:3425/v1"],
+    ["https://relay.example.com", "https://relay.example.com"],
+  ])("normalizes the base URL %s", (input, expected) => {
+    expect(decodeRelay({ baseUrl: input })?.baseUrl).toBe(expected);
+  });
+
+  it.each([
+    "ftp://relay.example.com/v1",
+    "relay.example.com/v1",
+    "https://user@relay.example.com/v1",
+    "https://user:pass@relay.example.com/v1",
+    "https://relay.example.com/v1?key=1",
+    "https://relay.example.com/v1?",
+    "https://relay.example.com/v1#frag",
+    "https://relay.example.com/v1#",
+    "",
+  ])("rejects the base URL %j", (baseUrl) => {
+    expect(() => decodeRelay({ baseUrl })).toThrow();
+  });
+
+  it("round-trips a normalized relay through encode", () => {
+    const decoded = decodeCodexSettings({
+      relay: relay({
+        apiKey: "sk-example",
+        headers: [{ name: "x-team", value: "blue", sensitive: false }],
+      }),
+    });
+    expect(decodeCodexSettings(encodeCodexSettings(decoded)).relay).toEqual(decoded.relay);
+  });
+
+  it("defaults headers to none and sensitive to false", () => {
+    expect(decodeRelay()?.headers).toEqual([]);
+    expect(decodeRelay({ headers: [{ name: "x-team", value: "blue" }] })?.headers).toEqual([
+      { name: "x-team", value: "blue", sensitive: false },
+    ]);
+  });
+
+  it.each(["authorization", "Authorization", "HOST", "content-length", "Content-Type"])(
+    "rejects the reserved header name %s",
+    (name) => {
+      expect(() => decodeRelay({ headers: [{ name, value: "x" }] })).toThrow();
+    },
+  );
+
+  it.each(['x"y', "x,y", "x{y}", "x\ny", "x y", "x.y", "x=y", "x[y]", "", "x:y", "xé"])(
+    "rejects the header name %j",
+    (name) => {
+      expect(() => decodeRelay({ headers: [{ name, value: "x" }] })).toThrow();
+    },
+  );
+
+  it.each(["x-api-key", "X_Custom-1", "x-openai-actor-authorization"])(
+    "accepts the header name %s",
+    (name) => {
+      expect(decodeRelay({ headers: [{ name, value: "x" }] })?.headers[0]?.name).toBe(name);
+    },
+  );
+
+  it.each(["a\nb", "a\rb", "a\0b", "a\u007fb", "a\u001bb"])(
+    "rejects the header value %j that could split a header or break TOML",
+    (value) => {
+      expect(() => decodeRelay({ headers: [{ name: "x-team", value }] })).toThrow();
+    },
+  );
+
+  it("keeps quotes, commas, braces, and backslashes in a header value for the launcher to escape", () => {
+    const value = "a\"b,c{d}e\\f#g'h";
+    expect(decodeRelay({ headers: [{ name: "x-team", value }] })?.headers[0]?.value).toBe(value);
+  });
+
+  it("rejects the same header name twice, whatever its case", () => {
+    expect(() =>
+      decodeRelay({
+        headers: [
+          { name: "X-Team", value: "a" },
+          { name: "x-team", value: "b", sensitive: true },
+        ],
+      }),
+    ).toThrow();
+  });
+
+  it("holds headers, names, values, and the URL to their limits", () => {
+    const header = (name: string, value = "x") => ({ name, value });
+    const headers = (count: number) =>
+      Array.from({ length: count }, (_, index) => header(`x-h${index}`));
+    expect(decodeRelay({ headers: headers(32) })?.headers).toHaveLength(32);
+    expect(() => decodeRelay({ headers: headers(33) })).toThrow();
+    expect(decodeRelay({ headers: [header("x".repeat(128))] })?.headers).toHaveLength(1);
+    expect(() => decodeRelay({ headers: [header("x".repeat(129))] })).toThrow();
+    expect(decodeRelay({ headers: [header("x-a", "v".repeat(4096))] })?.headers).toHaveLength(1);
+    expect(() => decodeRelay({ headers: [header("x-a", "v".repeat(4097))] })).toThrow();
+    const url = (length: number) => `https://relay.example.com/${"p".repeat(length - 26)}`;
+    expect(decodeRelay({ baseUrl: url(2048) })?.baseUrl).toHaveLength(2048);
+    expect(() => decodeRelay({ baseUrl: url(2049) })).toThrow();
+  });
+
+  it("accepts a secret reference or the redacted marker as the key", () => {
+    const reference = { provider: "vault", reference: "relay-key" };
+    expect(decodeRelay({ apiKey: reference })?.apiKey).toEqual(reference);
+    expect(decodeRelay({ apiKey: "••••••" })?.apiKey).toBe("••••••");
   });
 });
 

@@ -7,7 +7,13 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ProviderSessionId, ThreadId } from "@t3tools/contracts";
+import {
+  CodexSettings,
+  EnvironmentId,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -105,7 +111,115 @@ const noSpawn = ChildProcessSpawner.make(() =>
 );
 const encodeCredentials = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
+const decodeCodexSettings = Schema.decodeSync(CodexSettings);
+const relayConfig = {
+  baseUrl: "https://relay.example.com/v1",
+  apiKey: "relay-key-value",
+  headers: [{ name: "x-api-key", value: "header-secret-value", sensitive: true }],
+};
+
 it.layer(layerTest)("CodexDriver", (it) => {
+  it.effect("refuses a relay on a managed instance", () =>
+    Effect.gen(function* () {
+      const exit = yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make("managed-relay"),
+        displayName: "Managed relay",
+        enabled: false,
+        environment: [],
+        config: decodeCodexSettings({ setupMode: "managed", relay: relayConfig }),
+      }).pipe(Effect.exit);
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(JSON.stringify(exit)).toContain("relay");
+      expect(JSON.stringify(exit)).not.toContain("relay-key-value");
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
+  );
+
+  it.effect("refuses a relay key that is still a secret reference", () =>
+    Effect.gen(function* () {
+      const exit = yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make("reference-relay"),
+        displayName: "Reference relay",
+        enabled: false,
+        environment: [],
+        config: decodeCodexSettings({
+          setupMode: "existing",
+          relay: { ...relayConfig, apiKey: { provider: "vault", reference: "relay-key" } },
+        }),
+      }).pipe(Effect.exit);
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(JSON.stringify(exit)).toContain("secret provider");
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
+  );
+
+  it.effect("reaches the relay from every Codex launch and from the startup check", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-relay-" });
+      const launches = yield* Queue.unbounded<{
+        // The whole command line: Windows folds the arguments into one `cmd` string.
+        readonly line: string;
+        readonly env: Readonly<Record<string, unknown>>;
+      }>();
+      const relayRequests = yield* Queue.unbounded<string>();
+      const instance = yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make("codex-relay-launch"),
+        displayName: "Codex relay",
+        enabled: true,
+        environment: [{ name: "OPENAI_API_KEY", value: "sk-official", sensitive: true }],
+        config: decodeCodexSettings({
+          setupMode: "existing",
+          homePath: codexHome,
+          relay: relayConfig,
+        }),
+      }).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Queue.offer(relayRequests, `${request.method} ${request.url}`).pipe(
+              Effect.as(HttpClientResponse.fromWeb(request, new Response("{}", { status: 401 }))),
+            ),
+          ),
+        ),
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) =>
+            (ChildProcess.isStandardCommand(command) &&
+            [command.command, ...command.args].join(" ").includes("app-server")
+              ? Queue.offer(launches, {
+                  line: [command.command, ...command.args].join(" "),
+                  env: command.options.env ?? {},
+                })
+              : Effect.void
+            ).pipe(
+              Effect.andThen(
+                PlatformError.badArgument({
+                  module: "ChildProcessSpawner",
+                  method: "spawn",
+                  description: "The fixture has no Codex executable",
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(yield* Queue.take(relayRequests)).toBe("POST https://relay.example.com/v1/responses");
+      const probe = yield* Queue.take(launches);
+      yield* (instance.snapshotForCwd?.(process.cwd()) ?? Effect.void).pipe(Effect.ignore);
+      const skills = yield* Queue.take(launches);
+      yield* (instance.consumeResetCredit?.(undefined) ?? Effect.void).pipe(Effect.ignore);
+      const redeem = yield* Queue.take(launches);
+
+      for (const launch of [probe, skills, redeem]) {
+        expect(launch.line).toContain("model_providers.t3_relay.base_url");
+        expect(launch.line).toContain("T3_RELAY_API_KEY");
+        expect(launch.line).not.toContain("relay-key-value");
+        expect(launch.line).not.toContain("header-secret-value");
+        expect(launch.env.T3_RELAY_API_KEY).toBe("relay-key-value");
+        expect(launch.env.OPENAI_API_KEY).toBeUndefined();
+      }
+    }),
+  );
+
   const checkManagedAccount = (replacementTiming: "unchanged" | "during-probe") =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("restored-managed-account");

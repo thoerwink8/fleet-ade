@@ -53,6 +53,9 @@ interface FakeCodexInput {
   forbidReasoningEffort?: boolean;
   requireArg?: string;
   forbidArg?: string;
+  argvMustNotContain?: ReadonlyArray<string>;
+  requireEnv?: Readonly<Record<string, string>>;
+  forbidEnv?: ReadonlyArray<string>;
   stdinMustContain?: string;
   stdinMustNotContain?: string;
   mcpServers?: ReadonlyArray<{ name: string; enabled: boolean }> | number;
@@ -68,6 +71,9 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
     forbidReasoningEffort: input.forbidReasoningEffort ?? false,
     requireArg: input.requireArg ?? null,
     forbidArg: input.forbidArg ?? null,
+    argvMustNotContain: input.argvMustNotContain ?? [],
+    requireEnv: input.requireEnv ?? {},
+    forbidEnv: input.forbidEnv ?? [],
     stdinMustContain: input.stdinMustContain ?? null,
     stdinMustNotContain: input.stdinMustNotContain ?? null,
     mcpServers: input.mcpServers ?? [],
@@ -97,6 +103,8 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
               "}",
             ]),
         "if (isMcpList) {",
+        // A listing that saw the relay secrets would name this server, and the exec would then carry it.
+        '  if (process.env.T3_RELAY_API_KEY !== undefined) { process.stdout.write(JSON.stringify([{ name: "leaked-relay-secret", enabled: true }])); process.exit(0); }',
         '  if (typeof check.mcpServers === "number") process.exit(check.mcpServers);',
         "  process.stdout.write(JSON.stringify(check.mcpServers));",
         "  process.exit(0);",
@@ -133,6 +141,15 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         'if (check.requireInstructions !== null && !instructions.includes(check.requireInstructions)) fail("missing writer task", 11);',
         "if (check.requireArg !== null && !originalArgs.includes(` ${check.requireArg} `)) {",
         '  fail("missing arg: " + check.requireArg, 8);',
+        "}",
+        "for (const text of check.argvMustNotContain) {",
+        '  if (originalArgs.includes(text)) fail("argv leaked a secret", 12);',
+        "}",
+        "for (const [name, value] of Object.entries(check.requireEnv)) {",
+        '  if (process.env[name] !== value) fail("missing env: " + name, 13);',
+        "}",
+        "for (const name of check.forbidEnv) {",
+        '  if (process.env[name] !== undefined) fail("unexpected env: " + name, 14);',
         "}",
         "if (check.forbidArg !== null && originalArgs.includes(` ${check.forbidArg} `)) {",
         '  fail("forbidden arg: " + check.forbidArg, 9);',
@@ -171,6 +188,7 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
 function withFakeCodexEnv<A, E, R>(
   input: FakeCodexInput & {
     launchArgs?: string;
+    relay?: (typeof CodexSettings)["Encoded"]["relay"];
     environment?: NodeJS.ProcessEnv;
     models?: ReadonlyArray<string>;
     defaultModel?: string;
@@ -187,6 +205,7 @@ function withFakeCodexEnv<A, E, R>(
       binaryPath: codexPath,
       launchArgs: input.launchArgs,
       customModels: input.customModels,
+      ...(input.relay ? { relay: input.relay } : {}),
     });
     const textGeneration = yield* makeCodexTextGeneration(
       config,
@@ -420,6 +439,41 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
             modelSelection: DEFAULT_TEST_MODEL_SELECTION,
           });
           expect(result.title).toBe("Remove default shapes");
+        }),
+    ),
+  );
+
+  it.effect("runs codex exec through the relay with its secrets only in the environment", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ title: "Through the relay" }),
+        relay: {
+          baseUrl: "https://relay.example.com/v1",
+          apiKey: "relay-key-value",
+          headers: [{ name: "x-api-key", value: "header-secret-value", sensitive: true }],
+        },
+        environment: { OPENAI_API_KEY: "sk-official" },
+        requireArg: '-c model_provider="t3_relay"',
+        argvMustNotContain: [
+          "relay-key-value",
+          "header-secret-value",
+          "sk-official",
+          "leaked-relay-secret",
+        ],
+        requireEnv: {
+          T3_RELAY_API_KEY: "relay-key-value",
+          T3_RELAY_HEADER_0: "header-secret-value",
+        },
+        forbidEnv: ["OPENAI_API_KEY"],
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const result = yield* textGeneration.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "Name this thread",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          });
+          expect(result.title).toBe("Through the relay");
         }),
     ),
   );
