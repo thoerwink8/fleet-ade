@@ -113,5 +113,7 @@ describe("FleetSummaryRow subtask fields", () => {
     const next = decode({ ...base, attempt: 2, taskStatus: "working", parentTaskId: "root" });
     expect(next).toMatchObject({ attempt: 2, taskStatus: "working", parentTaskId: "root" });
     expect(decode(encode(next))).toEqual(next);
+    // Attempt 0 is never on the wire, so an older client decoding it stays valid.
+    expect(() => decode({ ...base, attempt: 0 })).toThrow();
   });
 });

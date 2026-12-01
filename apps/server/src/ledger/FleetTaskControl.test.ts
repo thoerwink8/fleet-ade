@@ -245,6 +245,39 @@ const unblock = {
   lastProgress: "",
 };
 
+it.effect("create 在同一次写里发看板行：记下一条看板变更", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const claims = yield* FleetClaims.FleetClaims;
+      const terms = yield* CoordinatorTerm.CoordinatorTerm;
+      yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 1, "coordinator");
+      yield* claims.claim(caller("machine-a"), {
+        repo: "example/one",
+        issue: 7,
+        taskId: "root",
+        idempotencyKey: "r",
+      });
+      const control = yield* FleetTaskControl.FleetTaskControl;
+      const summary = yield* FleetSummary.FleetSummary;
+      const before = yield* snapshotRevision(summary);
+      const result = yield* control.create({
+        repo: "example/one",
+        issue: 7,
+        taskId: "new-child",
+        parentTaskId: "root",
+        title: "New child",
+        message: "do the thing",
+      });
+      assert.strictEqual(result.outcome, "created");
+      // The announcement is a recorded change: replaying from the old cursor yields it.
+      assert(
+        (yield* snapshotRevision(summary)) > before,
+        "create must record a board change in the same write",
+      );
+    }).pipe(Effect.provide(ledgerLayer)),
+  ),
+);
+
 it.effect("重派成功后订阅方收到合成行，和随后快照里的那一行逐字相等", () =>
   Effect.scoped(
     Effect.gen(function* () {

@@ -11,7 +11,11 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { useFleetCoordinator } from "~/state/fleetCoordinator";
 import { fleetTaskControl } from "~/state/fleetTaskControl";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { type FleetTaskControlEntry, fleetTaskControlEntry } from "./FleetBoard.logic";
+import {
+  type FleetTaskControlEntry,
+  fleetRowAttempt,
+  fleetTaskControlEntry,
+} from "./FleetBoard.logic";
 
 export type FleetTaskControlKind = "stop" | "redispatch";
 
@@ -53,16 +57,16 @@ export function useFleetTaskControl(
 
   const run = useStableCallback(async (kind: FleetTaskControlKind, row: FleetSummaryRow) => {
     const key = fleetSummaryRowKey(row);
+    const attempt = fleetRowAttempt(row);
     if (
       coordinatorId === null ||
       row.repo === undefined ||
       row.issue === undefined ||
       row.taskId === undefined ||
-      row.attempt === undefined ||
+      attempt === undefined ||
       entries.get(key)?.phase === "pending"
     )
       return;
-    const attempt = row.attempt;
     settle(key, { phase: "pending", kind, attempt });
     const input = {
       repo: row.repo,

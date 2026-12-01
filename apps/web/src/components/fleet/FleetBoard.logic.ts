@@ -1,3 +1,4 @@
+import { FLEET_AWAITING_MACHINE_ID } from "@t3tools/contracts";
 import type { FleetSummaryRow, FleetTaskControlRefusal } from "@t3tools/contracts";
 export const FLEET_BOARD_STATUSES = ["needsYou", "stuck", "working", "stopped", "done"] as const;
 export type FleetBoardStatus = (typeof FLEET_BOARD_STATUSES)[number];
@@ -12,15 +13,38 @@ export type FleetBoardFilter = {
 /**
  * The machine name a row's environmentId reads as: the name the summary source
  * gives it when it reports one (peer link label), else this client's own name
- * for the machine, else a placeholder.
+ * for the machine, else a placeholder. The waiting row of a subtask nobody
+ * could take is keyed by a sentinel, not by a machine, and reads as its state.
  */
 export function fleetMachineName(
   id: string,
   linked: ReadonlyMap<string, string>,
   directory: ReadonlyMap<string, string>,
 ): string {
+  if (id === FLEET_AWAITING_MACHINE_ID) return "等空位";
   return linked.get(id) || directory.get(id) || "未命名电脑";
 }
+
+/** The waiting row of a subtask nobody could take: keyed by the sentinel, not by a machine. */
+export const isFleetAwaitingRow = (row: Pick<FleetSummaryRow, "environmentId">): boolean =>
+  row.environmentId === FLEET_AWAITING_MACHINE_ID;
+
+/** Whether the row's machine is connected here. The waiting row has no machine to connect. */
+export const fleetMachineConnected = (
+  row: Pick<FleetSummaryRow, "environmentId">,
+  connectedIds: ReadonlySet<string>,
+): boolean => isFleetAwaitingRow(row) || connectedIds.has(row.environmentId);
+
+/** The machines the rows come from, for the machine filter: the waiting row is not one. */
+export const fleetMachineIds = (
+  rows: readonly Pick<FleetSummaryRow, "environmentId">[],
+): string[] => [
+  ...new Set(rows.filter((row) => !isFleetAwaitingRow(row)).map((row) => row.environmentId)),
+];
+
+/** The row's attempt; the waiting row is sent without one, which means attempt 0. */
+export const fleetRowAttempt = (row: Pick<FleetSummaryRow, "environmentId" | "attempt">) =>
+  row.attempt ?? (isFleetAwaitingRow(row) ? 0 : undefined);
 
 /** Appends a short environment id suffix when two machines share the same display name. */
 export function disambiguateMachineNames(
@@ -309,7 +333,7 @@ export function fleetTaskActions(
 }
 
 export const fleetTaskAttemptText = (row: FleetSummaryRow) =>
-  isSubtask(row) && row.attempt !== undefined ? `第 ${row.attempt} 次` : null;
+  isSubtask(row) && fleetRowAttempt(row) !== undefined ? `第 ${fleetRowAttempt(row)} 次` : null;
 export const fleetTaskLocationText = (row: FleetSummaryRow, machineName: string) =>
   row.staleReason === "awaiting machine" ? null : `在 ${machineName}`;
 
@@ -337,7 +361,7 @@ const entryLive = (
   entry: Extract<FleetTaskControlEntry, { at: number }>,
   row: FleetSummaryRow,
   now: number,
-) => entry.attempt === row.attempt && now - entry.at < FLEET_CONTROL_ENTRY_MS;
+) => entry.attempt === fleetRowAttempt(row) && now - entry.at < FLEET_CONTROL_ENTRY_MS;
 
 export function fleetTaskControlSignals(
   row: FleetSummaryRow,

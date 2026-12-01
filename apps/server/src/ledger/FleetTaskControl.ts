@@ -5,6 +5,8 @@ import {
   type FleetTaskControlInput,
   type FleetTaskControlRefusal,
   type FleetTaskControlResult,
+  type FleetTaskCreateInput,
+  type FleetTaskCreateResult,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -17,11 +19,16 @@ import * as FleetSummary from "./FleetSummary.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 import * as LedgerDb from "./LedgerDb.ts";
 import * as FleetTasks from "./FleetTasks.ts";
+import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 
 export class FleetTaskControl extends Context.Service<
   FleetTaskControl,
   {
+    /** Register one subtask under its parent and assign it when a machine is free. One write transaction with the creation row. */
+    readonly create: (
+      input: FleetTaskCreateInput,
+    ) => Effect.Effect<FleetTaskCreateResult, FleetClaimsError>;
     /** Cancel one attempt of a subtask. Repeating it, or racing it, takes effect once. */
     readonly stop: (
       input: FleetTaskControlInput,
@@ -55,6 +62,7 @@ const make = Effect.fn("FleetTaskControl.make")(function* (activeLeaseCap: numbe
   const claims = yield* FleetClaims.FleetClaims;
   const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const summary = yield* FleetSummary.FleetSummary;
+  const terms = yield* CoordinatorTerm.CoordinatorTerm;
   const fleetId = yield* environment.getEnvironmentId;
 
   const isFleetClaimsError = Schema.is(FleetClaimsError);
@@ -115,6 +123,33 @@ const make = Effect.fn("FleetTaskControl.make")(function* (activeLeaseCap: numbe
             : Effect.fail(asFleetClaimsError(error)),
         ),
       );
+
+  // This service supplies the ledger's client: callers never read the
+  // orchestration database. The board row is announced in the same write:
+  // nested transactions savepoint, so a rollback takes the announcement with
+  // it. A created row has no prior synthesized row to tombstone.
+  const create = Effect.fn("FleetTaskControl.create")((input: FleetTaskCreateInput) =>
+    summary.withPublishLock(
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const result = yield* FleetTasks.create(sql, claims.requireCoordinator, fleetId, {
+              ...input,
+              activeLeaseCap,
+            }).pipe(Effect.provideService(CoordinatorTerm.CoordinatorTerm, terms));
+            if (result.outcome === "created") {
+              yield* summary.announceAssignedRow(sql, {
+                repo: input.repo,
+                issue: input.issue,
+                taskId: input.taskId,
+              });
+            }
+            return result;
+          }),
+        )
+        .pipe(Effect.mapError(asFleetClaimsError)),
+    ),
+  );
 
   const stop = Effect.fn("FleetTaskControl.stop")((input: FleetTaskControlInput) =>
     summary.withPublishLock(
@@ -189,7 +224,7 @@ const make = Effect.fn("FleetTaskControl.make")(function* (activeLeaseCap: numbe
     ),
   );
 
-  return FleetTaskControl.of({ stop, redispatch });
+  return FleetTaskControl.of({ create, stop, redispatch });
 });
 
 export const layer = Layer.effect(FleetTaskControl, make(FleetTasks.MACHINE_ACTIVE_LEASE_CAP)).pipe(

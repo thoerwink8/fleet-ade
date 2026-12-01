@@ -173,6 +173,18 @@ export class FleetSummaryReporter extends Context.Service<
   }
 >()("t3/ledger/FleetSummaryReporter") {}
 
+/**
+ * `idle` is the shell of a thread with no runs at all: a task thread reads it
+ * between its lease registration and its first turn. `idle` with a run on record
+ * is the end of work; every other status belongs to one run.
+ */
+const hasRun = (shell: OrchestrationV2ThreadShell) =>
+  shell.status !== "idle" || shell.latestRunId !== null;
+
+/** The one test of "finished": a done phase; a task also needs at least one run. Plain threads keep the old reading. */
+const hasFinished = (shell: OrchestrationV2ThreadShell, kind: "task" | "adhoc") =>
+  phaseFromSessionRun(shell.status) === "done" && (kind === "adhoc" || hasRun(shell));
+
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -372,12 +384,14 @@ const make = Effect.gen(function* () {
 
   const reportFields = Effect.fn("FleetSummaryReporter.reportFields")(function* (
     shell: OrchestrationV2ThreadShell,
+    kind: TrackedTask["kind"],
   ): Effect.fn.Return<SentFields> {
     const branch = shell.branch?.trim().slice(0, 200);
     const commit = yield* resolveCommit(shell);
     return {
       title: shell.title.slice(0, 200),
-      sessionRun: shell.status,
+      // A task thread with no run yet reads `idle`, which the board maps to done.
+      sessionRun: kind === "task" && !hasRun(shell) ? "preparing" : shell.status,
       reason: (shell.pendingRuntimeRequest !== null
         ? `waiting:${shell.pendingRuntimeRequest.kind}`
         : (shell.lastError ?? "")
@@ -562,7 +576,8 @@ const make = Effect.gen(function* () {
       ),
     );
     if (shell === null) return;
-    if ((entry.lost || entry.finishing) && phaseFromSessionRun(shell.status) !== "done") return;
+    const finished = hasFinished(shell, entry.kind);
+    if ((entry.lost || entry.finishing) && !finished) return;
     if (entry.kind === "adhoc" && phaseFromSessionRun(shell.status) === "done") {
       const pending = { ...entry, deleting: true };
       yield* persist(pending);
@@ -581,7 +596,7 @@ const make = Effect.gen(function* () {
       }
       return;
     }
-    if (entry.kind === "task" && phaseFromSessionRun(shell.status) === "done" && !entry.released) {
+    if (entry.kind === "task" && finished && !entry.released) {
       const finishing = entry.finishing
         ? entry
         : { ...entry, finishing: true, lost: entry.subtask === true && entry.lost === true };
@@ -661,7 +676,7 @@ const make = Effect.gen(function* () {
       yield* report(key);
       return;
     }
-    const fields = yield* reportFields(shell);
+    const fields = yield* reportFields(shell, entry.kind);
     if (sameFields(entry.sent, fields)) return;
     const input: FleetSummaryReportInput =
       entry.kind === "task"
