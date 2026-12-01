@@ -330,9 +330,27 @@ it.effect("reports progress and completion through the three-environment loop", 
     Effect.gen(function* () {
       const { c, a } = yield* setup;
       const id = ThreadId.make((yield* rows(a))[0]!.threadId!);
+      yield* Ref.update(a.shells, (map) => {
+        const current = map.get(id)!;
+        return new Map(map).set(id, {
+          ...current,
+          latestVisibleMessage: {
+            id: MessageId.make("progress"),
+            role: "assistant",
+            text: "Parser progress",
+            updatedAt: at,
+          },
+        });
+      });
       yield* a.reporter.handle(event(id));
       expect(yield* snapshot(c.summary)).toContainEqual(
-        expect.objectContaining({ ...key, environmentId: "node-a", attempt: 1, phase: "working" }),
+        expect.objectContaining({
+          ...key,
+          environmentId: "node-a",
+          attempt: 1,
+          phase: "working",
+          lastProgress: "Parser progress",
+        }),
       );
       yield* Ref.update(a.shells, (map) => new Map(map).set(id, shell(id, "completed")));
       yield* a.reporter.handle(event(id));
