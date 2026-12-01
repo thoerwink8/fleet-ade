@@ -145,11 +145,36 @@ describe("RPC authorization scopes", () => {
         targetThreadId: "thread-2",
         reason: "manual",
       },
+      {
+        type: "bot.held-action.resolve",
+        commandId: "resolve-1",
+        threadId: "thread-1",
+        heldActionId: "held-1",
+        resolution: "approve",
+      },
     ]) {
       expect(Exit.isSuccess(decode(command))).toBe(true);
       expect(clientRpcRequiredScopes(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command)).toEqual(
         [AuthOrchestrationOperateScope],
       );
+    }
+    // Recording and spending a permit are the bot guard's own: a client cannot send them.
+    for (const type of ["bot.held-action.record", "bot.held-action.consume"]) {
+      expect(
+        Exit.isFailure(
+          decode({
+            type,
+            commandId: "internal-1",
+            threadId: "thread-1",
+            heldActionId: "held-1",
+            botId: "bot-1",
+            category: "delete",
+            ruleId: "rule",
+            summary: "summary",
+            fingerprint: "print",
+          }),
+        ),
+      ).toBe(true);
     }
   });
 

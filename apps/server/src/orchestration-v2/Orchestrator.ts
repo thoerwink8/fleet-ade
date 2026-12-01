@@ -19,6 +19,7 @@ import {
   legacyThreadPullRequestKey,
 } from "../sourceControl/threadPullRequests.ts";
 import {
+  BOT_HELD_ACTION_PERMIT_MS,
   BotId,
   EnvironmentId,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
@@ -33,6 +34,7 @@ import {
   type NodeId,
   ProjectId,
   type ModelSelection,
+  type OrchestrationV2BotHeldAction,
   type OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
   type OrchestrationV2LimitRecoveryUpdate,
@@ -796,6 +798,9 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "bot.resume":
     case "bot.rotate-session":
     case "bot.switch-thread":
+    case "bot.held-action.record":
+    case "bot.held-action.consume":
+    case "bot.held-action.resolve":
     case "thread.pin.reorder":
     case "thread.active.reorder":
     case "thread.tag.set":
@@ -4337,6 +4342,98 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: { ...movedBot, previousThreadId: bot.currentThreadId },
       });
     }
+  });
+
+  const dispatchBotHeldAction = Effect.fn("orchestrationV2.dispatch.botHeldAction")(function* (
+    command: Extract<
+      OrchestrationV2ServerCommand,
+      {
+        readonly type:
+          | "bot.held-action.record"
+          | "bot.held-action.consume"
+          | "bot.held-action.resolve";
+      }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const refuse = (cause: string) =>
+      new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      });
+    const mapRead = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+        ),
+      );
+    const now = yield* DateTime.now;
+    const emitHeld = (held: OrchestrationV2BotHeldAction) =>
+      emit(
+        events,
+        command,
+      )({
+        type: "bot.action-held",
+        threadId: held.threadId,
+        occurredAt: now,
+        payload: held,
+      });
+    if (command.type === "bot.held-action.record") {
+      const bot = yield* mapRead(projectionStore.getBot(command.botId));
+      if (bot === null || bot.status === "retired") {
+        return yield* refuse(`Bot ${command.botId} does not exist or is retired.`);
+      }
+      // One pending record per action: a repeat hit adds nothing for the maintainer to answer.
+      const pending = yield* mapRead(
+        projectionStore.listBotHeldActions({
+          botId: command.botId,
+          statuses: ["pending"],
+          fingerprint: command.fingerprint,
+        }),
+      );
+      if (pending.length > 0) return;
+      if ((yield* mapRead(projectionStore.getBotHeldAction(command.heldActionId))) !== null) {
+        return;
+      }
+      yield* emitHeld({
+        id: command.heldActionId,
+        botId: command.botId,
+        threadId: command.threadId,
+        category: command.category,
+        ruleId: command.ruleId,
+        summary: command.summary,
+        fingerprint: command.fingerprint,
+        status: "pending",
+        createdAt: now,
+        resolvedAt: null,
+        consumedAt: null,
+        expiredAt: null,
+        updatedAt: now,
+      });
+      return;
+    }
+    const held = yield* mapRead(projectionStore.getBotHeldAction(command.heldActionId));
+    if (held === null || held.threadId !== command.threadId) {
+      return yield* refuse(`Held action ${command.heldActionId} does not exist on this thread.`);
+    }
+    if (command.type === "bot.held-action.consume") {
+      // Read under the thread lock: of two racing callers the second finds it already consumed.
+      if (held.status !== "approved") return;
+      const approvedAt = DateTime.toEpochMillis(held.resolvedAt ?? held.createdAt);
+      if (DateTime.toEpochMillis(now) - approvedAt > BOT_HELD_ACTION_PERMIT_MS) {
+        yield* emitHeld({ ...held, status: "expired", expiredAt: now, updatedAt: now });
+        return;
+      }
+      yield* emitHeld({ ...held, status: "consumed", consumedAt: now, updatedAt: now });
+      return;
+    }
+    const resolved = command.resolution === "approve" ? "approved" : "declined";
+    if (held.status === resolved) return;
+    if (held.status !== "pending") {
+      return yield* refuse(`Held action ${command.heldActionId} is already ${held.status}.`);
+    }
+    yield* emitHeld({ ...held, status: resolved, resolvedAt: now, updatedAt: now });
   });
 
   const dispatchBotRotate = Effect.fn("orchestrationV2.dispatch.botRotate")(function* (
@@ -16345,6 +16442,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "bot.switch-thread":
         yield* dispatchBotCommand(command, events);
         break;
+      case "bot.held-action.record":
+      case "bot.held-action.consume":
+      case "bot.held-action.resolve":
+        yield* dispatchBotHeldAction(command, events);
+        break;
       case "bot.rotate-session":
         cancelUnsettledEffects = (yield* dispatchBotRotate(command, events, effects))
           ? {
@@ -16741,6 +16843,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "bot.pause" ||
           command.type === "bot.resume" ||
           command.type === "bot.switch-thread" ||
+          // A repeat hit, a lost permit race and a repeated answer leave the record as it is.
+          command.type === "bot.held-action.record" ||
+          command.type === "bot.held-action.consume" ||
+          command.type === "bot.held-action.resolve" ||
           // Sealing an already-sealed thread leaves it as it is.
           command.type === "thread.seal" ||
           command.type === "delegated_task.timeout" ||
@@ -16765,6 +16871,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             command.type === "bot.resume" ||
             command.type === "bot.switch-thread" ||
             command.type === "bot.rotate-session" ||
+            // A refused answer waits on a record or a bot that can still change.
+            command.type === "bot.held-action.record" ||
+            command.type === "bot.held-action.consume" ||
+            command.type === "bot.held-action.resolve" ||
             cause._tag === "OrchestratorThreadRotatedError" ||
             (cause._tag === "OrchestratorDispatchError" &&
               cause.code !== undefined &&

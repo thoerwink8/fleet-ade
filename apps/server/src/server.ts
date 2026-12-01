@@ -4,6 +4,7 @@ import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
+import * as BotHeldActionReactor from "./bot/BotHeldActionReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as PendingRollbackReactor from "./orchestration-v2/PendingRollbackReactor.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
@@ -630,6 +631,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const service = yield* BotHeldActionReactor.BotHeldActionReactor;
+      yield* service.start();
+    }),
+  ).pipe(Layer.provide(BotHeldActionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
   Layer.effectDiscard(
     Effect.gen(function* () {
       const service = yield* PendingRollbackReactor.PendingRollbackReactor;

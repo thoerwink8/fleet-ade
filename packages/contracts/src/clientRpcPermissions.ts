@@ -87,6 +87,8 @@ const CLIENT_GUARDED_COMMAND_SCOPES = {
   "bot.resume": AuthOrchestrationOperateScope,
   "bot.switch-thread": AuthOrchestrationOperateScope,
   "bot.rotate-session": AuthOrchestrationOperateScope,
+  // Approving lets a bot repeat what it was stopped from: a delete or a spend.
+  "bot.held-action.resolve": AuthOrchestrationOperateScope,
 } as const;
 
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);

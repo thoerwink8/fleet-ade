@@ -9,6 +9,9 @@ import {
   type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
+import { BOT_HELD_T3_TOOL_NAMES } from "@t3tools/provider-core/server/botActionPolicy";
+import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -445,6 +448,35 @@ const linksUnavailable = new OrchestratorMcpFailure({
 });
 
 /**
+ * Our own tools a bot may not run without a maintainer. A bot caller gets the guard's refusal
+ * as the tool's failure and the tool does nothing; every other caller goes straight through.
+ */
+const heldForBots = Effect.fn("McpToolAccess.heldForBots")(function* (
+  guard: Context.Service.Shape<typeof BotActionGuard.BotActionGuard>,
+  name: string,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (scope.thread === undefined) return;
+  const verdict = yield* guard
+    .check({ threadId: scope.thread.threadId, action: { kind: "t3-tool", name } })
+    .pipe(
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "This tool needs a check that could not be made now. It did not run.",
+          }),
+      ),
+    );
+  if (verdict.decision === "hold") {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: verdict.message,
+    });
+  }
+});
+
+/**
  * Every tool that takes a linked environment runs there the same way: its
  * declaration checks the caller here, and the same call goes to the other
  * environment, which checks the rest. The handler here never sees
@@ -502,6 +534,15 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         });
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
+  }
+  const guard = yield* BotActionGuard.BotActionGuard;
+  for (const name of BOT_HELD_T3_TOOL_NAMES) {
+    const inner = handlers[name] as
+      | ((params: object) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)
+      | undefined;
+    if (inner === undefined) continue;
+    handlers[name] = (params: object) =>
+      heldForBots(guard, name).pipe(Effect.flatMap(() => inner(params)));
   }
   return handlers as Toolkit.HandlersFrom<Tools>;
 });

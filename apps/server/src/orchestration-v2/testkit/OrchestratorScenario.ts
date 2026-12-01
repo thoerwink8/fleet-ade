@@ -201,6 +201,7 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
       return [command.parentThreadId];
     case "bot.pause":
     case "bot.resume":
+    case "bot.held-action.resolve":
       return [command.threadId];
     case "bot.switch-thread":
       return [command.threadId, command.targetThreadId];

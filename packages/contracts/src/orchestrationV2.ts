@@ -8,6 +8,7 @@ import * as SchemaGetter from "effect/SchemaGetter";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import {
+  BotHeldActionId,
   BotId,
   CheckpointId,
   CheckpointRef,
@@ -681,6 +682,48 @@ export function applyBotEventToThreadBot(
     }
   }
 }
+
+export const OrchestrationV2BotHeldActionCategory = Schema.Literals(["delete", "spend"]);
+export type OrchestrationV2BotHeldActionCategory = typeof OrchestrationV2BotHeldActionCategory.Type;
+
+export const OrchestrationV2BotHeldActionStatus = Schema.Literals([
+  "pending",
+  "approved",
+  "declined",
+  "consumed",
+  "expired",
+]);
+export type OrchestrationV2BotHeldActionStatus = typeof OrchestrationV2BotHeldActionStatus.Type;
+
+/**
+ * An action a bot tried that waits for a maintainer: it deletes or spends. Owned by the bot, not
+ * by a thread, and deliberately not a runtime request, so a pending one never stops session
+ * rotation, idle compaction or the busy check. `threadId` is the thread the bot tried it from;
+ * every event for the record is on that thread's stream.
+ */
+export const OrchestrationV2BotHeldAction = Schema.Struct({
+  id: BotHeldActionId,
+  botId: BotId,
+  threadId: ThreadId,
+  category: OrchestrationV2BotHeldActionCategory,
+  ruleId: TrimmedNonEmptyString,
+  summary: Schema.String,
+  /** Same action text, same fingerprint: a permit applies only to a repeat of what was approved. */
+  fingerprint: TrimmedNonEmptyString,
+  status: OrchestrationV2BotHeldActionStatus,
+  createdAt: Schema.DateTimeUtc,
+  /** When a maintainer approved or declined it. */
+  resolvedAt: Schema.NullOr(Schema.DateTimeUtc),
+  /** When the one-time permit was spent. */
+  consumedAt: Schema.NullOr(Schema.DateTimeUtc),
+  /** When an unspent permit lapsed. */
+  expiredAt: Schema.NullOr(Schema.DateTimeUtc),
+  updatedAt: Schema.DateTimeUtc,
+});
+export type OrchestrationV2BotHeldAction = typeof OrchestrationV2BotHeldAction.Type;
+
+/** An approval is a permit for one repeat of the action for this long. */
+export const BOT_HELD_ACTION_PERMIT_MS = 24 * 60 * 60 * 1000;
 
 /** A thread another agent drives: a local subagent or a task delegated from a linked environment. */
 export const isDelegatedAppThread = (
@@ -2179,6 +2222,12 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("bot.action-held"),
+    /** The full record after the change: held, approved, declined, consumed or expired. */
+    payload: OrchestrationV2BotHeldAction,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("bot.current-thread-changed"),
     /**
      * The full bot after the move plus the thread it left. Emitted on both the old
@@ -2723,6 +2772,18 @@ export const OrchestrationV2BotJson = OrchestrationV2Bot.mapFields((fields) => (
 }));
 export type OrchestrationV2BotJson = typeof OrchestrationV2BotJson.Type;
 
+export const OrchestrationV2BotHeldActionJson = OrchestrationV2BotHeldAction.mapFields(
+  (fields) => ({
+    ...fields,
+    createdAt: Schema.DateTimeUtcFromString,
+    resolvedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    consumedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    expiredAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    updatedAt: Schema.DateTimeUtcFromString,
+  }),
+);
+export type OrchestrationV2BotHeldActionJson = typeof OrchestrationV2BotHeldActionJson.Type;
+
 export const OrchestrationV2RunJson = OrchestrationV2Run.mapFields((fields) => ({
   ...fields,
   requestedAt: Schema.DateTimeUtcFromString,
@@ -3214,6 +3275,11 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("bot.action-held"),
+    payload: OrchestrationV2BotHeldActionJson,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("bot.current-thread-changed"),
     payload: Schema.Struct({
       ...OrchestrationV2BotJson.fields,
@@ -3553,6 +3619,19 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     targetThreadId: ThreadId,
     reason: Schema.Literals(["manual", "context_pressure", "compaction_exhausted", "history_size"]),
+  }),
+  /**
+   * A maintainer's answer to a held bot action. Approving makes one 24 hour permit and tells
+   * the bot it may redo it; declining tells it to find another way. `threadId` is the held
+   * action's own thread. Client-only on purpose: no MCP tool sends it, so an agent cannot
+   * approve what it was stopped from doing.
+   */
+  Schema.Struct({
+    type: Schema.Literal("bot.held-action.resolve"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    heldActionId: BotHeldActionId,
+    resolution: Schema.Literals(["approve", "decline"]),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.tag.set"),
@@ -4122,6 +4201,31 @@ const OrchestrationV2InternalCommand = Schema.Union([
         }),
       }),
     ),
+  }),
+  /**
+   * Records an action a bot was stopped from doing. Internal: only the bot guard sends it.
+   * A pending record for the same bot and fingerprint already there makes it a no-op.
+   */
+  Schema.Struct({
+    type: Schema.Literal("bot.held-action.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    heldActionId: BotHeldActionId,
+    botId: BotId,
+    category: OrchestrationV2BotHeldActionCategory,
+    ruleId: TrimmedNonEmptyString,
+    summary: Schema.String,
+    fingerprint: TrimmedNonEmptyString,
+  }),
+  /**
+   * Spends an approved record's permit. Internal. It changes nothing when the record is no
+   * longer approved or its 24 hours are up, which is how a second racing caller loses.
+   */
+  Schema.Struct({
+    type: Schema.Literal("bot.held-action.consume"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    heldActionId: BotHeldActionId,
   }),
   /**
    * Internal so no client can mark a request saved without the value being

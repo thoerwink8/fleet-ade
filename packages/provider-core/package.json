@@ -23,6 +23,10 @@
       "types": "./src/server/auth.ts",
       "import": "./src/server/auth.ts"
     },
+    "./server/BotActionGuard": {
+      "types": "./src/server/BotActionGuard.ts",
+      "import": "./src/server/BotActionGuard.ts"
+    },
     "./server/botActionPolicy": {
       "types": "./src/server/botActionPolicy.ts",
       "import": "./src/server/botActionPolicy.ts"
