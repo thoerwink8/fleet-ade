@@ -965,7 +965,9 @@ it.layer(layerTest)("CodexDriver", (it) => {
         Effect.provideService(
           ChildProcessSpawner.ChildProcessSpawner,
           ChildProcessSpawner.make((command) =>
-            (ChildProcess.isStandardCommand(command) && command.args.includes("app-server")
+            // Windows wraps a .CMD launcher into one shell command line with empty args.
+            (ChildProcess.isStandardCommand(command) &&
+            (command.args.includes("app-server") || command.command.includes("app-server"))
               ? Queue.offer(probes, undefined)
               : Effect.void
             ).pipe(

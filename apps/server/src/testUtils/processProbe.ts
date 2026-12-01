@@ -20,6 +20,8 @@ export const makeProcessProbe = Effect.gen(function* () {
         }
       }
     });
+    // Windows reports a force-killed fixture as a reset, not a clean end; the close below is the exit signal.
+    socket.on("error", () => {});
     socket.on("close", () => {
       sockets.delete(socket);
       Deferred.doneUnsafe(exited, Effect.void);
