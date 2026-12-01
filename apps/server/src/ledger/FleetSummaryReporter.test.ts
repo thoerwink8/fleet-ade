@@ -2056,6 +2056,52 @@ it.effect("an assignment in the heartbeat receipt is recorded as a subtask picku
   ),
 );
 
+// quarantine: #105 a project added to an idle executor is declared at the next 30 s heartbeat and the work it earns arrives one heartbeat later, so the machine takes it after about 60 s, not within 35 s
+it.effect.fails(
+  "a project added while the machine is idle: the assignment it earns is received within 35 seconds",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const assignment: FleetTaskAssignment = {
+          repo: "example/one",
+          issue: 7,
+          taskId: "subtask-late",
+          parentTaskId: "root",
+          attempt: 1,
+          fencing: "1",
+          leaseUntil: "2999-01-01T00:00:00.000Z",
+          spec: { title: "Late", message: "Work for a repository added late" },
+        };
+        const assignments = yield* Ref.make<ReadonlyArray<FleetTaskAssignment>>([]);
+        const heartbeats = yield* Ref.make<Array<FleetClaimHeartbeatInput>>([]);
+        const projects: Array<Project> = [];
+        const { reporter, sql } = yield* acceptsReporterEnvironment(
+          "accepts-late-project",
+          projects,
+          heartbeats,
+          assignments,
+        );
+        yield* sql`
+          INSERT INTO fleet_coordinator_terms (fleet_id, term, coordinator_id)
+          VALUES ('fleet', 1, 'coordinator')
+        `.pipe(Effect.orDie);
+        yield* reporter.start();
+        yield* TestClock.adjust("1 second");
+        projects.push(acceptsProject("p-late", { owner: "example", name: "one" }));
+        // The coordinator hands work out on its own 5 second tick, to a machine whose newest heartbeat declares the repository.
+        for (let second = 1; second <= 35; second++) {
+          yield* TestClock.adjust("1 second");
+          if (second % 5 !== 0) continue;
+          const declared = (yield* Ref.get(heartbeats)).some((beat) =>
+            beat.accepts?.repos.includes("example/one"),
+          );
+          if (declared) yield* Ref.set(assignments, [assignment]);
+        }
+        expect(yield* FleetTaskPickups.list(sql)).toHaveLength(1);
+      }),
+    ),
+);
+
 it.effect(
   "heartbeats read a project's repository once per updatedAt, and declare projects past the first page",
   () =>

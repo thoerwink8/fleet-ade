@@ -1273,3 +1273,29 @@ it.effect("attempt-0 行派出去后，旧的等空位合成行被墓碑掉", ()
     }),
   ),
 );
+
+// quarantine: #105 a subtask whose holder went offline with its lease run out reads "environment offline" (last known, running, no redispatch button) instead of lease lost, so a board with the switch off has nothing to click
+it.effect.fails(
+  "a subtask row whose holder is offline and whose lease ran out reads lease lost, not environment offline",
+  () =>
+    serviceTest(
+      Effect.gen(function* () {
+        const summary = yield* FleetSummary.FleetSummary;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT OR IGNORE INTO repos (owner, name) VALUES ('example', 'one')`;
+        yield* sql`INSERT INTO node_claims (repo, issue, task_id, claimed_by, holder_environment, lease_until, state, attempt, parent_task_id, task_status, picked_up)
+          VALUES ('example/one', 7, 'child', 'redispatch', 'environment-a', '2999-01-01T00:00:00.000Z', 'running', 1, 'root', 'working', 1)`;
+        yield* summary.report("environment-a", task("child", { attempt: 1 }) as never);
+        yield* sql`UPDATE node_claims SET lease_until = '1970-01-01T00:00:00.000Z' WHERE task_id = 'child'`;
+        yield* sql`INSERT INTO fleet_environment_heartbeats (environment_id, last_seen) VALUES ('environment-a', '1970-01-01T00:00:00.000Z')`;
+        yield* TestClock.adjust("100 seconds");
+        yield* summary.sweepStale;
+        const snapshot = yield* first(yield* summary.subscribe({}));
+        if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+        expect(snapshot.rows.find((row) => row.taskId === "child")).toMatchObject({
+          stale: true,
+          staleReason: "lease lost",
+        });
+      }),
+    ),
+);
