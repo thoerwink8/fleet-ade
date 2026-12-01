@@ -1,5 +1,4 @@
 import type { FleetSummaryRow } from "@t3tools/contracts";
-
 export const FLEET_BOARD_STATUSES = ["needsYou", "stuck", "working", "done"] as const;
 export type FleetBoardStatus = (typeof FLEET_BOARD_STATUSES)[number];
 
@@ -75,7 +74,7 @@ export function fleetStaleReason(
 ): string | null {
   if (!row.stale || row.staleReason === "environment offline") return null;
   if (row.staleReason === "lease lost") return "出错了 · 这台电脑已不在处理这单";
-  if (row.staleReason === "awaiting machine") return "等机器 · 没有可用的执行机";
+  if (row.staleReason === "awaiting machine") return "出错了 · 等空位，没有能接手的电脑";
   if (row.staleReason === "redispatch cap reached") return "重试到头 · 不再自动重派";
   return "出错了 · 信息可能过时";
 }
@@ -154,3 +153,153 @@ export function groupFleetRows(rows: readonly FleetSummaryRow[], name: (id: stri
         a.name.localeCompare(b.name),
     );
 }
+
+type FleetTaskControlSignal =
+  | { readonly outcome: "done" | "already" }
+  | {
+      readonly outcome: "refused";
+      readonly reason:
+        | "still-running"
+        | "completed"
+        | "parent-ended"
+        | "not-coordinator"
+        | "no-machine"
+        | "not-subtask";
+    };
+
+export type FleetTaskSignals = {
+  readonly machineName?: string;
+  readonly coordinatorConnected?: boolean;
+  readonly canOperate?: boolean;
+  readonly machineConnected?: boolean;
+  readonly stopping?: boolean;
+  readonly pickupExpired?: boolean;
+  readonly pickupFailure?: "diverged" | "unreadable";
+  readonly controlResult?: FleetTaskControlSignal;
+};
+export type FleetTaskAction = {
+  readonly kind: "stop" | "redispatch" | "open-session" | "handle";
+  readonly label: string;
+  readonly enabled: boolean;
+  readonly disabledReason?: string;
+  readonly replacement?: "去连接";
+  readonly threadId?: string;
+};
+
+const isSubtask = (row: FleetSummaryRow) => row.parentTaskId !== undefined;
+const threadFor = (row: FleetSummaryRow) =>
+  row.threadId ??
+  (row.parentTaskId !== undefined &&
+  row.reason === "awaiting pickup" &&
+  row.repo !== undefined &&
+  row.issue !== undefined &&
+  row.taskId !== undefined &&
+  row.attempt !== undefined
+    ? `fleet:${row.repo}:${row.issue}:${row.taskId}:a${row.attempt}`
+    : undefined);
+
+export function fleetTaskStateText(
+  row: FleetSummaryRow,
+  signals: FleetTaskSignals = {},
+): {
+  readonly badge: "运行中" | "等你处理" | "出错了" | "已完成" | "已停止";
+  readonly reason: string | null;
+} {
+  const computer = signals.machineName ?? "未命名电脑";
+  if (
+    signals.controlResult?.outcome === "refused" &&
+    signals.controlResult.reason === "parent-ended"
+  )
+    return { badge: "出错了", reason: "父活已结束" };
+  if (signals.stopping) return { badge: "运行中", reason: "正在停止" };
+  if (row.taskStatus === "cancelled") return { badge: "已停止", reason: null };
+  if (row.taskStatus === "completed") return { badge: "已完成", reason: null };
+  if (row.staleReason === "awaiting machine")
+    return { badge: "出错了", reason: "等空位，没有能接手的电脑" };
+  if (row.taskStatus === "failed" || row.taskStatus === "interrupted") {
+    const reason =
+      signals.pickupFailure === "diverged"
+        ? "分支和远端分叉"
+        : signals.pickupFailure === "unreadable"
+          ? "读不到远端"
+          : row.attempt === undefined
+            ? null
+            : `失败了（第 ${row.attempt} 次）`;
+    return { badge: "出错了", reason };
+  }
+  if (signals.pickupExpired && row.reason === "awaiting pickup")
+    return { badge: "出错了", reason: `${computer} 没接手` };
+  if (row.staleReason === "lease lost")
+    return { badge: "出错了", reason: `${computer} 已不在处理这一步` };
+  if (row.reason === "awaiting pickup")
+    return { badge: "运行中", reason: `已交给 ${computer}，等它接手` };
+  if (row.needsYou) return { badge: "等你处理", reason: fleetReason(row.reason) || null };
+  if (row.phase === "done") return { badge: "已完成", reason: null };
+  if (row.phase === "stuck") return { badge: "出错了", reason: fleetReason(row.reason) || null };
+  return { badge: "运行中", reason: null };
+}
+
+export function fleetTaskActions(
+  row: FleetSummaryRow,
+  signals: FleetTaskSignals = {},
+): {
+  readonly board: readonly FleetTaskAction[];
+  readonly detail: readonly FleetTaskAction[];
+} {
+  const text = fleetTaskStateText(row, signals);
+  const subtask = isSubtask(row);
+  const thread = threadFor(row);
+  const open =
+    thread === undefined
+      ? null
+      : {
+          kind: "open-session" as const,
+          label: "打开会话",
+          enabled: signals.machineConnected !== false,
+          ...(signals.machineConnected === false ? { disabledReason: "没连上这台电脑" } : {}),
+          threadId: thread,
+        };
+  const gate = (action: FleetTaskAction): FleetTaskAction => {
+    if (signals.stopping)
+      return { ...action, label: "正在停止", enabled: false, disabledReason: "正在停止" };
+    if (signals.coordinatorConnected !== true)
+      return { ...action, enabled: false, disabledReason: "没连上协调者", replacement: "去连接" };
+    if (signals.canOperate !== true)
+      return { ...action, enabled: false, disabledReason: "没有操作权限", replacement: "去连接" };
+    const refusal =
+      signals.controlResult?.outcome === "refused" ? signals.controlResult.reason : undefined;
+    if (refusal === "not-coordinator")
+      return { ...action, enabled: false, disabledReason: "协调者换了，交回后再操作" };
+    return action;
+  };
+  if (text.reason === "父活已结束" || text.badge === "已完成")
+    return { board: [], detail: open && text.badge === "已完成" ? [open] : [] };
+  if (signals.stopping)
+    return {
+      board: [],
+      detail: subtask ? [gate({ kind: "stop", label: "停止", enabled: true })] : [],
+    };
+  const control = !subtask
+    ? null
+    : text.badge === "已停止" || text.badge === "出错了"
+      ? gate({ kind: "redispatch", label: "重派", enabled: true })
+      : gate({ kind: "stop", label: "停止", enabled: true });
+  const handle =
+    text.badge === "等你处理" && open?.enabled === true
+      ? { ...open, kind: "handle" as const, label: "去处理" }
+      : null;
+  const showOpen = text.reason !== "等空位，没有能接手的电脑" && !text.reason?.endsWith("没接手");
+  return {
+    board: handle ? [handle] : control?.kind === "redispatch" ? [control] : [],
+    detail: [
+      ...(control?.kind === "redispatch" ? [control] : []),
+      ...(showOpen && open ? [open] : []),
+      ...(control?.kind === "stop" ? [control] : []),
+    ],
+  };
+}
+
+export const fleetTaskAttemptText = (row: FleetSummaryRow) =>
+  isSubtask(row) && row.attempt !== undefined ? `第 ${row.attempt} 次` : null;
+export const fleetTaskLocationText = (row: FleetSummaryRow, machineName: string) =>
+  row.staleReason === "awaiting machine" ? null : `在 ${machineName}`;
