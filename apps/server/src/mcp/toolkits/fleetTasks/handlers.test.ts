@@ -13,6 +13,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { McpSchema, McpServer } from "effect/ai";
 
@@ -158,6 +159,58 @@ const serverLayerWithControl = (
     Layer.provideMerge(FleetClaims.layerForTest()),
     Layer.provide(Layer.succeed(FleetTaskControl.FleetTaskControl, control)),
     Layer.provide(Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled })),
+    Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+    Layer.provide(
+      Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(environmentId),
+      }),
+    ),
+  );
+
+/** The namespace of a call whose scope the transport lost on the way in. */
+const scopeLostNamespace = "scope-lost";
+
+/** A context typed as holding McpInvocationContext that holds nothing. */
+const noScope = Context.makeUnsafe<McpInvocationContext.McpInvocationContext>(new Map());
+
+/** Like the in-process server, but a call whose scope is marked lost reaches the visibility gate with no McpInvocationContext at all. */
+const layerScopeLossMcpServer = McpServer.middleware<{
+  provides: McpInvocationContext.McpInvocationContext;
+}>()(
+  (effect) =>
+    Effect.flatMap(
+      Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+      Option.match({
+        onNone: () => Effect.die("Provide McpInvocationContext around the in-process MCP call."),
+        onSome: (scope) =>
+          Effect.provideService(
+            scope.requestNamespace === scopeLostNamespace
+              ? Effect.updateContext(
+                  effect,
+                  (context: Context.Context<McpInvocationContext.McpInvocationContext>) =>
+                    Context.merge(
+                      Context.omit(McpInvocationContext.McpInvocationContext)(context),
+                      noScope,
+                    ),
+                )
+              : effect,
+            McpInvocationContext.McpInvocationContext,
+            scope,
+          ),
+      }),
+    ),
+  { global: true },
+).pipe(Layer.provideMerge(McpServer.McpServer.layer));
+
+/** Same as above, on the scope-loss server. */
+const serverLayerWithoutContextMiddleware = (
+  control: FleetTaskControl.FleetTaskControl["Service"],
+) =>
+  McpHttpServer.layerFleetTasksToolkit.pipe(
+    Layer.provideMerge(layerScopeLossMcpServer),
+    Layer.provideMerge(FleetClaims.layerForTest()),
+    Layer.provide(Layer.succeed(FleetTaskControl.FleetTaskControl, control)),
+    Layer.provide(Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true })),
     Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
@@ -360,6 +413,42 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("没有 McpInvocationContext：三个工具都不可见，协调者和开关都满足也一样", () =>
+  Effect.gen(function* () {
+    const double = controlDouble();
+    yield* Effect.gen(function* () {
+      const terms = yield* CoordinatorTerm.CoordinatorTerm;
+      yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 1, "coordinator");
+      const server = yield* McpServer.McpServer;
+      const lostScope = { ...coordinatorSession, requestNamespace: scopeLostNamespace };
+      const callWithoutScope = (name: string) =>
+        Effect.result(
+          Effect.provideService(
+            Effect.provideService(
+              server.callTool({ name, arguments: controlInput }),
+              McpInvocationContext.McpInvocationContext,
+              lostScope,
+            ),
+            McpSchema.McpServerClient,
+            mcpClient,
+          ),
+        );
+      for (const name of ["fleet_task_create", "fleet_task_stop", "fleet_task_redispatch"]) {
+        const outcome = yield* callWithoutScope(name);
+        expect(outcome).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "InvalidParams", message: `Tool '${name}' not found` },
+        });
+      }
+      expect(double.calls.stop).toHaveLength(0);
+      expect(double.calls.redispatch).toHaveLength(0);
+      // The same machine, config and term with a scope: the gate is open.
+      const visible = yield* call(coordinatorSession, "fleet_task_stop", controlInput);
+      expect(visible.isError).toBe(false);
+    }).pipe(Effect.provide(serverLayerWithoutContextMiddleware(double.control)));
+  }),
+);
+
 it.effect("调用一次：结果码原样映射，refused 经过真实编码和解码", () =>
   Effect.gen(function* () {
     yield* seedRoot;
@@ -495,7 +584,29 @@ it.effect("每一种 refused 走真实编码解码原样映射，服务错误照
       Effect.provide(serverLayerWithControl(true, double.control)),
     );
     expect(failed.isError).toBe(true);
-    expect(failed.text).toContain("the fleet ledger is unavailable");
+    expect(JSON.parse(failed.text)).toEqual({
+      _tag: "OrchestratorMcpFailure",
+      code: "orchestration_error",
+      message: "the fleet ledger is unavailable",
+    });
+
+    double.queues.redispatch.push(
+      new FleetClaimsError({
+        reason: "not-coordinator",
+        message: "this machine is not the coordinator",
+      }),
+    );
+    const redispatchFailed = yield* call(
+      coordinatorSession,
+      "fleet_task_redispatch",
+      controlInput,
+    ).pipe(Effect.provide(serverLayerWithControl(true, double.control)));
+    expect(redispatchFailed.isError).toBe(true);
+    expect(JSON.parse(redispatchFailed.text)).toEqual({
+      _tag: "OrchestratorMcpFailure",
+      code: "orchestration_error",
+      message: "this machine is not the coordinator",
+    });
   }),
 );
 
