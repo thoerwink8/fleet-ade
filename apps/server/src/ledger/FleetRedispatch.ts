@@ -115,7 +115,8 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
         const parent = rowsByKey.get(`${row.repo}\n${row.issue}\n${parentId}`);
         if (parent === undefined) return true;
         if (terminal(parent.task_status)) return true;
-        if (!visited.add(keyOf(parent))) return true;
+        if (visited.has(keyOf(parent))) return true;
+        visited.add(keyOf(parent));
         parentId = parent.parent_task_id;
       }
       return false;
