@@ -4403,6 +4403,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         category: command.category,
         ruleId: command.ruleId,
         summary: command.summary,
+        ...(command.action === undefined ? {} : { action: command.action }),
         fingerprint: command.fingerprint,
         status: "pending",
         createdAt: now,

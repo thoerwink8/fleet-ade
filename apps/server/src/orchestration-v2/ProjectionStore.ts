@@ -1209,6 +1209,7 @@ type ShellThreadRow = {
   readonly thread_id: string;
   readonly payload_json: string;
   readonly commander: number;
+  readonly held_actions: string | null;
   readonly forked_from_run_source_thread_id: string | null;
   readonly latest_run_id: string | null;
   readonly latest_run_status: string | null;
@@ -1394,6 +1395,9 @@ const encodeBotHeldActionPayload = Schema.encodeEffect(
 );
 const decodeBotHeldActionPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2BotHeldActionJsonSchema),
+);
+const decodeBotHeldActionList = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Array(OrchestrationV2BotHeldActionJsonSchema)),
 );
 const decodeThreadPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
@@ -2103,6 +2107,8 @@ type ShellThreadState = {
   readonly thread: OrchestrationV2ThreadProjection["thread"];
   /** A non-retired bot has this thread as its current thread. */
   readonly commander: boolean;
+  /** The bot's pending held actions, when this is its current thread. */
+  readonly heldActions?: ReadonlyArray<OrchestrationV2BotHeldAction>;
   readonly latestRunId: RunId | null;
   readonly latestRunStatus: OrchestrationV2ShellThreadStatus;
   readonly latestRunRequestedAt: DateTime.Utc | null;
@@ -2319,6 +2325,9 @@ function shellFromState(input: {
     snoozedAt: input.state.thread.snoozedAt ?? null,
     pinnedAt: input.state.thread.pinnedAt ?? null,
     commander: input.state.commander,
+    ...(input.state.heldActions === undefined || input.state.heldActions.length === 0
+      ? {}
+      : { heldActions: input.state.heldActions }),
 
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
@@ -8239,6 +8248,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 SELECT 1 FROM orchestration_v2_projection_bots bot
                 WHERE bot.current_thread_id = t.thread_id AND bot.status <> 'retired'
               ) AS commander,
+              (
+                SELECT NULLIF(json_group_array(json(held.payload_json)), '[]')
+                FROM orchestration_v2_projection_bot_held_actions held
+                JOIN orchestration_v2_projection_bots held_bot ON held_bot.bot_id = held.bot_id
+                WHERE held_bot.current_thread_id = t.thread_id
+                  AND held_bot.status <> 'retired'
+                  AND held.status = 'pending'
+              ) AS held_actions,
               CASE
                 WHEN json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
                   AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
@@ -9076,6 +9093,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           runsById: runsByThreadId.get(ThreadId.make(row.thread_id)) ?? new Map(),
           itemCountByRunId: itemCountsByThreadId.get(ThreadId.make(row.thread_id)) ?? new Map(),
           commander: row.commander === 1,
+          heldActions:
+            row.held_actions === null
+              ? []
+              : (yield* decodeBotHeldActionList(row.held_actions)).toSorted(
+                  (left, right) =>
+                    DateTime.toEpochMillis(left.createdAt) -
+                    DateTime.toEpochMillis(right.createdAt),
+                ),
         } satisfies ShellThreadState;
       });
 

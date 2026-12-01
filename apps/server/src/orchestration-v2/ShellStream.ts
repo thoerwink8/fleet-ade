@@ -8,6 +8,7 @@ import type {
   OrchestrationV2ThreadShellSnapshot,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2StoredEvent,
+  BotId,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -531,6 +532,8 @@ export type ShellApplicationEvent =
   | {
       readonly sequence: number;
       readonly event: Pick<OrchestrationV2StoredEvent["event"], "threadId">;
+      /** Set on a held action's event: its card sits on the shell of the bot's current thread. */
+      readonly heldActionBotId?: BotId;
     };
 
 /** Focused subagents receive these updates through their thread subscription. */
@@ -571,8 +574,35 @@ export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellAp
         type: stored.type,
         sequence: stored.sequence,
       }
-    : { sequence: stored.sequence, event: { threadId: stored.event.threadId } };
+    : {
+        sequence: stored.sequence,
+        event: { threadId: stored.event.threadId },
+        ...(stored.event.type === "bot.action-held"
+          ? { heldActionBotId: stored.event.payload.botId }
+          : {}),
+      };
 }
+
+/**
+ * A held action's events sit on the thread it came from, but its card is on the shell of the
+ * thread the bot works on now. After a rotation those differ, so the current thread's shell is
+ * refreshed on the same sequence.
+ */
+export const withHeldActionShellRefreshes = Effect.fnUntraced(function* <
+  A extends ShellApplicationEvent,
+  E,
+>(events: ReadonlyArray<A>, currentThreadOf: (botId: BotId) => Effect.Effect<ThreadId | null, E>) {
+  const expanded: Array<ShellApplicationEvent> = [];
+  for (const stored of events) {
+    expanded.push(stored);
+    if ("aggregateKind" in stored || stored.heldActionBotId === undefined) continue;
+    const current = yield* currentThreadOf(stored.heldActionBotId);
+    if (current !== null && current !== stored.event.threadId) {
+      expanded.push({ sequence: stored.sequence, event: { threadId: current } });
+    }
+  }
+  return expanded;
+});
 
 export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
   events: ReadonlyArray<A>,

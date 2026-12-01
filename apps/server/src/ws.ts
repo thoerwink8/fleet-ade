@@ -88,6 +88,7 @@ import {
   PersistChatAttachmentsError,
   RpcClientId,
   ThreadId,
+  type BotId,
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
   WS_METHODS,
@@ -134,6 +135,7 @@ import {
   shouldPublishShellApplicationEvent,
   skipUnchangedThreadShells,
   toShellApplicationEvent,
+  withHeldActionShellRefreshes,
   type ShellApplicationEvent,
 } from "./orchestration-v2/ShellStream.ts";
 import { ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION } from "./orchestration-v2/ProjectionStore.ts";
@@ -1124,9 +1126,20 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       });
     });
 
+    const botCurrentThreadId = (botId: BotId) =>
+      sql<{ readonly current_thread_id: string }>`
+        SELECT current_thread_id FROM orchestration_v2_projection_bots
+        WHERE bot_id = ${botId} AND status <> 'retired'
+      `.pipe(
+        Effect.map((rows) =>
+          rows[0] === undefined ? null : ThreadId.make(rows[0].current_thread_id),
+        ),
+        Effect.orElseSucceed(() => null),
+      );
     const projectShellItems = Effect.fn("ws.orchestrationV2.projectShellItems")(function* (
-      events: ReadonlyArray<ShellApplicationEvent>,
+      stored: ReadonlyArray<ShellApplicationEvent>,
     ) {
+      const events = yield* withHeldActionShellRefreshes(stored, botCurrentThreadId);
       const coalesced = coalesceShellApplicationEvents(events);
       const threadIds = coalesced.flatMap((stored) =>
         "aggregateKind" in stored ? [] : [stored.event.threadId],
