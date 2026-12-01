@@ -1,4 +1,5 @@
 import {
+  FLEET_AWAITING_MACHINE_ID,
   FleetHeartbeatAccepts,
   type FleetClaimsError,
   type FleetTaskAssignment,
@@ -60,14 +61,22 @@ export interface ClaimRow {
 }
 
 /**
+ * The synthesized row key of a subtask nobody could take. It must never be a
+ * real environment id: the waiting row can then never collide with a reported
+ * one, and the tombstone after assignment removes exactly the waiting row.
+ */
+export const AWAITING_MACHINE_HOLDER = FLEET_AWAITING_MACHINE_ID;
+
+/**
  * The environment whose synthesized board row a new attempt of `row` replaces,
  * if the board shows one: the rows `FleetSummary` synthesizes are exactly an
- * unpicked assignment and a failed or interrupted one.
+ * unpicked assignment and a failed or interrupted one. A row nobody could take
+ * is keyed by `AWAITING_MACHINE_HOLDER`, not by any machine.
  */
 export const synthesizedHolder = (row: ClaimRow): string | undefined =>
   row.claimed_by === REDISPATCH_HOLDER &&
   (row.picked_up === 0 || row.task_status === "failed" || row.task_status === "interrupted")
-    ? (row.holder_environment ?? undefined)
+    ? (row.holder_environment ?? AWAITING_MACHINE_HOLDER)
     : undefined;
 
 /**

@@ -16,8 +16,19 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as FleetTaskControl from "../../../ledger/FleetTaskControl.ts";
 
-/** Registers one subtask under an existing parent task and dispatches its first attempt. */
+/** Every tool of this toolkit reaches one FleetTaskControl method, which owns the fleet ledger. */
 
+const controlDependencies = [
+  SqlClient.SqlClient,
+  FleetClaims.FleetClaims,
+  CoordinatorTerm.CoordinatorTerm,
+  ServerEnvironment.ServerEnvironmentIdentity,
+  ThreadManagementService.ThreadManagementService,
+  FleetTaskControl.FleetTaskControl,
+  McpInvocationContext.McpInvocationContext,
+];
+
+/** Registers one subtask under an existing parent task and dispatches its first attempt. */
 const FleetTaskCreateTool = Tool.make("fleet_task_create", {
   description:
     "Registers one subtask under an existing parent task and dispatches its first attempt. " +
@@ -31,31 +42,12 @@ const FleetTaskCreateTool = Tool.make("fleet_task_create", {
   success: FleetTaskCreateResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies: [
-    SqlClient.SqlClient,
-    FleetClaims.FleetClaims,
-    CoordinatorTerm.CoordinatorTerm,
-    ServerEnvironment.ServerEnvironmentIdentity,
-    ThreadManagementService.ThreadManagementService,
-    McpInvocationContext.McpInvocationContext,
-  ],
+  dependencies: controlDependencies,
 })
   .annotate(Tool.Title, "Create fleet subtask")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
-
-/** Cancels one subtask; a repeat with the same expectedAttempt answers `already`. */
-
-const controlDependencies = [
-  SqlClient.SqlClient,
-  FleetClaims.FleetClaims,
-  CoordinatorTerm.CoordinatorTerm,
-  ServerEnvironment.ServerEnvironmentIdentity,
-  ThreadManagementService.ThreadManagementService,
-  FleetTaskControl.FleetTaskControl,
-  McpInvocationContext.McpInvocationContext,
-];
 
 const FleetTaskStopTool = Tool.make("fleet_task_stop", {
   description:
