@@ -13,6 +13,8 @@ import { assert, beforeAll, describe, it } from "@effect/vitest";
 import { buildBotPreambleSections } from "@t3tools/provider-core/server/botPreamble";
 import {
   CheckpointId,
+  BotId,
+  CommandId,
   EnvironmentId,
   MessageId,
   type ModelSelection,
@@ -58,6 +60,14 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
+import * as ServerBotActionGuard from "../../bot/BotActionGuard.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ProjectionStore from "../ProjectionStore.ts";
+import * as Orchestrator from "../Orchestrator.ts";
+import * as EffectOutbox from "../EffectOutbox.ts";
+import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
@@ -104,7 +114,7 @@ const layerHost = TestProviderHost.layer().pipe(
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
-const layerTest = Layer.mergeAll(
+const layerBase = Layer.mergeAll(
   DocumentText.layer.pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   NodeServices.layer,
   NodeCrypto.layer,
@@ -112,6 +122,27 @@ const layerTest = Layer.mergeAll(
   McpProviderSessions.layer,
   layerHost,
 );
+const layerTest = Layer.mergeAll(layerBase, BotActionGuard.layerLinkAllowAll);
+const guardFixtureInstanceId = ProviderInstanceId.make("acp-bot-guard");
+const guardFixtureAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+  instanceId: guardFixtureInstanceId,
+  driver: ProviderDriverKind.make("acp-test"),
+  getCapabilities: () => Effect.succeed(AcpProviderCapabilitiesV2),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: () => Effect.die("No provider process needed for the guard fixture"),
+};
+const guardDatabase = SqlitePersistence.layerMemory;
+const guardPersistence = Layer.mergeAll(
+  guardDatabase,
+  ProjectionStore.layer.pipe(Layer.provide(guardDatabase)),
+  EffectOutbox.layer.pipe(Layer.provide(guardDatabase)),
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "acp-bot-guard" },
+    ProviderAdapterRegistry.layerFromAdapters([guardFixtureAdapter]),
+    { databaseLayer: guardDatabase, runEffectWorker: false },
+  ),
+);
+const layerRealGuard = ServerBotActionGuard.layer.pipe(Layer.provideMerge(guardPersistence));
 // Node spends ~0.5s loading the agent scripts' TypeScript module graph on every spawn;
 // a bundle built once per file starts in ~0.15s. Tests still talk to a real subprocess.
 const bundledAgents = Deferred.makeUnsafe<{
@@ -1038,6 +1069,407 @@ const optionValues = (question: OrchestrationV2UserInputQuestion | undefined) =>
 
 describe("AcpAdapterV2", () => {
   beforeAll(() => bundleAgents);
+
+  it.live.each([
+    { route: "terminal", guard: "hold", expected: "bot-held:", sandbox: "dangerFullAccess" },
+    // The guard answers before the sandbox policy, so a bot's denied command is still held.
+    { route: "terminal", guard: "hold", expected: "bot-held:", sandbox: "readOnly" },
+    { route: "permission", guard: "hold", expected: "bot-held:", sandbox: "dangerFullAccess" },
+    {
+      route: "terminal",
+      guard: "error",
+      expected: "the bot guard could not decide",
+      sandbox: "dangerFullAccess",
+    },
+    {
+      route: "terminal",
+      guard: "missing",
+      expected: "its bot guard is not ready yet",
+      sandbox: "dangerFullAccess",
+    },
+    {
+      route: "permission",
+      guard: "error",
+      expected: "the bot guard could not decide",
+      sandbox: "dangerFullAccess",
+    },
+    {
+      route: "permission",
+      guard: "missing",
+      expected: "its bot guard is not ready yet",
+      sandbox: "dangerFullAccess",
+    },
+    {
+      route: "permission",
+      guard: "defect",
+      expected: "the bot guard could not decide",
+      sandbox: "dangerFullAccess",
+    },
+    { route: "permission", guard: "allow", expected: undefined, sandbox: "dangerFullAccess" },
+    // The session was opened for another thread; the action belongs to the thread it runs for.
+    {
+      route: "permission",
+      guard: "allow",
+      expected: undefined,
+      sandbox: "dangerFullAccess",
+      openedFor: "acp-bot-guard-opener",
+    },
+  ] as const)(
+    "checks bot actions at $route with guard $guard",
+    ({ route, guard, expected, sandbox, ...row }) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("acp-bot-guard-thread");
+        const instanceId = ProviderInstanceId.make("acp-bot-guard");
+        const modelSelection = { instanceId, model: "default" };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+          sandboxPolicy: { type: sandbox },
+        });
+        const calls: Array<BotActionGuard.BotActionGuardInput> = [];
+        const link = yield* BotActionGuard.BotActionGuardLink;
+        const botId = BotId.make("bot:mark-acp-bot-guard");
+        if (guard === "hold") {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create-acp-bot-guard"),
+            threadId,
+            projectId: ProjectId.make("project:acp-bot-guard"),
+            title: "ACP bot guard",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.commander.mark",
+            commandId: CommandId.make("mark-acp-bot-guard"),
+            threadId,
+          });
+          const realGuard = yield* BotActionGuard.BotActionGuard;
+          yield* link.install({
+            ...realGuard,
+            check: (input) => {
+              calls.push(input);
+              return realGuard.check(input);
+            },
+          });
+        }
+        if (guard !== "missing" && guard !== "hold") {
+          yield* link.install({
+            check: (input) => {
+              calls.push(input);
+              if (guard === "defect") return Effect.die(new Error("guard defect"));
+              if (guard === "error") {
+                return Effect.fail(
+                  new BotActionGuard.BotActionGuardError({ threadId, cause: "offline" }),
+                );
+              }
+              return Effect.succeed({ decision: "allow" });
+            },
+            ownership: () => Effect.succeed({ kind: "bot" }),
+          });
+        }
+        type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
+        const handlers = {
+          terminal: yield* Deferred.make<Parameters<Runtime["handleCreateTerminal"]>[0]>(),
+          permission: yield* Deferred.make<Parameters<Runtime["handleRequestPermission"]>[0]>(),
+          prompt: yield* Deferred.make<void>(),
+        };
+        const spawn = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const launches: Array<string> = [];
+        const childProcessSpawner = ChildProcessSpawner.make((command) => {
+          if (command._tag === "StandardCommand") launches.push(command.command);
+          if (command._tag === "StandardCommand" && command.command === "git") {
+            return Effect.die("The forbidden terminal command reached the process spawner");
+          }
+          return spawn.spawn(command);
+        });
+        let policyCalls = 0;
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          clientTerminals: {},
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            permissionDisposition: () => {
+              policyCalls++;
+              return "allow";
+            },
+            makeRuntime: makeMockRuntime({
+              childProcessSpawner,
+              mockAgentPath: yield* bundledMockAgentPath,
+              wrapRuntime: (runtime) => ({
+                ...runtime,
+                handleCreateTerminal: (handler) =>
+                  Deferred.succeed(handlers.terminal, handler).pipe(
+                    Effect.andThen(runtime.handleCreateTerminal(handler)),
+                  ),
+                handleRequestPermission: (handler) =>
+                  Deferred.succeed(handlers.permission, handler).pipe(
+                    Effect.andThen(runtime.handleRequestPermission(handler)),
+                  ),
+                prompt: () =>
+                  Deferred.succeed(handlers.prompt, undefined).pipe(Effect.andThen(Effect.never)),
+              }),
+            }),
+          },
+        }).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
+        );
+        const session = yield* adapter.openSession({
+          threadId: "openedFor" in row ? ThreadId.make(row.openedFor) : threadId,
+          modelSelection,
+          runtimePolicy,
+          providerSessionId: ProviderSessionId.make("acp-guard-session"),
+        });
+        if (route === "permission") {
+          const providerThread = yield* session.ensureThread({
+            threadId,
+            modelSelection,
+            runtimePolicy,
+          });
+          yield* session
+            .startTurn(
+              makeTurnInput({
+                threadId,
+                providerThread,
+                instanceId,
+                runtimePolicy,
+                now: yield* DateTime.now,
+              }),
+            )
+            .pipe(Effect.forkScoped);
+          yield* Deferred.await(handlers.prompt);
+        }
+        const command = "git push --force";
+        const result =
+          route === "terminal"
+            ? yield* Effect.result(
+                (yield* Deferred.await(handlers.terminal))(
+                  { sessionId: "mock-session-1", command: "git", args: ["push", "--force"] },
+                  { requestId: "guard-terminal", method: "terminal/create" },
+                ),
+              )
+            : yield* Effect.result(
+                (yield* Deferred.await(handlers.permission))(
+                  {
+                    sessionId: "mock-session-1",
+                    toolCall: {
+                      toolCallId: "guard-execute",
+                      title: `Execute \`${command}\``,
+                      kind: "execute",
+                      rawInput: { variant: "Bash", command },
+                    },
+                    options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+                  },
+                  { requestId: "guard-permission", method: "session/request_permission" },
+                ),
+              );
+        if (expected !== undefined) {
+          assert.equal(result._tag, "Failure");
+          if (result._tag === "Failure") {
+            assert.equal(result.failure._tag, "AcpRequestError");
+            assert.include(
+              result.failure._tag === "AcpRequestError" ? result.failure.errorMessage : "",
+              expected,
+            );
+          }
+          assert.equal(policyCalls, 0);
+        } else {
+          assert.deepEqual(result._tag === "Success" ? result.success : result, {
+            outcome: { outcome: "selected", optionId: "allow-once" },
+          });
+          assert.equal(policyCalls, 1);
+        }
+        assert.deepEqual(
+          calls,
+          guard === "missing" ? [] : [{ threadId, action: { kind: "shell", command } }],
+        );
+        assert.notInclude(launches, "git");
+        if (guard === "hold") {
+          const rows = yield* (yield* ProjectionStore.ProjectionStoreV2).listBotHeldActions({
+            botId,
+          });
+          assert.lengthOf(rows, 1);
+          assert.equal(rows[0]?.status, "pending");
+          if (result._tag === "Failure" && result.failure._tag === "AcpRequestError")
+            assert.include(result.failure.errorMessage, rows[0]!.id);
+        }
+      }).pipe(Effect.provide(Layer.mergeAll(layerBase, layerRealGuard, BotActionGuard.layerLink))),
+  );
+  it.live.each([
+    { server: "t3-code", source: "dynamic" },
+    { server: "t3-code", source: "project" },
+    { server: "github", source: "user" },
+  ])("checks MCP server $server from $source", ({ server, source }) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("acp-mcp-guard-thread");
+      const calls: Array<BotActionGuard.BotActionGuardInput> = [];
+      const link = yield* BotActionGuard.BotActionGuardLink;
+      yield* link.install({
+        check: (input) => {
+          calls.push(input);
+          return Effect.succeed({
+            decision: "hold",
+            heldActionId: "held:mcp",
+            message: "held action id: held:mcp",
+          });
+        },
+        ownership: () => Effect.succeed({ kind: "bot" }),
+      });
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("acp-mcp-guard"),
+        threadId,
+        providerSessionId: "acp-mcp-guard",
+        providerInstanceId: ProviderInstanceId.make("acp-mcp-guard"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer guard",
+      });
+      type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      const permission = yield* Deferred.make<Parameters<Runtime["handleRequestPermission"]>[0]>();
+      const prompt = yield* Deferred.make<void>();
+      const instanceId = ProviderInstanceId.make("acp-mcp-guard");
+      const modelSelection = { instanceId, model: "default" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+        sandboxPolicy: { type: "dangerFullAccess" },
+      });
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              handleRequestPermission: (handler) =>
+                Deferred.succeed(permission, handler).pipe(
+                  Effect.andThen(runtime.handleRequestPermission(handler)),
+                ),
+              prompt: () => Deferred.succeed(prompt, undefined).pipe(Effect.andThen(Effect.never)),
+            }),
+          }),
+        },
+      });
+      const session = yield* adapter.openSession({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        providerSessionId: ProviderSessionId.make("acp-mcp-guard"),
+      });
+      const providerThread = yield* session.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      yield* session
+        .startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now: yield* DateTime.now,
+          }),
+        )
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(prompt);
+      const result = yield* Effect.result(
+        (yield* Deferred.await(permission))(
+          {
+            sessionId: "mock-session-1",
+            toolCall: {
+              toolCallId: "mcp-call",
+              title: `${server}.delete`,
+              kind: "other",
+              rawInput: { server, tool: "delete" },
+              _meta: { is_mcp_tool_call: true, mcp_server: { name: server, source } },
+            },
+            options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+          },
+          { requestId: "mcp-permission", method: "session/request_permission" },
+        ),
+      );
+      assert.equal(result._tag, "Failure");
+      if (result._tag === "Failure")
+        assert.include(
+          result.failure._tag === "AcpRequestError" ? result.failure.errorMessage : "",
+          "held action id: held:mcp",
+        );
+      assert.deepEqual(calls, [{ threadId, action: { kind: "mcp", server, tool: "delete" } }]);
+    }).pipe(Effect.provide(Layer.mergeAll(layerBase, BotActionGuard.layerLink))),
+  );
+
+  it.live("launches a replacement runtime with the bot launch policy", () =>
+    Effect.gen(function* () {
+      const link = yield* BotActionGuard.BotActionGuardLink;
+      yield* link.install({
+        check: () => Effect.succeed({ decision: "allow" }),
+        ownership: () => Effect.succeed({ kind: "bot" }),
+      });
+      const instanceId = ProviderInstanceId.make("acp-bot-replacement");
+      const threadId = ThreadId.make("acp-bot-replacement");
+      const modelSelection = { instanceId, model: "default" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const launches: Array<string> = [];
+      const makeRuntime = makeMockRuntime({
+        childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+        mockAgentPath: yield* bundledMockAgentPath,
+      });
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          botLaunchPolicy: (policy, ownership) =>
+            Effect.succeed(
+              ownership.kind === "bot"
+                ? ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                    ...policy,
+                    runtimeMode: "approval-required",
+                  })
+                : policy,
+            ),
+          makeRuntime: (runtimeInput) =>
+            Effect.sync(() => {
+              launches.push(runtimeInput.runtimePolicy.runtimeMode);
+            }).pipe(Effect.andThen(makeRuntime(runtimeInput))),
+        },
+      });
+      const session = yield* adapter.openSession({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        providerSessionId: ProviderSessionId.make("acp-bot-replacement"),
+      });
+      assert.deepEqual(launches, ["approval-required"]);
+      yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+      yield* session.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        forceNewNativeThread: true,
+      });
+      assert.deepEqual(launches, ["approval-required", "approval-required"]);
+    }).pipe(Effect.provide(Layer.mergeAll(layerBase, BotActionGuard.layerLink))),
+  );
 
   it.live("keeps a completed tool's status when its linked ACP terminal streams output", () =>
     Effect.gen(function* () {

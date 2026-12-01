@@ -18,6 +18,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 
 import { isCommandMissingCause } from "@t3tools/provider-core/server/snapshotProbe";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { botPreamblePromptText } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
@@ -289,6 +290,14 @@ export function makeAntigravityAcpAdapterFlavor(
       });
     }),
     sessionModeForPolicy: (policy) => antigravityPermissionMode(policy.runtimeMode),
+    botLaunchPolicy: Effect.fn("AntigravityAdapter.botLaunchPolicy")(function* (policy, ownership) {
+      return ownership.kind === "plain"
+        ? policy
+        : ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            ...policy,
+            runtimeMode: "approval-required",
+          });
+    }),
     runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,
     clientFileSystem: {
       readTextFile: (request, cwd) =>

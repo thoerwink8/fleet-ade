@@ -22,6 +22,22 @@ it.effect("a link with no guard installed fails the check", () =>
   }).pipe(Effect.provide(BotActionGuard.layerLink)),
 );
 
+it.effect("a link with no guard installed cannot say who owns a thread", () =>
+  Effect.gen(function* () {
+    const link = yield* BotActionGuard.BotActionGuardLink;
+    const error = yield* Effect.flip(link.ownership(threadId));
+    assert.isTrue(BotActionGuard.isGuardNotInstalled(error));
+  }).pipe(Effect.provide(BotActionGuard.layerLink)),
+);
+
+it.effect("the allow-all link reports a plain thread and allows the action", () =>
+  Effect.gen(function* () {
+    const link = yield* BotActionGuard.BotActionGuardLink;
+    assert.deepEqual(yield* link.ownership(threadId), { kind: "plain" });
+    assert.deepEqual(yield* link.check(input), { decision: "allow" });
+  }).pipe(Effect.provide(BotActionGuard.layerLinkAllowAll)),
+);
+
 it.effect("a link asks the guard installed into it", () =>
   Effect.gen(function* () {
     const link = yield* BotActionGuard.BotActionGuardLink;
@@ -35,6 +51,7 @@ it.effect("a link asks the guard installed into it", () =>
           message: "held",
         });
       },
+      ownership: () => Effect.succeed({ kind: "bot" }),
     });
     const verdict = yield* link.check(input);
     assert.deepEqual(verdict, { decision: "hold", heldActionId: "held:1", message: "held" });
