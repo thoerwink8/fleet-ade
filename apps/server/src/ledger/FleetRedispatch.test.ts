@@ -334,6 +334,29 @@ it.effect("expired unpicked assignment remains visible until redispatched", () =
   ),
 );
 
+it.effect.each(["diverged", "unreadable", undefined] as const)(
+  "pickup failure %s appears in coordinator snapshot",
+  (pickupFailure) =>
+    withLedger(({ claims, redispatch, summary, sql }) =>
+      Effect.gen(function* () {
+        yield* seedFamily(claims, ["child-dead"]);
+        yield* expireLease(sql, "child-dead");
+        assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+        const current = yield* snapshotOf(sql, "child-dead");
+        const result = yield* claims.reportStatus(caller("machine-b"), {
+          ...statusInput("child-dead", "failed", current.attempt, current.fencing ?? ""),
+          ...(pickupFailure === undefined ? {} : { pickupFailure }),
+        });
+        assert.strictEqual(result.outcome, "recorded");
+        const pages = yield* Stream.runCollect((yield* summary.subscribe({})).pipe(Stream.take(1)));
+        const snapshot = pages[0];
+        if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+        const row = snapshot.rows.find((item) => item.taskId === "child-dead");
+        assert.strictEqual(row?.taskStatus, "failed");
+        assert.strictEqual(row?.staleReason, pickupFailure);
+      }),
+    ),
+);
 it.effect("决策 tick：写入过期（快照后被别的写入方改过）的行不记变更，只记真正派出的那一行", () =>
   withLedger(({ claims, redispatch, summary, sql }) =>
     Effect.gen(function* () {

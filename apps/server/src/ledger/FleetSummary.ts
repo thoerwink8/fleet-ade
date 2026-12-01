@@ -189,6 +189,7 @@ interface PendingAssignment {
   readonly task_status: FleetTaskStatus;
   readonly attempt: number;
   readonly lease_until: string;
+  readonly pickup_failure: string | null;
   readonly spec_title: string | null;
 }
 
@@ -209,7 +210,11 @@ const synthesizeRow = (
   lastProgress: "",
   updatedAt: now,
   stale: assignment.lease_until <= now,
-  ...(assignment.lease_until <= now ? { staleReason: "missed pickup" } : {}),
+  ...(assignment.pickup_failure !== null
+    ? { staleReason: assignment.pickup_failure }
+    : assignment.lease_until <= now
+      ? { staleReason: "missed pickup" }
+      : {}),
   revision,
   attempt: assignment.attempt,
   taskStatus: assignment.task_status,
@@ -303,7 +308,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
     summary.row_id, summary.environment_id, summary.kind, summary.repo, summary.issue,
     summary.task_id, summary.thread_id, summary.title, summary.phase, summary.reason,
     summary.needs_you, summary.last_progress, summary.branch, summary.commit_sha,
-    summary.updated_at, summary.stale, summary.stale_reason, summary.revision,
+    summary.updated_at, summary.stale, COALESCE(claim.pickup_failure, summary.stale_reason) AS stale_reason, summary.revision,
     CASE WHEN claim.parent_task_id IS NOT NULL THEN COALESCE(summary.attempt, claim.attempt)
       ELSE summary.attempt END AS attempt,
     CASE WHEN claim.parent_task_id IS NOT NULL THEN claim.task_status END AS task_status,
@@ -343,11 +348,12 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   const pendingAssignments = (sql: SqlClient.SqlClient, key?: FleetClaimKey) =>
     sql<PendingAssignment>`
       SELECT claim.holder_environment, claim.repo, claim.issue, claim.task_id,
-        claim.parent_task_id, claim.task_status, claim.attempt, claim.lease_until, spec.title AS spec_title
+        claim.parent_task_id, claim.task_status, claim.attempt, claim.lease_until, claim.pickup_failure, spec.title AS spec_title
       FROM node_claims AS claim
       LEFT JOIN fleet_task_specs AS spec
         ON spec.repo = claim.repo AND spec.issue = claim.issue AND spec.task_id = claim.task_id
-      WHERE claim.claimed_by = ${FleetTasks.REDISPATCH_HOLDER} AND claim.picked_up = 0
+      WHERE claim.claimed_by = ${FleetTasks.REDISPATCH_HOLDER}
+        AND (claim.picked_up = 0 OR claim.task_status IN ('failed', 'interrupted'))
         AND claim.state = 'running'
         AND claim.holder_environment IS NOT NULL AND claim.parent_task_id IS NOT NULL
         AND (${key?.repo ?? null} IS NULL OR claim.repo = ${key?.repo ?? null})

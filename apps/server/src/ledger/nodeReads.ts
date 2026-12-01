@@ -263,6 +263,7 @@ export const migrate = Effect.gen(function* () {
           parent_task_id TEXT,
           task_status TEXT NOT NULL DEFAULT 'working',
           picked_up INTEGER NOT NULL DEFAULT 0,
+          pickup_failure TEXT,
           PRIMARY KEY (repo, issue, task_id)
         )
       `;
@@ -337,6 +338,9 @@ export const migrate = Effect.gen(function* () {
         // it, and before this column nothing could pick those up.
         if (!migrated.some((column) => column.name === "picked_up")) {
           yield* sql`ALTER TABLE node_claims ADD COLUMN picked_up INTEGER NOT NULL DEFAULT 0`;
+        }
+        if (!migrated.some((column) => column.name === "pickup_failure")) {
+          yield* sql`ALTER TABLE node_claims ADD COLUMN pickup_failure TEXT`;
         }
       }
     }),

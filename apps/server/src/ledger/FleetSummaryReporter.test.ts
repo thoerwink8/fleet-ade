@@ -2486,12 +2486,14 @@ it.effect("reportStatus sends the status of the tracked task entry over the link
         threadId,
         EnvironmentId.make("coordinator"),
         "failed",
+        "diverged",
       );
       expect(outcome).toBe("recorded");
       expect((yield* Ref.get(fixture.calls)).at(-1)?.arguments).toMatchObject({
         status: "failed",
         attempt: 2,
         fencing: "fence-2",
+        pickupFailure: "diverged",
       });
       expect(
         yield* reporter.reportStatus(

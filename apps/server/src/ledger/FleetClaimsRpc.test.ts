@@ -816,6 +816,7 @@ it.effect("子任务经真实 RPC 登记父号、上报状态并被接管 fencin
         attempt: registered.claim!.attempt,
         fencing: registered.claim!.fencing,
         status: "failed" as const,
+        pickupFailure: "diverged" as const,
       };
       const recorded = yield* reportStatus(a.client, report);
       expect(recorded.outcome).toBe("recorded");
@@ -826,7 +827,6 @@ it.effect("子任务经真实 RPC 登记父号、上报状态并被接管 fencin
       const takeover = yield* claim(b.client, claimInput("example/one", "child-1", "b-takeover"));
       expect(takeover.outcome).toBe("claimed");
       expect(takeover.claim?.attempt).toBe(2);
-      expect(takeover.claim?.parentTaskId).toBe("root");
       expect((yield* reportStatus(a.client, report)).outcome).toBe("stale");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),

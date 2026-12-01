@@ -74,6 +74,7 @@ export const FleetClaimStatusInput = Schema.Struct({
   attempt: Schema.Int.check(Schema.isGreaterThan(0)),
   fencing: TrimmedNonEmptyString,
   status: FleetTaskStatus,
+  pickupFailure: Schema.optionalKey(Schema.Literals(["diverged", "unreadable"])),
 });
 export type FleetClaimStatusInput = typeof FleetClaimStatusInput.Type;
 

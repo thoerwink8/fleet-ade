@@ -195,6 +195,11 @@ const make = Effect.gen(function* () {
       threadIdFor(row),
       EnvironmentId.make(row.coordinator),
       status,
+      reason === "读不到远端"
+        ? "unreadable"
+        : reason === "这台电脑上的分支和远端分叉"
+          ? "diverged"
+          : undefined,
     );
     if (outcome === "untracked") return;
     if (outcome === "recorded") yield* reporter.untrack(threadIdFor(row));

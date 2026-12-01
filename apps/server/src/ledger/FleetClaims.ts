@@ -279,7 +279,7 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
               claim_idempotency_key = excluded.claim_idempotency_key,
               renew_idempotency_key = NULL, renew_lease_until = NULL, release_idempotency_key = NULL,
               parent_task_id = COALESCE(node_claims.parent_task_id, excluded.parent_task_id),
-              task_status = 'working'
+              task_status = 'working', pickup_failure = NULL
           `;
           return {
             outcome: "claimed" as const,
@@ -416,7 +416,7 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
             return { outcome: "stale" as const, claim: null };
           }
           yield* sql`
-            UPDATE node_claims SET task_status = ${input.status}
+            UPDATE node_claims SET task_status = ${input.status}, pickup_failure = ${input.pickupFailure ?? null}
             WHERE repo = ${repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
               AND attempt = ${input.attempt} AND fencing = ${input.fencing} AND state = 'running'
               AND ((holder_environment = claimed_by AND claimed_by = ${caller.sessionId})

@@ -80,7 +80,7 @@ export const writeAssignmentAttempt = Effect.fn("FleetTasks.writeAssignmentAttem
       fencing = ${String(attempt)}, attempt = ${attempt},
       claim_idempotency_key = ${`redispatch\n${row.repo}\n${row.issue}\n${row.task_id}\n${row.attempt}`},
       renew_idempotency_key = NULL, renew_lease_until = NULL,
-      release_idempotency_key = NULL, task_status = 'working', picked_up = 0
+      release_idempotency_key = NULL, task_status = 'working', picked_up = 0, pickup_failure = NULL
     WHERE repo = ${row.repo} AND issue = ${row.issue} AND task_id = ${row.task_id}
       AND attempt = ${row.attempt} AND state IS ${row.state}
       AND claimed_by = ${row.claimed_by}

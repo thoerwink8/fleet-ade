@@ -181,10 +181,21 @@ const reporterLayer = (
       }),
     subtaskLeases: () => Effect.sync(() => [...leases.values()]),
     trackAdhoc: () => Effect.void,
-    reportStatus: (id: ThreadId, coordinator: EnvironmentId, status: FleetTaskStatus) =>
+    reportStatus: (
+      id: ThreadId,
+      coordinator: EnvironmentId,
+      status: FleetTaskStatus,
+      reason?: string,
+    ) =>
       Effect.gen(function* () {
         if (script?.onReport !== undefined) yield* script.onReport();
-        events.push({ kind: "report", threadId: id, status, coordinator });
+        events.push({
+          kind: "report",
+          threadId: id,
+          status,
+          coordinator,
+          ...(reason === undefined ? {} : { reason }),
+        });
         const outcome = outcomes?.shift() ?? "recorded";
         if (outcome === "transport-failure") {
           return yield* new OrchestratorMcpFailure({
@@ -579,7 +590,13 @@ it.effect("a diverged worktree reports interrupted and is never picked up again"
       const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
       yield* executor.poll();
       expect(events.filter((event) => event.kind === "report")).toEqual([
-        { kind: "report", threadId, coordinator: "coordinator", status: "interrupted" },
+        {
+          kind: "report",
+          threadId,
+          coordinator: "coordinator",
+          status: "interrupted",
+          reason: "diverged",
+        },
       ]);
       expect(events.filter((event) => event.kind === "open" || event.kind === "worktree")).toEqual(
         [],
@@ -615,7 +632,13 @@ it.effect("unreadable remote is retried twice and failed on the third attempt", 
       }
       yield* executor.poll();
       expect(events.filter((event) => event.kind === "report")).toEqual([
-        { kind: "report", threadId, coordinator: "coordinator", status: "failed" },
+        {
+          kind: "report",
+          threadId,
+          coordinator: "coordinator",
+          status: "failed",
+          reason: "unreadable",
+        },
       ]);
       expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({
         phase: "stopped",
@@ -648,7 +671,13 @@ it.effect("a non-zero ls-remote exit is retried twice and failed on the third at
       }
       yield* executor.poll();
       expect(events.filter((event) => event.kind === "report")).toEqual([
-        { kind: "report", threadId, coordinator: "coordinator", status: "failed" },
+        {
+          kind: "report",
+          threadId,
+          coordinator: "coordinator",
+          status: "failed",
+          reason: "unreadable",
+        },
       ]);
       expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({
         phase: "stopped",
@@ -764,8 +793,20 @@ it.effect("a failed status transport is retried without another pickup try", () 
       fake.unreadable.clear();
       yield* executor.poll();
       expect(events.filter((event) => event.kind === "report")).toEqual([
-        { kind: "report", threadId, coordinator: "coordinator", status: "failed" },
-        { kind: "report", threadId, coordinator: "coordinator", status: "failed" },
+        {
+          kind: "report",
+          threadId,
+          coordinator: "coordinator",
+          status: "failed",
+          reason: "unreadable",
+        },
+        {
+          kind: "report",
+          threadId,
+          coordinator: "coordinator",
+          status: "failed",
+          reason: "unreadable",
+        },
       ]);
       expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({ phase: "stopped", tries: 3 });
       expect(events.filter((event) => event.kind === "open")).toEqual([]);
@@ -809,7 +850,13 @@ it.effect(
         const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
         yield* executor.poll();
         expect(events.filter((event) => event.kind === "report")).toEqual([
-          { kind: "report", threadId, coordinator: "coordinator", status: "interrupted" },
+          {
+            kind: "report",
+            threadId,
+            coordinator: "coordinator",
+            status: "interrupted",
+            reason: "diverged",
+          },
         ]);
         expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({
           attempt: 3,
@@ -1365,7 +1412,13 @@ it.effect("a lost lease leaves a row that is reporting its terminal status to th
       const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
       yield* executor.poll();
       expect(events.filter((event) => event.kind === "report")).toEqual([
-        { kind: "report", threadId, coordinator: "coordinator", status: "failed" },
+        {
+          kind: "report",
+          threadId,
+          coordinator: "coordinator",
+          status: "failed",
+          reason: "unreadable",
+        },
       ]);
       expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({
         phase: "stopped",
