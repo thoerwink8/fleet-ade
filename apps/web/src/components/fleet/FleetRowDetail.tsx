@@ -99,7 +99,9 @@ export function FleetRowDetail({
           (action) => action.kind !== "open-session" || machineConnected,
         );
   const disabledReasons = actions.flatMap((action) =>
-    action.enabled || action.disabledReason === undefined ? [] : [action.disabledReason],
+    action.enabled || action.disabledReason === undefined || action.disabledReason === action.label
+      ? []
+      : [action.disabledReason],
   );
 
   return (
@@ -152,7 +154,8 @@ export function FleetRowDetail({
                   ) : null}
                 </div>
               ) : null}
-              {staleText !== null && !(isSubtask && state?.reason) ? (
+              {staleText !== null &&
+              !(isSubtask && (state?.reason || state?.badge !== "出错了")) ? (
                 <p className="text-prose text-warning">{staleText}</p>
               ) : null}
               <section aria-label="最新进展" className="rounded-lg border bg-card p-3">

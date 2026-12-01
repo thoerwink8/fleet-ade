@@ -64,7 +64,7 @@ export const FleetBoardRow = memo(function FleetBoardRow({
   const state = fleetTaskStateText(row, signals);
   const isSubtask = row.parentTaskId !== undefined;
   const reasonText = isSubtask
-    ? (state.reason ?? staleText ?? "")
+    ? (state.reason ?? (state.badge === "出错了" ? staleText : null) ?? "")
     : staleText !== null
       ? staleText
       : row.needsYou || row.phase === "stuck"
