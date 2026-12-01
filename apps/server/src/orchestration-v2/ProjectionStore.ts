@@ -575,6 +575,10 @@ export interface ProjectionStoreV2Shape {
   readonly getBot: (
     botId: BotId,
   ) => Effect.Effect<OrchestrationV2Bot | null, ProjectionStoreV2Error>;
+  /** The active bot whose current thread this is. Paused and retired bots are absent. */
+  readonly getActiveBotByThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<OrchestrationV2Bot | null, ProjectionStoreV2Error>;
   readonly getThreadTrash: (
     threadId: ThreadId,
   ) => Effect.Effect<ProjectionThreadTrash | null, ProjectionStoreV2Error>;
@@ -9397,6 +9401,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       return row === undefined ? null : yield* decodeBotPayload(row.payload_json);
     }, Effect.mapError(shellSnapshotReadError));
 
+    const getActiveBotByThread: ProjectionStoreV2Shape["getActiveBotByThread"] = Effect.fn(
+      "ProjectionStore.getActiveBotByThread",
+    )(function* (threadId) {
+      const rows = yield* sql<PayloadRow>`
+          SELECT payload_json
+          FROM orchestration_v2_projection_bots
+          WHERE current_thread_id = ${threadId} AND status = 'active'
+        `;
+      const row = rows[0];
+      if (row === undefined) return null;
+      const bot = yield* decodeBotPayload(row.payload_json);
+      return bot.status === "active" ? bot : null;
+    }, Effect.mapError(shellSnapshotReadError));
+
     const getThreadTrashCascade: ProjectionStoreV2Shape["getThreadTrashCascade"] = Effect.fn(
       "ProjectionStore.getThreadTrashCascade",
     )(function* (cascadeRootId) {
@@ -9735,6 +9753,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       countThreads: readOnReader(countThreads),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       getBot: readOnReader(getBot),
+      getActiveBotByThread: readOnReader(getActiveBotByThread),
       getThreadTrash: readOnReader(getThreadTrash),
       getThreadTrashCascade: readOnReader(getThreadTrashCascade),
       isThreadInTrash: readOnReader(isThreadInTrash),

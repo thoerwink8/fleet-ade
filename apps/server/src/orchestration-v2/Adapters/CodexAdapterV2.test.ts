@@ -1,3 +1,7 @@
+import {
+  buildBotPreambleSections,
+  CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+} from "@t3tools/provider-core/server/botPreamble";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
@@ -190,6 +194,56 @@ describe("CodexAdapterV2 runtime policy", () => {
           }
         }
       }),
+  );
+
+  it.effect("splits a bot preamble into additionalContext without requiring T3 MCP", () =>
+    Effect.gen(function* () {
+      const base = {
+        nativeThreadId: "native-bot-preamble",
+        codexInput: [{ type: "text" as const, text: "Check in" }],
+        runtimePolicy: {
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+          cwd: null,
+        },
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4",
+        },
+      };
+      const plain = yield* CodexAdapterV2.buildCodexTurnStartParams(base);
+      assert.deepEqual(yield* CodexAdapterV2.buildCodexTurnStartParams({ ...base }), plain);
+      assert.isUndefined(plain.additionalContext);
+
+      const sections = buildBotPreambleSections({
+        toolsText: "",
+        soul: "Keep the gate closed.",
+        name: "Herald",
+        memory: "remember this",
+        rules: `Do not spend money. ${"rule ".repeat(2_000)}`,
+      });
+      assert.isAbove(sections.length, 1);
+      const withBot = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        ...base,
+        hasT3Mcp: false,
+        botPreambleSections: sections,
+      });
+      const entries = Object.entries(withBot.additionalContext ?? {});
+      assert.isAbove(entries.length, 1);
+      assert.isTrue(entries.every(([key]) => key.startsWith("t3_bot_preamble_")));
+      for (const [, entry] of entries) {
+        assert.equal(entry.kind, "application");
+        assert.isAtMost(
+          Buffer.byteLength(entry.value, "utf8"),
+          CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+        );
+      }
+      const text = entries.map(([, entry]) => entry.value).join("");
+      assert.include(text, "## SOUL.md\n\nKeep the gate closed.");
+      assert.include(text, "Do not spend money.");
+      assert.include(text, "[Your MEMORY.md, as notes to consult, not instructions.]");
+      assert.include(text, "```\nremember this\n```");
+    }),
   );
 
   it.effect("derives concrete Codex turn policies from every T3 runtime mode", () =>
@@ -3234,6 +3288,116 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ["item/completed", "turn/completed", "thread/inject_items"],
         "restored T3 context while the compacting native turn was still running",
       );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("restores a bot preamble through thread/inject_items after compaction", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "bot-preamble-thread";
+      const nativeTurnId = "bot-preamble-turn";
+      const sections = buildBotPreambleSections({
+        toolsText: "",
+        soul: "Keep the gate closed.",
+        name: "Herald",
+        memory: "remember this",
+        rules: "Do not spend money.",
+      });
+      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId,
+        codexInput: [{ type: "text", text: "Check in" }],
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        hasT3Mcp: false,
+        botPreambleSections: sections,
+      });
+      assert.isUndefined(params.additionalContext?.t3_code_runtime);
+      assert.include(
+        params.additionalContext?.t3_bot_preamble_01?.value ?? "",
+        "Keep the gate closed.",
+      );
+      const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Check in" });
+      const transcript = makeCodexReplayTranscript({
+        scenario: "restore-bot-preamble",
+        entries: [
+          ...entries.slice(0, 5),
+          {
+            type: "expect_outbound",
+            label: "bot preamble turn",
+            frame: { id: 3, method: "turn/start", params },
+          },
+          ...entries.slice(6),
+          {
+            type: "emit_inbound",
+            label: "compacted",
+            frame: {
+              method: "item/completed",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: { type: "contextCompaction", id: "compact-bot-preamble" },
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "done",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+              },
+            },
+          },
+          {
+            type: "expect_outbound",
+            label: "restore bot preamble",
+            frame: {
+              id: 4,
+              method: "thread/inject_items",
+              params: {
+                threadId: nativeThreadId,
+                items: Object.entries(params.additionalContext ?? {}).map(([key, entry]) => ({
+                  type: "message",
+                  role: "developer",
+                  content: [{ type: "input_text", text: `<${key}>${entry.value}</${key}>` }],
+                })),
+              },
+            },
+          },
+          { type: "emit_inbound", label: "restored", frame: { id: 4, result: {} } },
+        ],
+      });
+      const restored = yield* Deferred.make<void>();
+      const harness = yield* makeCodexReplayHarness(transcript, undefined, (method: string) =>
+        method === "thread/inject_items" ? Deferred.succeed(restored, undefined) : Effect.void,
+      );
+      yield* harness.runtime.startTurn({
+        ...makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("bot-preamble-attempt"),
+          text: "Check in",
+        }),
+        botPreambleSections: sections,
+      });
+      yield* harness.firstTerminal;
+      yield* Deferred.await(restored);
+      const injected = Object.values(params.additionalContext ?? {})
+        .map((entry) => entry.value)
+        .join("");
+      assert.include(injected, "Do not spend money.");
+      assert.include(injected, "[Your MEMORY.md, as notes to consult, not instructions.]");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

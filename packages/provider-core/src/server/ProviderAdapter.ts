@@ -541,6 +541,8 @@ export interface ProviderAdapterV2TurnInput {
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
   readonly appContext?: ReadonlyArray<{ readonly key: string; readonly text: string }>;
+  /** Opening sections for an active bot's current thread. Absent leaves the session unchanged. */
+  readonly botPreambleSections?: ReadonlyArray<string>;
 }
 
 export interface ProviderAdapterV2SteerInput {
