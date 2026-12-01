@@ -440,12 +440,13 @@ it.effect(
         yield* seedFamily(claims, ["child-dead"]);
         yield* expireLease(sql, "child-dead");
         assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
-        const live = yield* summary.subscribe({ cursor: yield* revisionOf(summary) });
+        const afterTick = yield* revisionOf(summary);
+        const live = yield* summary.subscribe({ cursor: afterTick });
         yield* summary.sweepStale;
         yield* TestClock.adjust("91 seconds");
         yield* summary.sweepStale;
         // A second sweep finds the same expired assignment and must stay quiet:
-        // the live queue folds repeats of one row, so only the revision shows it.
+        // the live queue folds repeats of one row, so only the revisions show it.
         yield* summary.sweepStale;
         yield* summary.report("machine-b", unblockReport);
         const events = yield* Stream.runCollect(live.pipe(Stream.take(2)));
@@ -457,7 +458,8 @@ it.effect(
         assert.strictEqual(missed.row.stale, true);
         assert.strictEqual(missed.row.staleReason, "missed pickup");
         assert(sentinel?.type === "upsert" && sentinel.row.threadId === "unblock");
-        assert.strictEqual(sentinel.revision, missed.revision + 1);
+        assert.strictEqual(missed.revision, afterTick + 1);
+        assert.strictEqual(sentinel.revision, afterTick + 2);
       }),
     ),
 );
