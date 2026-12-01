@@ -294,7 +294,7 @@ it.effect("开关关着：三个工具都不出现，别的工具不受影响", 
 it.effect("开关开着：协调者本机会话看得到，关联过来的会话和协调者在别处时的本机会话看不到", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const registrationsContext = yield* Layer.build(registrationLayer);
+      const registrationsContext = yield* Layer.build(FleetTaskControl.layerForTest());
       const terms = Context.get(registrationsContext, CoordinatorTerm.CoordinatorTerm);
       const serverLayer = McpHttpServer.layerMcpTransport(
         McpHttpServer.layerFleetTasksToolkit,
@@ -463,7 +463,11 @@ it.effect("每一种 refused 走真实编码解码原样映射，服务错误照
       refused("completed"),
       refused("not-coordinator"),
     );
-    double.queues.redispatch.push(refused("still-running"), refused("no-machine"));
+    double.queues.redispatch.push(
+      refused("still-running"),
+      refused("no-machine"),
+      refused("parent-ended"),
+    );
     const layer = serverLayerWithControl(true, double.control);
     const expectRefusal = (
       name: "fleet_task_stop" | "fleet_task_redispatch",
@@ -481,6 +485,7 @@ it.effect("每一种 refused 走真实编码解码原样映射，服务错误照
     yield* expectRefusal("fleet_task_stop", "not-coordinator");
     yield* expectRefusal("fleet_task_redispatch", "still-running");
     yield* expectRefusal("fleet_task_redispatch", "no-machine");
+    yield* expectRefusal("fleet_task_redispatch", "parent-ended");
 
     double.queues.stop.push(
       new FleetClaimsError({ reason: "storage", message: "the fleet ledger is unavailable" }),
