@@ -609,7 +609,6 @@ const fleetTasksVisibility = McpServer.visibility(
     const claims = yield* FleetClaims.FleetClaims;
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* () {
-      if (!(options.target in FleetTasksToolkit.tools)) return true;
       if (!enabled) return false;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       // A linked client's scope.environmentId is still this machine; the peer is client.linked.
