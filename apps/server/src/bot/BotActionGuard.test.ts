@@ -263,6 +263,25 @@ it.effect("a thread counts as a bot's through its row, its rotation or its linea
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("ownership names a bot's own thread and its descendants, and no other thread", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const { threadId: botThread } = yield* startBot("ownership");
+    const child = yield* startChildOf(botThread, "ownership-child");
+    const grandchild = yield* startChildOf(child, "ownership-grandchild");
+    const plain = yield* startPlainThread("ownership-plain");
+    assert.deepEqual(yield* guard.ownership(botThread), { kind: "bot" });
+    assert.deepEqual(yield* guard.ownership(child), { kind: "bot" });
+    assert.deepEqual(yield* guard.ownership(grandchild), { kind: "bot" });
+    assert.deepEqual(yield* guard.ownership(plain), { kind: "plain" });
+    // A thread the guard cannot read is an error, never "plain".
+    const unreadable = yield* Effect.flip(
+      guard.ownership(ThreadId.make("thread:ownership-unknown")),
+    );
+    assert.isTrue(BotActionGuardTag.isBotActionGuardError(unreadable));
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a bot thread's ordinary commands pass without a record", () =>
   Effect.gen(function* () {
     const guard = yield* BotActionGuardTag.BotActionGuard;

@@ -22,6 +22,14 @@ it.effect("a link with no guard installed fails the check", () =>
   }).pipe(Effect.provide(BotActionGuard.layerLink)),
 );
 
+it.effect("a link with no guard installed cannot say who owns a thread", () =>
+  Effect.gen(function* () {
+    const link = yield* BotActionGuard.BotActionGuardLink;
+    const error = yield* Effect.flip(link.ownership(threadId));
+    assert.isTrue(BotActionGuard.isGuardNotInstalled(error));
+  }).pipe(Effect.provide(BotActionGuard.layerLink)),
+);
+
 it.effect("the allow-all link reports a plain thread and allows the action", () =>
   Effect.gen(function* () {
     const link = yield* BotActionGuard.BotActionGuardLink;
