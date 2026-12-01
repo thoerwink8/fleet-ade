@@ -394,6 +394,8 @@ import {
   rollbackSendBlockReason,
 } from "./chat/stopAndRewind.logic";
 import { ThreadNow } from "./chat/ThreadNow";
+import { botHeldActionBannerItems } from "./chat/BotHeldActionBanner";
+import { pendingHeldActions } from "@t3tools/client-runtime/state/bot-held-actions";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
 import { useTimelineFollow } from "./chat/useTimelineFollow";
@@ -2705,6 +2707,12 @@ export default function ChatView(props: ChatViewProps) {
         })
       : null;
   const composerSendFailureItems = useComposerSendFailureBanners(baseComposerDraftTarget);
+  const heldActionBannerItems = botHeldActionBannerItems({
+    environmentId,
+    currentThreadId: threadId,
+    heldActions: pendingHeldActions(activeThreadShell),
+    timestampFormat,
+  });
   const composerBannerItems = (() => {
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -2805,6 +2813,10 @@ export default function ChatView(props: ChatViewProps) {
       }),
     ];
   })() as ComposerBannerStackItem[];
+  const composerBannerItemsWithHeld =
+    heldActionBannerItems.length === 0
+      ? composerBannerItems
+      : [...heldActionBannerItems, ...composerBannerItems];
 
   if (
     terminalUiLaunchContext !== null &&
@@ -3621,6 +3633,7 @@ export default function ChatView(props: ChatViewProps) {
                       <ThreadHeaderTasks
                         threadRef={activeThreadRef}
                         presentation={threadPanelPresentation}
+                        heldActionCount={heldActionBannerItems.length}
                       />
                     ) : null}
                     {headerContextPercent !== null || headerCost !== null ? (
@@ -3988,9 +4001,9 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 bannerItems={
-                                  isDraftHeroState || composerBannerItems.length === 0
+                                  isDraftHeroState || composerBannerItemsWithHeld.length === 0
                                     ? EMPTY_COMPOSER_BANNER_ITEMS
-                                    : composerBannerItems
+                                    : composerBannerItemsWithHeld
                                 }
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}
@@ -4160,12 +4173,12 @@ export default function ChatView(props: ChatViewProps) {
                           </div>
                         </div>
                       </ComposerSurface.Shell>
-                      {isDraftHeroState && composerBannerItems.length > 0 ? (
+                      {isDraftHeroState && composerBannerItemsWithHeld.length > 0 ? (
                         // Out of flow, like the headline, so a notice never moves the centered composer.
                         // Short windows pin the composer to the bottom, where an out-of-flow notice
                         // would fall off-screen, so there it takes space and lifts the composer.
                         <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
-                          <ComposerBannerStack items={composerBannerItems} detached />
+                          <ComposerBannerStack items={composerBannerItemsWithHeld} detached />
                         </div>
                       ) : null}
                     </div>

@@ -5,7 +5,7 @@ import type {
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
-import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { type BotId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -27,6 +27,8 @@ import {
   shellStreamItemsFromInitialSnapshot,
   shouldPublishShellApplicationEvent,
   skipUnchangedThreadShells,
+  toShellApplicationEvent,
+  withHeldActionShellRefreshes,
 } from "./ShellStream.ts";
 
 const emptyShellSnapshot = {
@@ -694,6 +696,50 @@ describe("skipUnchangedThreadShells", () => {
         updated(3, shell("a")),
       ]);
       expect(sent).toEqual([1, 2, 3]);
+    }),
+  );
+});
+
+describe("held action shell refreshes", () => {
+  const heldEvent = (threadId: string, botId: string, sequence: number) =>
+    toShellApplicationEvent({
+      sequence,
+      event: { threadId, type: "bot.action-held", payload: { botId } },
+    } as unknown as ApplicationStoredEvent);
+  const current = (map: Record<string, string | null>) => (botId: BotId) =>
+    Effect.succeed(
+      map[botId] === undefined ? null : map[botId] === null ? null : ThreadId.make(map[botId]),
+    );
+
+  it.effect("refreshes the bot's current thread when the record sits on an older one", () =>
+    Effect.gen(function* () {
+      const events = [
+        heldEvent("old", "bot:a", 7),
+        heldEvent("new", "bot:a", 8),
+        toShellApplicationEvent({
+          sequence: 9,
+          event: { threadId: "other", type: "message.updated", payload: {} },
+        } as unknown as ApplicationStoredEvent),
+      ];
+      const expanded = yield* withHeldActionShellRefreshes(events, current({ "bot:a": "new" }));
+      expect(
+        expanded.map((stored) =>
+          "aggregateKind" in stored ? null : [stored.sequence, stored.event.threadId],
+        ),
+      ).toEqual([
+        [7, "old"],
+        [7, "new"],
+        [8, "new"],
+        [9, "other"],
+      ]);
+    }),
+  );
+
+  it.effect("adds nothing for a retired or unknown bot", () =>
+    Effect.gen(function* () {
+      const events = [heldEvent("old", "bot:gone", 3)];
+      const expanded = yield* withHeldActionShellRefreshes(events, current({}));
+      expect(expanded).toEqual(events);
     }),
   );
 });

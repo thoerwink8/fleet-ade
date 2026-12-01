@@ -377,6 +377,27 @@ it.effect("approving the delete of one project allows no other", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a record keeps what the bot tried as fields, for clients that word it themselves", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const { threadId, botId } = yield* startBot("fields");
+    yield* guard.check({ threadId, action: FORCE_PUSH });
+    yield* guard.check({ threadId, action: DELETE_PROJECT, target: "project:a" });
+    yield* guard.check({
+      threadId,
+      action: { kind: "mcp", server: "stripe", tool: "create_charge_payment" },
+    });
+    assert.deepEqual(
+      (yield* heldRows(botId)).map((row) => row.action),
+      [
+        { kind: "shell", command: "git push --force origin main" },
+        { kind: "t3-tool", name: "t3_project_delete", target: "project:a" },
+        { kind: "mcp", server: "stripe", tool: "create_charge_payment" },
+      ],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("two permit spends racing on one approval commit exactly one consumed event", () =>
   Effect.gen(function* () {
     const guard = yield* BotActionGuardTag.BotActionGuard;
@@ -661,6 +682,52 @@ it.effect("a pending held action never stops a rotation or shows up as a runtime
       ["pending"],
     );
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "the pending held actions ride the shell of the bot's current thread until answered",
+  () =>
+    Effect.gen(function* () {
+      const guard = yield* BotActionGuardTag.BotActionGuard;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, botId } = yield* startBot("shell");
+      const plain = yield* startPlainThread("shell-plain");
+      const shellOf = (id: ThreadId) => orchestrator.getThreadShell(id);
+      assert.isUndefined((yield* shellOf(threadId))?.heldActions);
+
+      const forcePush = heldIdOf(yield* guard.check({ threadId, action: FORCE_PUSH }));
+      const resetHard = heldIdOf(yield* guard.check({ threadId, action: RESET_HARD }));
+      assert.deepEqual(
+        (yield* shellOf(threadId))?.heldActions?.map((held) => held.id),
+        [forcePush, resetHard],
+      );
+      assert.isUndefined((yield* shellOf(plain))?.heldActions);
+
+      // The record belongs to the bot: after a rotation the card is on the new thread, from the old one's id.
+      const next = ThreadId.make("thread:shell-next");
+      yield* orchestrator.dispatch({
+        type: "bot.rotate-session",
+        commandId: CommandId.make("rotate-shell"),
+        botId,
+        threadId,
+        targetThreadId: next,
+        reason: "manual",
+      });
+      assert.isUndefined((yield* shellOf(threadId))?.heldActions);
+      const moved = (yield* shellOf(next))?.heldActions ?? [];
+      assert.deepEqual(
+        moved.map((held) => [held.id, held.threadId]),
+        [
+          [forcePush, threadId],
+          [resetHard, threadId],
+        ],
+      );
+
+      // Declining or approving takes a card off the shell; the answer lands on the bot, not the old thread.
+      yield* resolve(threadId, forcePush, "decline", "decline-shell");
+      yield* resolve(threadId, resetHard, "approve", "approve-shell");
+      assert.isUndefined((yield* shellOf(next))?.heldActions);
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("a held action does not move the thread's own activity time", () =>
