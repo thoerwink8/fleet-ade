@@ -39,9 +39,27 @@ export class BotHome extends Context.Service<
 
 const HOME_FILES = ["SOUL.md", "MEMORY.md", "RULES.md"] as const;
 
-/** A bot id is one directory name. Anything else would read outside `bots/`. */
-function isBotPathSegment(botId: string): boolean {
-  return botId !== "." && botId !== ".." && !botId.includes("/") && !botId.includes("\\");
+/** `bots/<encoded botId>/`. Reversible, and no `:` `/` `*` reaches the file name. */
+export function botHomeDirName(botId: string): string {
+  const encoded = encodeURIComponent(botId).replace(
+    /[!'()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`,
+  );
+  // Windows strips a trailing dot, which would merge `bot` and `bot.`.
+  return encoded.endsWith(".") ? `${encoded.slice(0, -1)}%2E` : encoded;
+}
+
+/** The directory name must be one real segment. `.` and `..` survive encoding (or collapse to `%2E`), so refuse them by raw id. */
+function isSafeDirName(botId: string, dirName: string): boolean {
+  return (
+    botId !== "" &&
+    !botId.includes("/") &&
+    !botId.includes("\\") &&
+    botId !== "." &&
+    botId !== ".." &&
+    dirName !== "." &&
+    dirName !== ".."
+  );
 }
 
 const make = Effect.gen(function* () {
@@ -60,14 +78,15 @@ const make = Effect.gen(function* () {
     );
 
   const read: BotHome["Service"]["read"] = Effect.fn("BotHome.read")(function* (input) {
-    if (!isBotPathSegment(input.botId)) {
+    const dirName = botHomeDirName(input.botId);
+    if (!isSafeDirName(input.botId, dirName)) {
       return yield* new BotHomeReadError({
         botId: input.botId,
         path: input.botId,
-        cause: "Bot id is not a single path segment.",
+        cause: "Bot id does not map to a single directory name.",
       });
     }
-    const home = path.join(config.stateDir, "bots", input.botId);
+    const home = path.join(config.stateDir, "bots", dirName);
     const [soul, memory, rules] = yield* Effect.all(
       HOME_FILES.map((file) => readOptional(input.botId, path.join(home, file))),
       { concurrency: HOME_FILES.length },

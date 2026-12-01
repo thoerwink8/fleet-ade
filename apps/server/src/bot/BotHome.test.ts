@@ -68,8 +68,8 @@ it.effect("reads SOUL and RULES, fences memory, and treats a missing file as emp
       baseDir,
       Effect.gen(function* () {
         const stateDir = (yield* ServerConfig.ServerConfig).stateDir;
-        const botId = "bot:herald";
-        const home = path.join(stateDir, "bots", botId);
+        const botId = "bot:abc-123";
+        const home = path.join(stateDir, "bots", "bot%3Aabc-123");
         yield* fileSystem.makeDirectory(home, { recursive: true });
         yield* fileSystem.writeFileString(path.join(home, "SOUL.md"), "Keep the gate closed.\n");
         yield* fileSystem.writeFileString(path.join(home, "RULES.md"), "Do not spend money.\n");
@@ -85,9 +85,9 @@ it.effect("reads SOUL and RULES, fences memory, and treats a missing file as emp
           status: "active",
         });
         yield* insertBot(sql, {
-          id: "bot:blank",
+          id: "bot:blank-456",
           name: "Blank",
-          threadId: "thread:blank",
+          threadId: "thread:blank-456",
           status: "active",
         });
 
@@ -101,19 +101,44 @@ it.effect("reads SOUL and RULES, fences memory, and treats a missing file as emp
         assert.include(text, "```\nfact 0\n");
         assert.include(text, "1 more line in MEMORY.md not loaded");
 
-        const blank = (yield* homeService.forThread(ThreadId.make("thread:blank")))?.join("") ?? "";
+        const blank =
+          (yield* homeService.forThread(ThreadId.make("thread:blank-456")))?.join("") ?? "";
         assert.include(blank, "## SOUL.md\n\n(empty)");
         assert.include(blank, "```\n(empty)\n```");
-        assert.isFalse(yield* fileSystem.exists(path.join(stateDir, "bots", "bot:blank")));
+        assert.isFalse(yield* fileSystem.exists(path.join(stateDir, "bots", "bot%3Ablank-456")));
 
-        const escaped = yield* homeService
-          .read({ botId: BotId.make("../secrets"), name: "Herald" })
-          .pipe(Effect.flip);
-        assert.equal(escaped._tag, "BotHomeReadError");
+        for (const bad of [".", "..", "../secrets", "a/b", "a\\b"]) {
+          const escaped = yield* homeService
+            .read({ botId: BotId.make(bad), name: "Herald" })
+            .pipe(Effect.flip);
+          assert.equal(escaped._tag, "BotHomeReadError", `rejects ${JSON.stringify(bad)}`);
+        }
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it("maps bot ids to reversible directory names that are legal on Windows and Linux", () => {
+  const ids = [
+    "bot:abc-123",
+    "bot:a/b",
+    "bot:a\\b",
+    "a*b",
+    "it's (1)!",
+    "bot.",
+    "bot%3Aabc",
+    "é 名",
+  ];
+  const names = ids.map((id) => BotHome.botHomeDirName(id));
+  for (const [index, id] of ids.entries()) {
+    const name = names[index] ?? "";
+    assert.equal(decodeURIComponent(name), id);
+    assert.notMatch(name, /[<>:"/\\|?*\s!'()]|\.$/);
+  }
+  assert.equal(new Set(names).size, ids.length);
+  assert.equal(BotHome.botHomeDirName("bot:abc-123"), "bot%3Aabc-123");
+  assert.equal(BotHome.botHomeDirName("a*b"), "a%2Ab");
+});
 
 it.effect("gives a preamble only to an active bot's current thread", () =>
   Effect.gen(function* () {
@@ -124,13 +149,13 @@ it.effect("gives a preamble only to an active bot's current thread", () =>
       baseDir,
       Effect.gen(function* () {
         const stateDir = (yield* ServerConfig.ServerConfig).stateDir;
-        const home = path.join(stateDir, "bots", "bot:keeper");
+        const home = path.join(stateDir, "bots", "bot%3Akeeper-789");
         yield* fileSystem.makeDirectory(home, { recursive: true });
         yield* fileSystem.writeFileString(path.join(home, "SOUL.md"), "Still here.\n");
         const sql = yield* SqlClient.SqlClient;
         const row = (status: string, threadId: string, id: string) =>
           insertBot(sql, { id, name: "Keeper", threadId, status });
-        yield* row("active", "thread:current", "bot:keeper");
+        yield* row("active", "thread:current", "bot:keeper-789");
         yield* row("paused", "thread:paused", "bot:paused");
         yield* row("retired", "thread:retired", "bot:retired");
 
@@ -145,7 +170,7 @@ it.effect("gives a preamble only to an active bot's current thread", () =>
           UPDATE orchestration_v2_projection_bots
           SET status = 'paused',
               payload_json = json_set(payload_json, '$.status', 'paused')
-          WHERE bot_id = 'bot:keeper'
+          WHERE bot_id = 'bot:keeper-789'
         `;
         assert.isUndefined(yield* homeService.forThread(ThreadId.make("thread:current")));
       }),
