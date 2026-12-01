@@ -218,6 +218,7 @@ it.effect(
           getBotHeldAction: () => Effect.die("unused getBotHeldAction"),
           listBotHeldActions: () => Effect.die("unused listBotHeldActions"),
           getLiveBotByThread: () => Effect.die("unused getLiveBotByThread"),
+          hasLiveBots: Effect.die("unused hasLiveBots"),
           getAgentAwarenessSnapshot: () => Effect.die("unused awareness snapshot"),
           getShellSnapshot: () => Effect.die("unused getShellSnapshot"),
           listActiveSubagentThreadIds: () => Effect.die("unused listActiveSubagentThreadIds"),

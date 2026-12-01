@@ -592,6 +592,8 @@ export interface ProjectionStoreV2Shape {
   readonly getLiveBotByThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2Bot | null, ProjectionStoreV2Error>;
+  /** Whether any bot that is not retired exists. */
+  readonly hasLiveBots: Effect.Effect<boolean, ProjectionStoreV2Error>;
   /** The active bot whose current thread this is. Paused and retired bots are absent. */
   readonly getActiveBotByThread: (
     threadId: ThreadId,
@@ -2331,6 +2333,14 @@ function shellFromState(input: {
   };
 }
 
+let botRevision = 0;
+
+/**
+ * Counts bot rows written in this process, across every store, so a caller that remembers who is
+ * a bot knows when to forget. A false change only costs it a re-read.
+ */
+export const currentBotRevision = (): number => botRevision;
+
 export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> = Layer.effect(
   ProjectionStoreV2,
   Effect.gen(function* () {
@@ -2583,6 +2593,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 updated_at = excluded.updated_at,
                 payload_json = excluded.payload_json
             `;
+              // Only after the commit: a reader that started before it must not keep what it read.
+              yield* sql.afterCommit(
+                Effect.sync(() => {
+                  botRevision += 1;
+                }),
+              );
               break;
             }
             case "thread.created":
@@ -9514,6 +9530,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       return row === undefined ? null : yield* decodeBotPayload(row.payload_json);
     }, Effect.mapError(shellSnapshotReadError));
 
+    const hasLiveBots: ProjectionStoreV2Shape["hasLiveBots"] = Effect.gen(function* () {
+      const rows = yield* sql<{ readonly found: number }>`
+          SELECT 1 AS found
+          FROM orchestration_v2_projection_bots
+          WHERE status <> 'retired'
+          LIMIT 1
+        `;
+      return rows.length > 0;
+    }).pipe(Effect.mapError(shellSnapshotReadError));
+
     const getActiveBotByThread: ProjectionStoreV2Shape["getActiveBotByThread"] = Effect.fn(
       "ProjectionStore.getActiveBotByThread",
     )(function* (threadId) {
@@ -9869,6 +9895,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getBotHeldAction: readOnReader(getBotHeldAction),
       listBotHeldActions: readOnReader(listBotHeldActions),
       getLiveBotByThread: readOnReader(getLiveBotByThread),
+      hasLiveBots: readOnReader(() => hasLiveBots)(),
       getActiveBotByThread: readOnReader(getActiveBotByThread),
       getThreadTrash: readOnReader(getThreadTrash),
       getThreadTrashCascade: readOnReader(getThreadTrashCascade),

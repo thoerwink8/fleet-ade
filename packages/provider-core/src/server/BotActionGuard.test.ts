@@ -1,0 +1,43 @@
+import { assert, it } from "@effect/vitest";
+import { ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+
+import * as BotActionGuard from "./BotActionGuard.ts";
+
+const threadId = ThreadId.make("thread:link");
+const input: BotActionGuard.BotActionGuardInput = {
+  threadId,
+  action: { kind: "shell", command: "git push --force origin main" },
+};
+
+it.effect("a link with no guard installed fails the check", () =>
+  Effect.gen(function* () {
+    const link = yield* BotActionGuard.BotActionGuardLink;
+    const exit = yield* Effect.exit(link.check(input));
+    assert.isTrue(Exit.isFailure(exit));
+    if (Exit.isFailure(exit)) {
+      assert.isTrue(Exit.findErrorOption(exit)._tag === "Some");
+    }
+  }).pipe(Effect.provide(BotActionGuard.layerLink)),
+);
+
+it.effect("a link asks the guard installed into it", () =>
+  Effect.gen(function* () {
+    const link = yield* BotActionGuard.BotActionGuardLink;
+    const asked: Array<BotActionGuard.BotActionGuardInput> = [];
+    yield* link.install({
+      check: (checked) => {
+        asked.push(checked);
+        return Effect.succeed({
+          decision: "hold",
+          heldActionId: "held:1",
+          message: "held",
+        });
+      },
+    });
+    const verdict = yield* link.check(input);
+    assert.deepEqual(verdict, { decision: "hold", heldActionId: "held:1", message: "held" });
+    assert.deepEqual(asked, [input]);
+  }).pipe(Effect.provide(BotActionGuard.layerLink)),
+);

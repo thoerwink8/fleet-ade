@@ -1152,6 +1152,44 @@ const layerSharedApplicationDataPlaneTest = Layer.mergeAll(
   Layer.provide(layerPlatformTest),
 );
 
+// The adapters hold the link, so the runtime must install its guard into that same link.
+it.layer(layerTest.pipe(Layer.provideMerge(BotActionGuard.layerLink)))(
+  "OrchestrationV2LayerLive bot guard link",
+  (it) => {
+    it.effect("installs the real guard into the link the adapters hold", () =>
+      Effect.gen(function* () {
+        const link = yield* BotActionGuard.BotActionGuardLink;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("runtime-bot-guard-link-thread");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("runtime-bot-guard-link-create"),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          projectId: ProjectId.make("runtime-bot-guard-link-project"),
+          title: "Bot guard link",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.commander.mark",
+          commandId: CommandId.make("runtime-bot-guard-link-mark"),
+          threadId,
+        });
+        const verdict = yield* link.check({
+          threadId,
+          action: { kind: "shell", command: "git push --force origin main" },
+        });
+        assert.equal(verdict.decision, "hold");
+      }),
+    );
+  },
+);
+
 it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
   it.effect("provides the real bot guard, not one that allows everything", () =>
     Effect.gen(function* () {
