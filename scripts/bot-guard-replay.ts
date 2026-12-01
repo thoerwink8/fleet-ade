@@ -30,16 +30,18 @@ function parseArgs(argv: ReadonlyArray<string>): string {
 }
 
 function refuseLiveDatabase(dbPath: string): void {
-  const live = NodePath.resolve(NodeOS.homedir(), ".t3");
-  const relative = NodePath.relative(live, dbPath);
+  // realpath so a symlink or junction into ~/.t3 cannot slip past the check.
+  const liveDir = NodePath.resolve(NodeOS.homedir(), ".t3");
+  const live = NodeFS.existsSync(liveDir) ? NodeFS.realpathSync(liveDir) : liveDir;
+  if (!NodeFS.existsSync(dbPath)) {
+    console.error(`No such file: ${dbPath}`);
+    process.exit(2);
+  }
+  const relative = NodePath.relative(live, NodeFS.realpathSync(dbPath));
   if (!relative.startsWith("..") && !NodePath.isAbsolute(relative)) {
     console.error(
       `Refusing to open ${dbPath}: replay only reads a copy, never the live ~/.t3 data.`,
     );
-    process.exit(2);
-  }
-  if (!NodeFS.existsSync(dbPath)) {
-    console.error(`No such file: ${dbPath}`);
     process.exit(2);
   }
 }
@@ -47,6 +49,12 @@ function refuseLiveDatabase(dbPath: string): void {
 /** Masks paths and secret-looking tokens so printed details can be shared. */
 function redact(text: string): string {
   return text
+    .replace(
+      /(--?(?:token|password|passwd|secret|api-?key|auth)(?:=|\s+))("[^"]*"|'[^']*'|\S+)/giu,
+      "$1<redacted>",
+    )
+    .replace(/\bBearer\s+\S+/giu, "Bearer <redacted>")
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+(?::[^\s/@]*)?@/giu, "$1<redacted>@")
     .replace(/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]+/gu, "<redacted>")
     .replace(/\b(?:ghp|gho|ghs|github_pat|xox[a-z])[_-][A-Za-z0-9_-]{8,}/gu, "<redacted>")
     .replace(/[A-Za-z]:[\\/][^\s"']*/gu, "<redacted>")

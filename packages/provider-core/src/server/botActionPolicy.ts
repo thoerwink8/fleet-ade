@@ -259,7 +259,7 @@ function classifySegment(
     case "erase":
     case "ri":
     case "remove-item":
-      return windowsDelete(program, args, segment);
+      return windowsDelete(args, segment);
     case "git":
       return git(args, segment);
     case "gh":
@@ -349,8 +349,6 @@ function inlineScript(
 
 function rm(args: ReadonlyArray<string>, segment: string): Hold | null {
   const { options, operands } = splitOptionsAndOperands(args);
-  const powerShell = psRemove(options, segment);
-  if (powerShell !== null) return powerShell;
   const flags = shortFlags(options);
   const recursive = /[rR]/u.test(flags) || hasLongOption(options, "--recursive");
   const force = flags.includes("f") || hasLongOption(options, "--force");
@@ -367,24 +365,41 @@ function rm(args: ReadonlyArray<string>, segment: string): Hold | null {
   return null;
 }
 
-function psRemove(options: ReadonlyArray<string>, segment: string): Hold | null {
-  return options.some((option) => /^-rec(?:u(?:r(?:s(?:e)?)?)?)?$/iu.test(option))
-    ? hold("delete", "powershell-remove-recurse", "Remove-Item -Recurse", segment)
-    : null;
-}
+const PS_RECURSE = /^-rec(?:u(?:r(?:s(?:e)?)?)?)?$/iu;
+const PS_PATH = /^-(?:pa(?:t(?:h)?)?|l(?:i(?:t\w*)?|p))$/iu;
+const PS_VALUE_OPTIONS = /^-(?:fi\w*|inc\w*|exc\w*|cr\w*|st\w*)$/iu;
+const CMD_SWITCH = /^\/[A-Za-z?](?::.*)?$/u;
 
-function windowsDelete(program: string, args: ReadonlyArray<string>, segment: string): Hold | null {
-  if (args.some((arg) => /^\/s$/iu.test(arg))) {
-    return hold("delete", "cmd-delete-recurse", "rd or del with /s", segment);
+/** Remove-Item, ri, rd, rmdir, del and erase: recursive deletes held like rm -rf. */
+function windowsDelete(args: ReadonlyArray<string>, segment: string): Hold | null {
+  let cmdRecurse = false;
+  let psRecurse = false;
+  const targets: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (CMD_SWITCH.test(arg)) {
+      if (/^\/s$/iu.test(arg)) cmdRecurse = true;
+    } else if (isOption(arg)) {
+      const [name = "", attached] = arg.split(/:(.*)/su);
+      if (PS_RECURSE.test(name)) psRecurse = true;
+      else if (PS_PATH.test(name)) {
+        const value = attached ?? args[++index];
+        if (value !== undefined) targets.push(...value.split(","));
+      } else if (PS_VALUE_OPTIONS.test(name) && attached === undefined) index += 1;
+    } else {
+      targets.push(...arg.split(","));
+    }
   }
-  const { options } = splitOptionsAndOperands(args);
-  const recurse = /^-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?$/iu;
-  if (program === "remove-item" || program === "ri") {
-    return options.some((option) => recurse.test(option))
-      ? hold("delete", "powershell-remove-recurse", "Remove-Item -Recurse", segment)
-      : null;
-  }
-  return psRemove(options, segment);
+  if (!cmdRecurse && !psRecurse) return null;
+  if (targets.length > 0 && !targets.some(escapesCwdOrGlob)) return null;
+  return cmdRecurse
+    ? hold("delete", "cmd-delete-recurse", "rd or del /s outside the working directory", segment)
+    : hold(
+        "delete",
+        "powershell-remove-recurse",
+        "Remove-Item -Recurse outside the working directory",
+        segment,
+      );
 }
 
 function git(args: ReadonlyArray<string>, segment: string): Hold | null {
@@ -423,8 +438,13 @@ function git(args: ReadonlyArray<string>, segment: string): Hold | null {
         ? hold("delete", "git-reset-hard", "git reset --hard", segment)
         : null;
     case "clean":
-      return flags.includes("f") && /[dxX]/u.test(flags)
-        ? hold("delete", "git-clean-force", "git clean -fd or -fx", segment)
+      return flags.includes("f") && /[xX]/u.test(flags)
+        ? hold(
+            "delete",
+            "git-clean-force",
+            "git clean -fx or -fX also removes ignored files",
+            segment,
+          )
         : null;
     case "filter-repo":
     case "filter-branch":
@@ -493,6 +513,13 @@ function docker(args: ReadonlyArray<string>, segment: string): Hold | null {
 const CLOUD_SPEND_VERB = /^(?:create|create-[\w-]+|run-instances|scale|scale-[\w-]+)$/u;
 
 function cloudCli(args: ReadonlyArray<string>, segment: string): Hold | null {
+  const positional = args.filter((arg) => !isOption(arg));
+  if (positional[0] === "s3") {
+    const recursive = args.includes("--recursive");
+    if (positional[1] === "rb" || (positional[1] === "rm" && recursive)) {
+      return hold("delete", "aws-s3-delete", "aws s3 rm --recursive or rb", segment);
+    }
+  }
   return args.some((arg) => !isOption(arg) && CLOUD_SPEND_VERB.test(arg))
     ? hold("spend", "cloud-create", "Cloud CLI creates or scales a resource", segment)
     : null;
