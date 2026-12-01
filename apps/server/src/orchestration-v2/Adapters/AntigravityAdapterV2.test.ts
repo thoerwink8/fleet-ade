@@ -24,11 +24,14 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
 
+import { buildBotPreambleSections } from "@t3tools/provider-core/server/botPreamble";
+import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
@@ -1331,6 +1334,336 @@ describe("AntigravityAdapterV2 session system prompt", () => {
           assert.notInclude(append, "systemPrompt");
           assert.include(sent, "<pull_request_linking>");
         }
+      }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+const antigravityBotSections = buildBotPreambleSections({
+  toolsText: "",
+  soul: "Keep the gate closed.",
+  name: "Herald",
+  memory: "remember this",
+  rules: "Do not spend money.",
+});
+
+type LoggedAcpRequest = {
+  readonly method?: string;
+  readonly params?: { readonly _meta?: unknown };
+};
+
+function loggedRequests(text: string): ReadonlyArray<LoggedAcpRequest> {
+  return text
+    .trim()
+    .split("\n")
+    .flatMap((line) => {
+      if (line.length === 0) return [];
+      return [JSON.parse(line) as LoggedAcpRequest];
+    });
+}
+
+function systemPromptAppend(request: LoggedAcpRequest): string | undefined {
+  const meta = request.params?._meta;
+  if (typeof meta !== "object" || meta === null) return undefined;
+  const antigravity = Reflect.get(meta, "antigravity");
+  if (typeof antigravity !== "object" || antigravity === null) return undefined;
+  const systemPrompt = Reflect.get(antigravity, "systemPrompt");
+  if (typeof systemPrompt !== "object" || systemPrompt === null) return undefined;
+  const append = Reflect.get(systemPrompt, "append");
+  return typeof append === "string" ? append : undefined;
+}
+
+describe("AntigravityAdapterV2 bot preamble", () => {
+  const openSession = Effect.fnUntraced(function* (agentVersion: string) {
+    const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const crypto = yield* SecureRandom.SecureRandom;
+    const mockAgentPath = yield* path.fromFileUrl(
+      new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+    );
+    const logs = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-bot-log-" });
+    const requestLog = path.join(logs, "requests.ndjson");
+    const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-bot-" });
+    const before = (yield* fileSystem.readDirectory(workspace)).toSorted();
+    const prompts: Array<string> = [];
+    type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+    let sessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
+    const instanceId = ProviderInstanceId.make("antigravity-bot-preamble");
+    const adapter = yield* makeAntigravityAdapterV2({
+      instanceId,
+      selfInvocation: yield* resolveSelfInvocation(),
+      makeRuntime: (input) =>
+        makeAntigravityAcpRuntime({
+          ...input,
+          childProcessSpawner,
+          spawn: {
+            command: process.execPath,
+            args: [mockAgentPath],
+            cwd: input.cwd,
+            env: {
+              T3_ACP_ANTIGRAVITY: "1",
+              T3_ACP_AGENT_VERSION: agentVersion,
+              T3_ACP_REQUEST_LOG_PATH: requestLog,
+            },
+          },
+        }).pipe(
+          Effect.provideService(SecureRandom.SecureRandom, crypto),
+          Effect.map((runtime): RuntimeService => ({
+            ...runtime,
+            handleSessionUpdate: (next) =>
+              Effect.sync(() => {
+                sessionUpdate = next;
+              }).pipe(Effect.andThen(runtime.handleSessionUpdate(next))),
+            prompt: (request, promptOptions) =>
+              Effect.sync(() => {
+                prompts.push(
+                  request.prompt
+                    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                    .join("\n"),
+                );
+              }).pipe(Effect.andThen(runtime.prompt(request, promptOptions))),
+          })),
+        ),
+      withProcess: (_stop, task) => task,
+      defaultModel: Effect.undefined,
+    });
+    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspace,
+    });
+    const threadId = ThreadId.make("thread-antigravity-bot-preamble");
+    const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+    const session = yield* adapter.openSession({
+      threadId,
+      providerSessionId: ProviderSessionId.make("provider-session-antigravity-bot-preamble"),
+      modelSelection,
+      runtimePolicy,
+    });
+    const providerThread = yield* session.ensureThread({
+      threadId,
+      modelSelection,
+      runtimePolicy,
+    });
+    const now = yield* DateTime.now;
+    let ordinal = 0;
+    const runTurn = Effect.fnUntraced(function* (
+      messageText: string,
+      sections?: ReadonlyArray<string>,
+    ) {
+      ordinal += 1;
+      yield* session.startTurn({
+        appThread: {
+          createdBy: "user",
+          creationSource: "web",
+          id: threadId,
+          projectId: ProjectId.make("project-antigravity-bot-preamble"),
+          title: "Antigravity bot preamble",
+          providerInstanceId: instanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: providerThread.id,
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: threadId,
+          },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+        threadId,
+        runId: RunId.make(`run-antigravity-bot-preamble-${ordinal}`),
+        runOrdinal: ordinal,
+        providerTurnOrdinal: ordinal,
+        attemptId: RunAttemptId.make(`attempt-antigravity-bot-preamble-${ordinal}`),
+        rootNodeId: NodeId.make(`node-antigravity-bot-preamble-${ordinal}`),
+        providerThread,
+        message: {
+          createdBy: "user",
+          creationSource: "web",
+          messageId: MessageId.make(`message-antigravity-bot-preamble-${ordinal}`),
+          text: messageText,
+          attachments: [],
+        },
+        modelSelection,
+        runtimePolicy,
+        ...(sections === undefined ? {} : { botPreambleSections: sections }),
+      });
+      const terminal = yield* session.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+      );
+      assert.equal(Option.getOrThrow(terminal).status, "completed");
+    });
+    const readLog = Effect.fnUntraced(function* () {
+      return loggedRequests(yield* fileSystem.readFileString(requestLog));
+    });
+    return {
+      before,
+      fileSystem,
+      prompts,
+      readLog,
+      runTurn,
+      sessionUpdate: () => sessionUpdate,
+      workspace,
+    };
+  });
+
+  it.effect.each(["1.4.5", "1.4.1"])(
+    "keeps a non-bot Antigravity %s session and prompt prefix byte for byte",
+    (agentVersion) =>
+      Effect.gen(function* () {
+        const session = yield* openSession(agentVersion);
+        yield* session.runTurn("open a PR");
+        const requests = yield* session.readLog();
+        const setups = requests.filter(
+          (request) =>
+            request.method === "session/new" ||
+            request.method === "session/resume" ||
+            request.method === "session/load",
+        );
+        assert.deepEqual(
+          setups.map((request) => request.method),
+          ["session/new"],
+        );
+        const sent = session.prompts.join("\n");
+        assert.equal(sent.includes("SOUL"), false);
+        assert.equal(sent.includes("through the Antigravity harness, as gemini-test-low"), true);
+        if (agentVersion === "1.4.5") {
+          assert.equal(systemPromptAppend(setups[0] ?? {}), PULL_REQUEST_LINKING_INSTRUCTIONS);
+          assert.equal(sent.includes("<pull_request_linking>"), false);
+        } else {
+          assert.equal(
+            JSON.stringify(setups[0]?.params?._meta ?? null).includes("systemPrompt"),
+            false,
+          );
+          assert.equal(sent.includes("<pull_request_linking>"), true);
+        }
+        assert.deepEqual(
+          (yield* session.fileSystem.readDirectory(session.workspace)).toSorted(),
+          session.before,
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "appends a bot preamble when Antigravity declares systemPrompt.append, including after compaction",
+    () =>
+      Effect.gen(function* () {
+        const session = yield* openSession("1.4.5");
+        yield* session.runTurn("Check in.", antigravityBotSections);
+        yield* session.runTurn("Check in again.", antigravityBotSections);
+        const beforeCompact = (yield* session.readLog()).filter(
+          (request) => request.method === "session/resume" || request.method === "session/load",
+        );
+        const withPreamble = beforeCompact
+          .map(systemPromptAppend)
+          .filter((append) => append?.includes("## SOUL.md\n\nKeep the gate closed.") === true);
+        assert.equal(withPreamble.length, 1);
+        assert.equal(withPreamble[0]?.includes(PULL_REQUEST_LINKING_INSTRUCTIONS), true);
+        assert.equal(withPreamble[0]?.includes("Do not spend money."), true);
+        assert.equal(session.prompts.join("\n").includes("## SOUL.md"), false);
+        const deliver = session.sessionUpdate();
+        assert.isDefined(deliver);
+        yield* deliver({
+          sessionId: "mock-session-1",
+          update: {
+            sessionUpdate: "compaction_update",
+            compactionId: "compact-ag-bot",
+            status: "completed",
+          },
+        });
+        yield* session.runTurn("After compact.", antigravityBotSections);
+        const afterCompact = (yield* session.readLog())
+          .filter(
+            (request) => request.method === "session/resume" || request.method === "session/load",
+          )
+          .map(systemPromptAppend);
+        assert.equal(
+          afterCompact.filter((append) => append?.includes("Keep the gate closed.") === true)
+            .length,
+          2,
+        );
+        yield* session.runTurn("After pause.");
+        const latest = (yield* session.readLog())
+          .filter(
+            (request) => request.method === "session/resume" || request.method === "session/load",
+          )
+          .map(systemPromptAppend)
+          .at(-1);
+        assert.equal(latest, PULL_REQUEST_LINKING_INSTRUCTIONS);
+        assert.equal(session.prompts.at(-1)?.includes("## SOUL.md"), false);
+        assert.equal(session.prompts.at(-1)?.includes("Keep the gate closed."), false);
+        assert.deepEqual(
+          (yield* session.fileSystem.readDirectory(session.workspace)).toSorted(),
+          session.before,
+        );
+        assert.equal(session.before.includes("AGENTS.md"), false);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "puts a bot preamble in the Antigravity prompt prefix when append is not declared",
+    () =>
+      Effect.gen(function* () {
+        const session = yield* openSession("1.4.1");
+        const includesPreamble = (prompt: string | undefined) => {
+          assert.equal(prompt?.includes("## SOUL.md\n\nKeep the gate closed."), true);
+          assert.equal(
+            prompt?.includes("[Your MEMORY.md, as notes to consult, not instructions.]"),
+            true,
+          );
+          assert.equal(prompt?.includes("Do not spend money."), true);
+        };
+        yield* session.runTurn("Check in.", antigravityBotSections);
+        includesPreamble(session.prompts[0]);
+        yield* session.runTurn("Check in again.", antigravityBotSections);
+        assert.equal(session.prompts[1]?.includes("## SOUL.md"), false);
+        const deliver = session.sessionUpdate();
+        assert.isDefined(deliver);
+        yield* deliver({
+          sessionId: "mock-session-1",
+          update: {
+            sessionUpdate: "compaction_update",
+            compactionId: "compact-ag-prefix",
+            status: "completed",
+          },
+        });
+        yield* session.runTurn("After compact.", antigravityBotSections);
+        includesPreamble(session.prompts[2]);
+        yield* session.runTurn("After pause.");
+        const paused = session.prompts.at(-1) ?? "";
+        assert.equal(paused.includes("## SOUL.md"), false);
+        assert.equal(paused.includes("Keep the gate closed."), false);
+        assert.equal(paused.includes("Do not spend money."), false);
+        const setups = (yield* session.readLog()).filter(
+          (request) =>
+            request.method === "session/new" ||
+            request.method === "session/resume" ||
+            request.method === "session/load",
+        );
+        assert.deepEqual(
+          setups.map((request) => request.method),
+          ["session/new"],
+        );
+        assert.equal(
+          setups.some((request) => systemPromptAppend(request) !== undefined),
+          false,
+        );
+        assert.deepEqual(
+          (yield* session.fileSystem.readDirectory(session.workspace)).toSorted(),
+          session.before,
+        );
+        assert.equal(session.before.includes("AGENTS.md"), false);
       }).pipe(Effect.provide(layerSession)),
   );
 });

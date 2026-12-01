@@ -18,6 +18,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 
 import { isCommandMissingCause } from "@t3tools/provider-core/server/snapshotProbe";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { botPreamblePromptText } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -137,6 +138,8 @@ export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterV2Options & AntigravityFlavorServices,
 ): AcpAdapterV2Flavor {
   const { profileDirectory } = options;
+  // Read on every session activation. The first session/new happens before the turn exists.
+  let sessionSystemPromptAppendText = PULL_REQUEST_LINKING_INSTRUCTIONS;
   const antigravityClientFileRoots = (cwd: string | null) =>
     cwd === null ? [options.host.paths.attachmentsDir] : [cwd, options.host.paths.attachmentsDir];
   const makeRuntime = Effect.fn("AntigravityAdapterV2.makeRuntime")(
@@ -148,7 +151,7 @@ export function makeAntigravityAcpAdapterFlavor(
           options.makeRuntime({
             ...input,
             clientFileReads: true,
-            sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            sessionSystemPromptAppend: () => sessionSystemPromptAppendText,
             additionalDirectories: [options.host.paths.attachmentsDir],
           }),
         )
@@ -235,6 +238,19 @@ export function makeAntigravityAcpAdapterFlavor(
     // Agents that advertise HTTP MCP skip the stdio bridge process; others keep stdio.
     mcpOverHttp: true,
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
+    deliversBotPreambleInSession: antigravityAppendsSystemPrompt,
+    // Append is applied on new, load, and resume. The live session already exists, so resume sends the new text.
+    prepareBotSession: Effect.fn("AntigravityAdapterV2.prepareBotSession")(function* (input) {
+      if (!antigravityAppendsSystemPrompt(input.initializeResult)) return;
+      const preamble = botPreamblePromptText(input.turn.botPreambleSections);
+      const next =
+        preamble === undefined
+          ? PULL_REQUEST_LINKING_INSTRUCTIONS
+          : `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${preamble}`;
+      if (next === sessionSystemPromptAppendText && !input.resend) return;
+      sessionSystemPromptAppendText = next;
+      yield* input.runtime.resumeSession(input.sessionId);
+    }),
     makeRuntime,
     buildAttachmentPrompt: ({
       text,
