@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -16,6 +17,7 @@ import {
   EnvironmentId,
   type FleetTaskStatus,
   MessageId,
+  OrchestrationV2ForceStopThreadError,
   OrchestratorMcpFailure,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
@@ -348,7 +350,11 @@ const projectionsLayer = (
   });
 
 /** Records stop calls into the shared event log and answers `interruptScript` in order. */
-const managementLayer = (events: Array<PickupEvent>, interruptScript: Array<InterruptOutcome>) =>
+const managementLayer = (
+  events: Array<PickupEvent>,
+  interruptScript: Array<InterruptOutcome>,
+  forceStopFails = false,
+) =>
   Layer.mock(ThreadManagementService.ThreadManagementService)({
     interruptThread: (input) =>
       Effect.gen(function* () {
@@ -382,8 +388,11 @@ const managementLayer = (events: Array<PickupEvent>, interruptScript: Array<Inte
         return { type: "no_active_run" as const };
       }),
     forceStopThread: (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         events.push({ kind: "forceStop", threadId: input.threadId });
+        if (forceStopFails) {
+          return yield* new OrchestrationV2ForceStopThreadError({ threadId: input.threadId });
+        }
         return { outcome: "killed" as const, sharedWithThreadIds: [] };
       }),
   });
@@ -402,6 +411,7 @@ const executorLayer = (
     readonly lsRemoteFails?: boolean;
     readonly leases?: Leases;
     readonly interruptScript?: Array<InterruptOutcome>;
+    readonly forceStopFails?: boolean;
     readonly shells?: Readonly<Record<string, string>>;
     readonly unreadableShells?: ReadonlySet<string>;
   },
@@ -425,7 +435,9 @@ const executorLayer = (
         : fakeWorktreeDriverLayer(fake),
     ),
     Layer.provideMerge(NodeSqliteClient.layer({ filename })),
-    Layer.provideMerge(managementLayer(events, options?.interruptScript ?? [])),
+    Layer.provideMerge(
+      managementLayer(events, options?.interruptScript ?? [], options?.forceStopFails),
+    ),
     Layer.provideMerge(projectionsLayer(options?.shells ?? {}, options?.unreadableShells)),
   );
 
@@ -1071,6 +1083,54 @@ it.effect("a stop that keeps failing is retried every round and escalates to for
       ),
     );
   }),
+);
+
+it.effect(
+  "a stuck stop warns on its first failure, every sixth round after, and once on force stop",
+  () => {
+    const warnings: Array<{ readonly name: string; readonly rounds: unknown }> = [];
+    const captureWarnings = Logger.make<unknown, void>(({ logLevel, message }) => {
+      if (logLevel !== "Warn") return;
+      const parts = message as ReadonlyArray<unknown>;
+      const annotations = parts[1] as { readonly rounds?: unknown } | undefined;
+      warnings.push({ name: String(parts[0]), rounds: annotations?.rounds });
+    });
+    const events: Array<PickupEvent> = [];
+    const leases = leasesOf(lease(2, true));
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* FleetTaskPickups.migrate;
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+      yield* FleetTaskPickups.markOpened(sql, { ...assignment.value, threadId });
+      const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+      for (let round = 0; round < 14; round += 1) yield* executor.poll();
+      // Counted in rounds, never in time.
+      expect(events.filter((event) => event.kind === "interrupt")).toHaveLength(14);
+      expect(warnings.filter((warning) => warning.name === "fleet.executor.stop-failed")).toEqual(
+        [1, 6, 12].map((rounds) => ({ name: "fleet.executor.stop-failed", rounds })),
+      );
+      expect(warnings.filter((warning) => warning.name === "fleet.executor.force-stop")).toEqual([
+        { name: "fleet.executor.force-stop", rounds: 3 },
+      ]);
+      // Force stop fails from round 3 on but is reported only on rounds 6 and 12.
+      expect(
+        warnings.filter((warning) => warning.name === "fleet.executor.force-stop-failed"),
+      ).toHaveLength(2);
+      expect(leases.has(threadId)).toBe(true);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          executorLayer(":memory:", events, pushedFixture(), {
+            leases,
+            shells: { [threadId]: project.id },
+            interruptScript: Array.from({ length: 14 }, () => "fail" as const),
+            forceStopFails: true,
+          }),
+          Logger.layer([captureWarnings], { mergeWithExisting: false }),
+        ),
+      ),
+    );
+  },
 );
 
 it.effect("a shell that cannot be read is not a stopped session", () =>

@@ -40,6 +40,9 @@ const LEASE_LOST_REASON = "租约已丢失";
 /** Failed stop rounds after which every round also force-stops the thread. */
 const FORCE_STOP_AFTER_ROUNDS = 3;
 
+/** A stop that keeps failing logs a warning on its first round, then every this many rounds. */
+const WARN_EVERY_ROUNDS = 6;
+
 const sameTask = (
   a: { readonly repo: string; readonly issue: number; readonly taskId: string },
   b: { readonly repo: string; readonly issue: number; readonly taskId: string },
@@ -98,18 +101,32 @@ const make = Effect.gen(function* () {
       return true;
     }
     stopFailures.set(id, { rounds: rounds + 1, failure });
-    yield* Effect.logWarning("fleet.executor.stop-failed", {
-      threadId: id,
-      rounds: rounds + 1,
-      failure,
-    });
-    if (rounds + 1 >= FORCE_STOP_AFTER_ROUNDS) {
+    // A stuck session is retried every round but only reported on its first failure,
+    // then every Nth round, so one dead thread does not flood the log.
+    const failedRounds = rounds + 1;
+    const reportRound = failedRounds === 1 || failedRounds % WARN_EVERY_ROUNDS === 0;
+    if (reportRound) {
+      yield* Effect.logWarning("fleet.executor.stop-failed", {
+        threadId: id,
+        rounds: failedRounds,
+        failure,
+      });
+    }
+    if (failedRounds >= FORCE_STOP_AFTER_ROUNDS) {
+      if (failedRounds === FORCE_STOP_AFTER_ROUNDS) {
+        yield* Effect.logWarning("fleet.executor.force-stop", {
+          threadId: id,
+          rounds: failedRounds,
+        });
+      }
       yield* threadManagement.forceStopThread({ threadId: id }).pipe(
         Effect.catch((error) =>
-          Effect.logWarning("fleet.executor.force-stop-failed", {
-            threadId: id,
-            failure: error.message,
-          }),
+          reportRound
+            ? Effect.logWarning("fleet.executor.force-stop-failed", {
+                threadId: id,
+                failure: error.message,
+              })
+            : Effect.void,
         ),
       );
     }
