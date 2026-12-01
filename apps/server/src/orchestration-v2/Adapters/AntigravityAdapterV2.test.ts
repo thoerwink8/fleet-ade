@@ -160,7 +160,6 @@ describe("Antigravity bot native mode", () => {
     readonly env: Readonly<Record<string, string>>;
     readonly modes: Array<string>;
     readonly modeConfigs: Array<string>;
-    readonly launches?: Array<string>;
     readonly prompted?: Deferred.Deferred<void>;
   }) =>
     Effect.gen(function* () {
@@ -175,21 +174,16 @@ describe("Antigravity bot native mode", () => {
         instanceId: input.instanceId,
         selfInvocation: yield* resolveSelfInvocation(),
         makeRuntime: (runtimeInput) =>
-          Effect.sync(() => {
-            input.launches?.push(runtimeInput.runtimePolicy.runtimeMode);
+          makeAntigravityAcpRuntime({
+            ...runtimeInput,
+            childProcessSpawner,
+            spawn: {
+              command: process.execPath,
+              args: [mockAgentPath],
+              cwd: runtimeInput.cwd,
+              env: input.env,
+            },
           }).pipe(
-            Effect.andThen(
-              makeAntigravityAcpRuntime({
-                ...runtimeInput,
-                childProcessSpawner,
-                spawn: {
-                  command: process.execPath,
-                  args: [mockAgentPath],
-                  cwd: runtimeInput.cwd,
-                  env: input.env,
-                },
-              }),
-            ),
             Effect.provideService(SecureRandom.SecureRandom, crypto),
             Effect.map((runtime) => ({
               ...runtime,
@@ -411,7 +405,6 @@ describe("Antigravity bot native mode", () => {
       });
       const instanceId = ProviderInstanceId.make(name);
       const modes: Array<string> = [];
-      const launches: Array<string> = [];
       const prompted = yield* Deferred.make<void>();
       const modelSelection = { instanceId, model: "gemini-test-low" } as const;
       const threadId = ThreadId.make(name);
@@ -420,7 +413,6 @@ describe("Antigravity bot native mode", () => {
         env: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_INITIAL_MODE: "yolo" },
         modes,
         modeConfigs: [],
-        launches,
         prompted,
       });
       const session = yield* adapter.openSession({
@@ -445,7 +437,6 @@ describe("Antigravity bot native mode", () => {
       return {
         session,
         modes,
-        launches,
         asked,
         prompted,
         modelSelection,
@@ -500,20 +491,6 @@ describe("Antigravity bot native mode", () => {
         runtimePolicy: botPolicy,
       });
       assert.deepEqual(bot.asked.slice(before), []);
-    }).pipe(Effect.provide(Layer.mergeAll(layerSession, BotActionGuard.layerLink))),
-  );
-
-  it.live("keeps asking when a bot thread gets a replacement runtime", () =>
-    Effect.gen(function* () {
-      const bot = yield* openBotSession("antigravity-bot-replace");
-      const before = bot.launches.length;
-      yield* bot.session.ensureThread({
-        threadId: bot.threadId,
-        modelSelection: bot.modelSelection,
-        runtimePolicy: botPolicy,
-        forceNewNativeThread: true,
-      });
-      assert.deepEqual(bot.launches.slice(before), ["approval-required"]);
     }).pipe(Effect.provide(Layer.mergeAll(layerSession, BotActionGuard.layerLink))),
   );
 });

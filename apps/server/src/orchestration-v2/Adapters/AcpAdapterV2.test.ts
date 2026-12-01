@@ -1412,6 +1412,65 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(Layer.mergeAll(layerBase, BotActionGuard.layerLink))),
   );
 
+  it.live("launches a replacement runtime with the bot launch policy", () =>
+    Effect.gen(function* () {
+      const link = yield* BotActionGuard.BotActionGuardLink;
+      yield* link.install({
+        check: () => Effect.succeed({ decision: "allow" }),
+        ownership: () => Effect.succeed({ kind: "bot" }),
+      });
+      const instanceId = ProviderInstanceId.make("acp-bot-replacement");
+      const threadId = ThreadId.make("acp-bot-replacement");
+      const modelSelection = { instanceId, model: "default" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const launches: Array<string> = [];
+      const makeRuntime = makeMockRuntime({
+        childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+        mockAgentPath: yield* bundledMockAgentPath,
+      });
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          botLaunchPolicy: (policy, ownership) =>
+            Effect.succeed(
+              ownership.kind === "bot"
+                ? ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                    ...policy,
+                    runtimeMode: "approval-required",
+                  })
+                : policy,
+            ),
+          makeRuntime: (runtimeInput) =>
+            Effect.sync(() => {
+              launches.push(runtimeInput.runtimePolicy.runtimeMode);
+            }).pipe(Effect.andThen(makeRuntime(runtimeInput))),
+        },
+      });
+      const session = yield* adapter.openSession({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        providerSessionId: ProviderSessionId.make("acp-bot-replacement"),
+      });
+      assert.deepEqual(launches, ["approval-required"]);
+      yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+      yield* session.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        forceNewNativeThread: true,
+      });
+      assert.deepEqual(launches, ["approval-required", "approval-required"]);
+    }).pipe(Effect.provide(Layer.mergeAll(layerBase, BotActionGuard.layerLink))),
+  );
+
   it.live("keeps a completed tool's status when its linked ACP terminal streams output", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("acp-test-terminal-linked-tool");
