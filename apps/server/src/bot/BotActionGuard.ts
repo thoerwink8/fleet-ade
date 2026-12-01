@@ -55,12 +55,28 @@ const make = Effect.gen(function* () {
 
   const newCommandId = randomUuidV4.pipe(Effect.map((uuid) => CommandId.make(`server:${uuid}`)));
 
+  // Who acts for whom changes only when a bot row does, so the answers are kept until one is
+  // written: no bot at all is one read, and a thread's bot is found once.
+  let seenRevision = -1;
+  let anyLiveBot: boolean | undefined;
+  const ownerOfThread = new Map<ThreadId, OrchestrationV2Bot["id"] | null>();
+  const forgetIfChanged = () => {
+    const revision = ProjectionStore.currentBotRevision();
+    if (revision !== seenRevision) {
+      seenRevision = revision;
+      anyLiveBot = undefined;
+      ownerOfThread.clear();
+    }
+    return revision;
+  };
+
   /**
    * The bot a thread acts for: the live bot whose current thread it is, else the bot it was
    * rotated to, else the same question about its parent thread and then its root. A child task
-   * therefore cannot do what its parent bot may not.
+   * therefore cannot do what its parent bot may not. Every thread passed on the way has the
+   * same answer.
    */
-  const botOfThread = Effect.fn("BotActionGuard.botOfThread")(function* (start: ThreadId) {
+  const findBotOfThread = Effect.fn("BotActionGuard.findBotOfThread")(function* (start: ThreadId) {
     const seen = new Set<ThreadId>();
     let next: ThreadId | null = start;
     let root: ThreadId | null = null;
@@ -68,18 +84,38 @@ const make = Effect.gen(function* () {
       const threadId: ThreadId = next;
       seen.add(threadId);
       const current: OrchestrationV2Bot | null = yield* projections.getLiveBotByThread(threadId);
-      if (current !== null) return current;
+      if (current !== null) return { botId: current.id, seen };
       const thread = yield* projections.getThread(threadId);
       if (thread.rotatedTo != null) {
         const successor: OrchestrationV2Bot | null = yield* projections.getBot(
           thread.rotatedTo.botId,
         );
-        if (successor !== null && successor.status !== "retired") return successor;
+        if (successor !== null && successor.status !== "retired") {
+          return { botId: successor.id, seen };
+        }
       }
       root ??= thread.lineage.rootThreadId;
       next = thread.lineage.parentThreadId ?? (seen.has(root) ? null : root);
     }
-    return null;
+    return { botId: null, seen };
+  });
+
+  const botOfThread = Effect.fn("BotActionGuard.botOfThread")(function* (start: ThreadId) {
+    const revision = forgetIfChanged();
+    if (anyLiveBot === false) return null;
+    if (anyLiveBot === undefined) {
+      const found = yield* projections.hasLiveBots;
+      // A bot written while this ran may not be in what was read.
+      if (ProjectionStore.currentBotRevision() === revision) anyLiveBot = found;
+      if (!found) return null;
+    }
+    const cached = ownerOfThread.get(start);
+    if (cached !== undefined) return cached;
+    const { botId, seen } = yield* findBotOfThread(start);
+    if (ProjectionStore.currentBotRevision() === revision) {
+      for (const threadId of seen) ownerOfThread.set(threadId, botId);
+    }
+    return botId;
   });
 
   /** Spends one approved permit for this action, or returns false when none is left. */
@@ -149,8 +185,8 @@ const make = Effect.gen(function* () {
 
   const check = Effect.fn("BotActionGuard.check")(
     function* ({ threadId, action, target }: BotActionGuard.BotActionGuardInput) {
-      const bot = yield* botOfThread(threadId);
-      if (bot === null) return { decision: "allow" } as const;
+      const botId = yield* botOfThread(threadId);
+      if (botId === null) return { decision: "allow" } as const;
       const classified = classifyBotAction(action);
       if (classified.decision === "allow") return { decision: "allow" } as const;
       // The record says which object it was, so the maintainer approves that one.
@@ -159,8 +195,8 @@ const make = Effect.gen(function* () {
           ? classified
           : { ...classified, summary: `${classified.summary} (target: ${target})` };
       const fingerprint = fingerprintOf(action, target);
-      if (yield* consumePermit(bot.id, fingerprint)) return { decision: "allow" } as const;
-      const heldActionId = yield* recordHold(bot.id, threadId, decision, fingerprint);
+      if (yield* consumePermit(botId, fingerprint)) return { decision: "allow" } as const;
+      const heldActionId = yield* recordHold(botId, threadId, decision, fingerprint);
       return {
         decision: "hold",
         heldActionId,
@@ -179,3 +215,14 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(BotActionGuard.BotActionGuard, make);
+
+/** The guard the server runs: it is also installed into the link the adapters hold. */
+export const layerLinked = Layer.effect(
+  BotActionGuard.BotActionGuard,
+  Effect.gen(function* () {
+    const guard = yield* make;
+    const link = yield* BotActionGuard.BotActionGuardLink;
+    yield* link.install(guard);
+    return guard;
+  }),
+);

@@ -79,3 +79,20 @@ export const FleetTaskCreateResult = Schema.Union([
   }),
 ]);
 export type FleetTaskCreateResult = typeof FleetTaskCreateResult.Type;
+
+/**
+ * What a coordinator session sends to stop one subtask. `expectedAttempt` is
+ * the compare-and-set guard: a stale repeat never touches a newer attempt.
+ * The control RPC takes the same input, re-exported as `FleetTaskControlInput`.
+ */
+export const FleetTaskStopInput = Schema.Struct({
+  repo: TrimmedNonEmptyString,
+  issue: Schema.Int.check(Schema.isGreaterThan(0)),
+  taskId: TrimmedNonEmptyString,
+  expectedAttempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type FleetTaskStopInput = typeof FleetTaskStopInput.Type;
+
+/** Same compare-and-set input as a stop, for handing the subtask to a machine again. */
+export const FleetTaskRedispatchInput = FleetTaskStopInput;
+export type FleetTaskRedispatchInput = typeof FleetTaskRedispatchInput.Type;

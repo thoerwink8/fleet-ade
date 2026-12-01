@@ -40,6 +40,7 @@ import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as BotActionGuardTag from "@t3tools/provider-core/server/BotActionGuard";
 import * as BotActionGuard from "../bot/BotActionGuard.ts";
 import * as ProviderContinuationService from "./ProviderContinuationService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
@@ -246,6 +247,15 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
   ),
 );
 
+// The workers below start sessions. A session started before the guard is installed has its
+// shell commands refused, so each one is built on top of the guard even though it does not read it.
+// Adapters and MCP tools read the guard from here, so it must stay in what `layer` exposes.
+const layerBotActionGuardProvided = BotActionGuard.layerLinked.pipe(
+  Layer.provide(
+    Layer.mergeAll(layerOrchestratorProvided, ProjectionStore.layer, BotActionGuardTag.layerLink),
+  ),
+);
+
 // One scanner serves the wizard's scan and imports, so imports can reuse its candidates.
 const layerAgentSessionScannerProvided = AgentSessionScanner.layer.pipe(
   Layer.provide(ProviderSessionRuntime.layer),
@@ -300,6 +310,7 @@ const layerSecretRequestsProvided = SecretRequests.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
 );
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
+  Layer.provide(layerBotActionGuardProvided),
   Layer.provide(
     Layer.mergeAll(
       layerThreadLaunchProvided,
@@ -320,6 +331,7 @@ const layerScratchThreadPromotionProvided = ScratchThreadPromotion.layer.pipe(
   ),
 );
 const layerProviderContinuationWorkerProvided = ProviderContinuationService.layer.pipe(
+  Layer.provide(layerBotActionGuardProvided),
   Layer.provide(
     Layer.mergeAll(
       ProviderContinuationRequests.layer,
@@ -358,6 +370,7 @@ const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
   ),
 );
 const layerEffectWorkerProvided = EffectWorker.layer.pipe(
+  Layer.provide(layerBotActionGuardProvided),
   Layer.provide(Layer.mergeAll(layerStores, layerEffectExecutorProvided, layerEventSink)),
 );
 const layerProviderRuntimeRecoveryProvided = ProviderRuntimeRecoveryService.layer.pipe(
@@ -381,11 +394,6 @@ const layerMcpAppRequestsProvided = McpAppRequests.layer.pipe(
       layerProviderSessionManagerProvided,
     ),
   ),
-);
-
-// Adapters and MCP tools read the guard from here, so it must stay in what `layer` exposes.
-const layerBotActionGuardProvided = BotActionGuard.layer.pipe(
-  Layer.provide(Layer.merge(layerOrchestratorProvided, ProjectionStore.layer)),
 );
 
 export const layer = Layer.mergeAll(
@@ -415,6 +423,7 @@ export const layerProduction = Layer.mergeAll(
   layerScratchThreadPromotionProvided,
   layerSecretRequestsProvided,
   UsageLimitRecoveryWorker.layer.pipe(
+    Layer.provide(layerBotActionGuardProvided),
     Layer.provide(
       Layer.mergeAll(
         ProjectionStore.layer,

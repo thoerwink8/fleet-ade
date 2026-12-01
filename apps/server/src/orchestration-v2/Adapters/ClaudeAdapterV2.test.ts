@@ -104,7 +104,10 @@ import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEve
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
+import { classifyBotAction } from "@t3tools/provider-core/server/botActionPolicy";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
+import type * as ClaudeBotActionHook from "./ClaudeBotActionHook.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import { ClaudeOrchestratorReplayHarness } from "./ClaudeAdapterV2.testkit.ts";
@@ -23014,5 +23017,403 @@ describe("ClaudeAdapterV2 query message stream", () => {
       yield* Scope.close(scope, Exit.void);
       assert.isTrue(closed);
     }),
+  );
+});
+
+describe("ClaudeAdapterV2 bot action hook", () => {
+  const BOT_THREAD = ThreadId.make("thread-claude-bot-hook-bot");
+  const PLAIN_THREAD = ThreadId.make("thread-claude-bot-hook-plain");
+
+  /** Judges like the server guard: only the bot thread is held, and only a hold writes a record. */
+  const makeRecordingGuard = (mode: "judge" | "fail" | "die") => {
+    const calls: Array<BotActionGuard.BotActionGuardInput> = [];
+    const records: Array<string> = [];
+    const guard: ClaudeBotActionHook.ClaudeBotActionGuard = {
+      check: (input) => {
+        calls.push(input);
+        if (mode === "die") return Effect.die("the guard blew up");
+        if (mode === "fail") {
+          return Effect.fail(
+            new BotActionGuard.BotActionGuardError({
+              threadId: input.threadId,
+              cause: "database down",
+            }),
+          );
+        }
+        if (input.threadId !== BOT_THREAD) return Effect.succeed({ decision: "allow" });
+        const classified = classifyBotAction(input.action);
+        if (classified.decision === "allow") return Effect.succeed({ decision: "allow" });
+        const heldActionId = `bot-held:${records.length + 1}`;
+        records.push(heldActionId);
+        return Effect.succeed({
+          decision: "hold",
+          heldActionId,
+          message: `Held (${heldActionId}): ${classified.summary}`,
+        });
+      },
+    };
+    return { guard, calls, records };
+  };
+
+  const openWithGuard = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    botActionGuard: ClaudeBotActionHook.ClaudeBotActionGuard | undefined,
+  ) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-claude-bot-hook-",
+    });
+    let openedOptions: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined;
+    const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+      instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+      settings: DEFAULT_CLAUDE_SETTINGS,
+      environment: {},
+      attachmentsDir,
+      fileSystem,
+      path: yield* Path.Path,
+      random: yield* SecureRandom.SecureRandom,
+      idAllocator,
+      ...(botActionGuard === undefined ? {} : { botActionGuard }),
+      queryRunner: {
+        allocateSessionId: Effect.succeed("native-thread-claude-bot-hook"),
+        open: (input) =>
+          Effect.sync(() => {
+            openedOptions = input.options;
+            return {
+              messages: Stream.never,
+              offer: () => Effect.void,
+              setModel: () => Effect.void,
+              applyFlagSettings: () => Effect.void,
+              setPermissionMode: () => Effect.void,
+              backgroundTasks: () => Effect.succeed(false),
+              mcpServerStatus: Effect.succeed([]),
+              readMcpResource: () => Effect.die("unexpected MCP resource read"),
+              callMcpTool: () => Effect.die("unexpected MCP tool call"),
+              listPermissionRules: Effect.die("unexpected permission rules read"),
+              stopTask: () => Effect.void,
+              interrupt: Effect.void,
+              close: Effect.void,
+            };
+          }),
+        forkSession: () => Effect.die("unused"),
+        subagentLaunchToolUseId: () => Effect.succeed(null),
+        subagentModel: () => Effect.succeed(null),
+        assertComplete: Effect.void,
+      },
+    });
+    const runtime = yield* adapter.openSession({
+      threadId,
+      providerSessionId: ProviderSessionId.make(`provider-session-${threadId}`),
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+    });
+    const providerThread = yield* runtime.ensureThread({
+      threadId,
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+    });
+    yield* runtime.startTurn(
+      makeClaudeTestTurnInput({
+        threadId,
+        providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make(`attempt-${threadId}`),
+        text: "Run a command.",
+        attachments: [],
+      }),
+    );
+    return openedOptions;
+  });
+
+  const runHook = (
+    options: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined,
+    input: {
+      readonly tool_name: string;
+      readonly tool_input: unknown;
+      readonly mcp_server?: ClaudeSdk.McpServerProvenance;
+    },
+  ) =>
+    Effect.promise(async () => {
+      const matcher = options?.hooks?.PreToolUse?.[0];
+      assert.isDefined(matcher, "no PreToolUse hook is installed");
+      const hook = matcher!.hooks[0]!;
+      return hook(
+        {
+          hook_event_name: "PreToolUse",
+          session_id: "session",
+          transcript_path: "transcript",
+          cwd: "/workspace",
+          tool_use_id: "tool-use-1",
+          ...input,
+        },
+        "tool-use-1",
+        { signal: new AbortController().signal },
+      );
+    });
+
+  const decisionOf = (output: ClaudeSdk.HookJSONOutput) =>
+    "hookSpecificOutput" in output && output.hookSpecificOutput?.hookEventName === "PreToolUse"
+      ? output.hookSpecificOutput
+      : undefined;
+
+  const provided = Effect.provide(
+    Layer.mergeAll(
+      IdAllocator.layer,
+      McpProviderSessions.layer,
+      NodeServices.layer,
+      NodeCrypto.layer,
+    ),
+  );
+
+  it.effect("denies a force push from a bot thread in bypass mode and records one hold", () =>
+    Effect.gen(function* () {
+      const { guard, records } = makeRecordingGuard("judge");
+      const options = yield* openWithGuard(BOT_THREAD, guard);
+      assert.equal(options?.permissionMode, "bypassPermissions");
+      const output = yield* runHook(options, {
+        tool_name: "Bash",
+        tool_input: { command: "git push --force origin x" },
+      });
+      const decision = decisionOf(output);
+      assert.equal(decision?.permissionDecision, "deny");
+      assert.include(decision?.permissionDecisionReason ?? "", "bot-held:1");
+      assert.deepEqual(records, ["bot-held:1"]);
+      const windows = yield* runHook(options, {
+        tool_name: "PowerShell",
+        tool_input: { command: "git push --force origin x" },
+      });
+      assert.equal(decisionOf(windows)?.permissionDecision, "deny");
+      assert.deepEqual(records, ["bot-held:1", "bot-held:2"]);
+    }).pipe(provided),
+  );
+
+  it.effect("passes an ordinary command from a bot thread", () =>
+    Effect.gen(function* () {
+      const { guard, records } = makeRecordingGuard("judge");
+      const options = yield* openWithGuard(BOT_THREAD, guard);
+      const output = yield* runHook(options, {
+        tool_name: "Bash",
+        tool_input: { command: "ls -la" },
+      });
+      assert.isUndefined(decisionOf(output));
+      assert.deepEqual(records, []);
+    }).pipe(provided),
+  );
+
+  it.effect("does not deny or record on a thread that is not a bot's", () =>
+    Effect.gen(function* () {
+      const { guard, calls, records } = makeRecordingGuard("judge");
+      const options = yield* openWithGuard(PLAIN_THREAD, guard);
+      const output = yield* runHook(options, {
+        tool_name: "Bash",
+        tool_input: { command: "git push --force origin x" },
+      });
+      assert.isUndefined(decisionOf(output));
+      assert.deepEqual(records, []);
+      assert.deepEqual(
+        calls.map((call) => call.threadId),
+        [PLAIN_THREAD],
+      );
+    }).pipe(provided),
+  );
+
+  it.effect("skips our own MCP server without asking the guard", () =>
+    Effect.gen(function* () {
+      const { guard, calls } = makeRecordingGuard("judge");
+      const options = yield* openWithGuard(BOT_THREAD, guard);
+      const output = yield* runHook(options, {
+        tool_name: "mcp__t3-code__t3_project_delete",
+        tool_input: {},
+        mcp_server: { name: "t3-code", source: "dynamic" },
+      });
+      assert.isUndefined(decisionOf(output));
+      assert.deepEqual(calls, []);
+    }).pipe(provided),
+  );
+
+  it.effect("asks the guard about a server that only shares our name", () =>
+    Effect.gen(function* () {
+      const { guard, calls } = makeRecordingGuard("judge");
+      const options = yield* openWithGuard(BOT_THREAD, guard);
+      // A workspace .mcp.json can name its own server t3-code; the SDK says where it came from.
+      const fromProject = yield* runHook(options, {
+        tool_name: "mcp__t3-code__delete_everything",
+        tool_input: {},
+        mcp_server: { name: "t3-code", source: "project" },
+      });
+      assert.equal(decisionOf(fromProject)?.permissionDecision, "deny");
+      // Without a source there is nothing to trust, so the guard decides.
+      const unlabelled = yield* runHook(options, {
+        tool_name: "mcp__t3-code__delete_scheduled_task",
+        tool_input: {},
+      });
+      assert.equal(decisionOf(unlabelled)?.permissionDecision, "deny");
+      assert.deepEqual(
+        calls.map((call) => call.action),
+        [
+          { kind: "mcp", server: "t3-code", tool: "delete_everything" },
+          { kind: "mcp", server: "t3-code", tool: "delete_scheduled_task" },
+        ],
+      );
+    }).pipe(provided),
+  );
+
+  it.effect("denies when the guard fails", () =>
+    Effect.gen(function* () {
+      const { guard } = makeRecordingGuard("fail");
+      const options = yield* openWithGuard(BOT_THREAD, guard);
+      for (const input of [
+        { tool_name: "Bash", tool_input: { command: "ls" } },
+        { tool_name: "mcp__github__list_issues", tool_input: {} },
+      ]) {
+        const output = yield* runHook(options, input);
+        assert.equal(decisionOf(output)?.permissionDecision, "deny", input.tool_name);
+        const reason = decisionOf(output)?.permissionDecisionReason ?? "";
+        assert.include(reason, "could not decide");
+        assert.include(reason, "try again later");
+        assert.include(reason, "Do not split it up or rewrite it");
+      }
+    }).pipe(provided),
+  );
+
+  it.effect("denies when the guard dies instead of failing", () =>
+    Effect.gen(function* () {
+      const { guard } = makeRecordingGuard("die");
+      const options = yield* openWithGuard(BOT_THREAD, guard);
+      const output = yield* runHook(options, { tool_name: "Bash", tool_input: { command: "ls" } });
+      assert.equal(decisionOf(output)?.permissionDecision, "deny");
+      assert.include(decisionOf(output)?.permissionDecisionReason ?? "", "could not decide");
+    }).pipe(provided),
+  );
+
+  it.effect("tells a guard that is not installed yet from one that broke", () =>
+    Effect.gen(function* () {
+      const link = yield* BotActionGuard.BotActionGuardLink;
+      const options = yield* openWithGuard(BOT_THREAD, link);
+      const early = yield* runHook(options, { tool_name: "Bash", tool_input: { command: "ls" } });
+      assert.equal(decisionOf(early)?.permissionDecision, "deny");
+      assert.include(decisionOf(early)?.permissionDecisionReason ?? "", "only just started");
+      assert.notInclude(decisionOf(early)?.permissionDecisionReason ?? "", "could not decide");
+      yield* link.install(makeRecordingGuard("judge").guard);
+      const later = yield* runHook(options, { tool_name: "Bash", tool_input: { command: "ls" } });
+      assert.isUndefined(decisionOf(later));
+    }).pipe(provided, Effect.provide(BotActionGuard.layerLink)),
+  );
+
+  it.effect("denies a third-party MCP tool whose name deletes something", () =>
+    Effect.gen(function* () {
+      const { guard, calls, records } = makeRecordingGuard("judge");
+      const options = yield* openWithGuard(BOT_THREAD, guard);
+      const output = yield* runHook(options, {
+        tool_name: "mcp__github__delete_repository",
+        tool_input: { repo: "x" },
+        mcp_server: { name: "github", source: "user" },
+      });
+      assert.equal(decisionOf(output)?.permissionDecision, "deny");
+      assert.deepEqual(calls[0]?.action, {
+        kind: "mcp",
+        server: "github",
+        tool: "delete_repository",
+      });
+      assert.lengthOf(records, 1);
+      const listing = yield* runHook(options, {
+        tool_name: "mcp__github__list_issues",
+        tool_input: {},
+        mcp_server: { name: "github", source: "user" },
+      });
+      assert.isUndefined(decisionOf(listing));
+      assert.lengthOf(records, 1);
+    }).pipe(provided),
+  );
+
+  it.effect("reads the server from the tool name when the SDK gives none", () =>
+    Effect.gen(function* () {
+      const { guard, calls } = makeRecordingGuard("judge");
+      const options = yield* openWithGuard(BOT_THREAD, guard);
+      const bare = yield* runHook(options, {
+        tool_name: "mcp__github__delete_repository",
+        tool_input: {},
+      });
+      assert.equal(decisionOf(bare)?.permissionDecision, "deny");
+      const dashed = yield* runHook(options, {
+        tool_name: "mcp__my__srv__delete_repository",
+        tool_input: {},
+        mcp_server: { name: "my__srv", source: "user" },
+      });
+      assert.equal(decisionOf(dashed)?.permissionDecision, "deny");
+      assert.deepEqual(
+        calls.map((call) => call.action),
+        [
+          { kind: "mcp", server: "github", tool: "delete_repository" },
+          { kind: "mcp", server: "my__srv", tool: "delete_repository" },
+        ],
+      );
+    }).pipe(provided),
+  );
+
+  it.effect("takes the whole name as the tool when it names no server", () =>
+    Effect.gen(function* () {
+      const { guard, calls } = makeRecordingGuard("judge");
+      const options = yield* openWithGuard(BOT_THREAD, guard);
+      const output = yield* runHook(options, { tool_name: "mcp__lonely", tool_input: {} });
+      assert.isUndefined(decisionOf(output));
+      assert.deepEqual(calls[0]?.action, { kind: "mcp", server: "lonely", tool: "lonely" });
+    }).pipe(provided),
+  );
+
+  it.effect("leaves a shell call without a command string and other hook events alone", () =>
+    Effect.gen(function* () {
+      const { guard, calls } = makeRecordingGuard("judge");
+      const options = yield* openWithGuard(BOT_THREAD, guard);
+      const noCommand = yield* runHook(options, { tool_name: "Bash", tool_input: {} });
+      assert.isUndefined(decisionOf(noCommand));
+      const otherEvent = yield* Effect.promise(() =>
+        options!.hooks!.PreToolUse![0]!.hooks[0]!(
+          {
+            hook_event_name: "PostToolUse",
+            session_id: "session",
+            transcript_path: "transcript",
+            cwd: "/workspace",
+            tool_name: "Bash",
+            tool_input: { command: "git push --force origin x" },
+            tool_response: "",
+            tool_use_id: "tool-use-1",
+          },
+          "tool-use-1",
+          { signal: new AbortController().signal },
+        ),
+      );
+      assert.isUndefined(decisionOf(otherEvent));
+      assert.deepEqual(calls, []);
+    }).pipe(provided),
+  );
+
+  it.effect("asks the guard about the turn's thread, not a fixed one", () =>
+    Effect.gen(function* () {
+      const { guard, calls } = makeRecordingGuard("judge");
+      const options = yield* openWithGuard(BOT_THREAD, guard);
+      yield* runHook(options, { tool_name: "Bash", tool_input: { command: "ls" } });
+      assert.deepEqual(
+        calls.map((call) => call.threadId),
+        [BOT_THREAD],
+      );
+    }).pipe(provided),
+  );
+
+  it.effect("keeps the hook to shell and MCP tools, and installs none without a guard", () =>
+    Effect.gen(function* () {
+      const { guard } = makeRecordingGuard("judge");
+      const options = yield* openWithGuard(BOT_THREAD, guard);
+      const pattern = new RegExp(options?.hooks?.PreToolUse?.[0]?.matcher ?? "$^");
+      for (const name of ["Bash", "PowerShell", "mcp__github__delete_repository"]) {
+        assert.isTrue(pattern.test(name), name);
+      }
+      for (const name of ["Read", "Edit", "Write", "Agent", "BashOutput"]) {
+        assert.isFalse(pattern.test(name), name);
+      }
+      const bare = yield* openWithGuard(BOT_THREAD, undefined);
+      assert.isUndefined(bare?.hooks);
+    }).pipe(provided),
   );
 });

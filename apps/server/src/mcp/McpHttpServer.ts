@@ -602,14 +602,13 @@ export const layerFleetSummaryToolkit = toolkitRegistration(
   FleetSummaryToolkit,
   FleetSummaryHandlers.layer,
 );
-const fleetTaskCreateVisibility = McpServer.visibility(
+const fleetTasksVisibility = McpServer.visibility(
   Effect.gen(function* () {
     const config = yield* Effect.serviceOption(FleetRedispatch.FleetRedispatchConfigService);
     const enabled = Option.isSome(config) && config.value.enabled;
     const claims = yield* FleetClaims.FleetClaims;
     // Untraced: it runs once per tool on every list request.
-    return Effect.fnUntraced(function* (options: McpServer.MiddlewareOptions) {
-      if (options.target !== "fleet_task_create") return true;
+    return Effect.fnUntraced(function* () {
       if (!enabled) return false;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       // A linked client's scope.environmentId is still this machine; the peer is client.linked.
@@ -626,9 +625,8 @@ export const layerFleetTasksToolkit = toolkitRegistration(
 ).pipe(
   // Listed and callable only while redispatch is switched on, and only by a
   // session on this machine while it is the coordinator: a linked client never sees it.
-  Layer.provide(fleetTaskCreateVisibility.layer),
+  Layer.provide(fleetTasksVisibility.layer),
 );
-
 export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 
 const layerWorktreeToolkitRegistration = toolkitRegistration(

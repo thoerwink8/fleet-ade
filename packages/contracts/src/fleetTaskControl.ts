@@ -1,15 +1,10 @@
 import * as Schema from "effect/Schema";
 
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { FleetTaskStatus } from "./fleetClaims.ts";
+import { FleetTaskStopInput } from "./fleetTasks.ts";
 
-/** Names one attempt of one subtask. Stop and redispatch both compare `expectedAttempt` so a stale click never touches a newer attempt. */
-export const FleetTaskControlInput = Schema.Struct({
-  repo: TrimmedNonEmptyString,
-  issue: Schema.Int.check(Schema.isGreaterThan(0)),
-  taskId: TrimmedNonEmptyString,
-  expectedAttempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-});
+/** Names one attempt of one subtask. Stop and redispatch both compare `expectedAttempt` so a stale click never touches a newer attempt. The canonical struct lives beside the tool inputs in `fleetTasks.ts`. */
+export const FleetTaskControlInput = FleetTaskStopInput;
 export type FleetTaskControlInput = typeof FleetTaskControlInput.Type;
 
 /** The claim row as the caller needs to see it after the decision. */
