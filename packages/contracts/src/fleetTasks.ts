@@ -27,3 +27,55 @@ export const FleetTaskAssignment = Schema.Struct({
   spec: Schema.optional(FleetTaskSpec),
 });
 export type FleetTaskAssignment = typeof FleetTaskAssignment.Type;
+
+/** What a coordinator session sends to register one subtask under an existing parent. */
+export const FleetTaskCreateInput = Schema.Struct({
+  repo: TrimmedNonEmptyString,
+  issue: Schema.Int.check(Schema.isGreaterThan(0)),
+  taskId: TrimmedNonEmptyString,
+  parentTaskId: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  message: TrimmedNonEmptyString,
+  modelSelection: Schema.optional(ModelSelection),
+});
+export type FleetTaskCreateInput = typeof FleetTaskCreateInput.Type;
+
+export const FleetTaskCreateRefusal = Schema.Literals([
+  "invalid-task-id",
+  "invalid-spec",
+  "not-coordinator",
+  "parent-not-found",
+  "parent-ended",
+  "task-exists",
+  "spec-mismatch",
+]);
+export type FleetTaskCreateRefusal = typeof FleetTaskCreateRefusal.Type;
+
+/** Where the first attempt landed; an idempotent repeat reports the row as it stands now. */
+const FleetTaskCreateDispatch = Schema.Union([
+  Schema.Struct({
+    dispatch: Schema.Literal("assigned"),
+    environmentId: TrimmedNonEmptyString,
+    attempt: Schema.Int.check(Schema.isGreaterThan(0)),
+  }),
+  Schema.Struct({ dispatch: Schema.Literal("no-machine") }),
+]);
+export type FleetTaskCreateDispatch = typeof FleetTaskCreateDispatch.Type;
+
+/**
+ * `created` wrote the spec and the attempt-0 row; `existing` found the same
+ * key with the same message and wrote nothing. `refused` writes nothing.
+ */
+export const FleetTaskCreateResult = Schema.Union([
+  ...FleetTaskCreateDispatch.members.map((member) =>
+    member.mapFields((fields) => ({ outcome: Schema.Literal("created"), ...fields })),
+  ),
+  ...FleetTaskCreateDispatch.members.map((member) =>
+    member.mapFields((fields) => ({ outcome: Schema.Literal("existing"), ...fields })),
+  ),
+  Schema.Struct({
+    outcome: Schema.Literal("refused"),
+    reason: FleetTaskCreateRefusal,
+  }),
+]);
+export type FleetTaskCreateResult = typeof FleetTaskCreateResult.Type;
