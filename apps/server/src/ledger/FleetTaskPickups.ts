@@ -24,7 +24,13 @@ export interface FleetTaskPickup {
   readonly fencing: string;
   readonly leaseUntil: string;
   readonly spec: FleetTaskSpec | null;
-  readonly phase: "accepted" | "opened";
+  readonly phase:
+    | "accepted"
+    | "opened"
+    | "reporting-failed"
+    | "reporting-interrupted"
+    | "stopped"
+    | "lost";
   readonly threadId: string | null;
   readonly previousThreadId: string | null;
   readonly tries: number;
@@ -171,6 +177,27 @@ export const recordRetry = Effect.fn("FleetTaskPickups.recordRetry")(function* (
   `;
 });
 
+export const setPhase = Effect.fn("FleetTaskPickups.setPhase")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly repo: string;
+    readonly issue: number;
+    readonly taskId: string;
+    readonly attempt: number;
+    readonly phase: "reporting-failed" | "reporting-interrupted" | "stopped" | "lost";
+    readonly reason: string;
+    readonly incrementTries?: boolean;
+  },
+) {
+  const updatedAt = DateTime.formatIso(yield* DateTime.now);
+  yield* sql`
+    UPDATE fleet_task_pickups SET phase = ${input.phase}, reason = ${input.reason},
+      tries = tries + ${input.incrementTries ? 1 : 0}, updated_at = ${updatedAt}
+    WHERE repo = ${input.repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
+      AND attempt = ${input.attempt}
+  `;
+});
+
 interface PickupRow {
   readonly coordinator: string;
   readonly repo: string;
@@ -224,7 +251,14 @@ export const list = Effect.fn("FleetTaskPickups.list")(function* (sql: SqlClient
       fencing: row.fencing,
       leaseUntil: row.lease_until,
       spec,
-      phase: row.phase === "opened" ? "opened" : "accepted",
+      phase:
+        row.phase === "opened" ||
+        row.phase === "reporting-failed" ||
+        row.phase === "reporting-interrupted" ||
+        row.phase === "stopped" ||
+        row.phase === "lost"
+          ? row.phase
+          : "accepted",
       threadId: row.thread_id,
       previousThreadId: row.previous_thread_id,
       tries: row.tries,
