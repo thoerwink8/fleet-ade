@@ -23295,7 +23295,10 @@ describe("ClaudeAdapterV2 bot action hook", () => {
       assert.equal(decisionOf(early)?.permissionDecision, "deny");
       assert.include(decisionOf(early)?.permissionDecisionReason ?? "", "only just started");
       assert.notInclude(decisionOf(early)?.permissionDecisionReason ?? "", "could not decide");
-      yield* link.install(makeRecordingGuard("judge").guard);
+      yield* link.install({
+        ...makeRecordingGuard("judge").guard,
+        ownership: () => Effect.succeed({ kind: "bot" }),
+      });
       const later = yield* runHook(options, { tool_name: "Bash", tool_input: { command: "ls" } });
       assert.isUndefined(decisionOf(later));
     }).pipe(provided, Effect.provide(BotActionGuard.layerLink)),

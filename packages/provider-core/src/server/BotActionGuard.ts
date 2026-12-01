@@ -35,6 +35,7 @@ export class BotActionGuardError extends Schema.TaggedError<BotActionGuardError>
   }
 }
 
+export type BotThreadOwnership = { readonly kind: "bot" | "plain" };
 export const isBotActionGuardError = Schema.is(BotActionGuardError);
 
 /**
@@ -49,6 +50,9 @@ export class BotActionGuard extends Context.Service<
     readonly check: (
       input: BotActionGuardInput,
     ) => Effect.Effect<BotActionGuardVerdict, BotActionGuardError>;
+    readonly ownership: (
+      threadId: ThreadId,
+    ) => Effect.Effect<BotThreadOwnership, BotActionGuardError>;
   }
 >()("@t3tools/provider-core/server/BotActionGuard") {}
 
@@ -59,6 +63,9 @@ export class BotActionGuard extends Context.Service<
 export const layerAllowAll = Layer.succeed(BotActionGuard, {
   check: Effect.fn("BotActionGuard.allowAll")(function* () {
     return { decision: "allow" } as const;
+  }),
+  ownership: Effect.fn("BotActionGuard.allowAllOwnership")(function* () {
+    return { kind: "plain" } as const;
   }),
 });
 
@@ -73,6 +80,7 @@ export const isGuardNotInstalled = (error: BotActionGuardError): boolean =>
 type BotActionGuardLinkShape = {
   readonly install: (guard: BotActionGuardShape) => Effect.Effect<void>;
   readonly check: BotActionGuardShape["check"];
+  readonly ownership: BotActionGuardShape["ownership"];
 };
 
 const makeLink = (): BotActionGuardLinkShape => {
@@ -88,6 +96,10 @@ const makeLink = (): BotActionGuardLinkShape => {
             new BotActionGuardError({ threadId: input.threadId, cause: GUARD_NOT_INSTALLED }),
           )
         : installed.check(input),
+    ownership: (threadId) =>
+      installed === undefined
+        ? Effect.fail(new BotActionGuardError({ threadId, cause: GUARD_NOT_INSTALLED }))
+        : installed.ownership(threadId),
   };
 };
 

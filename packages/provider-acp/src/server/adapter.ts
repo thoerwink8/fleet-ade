@@ -91,6 +91,9 @@ import {
   type AcpSessionModeState,
   type AcpToolCallState,
 } from "./runtimeModel.ts";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
+import { checkBotAction, permissionBotAction, shellCommand } from "./botActions.ts";
+
 import {
   acpClientExecuteDisposition,
   acpMcpToolApprovalElicitationDisposition,
@@ -518,6 +521,13 @@ export interface AcpAdapterV2Flavor {
   readonly sessionModeForPolicy?: (
     policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   ) => string | undefined;
+  readonly botLaunchPolicy?: (
+    policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+    ownership: BotActionGuard.BotThreadOwnership,
+  ) => Effect.Effect<
+    ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+    ProviderAdapter.ProviderAdapterProtocolError
+  >;
   /**
    * Native select-option values to apply for a runtime policy (e.g. Kiro's
    * `autopilot`), set on every session configure. A value the session does
@@ -1988,6 +1998,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const { flavor, selfInvocation: self } = options;
+  const botActionGuard = yield* BotActionGuard.BotActionGuardLink;
   const readMcpContext = (threadId: ThreadId | null) =>
     threadId === null
       ? Effect.succeed(
@@ -2246,7 +2257,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const nativeBuildConfigurationBySessionId = new Map<string, AcpNativeBuildConfiguration>();
         const initialSessionActivationFailure = yield* Ref.make<{
           readonly sessionId: string;
-          readonly error: EffectAcpErrors.AcpError;
+          readonly error: EffectAcpErrors.AcpError | ProviderAdapter.ProviderAdapterProtocolError;
         } | null>(null);
         const activeSessionSetup =
           yield* Ref.make<AcpSessionRuntime.AcpSessionRuntimeStartResult | null>(null);
@@ -2707,10 +2718,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           resumeSessionId?: string,
           onTermination: AcpAdapterV2RuntimeInput["onTermination"] = () =>
             handleRuntimeTerminationAtGeneration(runtimeGeneration),
+          runtimePolicy = input.runtimePolicy,
         ): AcpAdapterV2RuntimeInput => {
           return {
-            cwd: input.runtimePolicy.cwd ?? process.cwd(),
-            runtimePolicy: input.runtimePolicy,
+            cwd: runtimePolicy.cwd ?? process.cwd(),
+            runtimePolicy,
             mcpServers: mcpContext.servers,
             acpMcpServers: mcpContext.acpServers,
             httpMcpServers: mcpContext.httpServers,
@@ -6764,6 +6776,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ),
           );
 
+        const botThread = Effect.fnUntraced(function* (sessionId: string) {
+          const providerThread = (yield* Ref.get(providerThreadByNativeSessionId)).get(sessionId);
+          return providerThread?.appThreadId ?? input.threadId;
+        });
+        const launchPolicy = Effect.fnUntraced(function* (
+          policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+          threadId: ThreadId | null,
+        ) {
+          if (threadId === null || flavor.botLaunchPolicy === undefined) return policy;
+          const ownership = yield* botActionGuard
+            .ownership(threadId)
+            .pipe(Effect.orElseSucceed(() => ({ kind: "bot" }) as const));
+          return yield* flavor.botLaunchPolicy(policy, ownership);
+        });
         const guardClientTerminalCreate = clientPolicyContext.pipe(
           Effect.flatMap(({ policy, turnKey }) => {
             const disposition = acpClientExecuteDisposition(policy);
@@ -6782,7 +6808,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           if (clientTerminals === undefined) return;
           yield* targetRuntime.handleCreateTerminal((request) =>
-            guardClientTerminalCreate.pipe(Effect.andThen(clientTerminals.create(request))),
+            Effect.gen(function* () {
+              const command = shellCommand(request.command, request.args);
+              yield* checkBotAction(botActionGuard, yield* botThread(request.sessionId), {
+                kind: "shell",
+                command,
+              });
+              yield* guardClientTerminalCreate;
+              return yield* clientTerminals.create(request);
+            }),
           );
           yield* targetRuntime.handleTerminalOutput(clientTerminals.output);
           yield* targetRuntime.handleTerminalWaitForExit(clientTerminals.waitForExit);
@@ -6885,6 +6919,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       trackedTurn.tools.get(nativeParams.toolCall.toolCallId),
                     )
                   : nativeParams;
+              const action = permissionBotAction(params);
+              if (action !== undefined)
+                yield* checkBotAction(botActionGuard, yield* botThread(params.sessionId), action);
               const transportRequestId = requestContext.requestId;
               const permissionQuestion = flavor.extractPermissionQuestion?.(params);
               if (permissionQuestion !== undefined) {
@@ -7037,12 +7074,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               yield* acknowledgeNativeResponse(handlerGeneration, pendingTransportRequestId);
               return checked.value;
             }).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new EffectAcpErrors.AcpTransportError({
-                    detail: "Failed to handle an ACP permission request",
-                    cause,
-                  }),
+              Effect.mapError((cause) =>
+                cause._tag === "AcpRequestError"
+                  ? cause
+                  : new EffectAcpErrors.AcpTransportError({
+                      detail: "Failed to handle an ACP permission request",
+                      cause,
+                    }),
               ),
               holdingAgentRequest(handlerGeneration),
             ),
@@ -7298,9 +7336,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
           openAgentRequests = new Set();
+          const launchRuntimePolicy =
+            threadId === null
+              ? input.runtimePolicy
+              : yield* launchPolicy(input.runtimePolicy, threadId);
+          latestRuntimePolicy = launchRuntimePolicy;
           runtime = yield* flavor
             .makeRuntime(
-              makeRuntimeInput(runtimeGeneration, openAgentRequests, mcpContext, resumeSessionId),
+              makeRuntimeInput(
+                runtimeGeneration,
+                openAgentRequests,
+                mcpContext,
+                resumeSessionId,
+                undefined,
+                launchRuntimePolicy,
+              ),
             )
             .pipe(
               Effect.provideService(Scope.Scope, runtimeScope),
@@ -7373,6 +7423,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const startup = Effect.gen(function* () {
             const mcpContext = yield* readMcpContext(threadId);
             replacementMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, replacementScope);
+            const launchRuntimePolicy =
+              threadId === null
+                ? input.runtimePolicy
+                : yield* launchPolicy(input.runtimePolicy, threadId);
+            latestRuntimePolicy = launchRuntimePolicy;
             const replacementRuntime = yield* flavor
               .makeRuntime(
                 makeRuntimeInput(
@@ -7381,6 +7436,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   mcpContext,
                   undefined,
                   handleCandidateTermination,
+                  launchRuntimePolicy,
                 ),
               )
               .pipe(
@@ -7640,6 +7696,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
           unsetOptionDefaults: NonNullable<ModelSelection["options"]> = [],
         ) {
+          runtimePolicy = yield* launchPolicy(runtimePolicy, input.threadId);
           yield* Ref.set(activeSelection, null);
           yield* validateModelSelection(modelSelection);
           const requestedModel = flavor.resolveModelId?.(modelSelection) ?? modelSelection.model;
@@ -8635,7 +8692,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }
             useProviderThreadIdentity(turnInput.providerThread);
             // load/resume can invoke client methods; install the incoming policy before activation.
-            latestRuntimePolicy = turnInput.runtimePolicy;
+            latestRuntimePolicy = yield* launchPolicy(turnInput.runtimePolicy, turnInput.threadId);
             const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
             const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
               turnInput.threadId,
@@ -9394,7 +9451,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     yield* Ref.set(activeSessionId, activated.sessionId);
                     yield* setActiveSessionSetup(activated);
                     const nextSelection = threadInput.modelSelection ?? input.modelSelection;
-                    const nextRuntimePolicy = threadInput.runtimePolicy ?? input.runtimePolicy;
+                    const nextRuntimePolicy = yield* launchPolicy(
+                      threadInput.runtimePolicy ?? input.runtimePolicy,
+                      threadInput.providerThread.appThreadId,
+                    );
                     yield* configureSession(activated, nextSelection, nextRuntimePolicy);
                     yield* Ref.set(activeSelection, nextSelection);
                     yield* Ref.set(activeInteractionMode, nextRuntimePolicy.interactionMode);

@@ -35,6 +35,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as ProjectStore from "../ProjectStore.ts";
 import { buildInitialGrokProviderSnapshot } from "@t3tools/provider-grok/testing";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -366,6 +367,18 @@ describe("Grok launch permission mode", () => {
         ["--permission-mode", "default", "agent", "stdio"],
       ]);
     }),
+  );
+  it.effect("launches a bot thread asking even under full access", () =>
+    Effect.gen(function* () {
+      const link = yield* BotActionGuard.BotActionGuardLink;
+      yield* link.install({
+        check: () => Effect.succeed({ decision: "allow" }),
+        ownership: () => Effect.succeed({ kind: "bot" }),
+      });
+      assert.deepEqual(yield* launchArgs(policy("full-access")), [
+        ["--permission-mode", "default", "agent", "stdio"],
+      ]);
+    }).pipe(Effect.provide(BotActionGuard.layerLink)),
   );
 });
 

@@ -71,6 +71,7 @@ import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEve
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriver,
@@ -266,6 +267,17 @@ export function grokLaunchRuntimeMode(
     ? runtimePolicy.runtimeMode
     : "approval-required";
 }
+const grokBotLaunchPolicy = Effect.fn("GrokAdapter.botLaunchPolicy")(function* (
+  policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  ownership: BotActionGuard.BotThreadOwnership,
+) {
+  return ownership.kind === "plain"
+    ? policy
+    : ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        ...policy,
+        runtimeMode: "approval-required",
+      });
+});
 
 /** The capability id the composer stores Grok's reasoning effort under. */
 const GROK_REASONING_EFFORT_OPTION_ID = "reasoningEffort";
@@ -445,6 +457,7 @@ export function makeGrokAcpAdapterFlavor(
     // Auto prompts represent classifier refusals and must reach the user.
     permissionDisposition: (policy, request) =>
       grokLaunchRuntimeMode(policy) === "auto" ? "ask" : acpPermissionDisposition(policy, request),
+    botLaunchPolicy: grokBotLaunchPolicy,
     approvalOptions: grokApprovalOptions,
     requiresSignIn: grokRequiresSignIn,
     promptFailure: grokPromptFailure,

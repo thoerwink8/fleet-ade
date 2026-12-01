@@ -186,6 +186,11 @@ const make = Effect.gen(function* () {
     return pending.id;
   });
 
+  const ownership = Effect.fn("BotActionGuard.ownership")(function* (threadId: ThreadId) {
+    return { kind: (yield* botOfThread(threadId)) === null ? "plain" : "bot" } as const;
+  });
+  const ownershipChecked = (threadId: ThreadId) =>
+    ownership(threadId).pipe(Effect.mapError(failed(threadId)));
   const check = Effect.fn("BotActionGuard.check")(
     function* ({ threadId, action, target }: BotActionGuard.BotActionGuardInput) {
       const botId = yield* botOfThread(threadId);
@@ -220,7 +225,7 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  return { check };
+  return { check, ownership: ownershipChecked };
 });
 
 export const layer = Layer.effect(BotActionGuard.BotActionGuard, make);

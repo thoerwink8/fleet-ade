@@ -35,6 +35,7 @@ it.effect("a link asks the guard installed into it", () =>
           message: "held",
         });
       },
+      ownership: () => Effect.succeed({ kind: "bot" }),
     });
     const verdict = yield* link.check(input);
     assert.deepEqual(verdict, { decision: "hold", heldActionId: "held:1", message: "held" });

@@ -38,6 +38,7 @@ import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import type { ProviderContinuationRequest } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ServerSettings from "../../serverSettings.ts";
 import type { AcpRegistryLiveConfiguration } from "@t3tools/provider-acp-registry/testing";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import { ACP_SESSION_MODE_OPTION_ID } from "@t3tools/provider-acp/server/sessionConfig";
@@ -118,6 +119,39 @@ const layerTest = Layer.mergeAll(
   ServerSettings.layerTest(),
 );
 
+describe("ACP Registry bot launch", () => {
+  it.effect("does not start a bot turn for an agent without a verified approval mode", () =>
+    Effect.gen(function* () {
+      const link = yield* BotActionGuard.BotActionGuardLink;
+      yield* link.install({
+        check: () => Effect.succeed({ decision: "allow" }),
+        ownership: () => Effect.succeed({ kind: "bot" }),
+      });
+      const adapter = yield* makeAcpRegistryAdapterV2({
+        instanceId: ProviderInstanceId.make("registry-bot"),
+        settings: yield* decodeAcpRegistryAdapterSettings({ agentId: "fixture-agent" }),
+        environment: {},
+        selfInvocation: yield* resolveSelfInvocation(),
+        makeRuntime: () => Effect.die("an unverified bot agent must not launch"),
+      }).pipe(Effect.provide(layerInjectedRuntimeCatalog));
+      const result = yield* Effect.result(
+        adapter.openSession({
+          threadId: ThreadId.make("registry-bot"),
+          providerSessionId: ProviderSessionId.make("registry-bot"),
+          modelSelection: { instanceId: ProviderInstanceId.make("registry-bot"), model: "default" },
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: process.cwd(),
+          }),
+        }),
+      );
+      assert.equal(result._tag, "Failure");
+      if (result._tag === "Failure")
+        assert.include(String(result.failure.cause), "no verified approval mode");
+    }).pipe(Effect.provide(Layer.mergeAll(layerTest, BotActionGuard.layerLink))),
+  );
+});
 const REGISTRY_ROOT_SESSION = "registry-session";
 
 /** Replay frames from a neutral ACP Registry agent on ACP v2. */
