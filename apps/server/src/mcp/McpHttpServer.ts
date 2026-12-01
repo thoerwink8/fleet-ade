@@ -40,12 +40,15 @@ import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
+import * as FleetRedispatch from "../ledger/FleetRedispatch.ts";
 import * as FleetClaimsHandlers from "./toolkits/fleetClaims/handlers.ts";
 import { FleetClaimsToolkit } from "./toolkits/fleetClaims/tools.ts";
 import * as FleetCoordinatorHandlers from "./toolkits/fleetCoordinator/handlers.ts";
 import { FleetCoordinatorToolkit } from "./toolkits/fleetCoordinator/tools.ts";
 import * as FleetSummaryHandlers from "./toolkits/fleetSummary/handlers.ts";
 import { FleetSummaryToolkit } from "./toolkits/fleetSummary/tools.ts";
+import * as FleetTasksHandlers from "./toolkits/fleetTasks/handlers.ts";
+import { FleetTasksToolkit } from "./toolkits/fleetTasks/tools.ts";
 import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
@@ -598,6 +601,32 @@ export const layerFleetSummaryToolkit = toolkitRegistration(
   FleetSummaryToolkit,
   FleetSummaryHandlers.layer,
 );
+const fleetTaskCreateVisibility = McpServer.visibility(
+  Effect.gen(function* () {
+    const config = yield* Effect.serviceOption(FleetRedispatch.FleetRedispatchConfigService);
+    const enabled = Option.isSome(config) && config.value.enabled;
+    const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironmentIdentity);
+    const fleetId = Option.isSome(environment)
+      ? yield* environment.value.getEnvironmentId
+      : undefined;
+    // Untraced: it runs once per tool on every list request.
+    return Effect.fnUntraced(function* (options: McpServer.MiddlewareOptions) {
+      if (options.target !== "fleet_task_create") return true;
+      if (!enabled || fleetId === undefined) return false;
+      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      return Option.isSome(scope) && scope.value.environmentId === fleetId;
+    });
+  }),
+);
+
+export const layerFleetTasksToolkit = toolkitRegistration(
+  FleetTasksToolkit,
+  FleetTasksHandlers.layer,
+).pipe(
+  // Listed and callable only while redispatch is switched on, and only by a
+  // session running on this machine: a linked client never sees it.
+  Layer.provide(fleetTaskCreateVisibility.layer),
+);
 
 export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 
@@ -711,6 +740,7 @@ export const layer = layerMcpTransport(
     layerFleetClaimsToolkit,
     layerFleetCoordinatorToolkit,
     layerFleetSummaryToolkit,
+    layerFleetTasksToolkit,
     layerToolSearch,
   ),
 );

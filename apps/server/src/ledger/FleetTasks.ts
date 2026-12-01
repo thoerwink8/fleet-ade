@@ -253,7 +253,7 @@ export interface FleetTaskCreateInput {
   readonly parentTaskId: string;
   readonly title: string;
   readonly message: string;
-  readonly modelSelection?: ModelSelection;
+  readonly modelSelection?: ModelSelection | undefined;
   readonly activeLeaseCap?: number;
 }
 

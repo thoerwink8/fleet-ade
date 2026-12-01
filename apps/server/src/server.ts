@@ -770,6 +770,10 @@ const layerMakeRoutes = Layer.mergeAll(
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+    // Gates fleet_task_create: hidden while the switch is off, and from every
+    // session that is not this machine's own.
+    Layer.provide(layerFleetRedispatchConfig),
+    Layer.provide(ServerEnvironment.layerIdentity),
   ),
   // Follows delegated tasks running in linked environments, including after a restart.
   Layer.effectDiscard(
