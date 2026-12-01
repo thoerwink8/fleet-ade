@@ -28,6 +28,7 @@ const held = (id: string): OrchestrationV2BotHeldAction => ({
   category: "delete",
   ruleId: "recursive-delete",
   summary: "Recursive delete: rm -rf dist",
+  action: { kind: "shell", command: "rm -rf dist" },
   fingerprint: `fingerprint:${id}`,
   status: "pending",
   createdAt: v2Now,
@@ -57,6 +58,7 @@ describe("held actions on the bot's thread row", () => {
       threadId: "thread:origin",
       category: "delete",
       summary: "Recursive delete: rm -rf dist",
+      action: { kind: "shell", command: "rm -rf dist" },
       createdAt: "2026-06-20T00:00:00.000Z",
     });
     // The thread waits for a maintainer, so every "等你处理" reader sees it.

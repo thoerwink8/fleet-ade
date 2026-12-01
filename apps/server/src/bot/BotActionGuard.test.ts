@@ -377,6 +377,27 @@ it.effect("approving the delete of one project allows no other", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a record keeps what the bot tried as fields, for clients that word it themselves", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const { threadId, botId } = yield* startBot("fields");
+    yield* guard.check({ threadId, action: FORCE_PUSH });
+    yield* guard.check({ threadId, action: DELETE_PROJECT, target: "project:a" });
+    yield* guard.check({
+      threadId,
+      action: { kind: "mcp", server: "stripe", tool: "create_charge_payment" },
+    });
+    assert.deepEqual(
+      (yield* heldRows(botId)).map((row) => row.action),
+      [
+        { kind: "shell", command: "git push --force origin main" },
+        { kind: "t3-tool", name: "t3_project_delete", target: "project:a" },
+        { kind: "mcp", server: "stripe", tool: "create_charge_payment" },
+      ],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("two permit spends racing on one approval commit exactly one consumed event", () =>
   Effect.gen(function* () {
     const guard = yield* BotActionGuardTag.BotActionGuard;

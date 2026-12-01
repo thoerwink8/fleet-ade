@@ -4,18 +4,19 @@ import {
   heldActionResolveCommand,
   type HeldActionResolution,
 } from "@t3tools/client-runtime/state/bot-held-actions";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { ThreadHeldAction } from "@t3tools/client-runtime/state/models";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { ShieldQuestionIcon } from "lucide-react";
 import { useState } from "react";
 
-import { useThreadShell } from "../../state/entities";
+import { useProject } from "../../state/entities";
+import { ThreadContextChip } from "../ThreadContextChip";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
@@ -24,7 +25,9 @@ import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import {
   HELD_ACTION_PERMIT_NOTE,
   HELD_ACTION_READ_ONLY_REASON,
-  heldActionOriginLabel,
+  heldActionOrigin,
+  heldActionProjectId,
+  heldActionShown,
   heldActionOutcomeText,
   heldActionTitle,
   type HeldActionOutcome,
@@ -37,7 +40,15 @@ function HeldActionBody(props: {
   readonly timestampFormat: TimestampFormat;
 }) {
   const { environmentId, held } = props;
-  const origin = useThreadShell(scopeThreadRef(environmentId, held.threadId));
+  const projectId = heldActionProjectId(held);
+  const project = useProject(
+    projectId === null ? null : scopeProjectRef(environmentId, ProjectId.make(projectId)),
+  );
+  const shown = heldActionShown(held, project?.title ?? null);
+  const origin = heldActionOrigin({
+    originThreadId: held.threadId,
+    currentThreadId: props.currentThreadId,
+  });
   const canResolve = useAtomValue(
     orchestrationEnvironment.v2.dispatchCommand.permissionAtom(
       environmentId,
@@ -78,24 +89,38 @@ function HeldActionBody(props: {
   const note = heldActionOutcomeText(outcome);
   return (
     <div className="flex min-w-0 flex-col gap-2 ps-8 pb-1" data-held-action-id={held.id}>
-      <code
-        aria-label="暂缓的动作"
-        className="block max-h-40 min-w-0 overflow-auto whitespace-pre-wrap font-mono text-xs leading-5 text-foreground select-text wrap-anywhere"
-        tabIndex={0}
-      >
-        {held.summary}
-      </code>
-      <span className="text-xs text-muted-foreground wrap-anywhere">
-        发起：
-        {heldActionOriginLabel({
-          originThreadId: held.threadId,
-          currentThreadId: props.currentThreadId,
-          originTitle: origin?.title ?? null,
-        })}
-        {" · "}暂缓于 {formatDayAwareTimestamp(held.createdAt, props.timestampFormat)}
-        {" · "}
-        {HELD_ACTION_PERMIT_NOTE}
-      </span>
+      {shown.kind === "code" ? (
+        <code
+          aria-label="暂缓的动作"
+          className="block max-h-40 min-w-0 overflow-auto whitespace-pre-wrap font-mono text-xs leading-5 text-foreground select-text wrap-anywhere"
+          tabIndex={0}
+        >
+          {shown.text}
+        </code>
+      ) : (
+        <span aria-label="暂缓的动作" className="min-w-0 text-sm text-foreground wrap-anywhere">
+          {shown.text}
+        </span>
+      )}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
+        <span>发起：</span>
+        {origin.kind === "current" ? (
+          <span>当前会话</span>
+        ) : (
+          <ThreadContextChip
+            record={{
+              environmentId,
+              threadId: ThreadId.make(origin.threadId),
+              title: "较早的会话",
+            }}
+          />
+        )}
+        <span>
+          {" · "}暂缓于 {formatDayAwareTimestamp(held.createdAt, props.timestampFormat)}
+          {" · "}
+          {HELD_ACTION_PERMIT_NOTE}
+        </span>
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"

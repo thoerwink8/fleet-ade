@@ -55,7 +55,14 @@ import {
   sortPinnedThreadsByOrderKey,
 } from "@t3tools/client-runtime/state/thread-sort";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
-import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  BotHeldActionId,
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 
 import {
   DEFAULT_INTERACTION_MODE,
@@ -2229,6 +2236,78 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "working",
       expectedMarkLabel: "运行中",
       expectedHoverLabel: "运行中",
+      expectedSubtitle: null,
+      expectedUnread: false,
+    },
+    {
+      name: "a bot with held actions waits in the attention section",
+      thread: makeThreadFixture({
+        commander: true,
+        hasPendingApprovals: true,
+        runtime: runningRuntime,
+        lastVisitedAt: visitedAt,
+        heldActions: [
+          {
+            id: BotHeldActionId.make("bot-held:1"),
+            threadId: ThreadId.make("thread-held"),
+            category: "delete" as const,
+            summary: "Recursive delete: rm -rf dist",
+            createdAt: beforeVisit,
+          },
+        ],
+      }),
+      isRoute: false,
+      workingShelfEnabled: true,
+      isWorkingGrace: false,
+      expectedSection: "attention",
+      expectedStatus: "approval",
+      expectedMarkLabel: "等你批准",
+      expectedHoverLabel: "等你批准",
+      expectedSubtitle: "等你批准，点开处理",
+      expectedUnread: false,
+    },
+    {
+      name: "an open bot thread with held actions stays there and keeps its mark",
+      thread: makeThreadFixture({
+        commander: true,
+        hasPendingApprovals: true,
+        runtime: runningRuntime,
+        lastVisitedAt: visitedAt,
+        heldActions: [
+          {
+            id: BotHeldActionId.make("bot-held:1"),
+            threadId: ThreadId.make("thread-held"),
+            category: "delete" as const,
+            summary: "Recursive delete: rm -rf dist",
+            createdAt: beforeVisit,
+          },
+        ],
+      }),
+      isRoute: true,
+      workingShelfEnabled: true,
+      isWorkingGrace: false,
+      expectedSection: "attention",
+      expectedStatus: "approval",
+      expectedMarkLabel: "等你批准",
+      expectedHoverLabel: "等你批准",
+      expectedSubtitle: "等你批准",
+      expectedUnread: false,
+    },
+    {
+      name: "a bot with only an ordinary approval request stays in the commander section",
+      thread: makeThreadFixture({
+        commander: true,
+        hasPendingApprovals: true,
+        runtime: runningRuntime,
+        lastVisitedAt: visitedAt,
+      }),
+      isRoute: false,
+      workingShelfEnabled: true,
+      isWorkingGrace: false,
+      expectedSection: "commander",
+      expectedStatus: "approval",
+      expectedMarkLabel: "等你批准",
+      expectedHoverLabel: "等你批准",
       expectedSubtitle: null,
       expectedUnread: false,
     },

@@ -7,6 +7,7 @@ import type {
   MessageId,
   OrchestrationProjectShell,
   OrchestrationV2BotHeldActionCategory,
+  OrchestrationV2BotHeldActionTarget,
   OrchestrationV2ProviderGoal,
   OrchestrationV2RunStatus,
   OrchestrationV2ProviderFailureClass,
@@ -152,7 +153,9 @@ export interface ThreadHeldAction {
   /** The thread the bot tried it from; the answer command goes there. */
   readonly threadId: ThreadId;
   readonly category: OrchestrationV2BotHeldActionCategory;
+  /** Model-facing English; a client words the `action` itself and shows this only without one. */
   readonly summary: string;
+  readonly action?: OrchestrationV2BotHeldActionTarget;
   readonly createdAt: string;
 }
 
@@ -313,6 +316,7 @@ export function presentThreadShell(
     threadId: held.threadId,
     category: held.category,
     summary: held.summary,
+    ...(held.action === undefined ? {} : { action: held.action }),
     createdAt: iso(held.createdAt),
   }));
   return {

@@ -8,6 +8,7 @@ import type { ThreadPanelPresentation } from "../../rightPanelLayout";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { countWithHeldActions } from "./botHeldActions.logic";
 import { useBackgroundTaskDetailStore } from "./backgroundTaskDetailStore";
 import { resolveThreadDetailsVisibility } from "./threadDetailsItems";
 import { useBackgroundWork } from "./useBackgroundWork";
@@ -26,7 +27,7 @@ export function ThreadHeaderTasks(props: {
 }): ReactNode {
   const { threadRef, presentation, heldActionCount = 0 } = props;
   const { counts: workCounts } = useBackgroundWork(threadRef.environmentId, threadRef.threadId);
-  const counts = { ...workCounts, attention: workCounts.attention + heldActionCount };
+  const counts = countWithHeldActions(workCounts, heldActionCount);
   // A hidden section cannot answer a request to reveal it, so none is made.
   const sectionShown = useClientSettings(
     (settings) => resolveThreadDetailsVisibility(settings).tasks,
