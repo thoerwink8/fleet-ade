@@ -250,8 +250,13 @@ describe("Grok launch permission mode", () => {
     layerHost,
   );
 
-  const launchArgs = (runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy) =>
+  const launchArgs = (runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy, bot = false) =>
     Effect.gen(function* () {
+      const link = yield* BotActionGuard.BotActionGuardLink;
+      yield* link.install({
+        check: () => Effect.succeed({ decision: "allow" }),
+        ownership: () => Effect.succeed({ kind: bot ? "bot" : "plain" }),
+      });
       const launches: Array<ReadonlyArray<string>> = [];
       const childProcessSpawner = ChildProcessSpawner.make((command) => {
         if (command._tag === "StandardCommand") launches.push(command.args.map(String));
@@ -280,7 +285,10 @@ describe("Grok launch permission mode", () => {
         })
         .pipe(Effect.scoped, Effect.ignore);
       return launches;
-    }).pipe(Effect.provideService(HostProcess.Platform, "darwin"), Effect.provide(layerTest));
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "darwin"),
+      Effect.provide(Layer.mergeAll(layerTest, BotActionGuard.layerLink)),
+    );
 
   const policy = (
     runtimeMode: RuntimeMode,
@@ -370,12 +378,7 @@ describe("Grok launch permission mode", () => {
   );
   it.effect("launches a bot thread asking even under full access", () =>
     Effect.gen(function* () {
-      const link = yield* BotActionGuard.BotActionGuardLink;
-      yield* link.install({
-        check: () => Effect.succeed({ decision: "allow" }),
-        ownership: () => Effect.succeed({ kind: "bot" }),
-      });
-      assert.deepEqual(yield* launchArgs(policy("full-access")), [
+      assert.deepEqual(yield* launchArgs(policy("full-access"), true), [
         ["--permission-mode", "default", "agent", "stdio"],
       ]);
     }).pipe(Effect.provide(BotActionGuard.layerLink)),

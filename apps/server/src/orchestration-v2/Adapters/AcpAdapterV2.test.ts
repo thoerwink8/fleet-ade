@@ -13,6 +13,8 @@ import { assert, beforeAll, describe, it } from "@effect/vitest";
 import { buildBotPreambleSections } from "@t3tools/provider-core/server/botPreamble";
 import {
   CheckpointId,
+  BotId,
+  CommandId,
   EnvironmentId,
   MessageId,
   type ModelSelection,
@@ -59,7 +61,13 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
-import { classifyBotAction } from "@t3tools/provider-core/server/botActionPolicy";
+import * as ServerBotActionGuard from "../../bot/BotActionGuard.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ProjectionStore from "../ProjectionStore.ts";
+import * as Orchestrator from "../Orchestrator.ts";
+import * as EffectOutbox from "../EffectOutbox.ts";
+import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
@@ -106,7 +114,7 @@ const layerHost = TestProviderHost.layer().pipe(
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
-const layerTest = Layer.mergeAll(
+const layerBase = Layer.mergeAll(
   DocumentText.layer.pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   NodeServices.layer,
   NodeCrypto.layer,
@@ -114,6 +122,38 @@ const layerTest = Layer.mergeAll(
   McpProviderSessions.layer,
   layerHost,
 );
+const layerPlainGuard = Layer.effect(
+  BotActionGuard.BotActionGuardLink,
+  Effect.gen(function* () {
+    const link = yield* BotActionGuard.BotActionGuardLink;
+    yield* link.install({
+      check: () => Effect.succeed({ decision: "allow" }),
+      ownership: () => Effect.succeed({ kind: "plain" }),
+    });
+    return link;
+  }).pipe(Effect.provide(BotActionGuard.layerLink)),
+);
+const layerTest = Layer.mergeAll(layerBase, layerPlainGuard);
+const guardFixtureInstanceId = ProviderInstanceId.make("acp-bot-guard");
+const guardFixtureAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+  instanceId: guardFixtureInstanceId,
+  driver: ProviderDriverKind.make("acp-test"),
+  getCapabilities: () => Effect.succeed(AcpProviderCapabilitiesV2),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: () => Effect.die("No provider process needed for the guard fixture"),
+};
+const guardDatabase = SqlitePersistence.layerMemory;
+const guardPersistence = Layer.mergeAll(
+  guardDatabase,
+  ProjectionStore.layer.pipe(Layer.provide(guardDatabase)),
+  EffectOutbox.layer.pipe(Layer.provide(guardDatabase)),
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "acp-bot-guard" },
+    ProviderAdapterRegistry.layerFromAdapters([guardFixtureAdapter]),
+    { databaseLayer: guardDatabase, runEffectWorker: false },
+  ),
+);
+const layerRealGuard = ServerBotActionGuard.layer.pipe(Layer.provideMerge(guardPersistence));
 // Node spends ~0.5s loading the agent scripts' TypeScript module graph on every spawn;
 // a bundle built once per file starts in ~0.15s. Tests still talk to a real subprocess.
 const bundledAgents = Deferred.makeUnsafe<{
@@ -1042,8 +1082,8 @@ describe("AcpAdapterV2", () => {
   beforeAll(() => bundleAgents);
 
   it.live.each([
-    { route: "terminal", guard: "hold", expected: "held action id: held:acp" },
-    { route: "permission", guard: "hold", expected: "held action id: held:acp" },
+    { route: "terminal", guard: "hold", expected: "bot-held:" },
+    { route: "permission", guard: "hold", expected: "bot-held:" },
     { route: "terminal", guard: "error", expected: "the bot guard could not decide" },
     { route: "terminal", guard: "missing", expected: "its bot guard is not ready yet" },
     { route: "permission", guard: "error", expected: "the bot guard could not decide" },
@@ -1063,7 +1103,38 @@ describe("AcpAdapterV2", () => {
       });
       const calls: Array<BotActionGuard.BotActionGuardInput> = [];
       const link = yield* BotActionGuard.BotActionGuardLink;
-      if (guard !== "missing") {
+      const botId = BotId.make("bot:mark-acp-bot-guard");
+      if (guard === "hold") {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-acp-bot-guard"),
+          threadId,
+          projectId: ProjectId.make("project:acp-bot-guard"),
+          title: "ACP bot guard",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.commander.mark",
+          commandId: CommandId.make("mark-acp-bot-guard"),
+          threadId,
+        });
+        const realGuard = yield* BotActionGuard.BotActionGuard;
+        yield* link.install({
+          ...realGuard,
+          check: (input) => {
+            calls.push(input);
+            return realGuard.check(input);
+          },
+        });
+      }
+      if (guard !== "missing" && guard !== "hold") {
         yield* link.install({
           check: (input) => {
             calls.push(input);
@@ -1072,13 +1143,6 @@ describe("AcpAdapterV2", () => {
               return Effect.fail(
                 new BotActionGuard.BotActionGuardError({ threadId, cause: "offline" }),
               );
-            }
-            if (guard === "hold" && classifyBotAction(input.action).decision === "hold") {
-              return Effect.succeed({
-                decision: "hold",
-                heldActionId: "held:acp",
-                message: "held action id: held:acp",
-              });
             }
             return Effect.succeed({ decision: "allow" });
           },
@@ -1201,12 +1265,22 @@ describe("AcpAdapterV2", () => {
         guard === "missing" ? [] : [{ threadId, action: { kind: "shell", command } }],
       );
       assert.notInclude(launches, "git");
-    }).pipe(Effect.provide(Layer.mergeAll(layerTest, BotActionGuard.layerLink))),
+      if (guard === "hold") {
+        const rows = yield* (yield* ProjectionStore.ProjectionStoreV2).listBotHeldActions({
+          botId,
+        });
+        assert.lengthOf(rows, 1);
+        assert.equal(rows[0]?.status, "pending");
+        if (result._tag === "Failure" && result.failure._tag === "AcpRequestError")
+          assert.include(result.failure.errorMessage, rows[0]!.id);
+      }
+    }).pipe(Effect.provide(Layer.mergeAll(layerBase, layerRealGuard, BotActionGuard.layerLink))),
   );
   it.live.each([
-    { source: "dynamic", expected: "held action id: held:mcp" },
-    { source: "project", expected: "held action id: held:mcp" },
-  ])("checks an MCP source $source", ({ source, expected }) =>
+    { server: "t3-code", source: "dynamic" },
+    { server: "t3-code", source: "project" },
+    { server: "github", source: "user" },
+  ])("checks MCP server $server from $source", ({ server, source }) =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("acp-mcp-guard-thread");
       const calls: Array<BotActionGuard.BotActionGuardInput> = [];
@@ -1290,31 +1364,24 @@ describe("AcpAdapterV2", () => {
             sessionId: "mock-session-1",
             toolCall: {
               toolCallId: "mcp-call",
-              title: "t3-code.delete",
+              title: `${server}.delete`,
               kind: "other",
-              rawInput: { server: "t3-code", tool: "delete" },
-              _meta: { is_mcp_tool_call: true, mcp_server: { name: "t3-code", source } },
+              rawInput: { server, tool: "delete" },
+              _meta: { is_mcp_tool_call: true, mcp_server: { name: server, source } },
             },
             options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
           },
           { requestId: "mcp-permission", method: "session/request_permission" },
         ),
       );
-      if (expected === undefined) {
-        assert.equal(result._tag, "Success");
-        assert.deepEqual(calls, []);
-      } else {
-        assert.equal(result._tag, "Failure");
-        if (result._tag === "Failure")
-          assert.include(
-            result.failure._tag === "AcpRequestError" ? result.failure.errorMessage : "",
-            expected,
-          );
-        assert.deepEqual(calls, [
-          { threadId, action: { kind: "mcp", server: "t3-code", tool: "delete" } },
-        ]);
-      }
-    }).pipe(Effect.provide(Layer.mergeAll(layerTest, BotActionGuard.layerLink))),
+      assert.equal(result._tag, "Failure");
+      if (result._tag === "Failure")
+        assert.include(
+          result.failure._tag === "AcpRequestError" ? result.failure.errorMessage : "",
+          "held action id: held:mcp",
+        );
+      assert.deepEqual(calls, [{ threadId, action: { kind: "mcp", server, tool: "delete" } }]);
+    }).pipe(Effect.provide(Layer.mergeAll(layerBase, BotActionGuard.layerLink))),
   );
 
   it.live("keeps a completed tool's status when its linked ACP terminal streams output", () =>
