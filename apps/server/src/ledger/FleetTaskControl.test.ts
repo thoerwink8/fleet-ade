@@ -295,6 +295,60 @@ it.effect(
     ),
 );
 
+it.effect("redispatching a row that was never an unpicked assignment tombstones nothing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* seed;
+      yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+      const control = yield* FleetTaskControl.FleetTaskControl;
+      const summary = yield* FleetSummary.FleetSummary;
+      const live = yield* summary.subscribe({ cursor: yield* snapshotRevision(summary) });
+      assert.strictEqual(
+        (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+        "done",
+      );
+      yield* summary.report("machine-b", unblock);
+      const events = yield* Stream.runCollect(live.pipe(Stream.take(2)));
+      assert.deepStrictEqual(
+        events.map((event) => event.type),
+        ["upsert", "upsert"],
+      );
+    }).pipe(Effect.provide(ledgerLayer)),
+  ),
+);
+
+it.effect("redispatching an assignment the holder already picked up tombstones nothing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* seed;
+      const sql = yield* SqlClient.SqlClient;
+      yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+      const control = yield* FleetTaskControl.FleetTaskControl;
+      const summary = yield* FleetSummary.FleetSummary;
+      assert.strictEqual(
+        (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+        "done",
+      );
+      // machine-b picked the assignment up, then went quiet; machine-c is online.
+      yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z', picked_up = 1");
+      yield* sql`DELETE FROM fleet_environment_heartbeats WHERE environment_id = 'machine-b'`;
+      yield* sql`INSERT INTO fleet_environment_heartbeats (environment_id, last_seen, accepts_json)
+        VALUES ('machine-c', ${DateTime.formatIso(DateTime.makeUnsafe(0))}, '{"repos":["example/one"]}')`;
+      const live = yield* summary.subscribe({ cursor: yield* snapshotRevision(summary) });
+      assert.strictEqual(
+        (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+        "done",
+      );
+      yield* summary.report("machine-c", unblock);
+      const events = yield* Stream.runCollect(live.pipe(Stream.take(2)));
+      assert.deepStrictEqual(
+        events.map((event) => event.type),
+        ["upsert", "upsert"],
+      );
+    }).pipe(Effect.provide(ledgerLayer)),
+  ),
+);
+
 it.effect("重派被拒时不记变更：revision 不前进，订阅方收不到合成行", () =>
   Effect.scoped(
     Effect.gen(function* () {

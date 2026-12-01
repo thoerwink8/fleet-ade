@@ -1,7 +1,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import type { FleetSummaryError, FleetSummaryEvent } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -560,6 +563,160 @@ it.effect("a claims table created before pickup_failure upgrades and records a f
       assert.strictEqual(row?.staleReason, "diverged");
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a stored row of the holder shows the pickup failure recorded on its claim", () =>
+  withLedger(({ claims, redispatch, summary, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-dead"]);
+      yield* expireLease(sql, "child-dead");
+      assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+      const current = yield* snapshotOf(sql, "child-dead");
+      // The holder reported a row of its own before it failed, so the snapshot
+      // reads the stored row and not a synthesized one.
+      yield* summary.report("machine-b", {
+        type: "upsert-task",
+        repo: "example/one",
+        issue: 7,
+        taskId: "child-dead",
+        threadId: "thread-child-dead",
+        title: "child dead",
+        sessionRun: "running",
+        reason: "working",
+        needsYou: false,
+        lastProgress: "",
+      });
+      yield* claims.reportStatus(caller("machine-b"), {
+        ...statusInput("child-dead", "failed", current.attempt, current.fencing ?? ""),
+        pickupFailure: "unreadable",
+      });
+      const pages = yield* Stream.runCollect((yield* summary.subscribe({})).pipe(Stream.take(1)));
+      const snapshot = pages[0];
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      const rows = snapshot.rows.filter((item) => item.taskId === "child-dead");
+      assert.strictEqual(rows.length, 1);
+      assert.strictEqual(rows[0]?.threadId, "thread-child-dead");
+      assert.strictEqual(rows[0]?.taskStatus, "failed");
+      assert.strictEqual(rows[0]?.staleReason, "unreadable");
+    }),
+  ),
+);
+
+it.effect("a later status without a pickup failure clears the recorded one", () =>
+  withLedger(({ claims, redispatch, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-dead"]);
+      yield* expireLease(sql, "child-dead");
+      assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+      const current = yield* snapshotOf(sql, "child-dead");
+      yield* claims.reportStatus(caller("machine-b"), {
+        ...statusInput("child-dead", "failed", current.attempt, current.fencing ?? ""),
+        pickupFailure: "diverged",
+      });
+      assert.strictEqual(yield* pickupFailureOf(sql, "child-dead"), "diverged");
+      yield* claims.reportStatus(
+        caller("machine-b"),
+        statusInput("child-dead", "completed", current.attempt, current.fencing ?? ""),
+      );
+      assert.strictEqual(yield* pickupFailureOf(sql, "child-dead"), null);
+    }),
+  ),
+);
+
+it.effect("a status report waits for the summary publish lock before it commits", () =>
+  withLedger(({ claims, redispatch, summary, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-dead"]);
+      yield* expireLease(sql, "child-dead");
+      assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+      const current = yield* snapshotOf(sql, "child-dead");
+      const held = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* summary
+        .withPublishLock(
+          Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        )
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(held);
+      const report = yield* claims
+        .reportStatus(caller("machine-b"), {
+          ...statusInput("child-dead", "failed", current.attempt, current.fencing ?? ""),
+          pickupFailure: "diverged",
+        })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      assert.strictEqual(report.pollUnsafe(), undefined, "the report must wait for the lock");
+      assert.strictEqual((yield* snapshotOf(sql, "child-dead")).status, "working");
+      yield* Deferred.succeed(release, undefined);
+      assert.strictEqual((yield* Fiber.join(report)).outcome, "recorded");
+      assert.strictEqual((yield* snapshotOf(sql, "child-dead")).status, "failed");
+    }),
+  ),
+);
+
+const takeLive = (
+  summary: FleetSummary.FleetSummary["Service"],
+  live: Stream.Stream<FleetSummaryEvent, FleetSummaryError>,
+  count: number,
+) =>
+  Effect.gen(function* () {
+    yield* summary.report("machine-b", unblockReport);
+    return yield* Stream.runCollect(live.pipe(Stream.take(count)));
+  });
+
+it.effect(
+  "a decision round that moves a failed assignment to another machine tombstones the old row",
+  () =>
+    withLedger(({ claims, redispatch, summary, sql }) =>
+      Effect.gen(function* () {
+        yield* seedFamily(claims, ["child-dead"]);
+        yield* expireLease(sql, "child-dead");
+        assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+        const first = yield* snapshotOf(sql, "child-dead");
+        yield* claims.reportStatus(caller("machine-b"), {
+          ...statusInput("child-dead", "failed", first.attempt, first.fencing ?? ""),
+          pickupFailure: "diverged",
+        });
+        yield* sql`DELETE FROM fleet_environment_heartbeats WHERE environment_id = 'machine-b'`;
+        yield* presence(claims, "machine-c");
+        yield* expireLease(sql, "child-dead");
+        const live = yield* summary.subscribe({ cursor: yield* revisionOf(summary) });
+        const round = yield* redispatch.tick;
+        assert.strictEqual(round.assigned[0]?.environmentId, "machine-c");
+        const events = yield* takeLive(summary, live, 3);
+        const tombstone = events.find((event) => event.type === "tombstone");
+        assert(tombstone?.type === "tombstone", "the failed row of the old holder must go");
+        assert.strictEqual(tombstone.key.environmentId, "machine-b");
+        assert.strictEqual(tombstone.key.taskId, "child-dead");
+      }),
+    ),
+);
+
+it.effect(
+  "a decision round that gives a failed assignment to the same machine tombstones nothing",
+  () =>
+    withLedger(({ claims, redispatch, summary, sql }) =>
+      Effect.gen(function* () {
+        yield* seedFamily(claims, ["child-dead"]);
+        yield* expireLease(sql, "child-dead");
+        assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+        const first = yield* snapshotOf(sql, "child-dead");
+        yield* claims.reportStatus(caller("machine-b"), {
+          ...statusInput("child-dead", "failed", first.attempt, first.fencing ?? ""),
+          pickupFailure: "diverged",
+        });
+        yield* expireLease(sql, "child-dead");
+        const live = yield* summary.subscribe({ cursor: yield* revisionOf(summary) });
+        const round = yield* redispatch.tick;
+        assert.strictEqual(round.assigned[0]?.environmentId, "machine-b");
+        const events = yield* takeLive(summary, live, 2);
+        assert.deepStrictEqual(
+          events.map((event) => event.type),
+          ["upsert", "upsert"],
+        );
+        assert(events[0]?.type === "upsert" && events[0].row.taskId === "child-dead");
+        assert.strictEqual(events[0].row.stale, false);
+      }),
+    ),
 );
 
 it.effect("决策 tick：写入过期（快照后被别的写入方改过）的行不记变更，只记真正派出的那一行", () =>
