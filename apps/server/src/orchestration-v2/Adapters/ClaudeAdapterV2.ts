@@ -2056,6 +2056,7 @@ export function makeClaudeQueryOptions(input: {
   readonly appendSystemPromptFileText?: string;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
+  readonly botPreambleSections?: ReadonlyArray<string>;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const {
@@ -2076,6 +2077,7 @@ export function makeClaudeQueryOptions(input: {
     input.appendSystemPromptFileText?.replace(/\r?\n$/, ""),
     launchArgAppendSystemPrompt,
   ].filter((text): text is string => typeof text === "string" && text.length > 0);
+  const botPreamble = claudeBotPreambleText(input.botPreambleSections);
   const requestThinkingSummaries =
     compiledSelection.settings.alwaysThinkingEnabled !== false &&
     extraArgs["thinking-display"] !== "omitted";
@@ -2194,6 +2196,7 @@ export function makeClaudeQueryOptions(input: {
             ? ""
             : T3_CODE_ORCHESTRATION_INSTRUCTIONS + CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS),
         ...launchAppendSystemPrompt,
+        ...(botPreamble === undefined ? [] : [botPreamble]),
       ].join("\n\n"),
     },
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
@@ -4361,6 +4364,22 @@ function isClaudeProviderContinuationTurn(
   return input.message.createdBy === "agent" && input.message.creationSource === "provider";
 }
 
+/** Sections are slices of one text, so joining them restores it without extra breaks. */
+function claudeBotPreambleText(sections: ReadonlyArray<string> | undefined): string | undefined {
+  if (sections === undefined || sections.length === 0) return undefined;
+  return sections.join("");
+}
+
+/** A compacted Claude process drops its append, and a paused bot must not keep the old one. */
+function claudeBotPreambleRefresh(
+  existing: ClaudeLiveQueryContext,
+  turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+): boolean {
+  const text = claudeBotPreambleText(turnInput.botPreambleSections);
+  if (existing.botPreambleText !== text) return true;
+  return existing.preambleStale && text !== undefined;
+}
+
 function isClaudePromptEchoGatedFrame(message: SDKMessage): boolean {
   switch (message.type) {
     case "assistant":
@@ -4955,6 +4974,9 @@ interface ClaudeLiveQueryContext {
   // Per process, not per session: a relative temp dir follows the cwd this CLI
   // was launched in, and a later turn's cwd can differ.
   readonly taskOutputRoot: string | undefined;
+  readonly botPreambleText: string | undefined;
+  // Set when this process has seen compact_boundary, which drops the append.
+  preambleStale: boolean;
 }
 
 interface ActiveClaudeToolCall {
@@ -10686,6 +10708,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             (message.subtype === "compact_boundary" ||
               (message.subtype === "status" && message.status === "compacting"))
           ) {
+            if (message.subtype === "compact_boundary") liveQuery.preambleStale = true;
             if (message.subtype === "status" && context.compaction?.status === "running") return;
             const now = yield* DateTime.now;
             const nativeItemId = message.uuid;
@@ -12502,7 +12525,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             existing.nativeThreadId === nativeThreadId &&
             existing.queryPolicyKey === queryPolicyKey &&
             !existing.stopping &&
-            existing.selection.queryIdentity === compiledSelection.queryIdentity
+            existing.selection.queryIdentity === compiledSelection.queryIdentity &&
+            !claudeBotPreambleRefresh(existing, turnInput)
           ) {
             // A denied ExitPlanMode leaves Claude in plan mode. Restore only from plan:
             // Auto/default may reflect a policy restriction that forbids restoring bypass.
@@ -12612,6 +12636,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
+            ...(turnInput.botPreambleSections === undefined
+              ? {}
+              : { botPreambleSections: turnInput.botPreambleSections }),
           });
           const resolvedTurnCwd = yield* fileSystem
             .realPath(turnInput.runtimePolicy.cwd ?? ".")
@@ -12688,6 +12715,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               resolvedTurnCwd,
               hostPlatform,
             ),
+            botPreambleText: claudeBotPreambleText(turnInput.botPreambleSections),
+            preambleStale: false,
           };
           // One step, so the replaced process cannot exit between the install and the handoff.
           yield* Ref.update(queryContext, (replaced) => {

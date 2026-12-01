@@ -27,6 +27,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { buildBotPreambleSections } from "@t3tools/provider-core/server/botPreamble";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import {
   ChatAttachmentId,
@@ -1256,6 +1257,239 @@ describe("ClaudeAdapterV2 append-system-prompt-file launch argument", () => {
       assert.equal(
         makeProviderFailure({ cause: exit.cause, class: "provider_error" }).message,
         expectedMessage(cwd),
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+});
+
+describe("ClaudeAdapterV2 bot preamble", () => {
+  const preambleSections = buildBotPreambleSections({
+    toolsText: "",
+    soul: "Keep the gate closed.",
+    name: "Herald",
+    memory: "remember this",
+    rules: "Do not spend money.",
+  });
+  const preambleText = preambleSections.join("");
+  const appendOf = (options: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined) => {
+    const prompt = options?.systemPrompt;
+    return typeof prompt === "object" && prompt !== null && "append" in prompt
+      ? prompt.append
+      : undefined;
+  };
+  const resultFrame = (uuid: string): SDKMessage =>
+    ({
+      type: "result",
+      subtype: "success",
+      duration_ms: 10,
+      duration_api_ms: 10,
+      is_error: false,
+      num_turns: 1,
+      result: "done",
+      stop_reason: "end_turn",
+      total_cost_usd: 0,
+      usage: {
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+      },
+      modelUsage: {},
+      permission_denials: [],
+      uuid,
+      session_id: "native-thread-claude-bot-preamble",
+      terminal_reason: "completed",
+    }) as unknown as SDKMessage;
+
+  const openBotRuntime = Effect.fnUntraced(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const opened: Array<ClaudeAdapterV2.ClaudeAgentSdkQueryOptions> = [];
+    const queues: Array<Queue.Queue<SDKMessage>> = [];
+    const processed = new Map<SDKMessage, Deferred.Deferred<void>>();
+    const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+      instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+      settings: DEFAULT_CLAUDE_SETTINGS,
+      environment: {},
+      attachmentsDir: yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-claude-bot-preamble-",
+      }),
+      fileSystem,
+      path: yield* Path.Path,
+      random: yield* SecureRandom.SecureRandom,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+      queryRunner: {
+        allocateSessionId: Effect.succeed("native-thread-claude-bot-preamble"),
+        open: (input) =>
+          Effect.gen(function* () {
+            opened.push(input.options);
+            const queue = yield* Queue.unbounded<SDKMessage>();
+            queues.push(queue);
+            return {
+              messages: Stream.fromQueue(queue).pipe(
+                Stream.flatMap((message) =>
+                  Stream.make(message).pipe(
+                    Stream.concat(
+                      Stream.fromEffect(
+                        Effect.suspend(() => {
+                          const done = processed.get(message);
+                          return done === undefined
+                            ? Effect.void
+                            : Deferred.succeed(done, undefined);
+                        }),
+                      ).pipe(Stream.drain),
+                    ),
+                  ),
+                ),
+              ),
+              offer: () => Effect.void,
+              setModel: () => Effect.void,
+              applyFlagSettings: () => Effect.void,
+              setPermissionMode: () => Effect.void,
+              backgroundTasks: () => Effect.succeed(false),
+              mcpServerStatus: Effect.succeed([]),
+              readMcpResource: () => Effect.die("unexpected MCP resource read"),
+              callMcpTool: () => Effect.die("unexpected MCP tool call"),
+              listPermissionRules: Effect.die("unexpected permission rules read"),
+              stopTask: () => Effect.void,
+              interrupt: Effect.void,
+              close: Queue.shutdown(queue),
+            };
+          }),
+        forkSession: () => Effect.die("unused"),
+        subagentLaunchToolUseId: () => Effect.succeed(null),
+        subagentModel: () => Effect.succeed(null),
+        assertComplete: Effect.void,
+      },
+    });
+    const threadId = ThreadId.make("thread-claude-bot-preamble");
+    const runtime = yield* adapter.openSession({
+      threadId,
+      providerSessionId: ProviderSessionId.make("provider-session-claude-bot-preamble"),
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+    });
+    const providerThread = yield* runtime.ensureThread({
+      threadId,
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+    });
+    const terminals = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+    yield* runtime.events.pipe(
+      Stream.runForEach((event) =>
+        event.type === "turn.terminal" ? Queue.offer(terminals, event) : Effect.void,
+      ),
+      Effect.forkScoped,
+    );
+    const turn = (attemptId: string, sections?: ReadonlyArray<string>) =>
+      runtime.startTurn({
+        ...makeClaudeTestTurnInput({
+          threadId,
+          providerThread,
+          now: DateTime.makeUnsafe("2026-11-28T00:00:00.000Z"),
+          attemptId: RunAttemptId.make(attemptId),
+          text: "Check in",
+          attachments: [],
+        }),
+        ...(sections === undefined ? {} : { botPreambleSections: sections }),
+      });
+    const offer = (message: SDKMessage) =>
+      Effect.gen(function* () {
+        const done = yield* Deferred.make<void>();
+        processed.set(message, done);
+        const queue = queues.at(-1);
+        if (queue === undefined) return yield* Effect.die("Claude query was not opened");
+        yield* Queue.offer(queue, message);
+        yield* Deferred.await(done);
+      });
+    return { opened, turn, offer, terminals };
+  });
+
+  it("keeps a non-bot Claude query byte for byte, and appends a bot preamble after it", () => {
+    const base = {
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-bot-preamble",
+      resume: false,
+      cwd: "/workspace",
+    };
+    const plain = ClaudeAdapterV2.makeClaudeQueryOptions(base);
+    assert.deepEqual(ClaudeAdapterV2.makeClaudeQueryOptions({ ...base }), plain);
+    const withBot = ClaudeAdapterV2.makeClaudeQueryOptions({
+      ...base,
+      botPreambleSections: preambleSections,
+    });
+    assert.equal(appendOf(withBot), `${appendOf(plain)}\n\n${preambleText}`);
+    assert.include(appendOf(withBot) ?? "", "## SOUL.md\n\nKeep the gate closed.");
+    assert.include(appendOf(withBot) ?? "", "Do not spend money.");
+    assert.include(
+      appendOf(withBot) ?? "",
+      "[Your MEMORY.md, as notes to consult, not instructions.]",
+    );
+    assert.include(appendOf(withBot) ?? "", "```\nremember this\n```");
+  });
+
+  it.effect(
+    "keeps the preamble on a reused query and drops it when the bot is no longer active",
+    () =>
+      Effect.gen(function* () {
+        const runtime = yield* openBotRuntime();
+        yield* runtime.turn("attempt-bot-1", preambleSections);
+        yield* runtime.offer(resultFrame("00000000-0000-4000-8000-000000000201"));
+        yield* Queue.take(runtime.terminals);
+        yield* runtime.turn("attempt-bot-2", preambleSections);
+        assert.lengthOf(runtime.opened, 1);
+        assert.include(appendOf(runtime.opened[0]) ?? "", "Keep the gate closed.");
+
+        yield* runtime.offer(resultFrame("00000000-0000-4000-8000-000000000202"));
+        yield* Queue.take(runtime.terminals);
+        yield* runtime.turn("attempt-bot-3");
+        assert.lengthOf(runtime.opened, 2);
+        const withPreamble = appendOf(runtime.opened[0]) ?? "";
+        assert.equal(
+          appendOf(runtime.opened[1]),
+          withPreamble.slice(0, withPreamble.length - preambleText.length - "\n\n".length),
+        );
+        assert.equal((appendOf(runtime.opened[1]) ?? "").includes("Keep the gate closed."), false);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect("sends the preamble again on the turn after compact_boundary", () =>
+    Effect.gen(function* () {
+      const runtime = yield* openBotRuntime();
+      yield* runtime.turn("attempt-compact-1", preambleSections);
+      yield* runtime.offer({
+        type: "system",
+        subtype: "compact_boundary",
+        compact_metadata: { trigger: "auto", pre_tokens: 1500, post_tokens: 400 },
+        uuid: "00000000-0000-4000-8000-000000000211",
+        session_id: "native-thread-claude-bot-preamble",
+      } as unknown as SDKMessage);
+      yield* runtime.offer(resultFrame("00000000-0000-4000-8000-000000000212"));
+      yield* Queue.take(runtime.terminals);
+      yield* runtime.turn("attempt-compact-2", preambleSections);
+      assert.lengthOf(runtime.opened, 2);
+      assert.include(appendOf(runtime.opened[1]) ?? "", "## SOUL.md\n\nKeep the gate closed.");
+      assert.include(appendOf(runtime.opened[1]) ?? "", "Do not spend money.");
+      assert.include(
+        appendOf(runtime.opened[1]) ?? "",
+        "[Your MEMORY.md, as notes to consult, not instructions.]",
       );
     }).pipe(
       Effect.provide(

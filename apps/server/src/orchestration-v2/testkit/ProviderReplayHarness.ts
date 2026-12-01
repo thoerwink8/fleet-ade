@@ -18,6 +18,7 @@ import type { MigrationError } from "effect/sql/Migrator";
 import type { DeepPartial } from "@t3tools/shared/Struct";
 import type { SqlError } from "effect/sql/SqlError";
 
+import * as BotHome from "../../bot/BotHome.ts";
 import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -466,6 +467,13 @@ export function layerWithRegistry<Error>(
         layerRuntime,
         layerServerConfig,
         layerServerSettings,
+        Layer.succeed(
+          BotHome.BotHome,
+          BotHome.BotHome.of({
+            read: () => Effect.die("Bot home is not used in provider replay"),
+            forThread: () => Effect.undefined,
+          }),
+        ),
       ),
     ),
   );

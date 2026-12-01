@@ -10,6 +10,7 @@ import {
   GitCommandError,
   MessageId,
   NodeId,
+  ScheduledTaskId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -35,6 +36,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import * as BotHome from "../bot/BotHome.ts";
 import * as ServerConfig from "../config.ts";
 import {
   withCheckpointRestoreReservation,
@@ -60,6 +62,15 @@ import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
+
+const layerBotHome = (sections?: ReadonlyArray<string>) =>
+  Layer.succeed(
+    BotHome.BotHome,
+    BotHome.BotHome.of({
+      read: () => Effect.die("BotHome.read is not used while starting a turn"),
+      forThread: () => Effect.succeed(sections),
+    }),
+  );
 
 const managedWorktreesDir = "/tmp/provider-turn-start-worktrees";
 // fs.realpath applies `..` and `.` before following symlinks.
@@ -166,6 +177,7 @@ function startWithMissingWorktree(
           getById: () =>
             Effect.succeedSome({ workspaceRoot: "/tmp/provider-turn-start-project" } as never),
         }),
+        layerBotHome(),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThreadRecords: () => {
             projectionReadCount += 1;
@@ -306,6 +318,8 @@ function makeLocalCommandHarness(input: {
    * the provider, or an earlier run that delivered it. `nativeForkFrom` plans a native fork of the
    * parent. `switchedProvider` puts the earlier run and its context on another provider thread.
    */
+  readonly scheduledTaskId?: ScheduledTaskId;
+  readonly botPreambleSections?: ReadonlyArray<string>;
   readonly sideChat?: {
     readonly contextRun: "current" | "failed" | "cancelled" | "delivered";
     readonly nativeForkFrom?: "idle" | "busy";
@@ -374,6 +388,7 @@ function makeLocalCommandHarness(input: {
     creationSource: "web",
     createdAt: now,
     updatedAt: now,
+    ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
   };
   let projection: OrchestrationV2ThreadProjection = {
     thread: {
@@ -1007,6 +1022,7 @@ function makeLocalCommandHarness(input: {
               workspaceRoot: input.workspaceRoot ?? "/tmp/native-account-project",
             } as never),
         }),
+        layerBotHome(input.botPreambleSections),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThreadRecords,
           getTurnStartContext,
@@ -1316,6 +1332,38 @@ effectIt.effect("recovers an abandoned failed turn before continuing its native 
     expect(harness.startRootRun.mock.calls[0]?.[0].providerThread.nativeThreadRef?.nativeId).toBe(
       "existing-native-conversation",
     );
+  }),
+);
+
+effectIt.effect("a scheduled wake of an active bot thread carries the bot preamble", () =>
+  Effect.gen(function* () {
+    const sections = ["## SOUL.md\n\nKeep the gate.", "Do not spend money."];
+    const harness = makeLocalCommandHarness({
+      text: "Check in",
+      previousTurn: { runStatus: "failed", turnStatus: "running" },
+      scheduledTaskId: ScheduledTaskId.make("task:wake"),
+      botPreambleSections: sections,
+    });
+
+    yield* harness.start;
+
+    const started = harness.startRootRun.mock.calls[0]?.[0];
+    expect(started?.message.scheduledTaskId).toBe(ScheduledTaskId.make("task:wake"));
+    expect(started?.botPreambleSections).toEqual(sections);
+  }),
+);
+
+effectIt.effect("a wake with no active bot starts without a preamble", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Check in",
+      previousTurn: { runStatus: "failed", turnStatus: "running" },
+      scheduledTaskId: ScheduledTaskId.make("task:wake"),
+    });
+
+    yield* harness.start;
+
+    expect(harness.startRootRun.mock.calls[0]?.[0].botPreambleSections).toBeUndefined();
   }),
 );
 
