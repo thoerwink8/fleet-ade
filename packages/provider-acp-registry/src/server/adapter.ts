@@ -36,6 +36,7 @@ import {
   type ProviderAdapterDriver,
   type ProviderAdapterDriverCreateInput,
 } from "@t3tools/provider-core/server/adapterDriver";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   AcpProviderCapabilitiesV2,
   makeAcpAdapterV2,
@@ -182,6 +183,15 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
           withRuntimeStartup: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
             runtimeCoordinator.withForegroundStartup(startupKey, effect),
         }),
+    botLaunchPolicy: Effect.fn("AcpRegistryAdapter.botLaunchPolicy")(function* (policy, ownership) {
+      if (ownership.kind === "plain") return policy;
+      return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+        driver: ACP_REGISTRY_PROVIDER,
+        detail:
+          "This ACP Registry agent has no verified approval mode, so a bot turn cannot start.",
+      });
+    }),
+
     ...(options.assertComplete === undefined ? {} : { assertComplete: options.assertComplete }),
   };
   return yield* makeAcpAdapterV2({

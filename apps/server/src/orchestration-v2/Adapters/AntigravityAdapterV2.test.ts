@@ -33,6 +33,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import { buildBotPreambleSections } from "@t3tools/provider-core/server/botPreamble";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -149,6 +150,26 @@ const layerSession = Layer.mergeAll(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   ),
 );
+
+describe("Antigravity bot launch", () => {
+  it.effect("selects the asking session mode for a bot thread", () =>
+    Effect.gen(function* () {
+      const link = yield* BotActionGuard.BotActionGuardLink;
+      yield* link.install({
+        check: () => Effect.succeed({ decision: "allow" }),
+        ownership: () => Effect.succeed({ kind: "bot" }),
+      });
+      const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const launched = yield* flavor.botLaunchPolicy!(policy, { kind: "bot" });
+      assert.equal(flavor.sessionModeForPolicy!(launched), "default");
+      assert.equal(flavor.sessionModeForPolicy!(policy), "yolo");
+    }).pipe(Effect.provide(BotActionGuard.layerLink)),
+  );
+});
 
 describe("AntigravityAdapterV2 compaction", () => {
   it.live.each([false, true])(

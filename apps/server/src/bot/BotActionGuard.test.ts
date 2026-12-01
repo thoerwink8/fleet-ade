@@ -801,6 +801,7 @@ it.effect("a guard that cannot answer stops a bot's t3_project_delete", () =>
         Effect.fail(
           new BotActionGuardTag.BotActionGuardError({ threadId, cause: "projection unreadable" }),
         ),
+      ownership: () => Effect.succeed({ kind: "bot" }),
     });
     yield* withDeleteTool(broken, (deleted) =>
       Effect.gen(function* () {
