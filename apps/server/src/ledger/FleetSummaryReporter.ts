@@ -11,6 +11,7 @@ import {
   FleetClaimStatusResult,
   FleetClaimLeaseResult,
   type FleetClaimsError,
+  type FleetPickupFailure,
   type FleetSummaryError,
   type OrchestratorMcpFailure,
   type FleetClaim,
@@ -144,7 +145,7 @@ export class FleetSummaryReporter extends Context.Service<
       threadId: ThreadId,
       coordinator: EnvironmentId,
       status: FleetTaskStatus,
-      pickupFailure?: "diverged" | "unreadable",
+      pickupFailure?: FleetPickupFailure,
     ) => Effect.Effect<
       "recorded" | "stale" | "untracked",
       FleetClaimsError | OrchestratorMcpFailure
@@ -313,7 +314,7 @@ const make = Effect.gen(function* () {
   const sendTaskStatus = (
     entry: TrackedTask,
     status: FleetTaskStatus,
-    pickupFailure?: "diverged" | "unreadable",
+    pickupFailure?: FleetPickupFailure,
   ) => {
     const input = {
       repo: entry.repo!,

@@ -194,6 +194,13 @@ interface PendingAssignment {
   readonly spec_title: string | null;
 }
 
+/**
+ * An assignment nobody picked up before its lease ran out. A reported failure is
+ * a different story, so only a task still marked working counts.
+ */
+const missedPickup = (assignment: PendingAssignment, now: string) =>
+  assignment.task_status === "working" && assignment.lease_until <= now;
+
 /** Read-time only: the new holder has not reported yet, so nothing is stored for it. */
 const synthesizeRow = (
   assignment: PendingAssignment,
@@ -210,10 +217,10 @@ const synthesizeRow = (
   needsYou: false,
   lastProgress: "",
   updatedAt: now,
-  stale: assignment.lease_until <= now,
+  stale: assignment.pickup_failure !== null || missedPickup(assignment, now),
   ...(assignment.pickup_failure !== null
     ? { staleReason: assignment.pickup_failure }
-    : assignment.lease_until <= now
+    : missedPickup(assignment, now)
       ? { staleReason: "missed pickup" }
       : {}),
   revision,
@@ -221,6 +228,13 @@ const synthesizeRow = (
   taskStatus: assignment.task_status,
   parentTaskId: assignment.parent_task_id,
 });
+
+const keyOfAssignment = (assignment: PendingAssignment) =>
+  `${assignment.holder_environment}
+${assignment.repo}
+${assignment.issue}
+${assignment.task_id}
+${assignment.attempt}`;
 
 const keyOfRow = (row: FleetSummaryRow): FleetSummaryTombstoneKey => ({
   environmentId: row.environmentId,
@@ -328,6 +342,10 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
   const hub = yield* PubSub.unbounded<FleetSummaryChangeEvent>();
   const publishLock = yield* Semaphore.make(1);
   const awaitingMachine = yield* Ref.make<ReadonlySet<string>>(new Set());
+  // Missed pickups already published live. A synthesized row is never stored, so
+  // the sweep is the only thing that can notice its lease running out; without
+  // this set it would republish the same row every round.
+  const announcedMissed = yield* Ref.make<ReadonlySet<string>>(new Set());
   const redispatchCapped = yield* Ref.make<ReadonlySet<string>>(new Set());
   const setAwaitingMachine = (tasks: ReadonlyArray<FleetClaimKey>) =>
     Ref.set(
@@ -796,7 +814,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
       const heartbeatCutoff = DateTime.formatIso(
         DateTime.makeUnsafe(DateTime.toEpochMillis(nowDate) - FLEET_ENVIRONMENT_HEARTBEAT_TTL_MS),
       );
-      const events = yield* sql
+      const swept = yield* sql
         .withTransaction(
           Effect.gen(function* () {
             const rows = yield* sql<
@@ -875,11 +893,28 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
               yield* recordChange(revision, event);
               changes.push(event);
             }
-            return changes;
+            const alreadyAnnounced = yield* Ref.get(announcedMissed);
+            const missed = new Set<string>();
+            for (const assignment of yield* pendingAssignments(sql)) {
+              if (!missedPickup(assignment, now)) continue;
+              const missedKey = keyOfAssignment(assignment);
+              missed.add(missedKey);
+              if (alreadyAnnounced.has(missedKey)) continue;
+              const revision = yield* nextRevision;
+              const event: FleetSummaryChangeEvent = {
+                type: "upsert",
+                revision,
+                row: synthesizeRow(assignment, now, revision),
+              };
+              yield* recordChange(revision, event);
+              changes.push(event);
+            }
+            return { changes, missed };
           }),
         )
         .pipe(Effect.mapError(storageError));
-      yield* publish(events);
+      yield* Ref.set(announcedMissed, swept.missed);
+      yield* publish(swept.changes);
     }),
   );
 

@@ -238,7 +238,6 @@ export const layerForTest = (
   Layer.effect(FleetRedispatch, make(activeLeaseCap)).pipe(
     // The summary shares the claims connection: announced changes and claim
     // writes commit in one transaction, like production's single ledger client.
-    Layer.provideMerge(FleetSummary.layerShared()),
     Layer.provideMerge(FleetClaims.layerForTest(filename, fleetId)),
     Layer.provide(Layer.succeed(FleetRedispatchConfigService, config)),
     Layer.provide(

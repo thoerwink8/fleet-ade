@@ -2506,6 +2506,149 @@ it.effect("reportStatus sends the status of the tracked task entry over the link
   ),
 );
 
+/** A subtask the coordinator assigned to `holder` and that holder has not reported on yet. */
+const seedUnreportedAssignment = (sql: SqlClient.SqlClient, holder: string) =>
+  Effect.gen(function* () {
+    yield* sql`INSERT OR IGNORE INTO repos (owner, name) VALUES ('example', 'one')`;
+    yield* sql`
+      INSERT INTO node_claims (fleet_id, repo, issue, task_id, claimed_by, holder_environment,
+        lease_until, executor, state, fencing, attempt, claim_idempotency_key, parent_task_id,
+        task_status, picked_up)
+      VALUES ('coordinator', 'example/one', 7, 'subtask', 'redispatch', ${holder},
+        '2999-01-01T00:00:00.000Z', 'fleet', 'running', '2', 2, 'redispatch-key', 'root',
+        'working', 0)`;
+  });
+
+const subtaskClaim = (coordinatorId: string) => ({
+  fleetId: coordinatorId,
+  repo: "example/one",
+  issue: 7,
+  taskId: "subtask",
+  attempt: 2,
+  fencing: "2",
+});
+
+const subtaskRowOf = (summary: FleetSummary.FleetSummary["Service"]) =>
+  Effect.gen(function* () {
+    const pages = yield* Stream.runCollect((yield* summary.subscribe({})).pipe(Stream.take(1)));
+    const page = pages[0];
+    if (page?.type !== "snapshot") throw new Error("Expected snapshot");
+    return page.rows.find((row) => row.taskId === "subtask");
+  });
+
+it.effect.each(["diverged", "unreadable", undefined] as const)(
+  "a pickup failure %s reported over a peer link reaches the coordinator row",
+  (pickupFailure) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const coordinatorContext = yield* FleetClaims.layerForTest().pipe(Layer.build);
+        const coordinatorSummary = Context.get(coordinatorContext, FleetSummary.FleetSummary);
+        const coordinatorSql = Context.get(coordinatorContext, SqlClient.SqlClient);
+        yield* coordinatorSql`INSERT INTO repos (owner, name) VALUES ('example', 'one')`;
+        const peer = yield* servePeer(
+          coordinator,
+          McpHttpServer.layerFleetClaimsToolkit.pipe(
+            Layer.provide(Layer.succeedContext(coordinatorContext)),
+          ),
+        );
+        const peerA = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest)).pipe(
+          Effect.flatMap((server) =>
+            servePeer(
+              nodeA,
+              McpHttpServer.layerFleetClaimsToolkit.pipe(
+                Layer.provide(Layer.succeedContext(coordinatorContext)),
+              ),
+            ).pipe(Effect.provideContext(server)),
+          ),
+        );
+        const shells = yield* Ref.make(new Map<ThreadId, OrchestrationV2ThreadShell>());
+        const node = yield* linkingEnvironment(nodeA, shells, peerA);
+        yield* linkTo(node.links, peer);
+        yield* linkTo(peer.links, peerA);
+
+        // The coordinator knows the caller by the identity of the link, so the
+        // node claims for itself and the row is then handed over as a redispatch.
+        const claimed = yield* node.client.call({
+          environmentId: coordinator.environmentId,
+          tool: "fleet_claim",
+          arguments: {
+            repo: "example/one",
+            issue: 7,
+            taskId: "subtask",
+            idempotencyKey: "peer-pickup-failure",
+            parentTaskId: "root",
+          },
+          limits,
+          success: FleetClaimClaimResult,
+        });
+        expect(claimed.outcome).toBe("claimed");
+        yield* coordinatorSql`UPDATE node_claims SET claimed_by = 'redispatch'
+          WHERE task_id = 'subtask'`;
+        const threadId = ThreadId.make("peer-pickup-failure");
+        yield* node.reporter.trackTaskDurable(
+          threadId,
+          { ...claimed.claim!, fleetId: coordinator.environmentId },
+          { subtask: true },
+        );
+        const outcome = yield* node.reporter.reportStatus(
+          threadId,
+          EnvironmentId.make(coordinator.environmentId),
+          "failed",
+          pickupFailure,
+        );
+        expect(outcome).toBe("recorded");
+
+        const row = yield* subtaskRowOf(coordinatorSummary);
+        expect(row?.environmentId).toBe(claimed.claim!.holderEnvironment);
+        expect(row?.taskStatus).toBe("failed");
+        expect(row?.staleReason).toBe(pickupFailure);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["diverged", "unreadable", undefined] as const)(
+  "a pickup failure %s reported by the coordinator machine itself reaches its own row",
+  (pickupFailure) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const selfId = EnvironmentId.make("self");
+        const claimsContext = yield* FleetClaims.layerForTest(":memory:", selfId).pipe(Layer.build);
+        const summary = Context.get(claimsContext, FleetSummary.FleetSummary);
+        yield* seedUnreportedAssignment(Context.get(claimsContext, SqlClient.SqlClient), selfId);
+        const reporterContext = yield* FleetSummaryReporter.layerForTest().pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Scheduler.layer,
+              Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+                getEnvironmentId: Effect.succeed(selfId),
+              }),
+              Layer.succeedContext(claimsContext),
+              Layer.mock(Orchestrator.OrchestratorV2)({}),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                getThreadShell: () => Effect.succeed(null),
+              }),
+              Layer.mock(PeerLinks.PeerLinks)({
+                list: Effect.succeed([] as ReadonlyArray<PeerLinkSummary>),
+              }),
+              Layer.mock(PeerMcpClient.PeerMcpClient)({}),
+            ),
+          ),
+          Layer.build,
+        );
+        const reporter = Context.get(reporterContext, FleetSummaryReporter.FleetSummaryReporter);
+        const threadId = ThreadId.make("local-pickup-failure");
+        yield* reporter.trackTaskDurable(threadId, subtaskClaim(selfId), { subtask: true });
+        const outcome = yield* reporter.reportStatus(threadId, selfId, "failed", pickupFailure);
+        expect(outcome).toBe("recorded");
+
+        const row = yield* subtaskRowOf(summary);
+        expect(row?.environmentId).toBe(selfId);
+        expect(row?.taskStatus).toBe("failed");
+        expect(row?.staleReason).toBe(pickupFailure);
+      }),
+    ),
+);
+
 it.effect("reportStatus targets the requested coordinator for a reused thread ID", () =>
   Effect.scoped(
     Effect.gen(function* () {

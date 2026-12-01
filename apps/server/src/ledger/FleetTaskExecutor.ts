@@ -1,4 +1,4 @@
-import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, type FleetPickupFailure, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -36,6 +36,12 @@ const threadIdFor = (pickup: {
   ThreadId.make(`fleet:${pickup.repo}:${pickup.issue}:${pickup.taskId}:a${pickup.attempt}`);
 
 const LEASE_LOST_REASON = "租约已丢失";
+// The reason text is what the pickup row stores and what a resumed report reads
+// back, so the code the coordinator receives is derived from it in one place.
+const UNREADABLE_REASON = "读不到远端";
+const DIVERGED_REASON = "这台电脑上的分支和远端分叉";
+const pickupFailureOf = (reason: string): FleetPickupFailure | undefined =>
+  reason === UNREADABLE_REASON ? "unreadable" : reason === DIVERGED_REASON ? "diverged" : undefined;
 
 /** Failed stop rounds after which every round also force-stops the thread. */
 const FORCE_STOP_AFTER_ROUNDS = 3;
@@ -195,11 +201,7 @@ const make = Effect.gen(function* () {
       threadIdFor(row),
       EnvironmentId.make(row.coordinator),
       status,
-      reason === "读不到远端"
-        ? "unreadable"
-        : reason === "这台电脑上的分支和远端分叉"
-          ? "diverged"
-          : undefined,
+      pickupFailureOf(reason),
     );
     if (outcome === "untracked") return;
     if (outcome === "recorded") yield* reporter.untrack(threadIdFor(row));
@@ -288,7 +290,7 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.orElseSucceed(() => null));
     if (remoteListed === null || remoteListed.exitCode !== 0)
-      return yield* failedTry(row, "读不到远端");
+      return yield* failedTry(row, UNREADABLE_REASON);
     const remoteBranches = remoteListed.stdout
       .split("\n")
       .map((line) => /[0-9a-f]+\trefs\/heads\/(.+)$/.exec(line)?.[1])
@@ -304,9 +306,9 @@ const make = Effect.gen(function* () {
       rootBranch,
       onRemoteReadable: Effect.void,
     });
-    if (prepared.kind === "unreadable") return yield* failedTry(row, "读不到远端");
+    if (prepared.kind === "unreadable") return yield* failedTry(row, UNREADABLE_REASON);
     if (prepared.kind === "diverged")
-      return yield* reportFailure(row, "interrupted", "这台电脑上的分支和远端分叉");
+      return yield* reportFailure(row, "interrupted", DIVERGED_REASON);
     if (prepared.kind === "failed") return yield* retry(row, prepared.reason);
 
     const opened = yield* opener

@@ -10,6 +10,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as FleetClaims from "./FleetClaims.ts";
 import * as FleetRedispatch from "./FleetRedispatch.ts";
@@ -357,6 +359,209 @@ it.effect.each(["diverged", "unreadable", undefined] as const)(
       }),
     ),
 );
+// Keeps a live subscription's collection finite: an adhoc report from another
+// machine is always the last event the tests wait for.
+const unblockReport = {
+  type: "upsert-adhoc" as const,
+  threadId: "unblock",
+  title: "unblock",
+  sessionRun: "running" as const,
+  reason: "working",
+  needsYou: false,
+  lastProgress: "",
+};
+
+it.effect.each(["diverged", "unreadable"] as const)(
+  "pickup failure %s upserts the synthesized row on a live subscription",
+  (pickupFailure) =>
+    withLedger(({ claims, redispatch, summary, sql }) =>
+      Effect.gen(function* () {
+        yield* seedFamily(claims, ["child-dead"]);
+        yield* expireLease(sql, "child-dead");
+        assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+        const current = yield* snapshotOf(sql, "child-dead");
+        const live = yield* summary.subscribe({ cursor: yield* revisionOf(summary) });
+        const result = yield* claims.reportStatus(caller("machine-b"), {
+          ...statusInput("child-dead", "failed", current.attempt, current.fencing ?? ""),
+          pickupFailure,
+        });
+        assert.strictEqual(result.outcome, "recorded");
+        yield* summary.report("machine-b", unblockReport);
+        const events = yield* Stream.runCollect(live.pipe(Stream.take(2)));
+        const change = events[0];
+        assert(change?.type === "upsert", "the report must publish the synthesized row");
+        assert.strictEqual(change.row.taskId, "child-dead");
+        assert.strictEqual(change.row.taskStatus, "failed");
+        assert.strictEqual(change.row.staleReason, pickupFailure);
+        assert.strictEqual(change.row.stale, true);
+      }),
+    ),
+);
+
+it.effect(
+  "a lease that runs out while nobody picked the task up publishes missed pickup once",
+  () =>
+    withLedger(({ claims, redispatch, summary, sql }) =>
+      Effect.gen(function* () {
+        yield* seedFamily(claims, ["child-dead"]);
+        yield* expireLease(sql, "child-dead");
+        assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+        const live = yield* summary.subscribe({ cursor: yield* revisionOf(summary) });
+        yield* summary.sweepStale;
+        yield* TestClock.adjust("91 seconds");
+        yield* summary.sweepStale;
+        // A second sweep finds the same expired assignment and must stay quiet:
+        // the live queue folds repeats of one row, so only the revision shows it.
+        yield* summary.sweepStale;
+        yield* summary.report("machine-b", unblockReport);
+        const events = yield* Stream.runCollect(live.pipe(Stream.take(2)));
+        const [missed, sentinel] = events;
+        assert(missed?.type === "upsert", "the sweep must publish the expired assignment");
+        assert.strictEqual(missed.row.taskId, "child-dead");
+        assert.strictEqual(missed.row.environmentId, "machine-b");
+        assert.strictEqual(missed.row.attempt, 2);
+        assert.strictEqual(missed.row.stale, true);
+        assert.strictEqual(missed.row.staleReason, "missed pickup");
+        assert(sentinel?.type === "upsert" && sentinel.row.threadId === "unblock");
+        assert.strictEqual(sentinel.revision, missed.revision + 1);
+      }),
+    ),
+);
+
+it.effect(
+  "a reported failure without a reason code stays a plain failure after the lease runs out",
+  () =>
+    withLedger(({ claims, redispatch, summary, sql }) =>
+      Effect.gen(function* () {
+        yield* seedFamily(claims, ["child-dead"]);
+        yield* expireLease(sql, "child-dead");
+        assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+        const current = yield* snapshotOf(sql, "child-dead");
+        const live = yield* summary.subscribe({ cursor: yield* revisionOf(summary) });
+        yield* claims.reportStatus(
+          caller("machine-b"),
+          statusInput("child-dead", "failed", current.attempt, current.fencing ?? ""),
+        );
+        yield* TestClock.adjust("91 seconds");
+        yield* summary.sweepStale;
+        yield* summary.report("machine-b", unblockReport);
+        const events = yield* Stream.runCollect(live.pipe(Stream.take(2)));
+        assert(events[0]?.type === "upsert" && events[0].row.taskId === "child-dead");
+        assert.strictEqual(events[0].row.taskStatus, "failed");
+        assert(
+          events[1]?.type === "upsert" && events[1].row.threadId === "unblock",
+          "an expired lease must not republish a reported failure as a missed pickup",
+        );
+        const pages = yield* Stream.runCollect((yield* summary.subscribe({})).pipe(Stream.take(1)));
+        const snapshot = pages[0];
+        if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+        const row = snapshot.rows.find((item) => item.taskId === "child-dead");
+        assert.strictEqual(row?.taskStatus, "failed");
+        assert.strictEqual(row?.staleReason, undefined);
+        assert.strictEqual(row?.stale, false);
+      }),
+    ),
+);
+
+const pickupFailureOf = (sql: SqlClient.SqlClient, taskId: string) =>
+  Effect.map(
+    sql<{ readonly pickup_failure: string | null }>`
+      SELECT pickup_failure FROM node_claims
+      WHERE repo = 'example/one' AND issue = 7 AND task_id = ${taskId}`,
+    (rows) => rows[0]?.pickup_failure,
+  );
+
+it.effect("a redispatch clears the pickup failure of the attempt it replaces", () =>
+  withLedger(({ claims, redispatch, summary, sql }) =>
+    Effect.gen(function* () {
+      yield* seedFamily(claims, ["child-dead"]);
+      yield* expireLease(sql, "child-dead");
+      assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+      const first = yield* snapshotOf(sql, "child-dead");
+      yield* claims.reportStatus(caller("machine-b"), {
+        ...statusInput("child-dead", "failed", first.attempt, first.fencing ?? ""),
+        pickupFailure: "diverged",
+      });
+      assert.strictEqual(yield* pickupFailureOf(sql, "child-dead"), "diverged");
+      yield* expireLease(sql, "child-dead");
+      assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+      const next = yield* snapshotOf(sql, "child-dead");
+      assert.strictEqual(next.attempt, first.attempt + 1);
+      assert.strictEqual(yield* pickupFailureOf(sql, "child-dead"), null);
+      const pages = yield* Stream.runCollect((yield* summary.subscribe({})).pipe(Stream.take(1)));
+      const snapshot = pages[0];
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      const row = snapshot.rows.find((item) => item.taskId === "child-dead");
+      assert.strictEqual(row?.attempt, next.attempt);
+      assert.strictEqual(row?.staleReason, undefined);
+    }),
+  ),
+);
+
+it.effect("a new claim attempt clears the pickup failure of the attempt it takes over", () =>
+  withLedger(({ claims, sql }) =>
+    Effect.gen(function* () {
+      const first = yield* claims.claim(caller("machine-a"), claimInput("solo", "claim-solo-1"));
+      assert.strictEqual(first.outcome, "claimed");
+      yield* claims.reportStatus(caller("machine-a"), {
+        ...statusInput("solo", "failed", 1),
+        pickupFailure: "unreadable",
+      });
+      assert.strictEqual(yield* pickupFailureOf(sql, "solo"), "unreadable");
+      yield* expireLease(sql, "solo");
+      const second = yield* claims.claim(caller("machine-c"), claimInput("solo", "claim-solo-2"));
+      assert.strictEqual(second.outcome, "claimed");
+      assert.strictEqual((yield* snapshotOf(sql, "solo")).attempt, 2);
+      assert.strictEqual(yield* pickupFailureOf(sql, "solo"), null);
+    }),
+  ),
+);
+
+it.effect("a claims table created before pickup_failure upgrades and records a failure", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "fleet-upgrade-" });
+      const filename = path.join(directory, "ledger.sqlite");
+      // The shape main shipped with picked_up and without pickup_failure.
+      yield* Effect.gen(function* () {
+        const old = yield* SqlClient.SqlClient;
+        yield* old`
+          CREATE TABLE node_claims (
+            fleet_id TEXT NOT NULL, repo TEXT NOT NULL, issue INTEGER NOT NULL,
+            task_id TEXT NOT NULL, claimed_by TEXT NOT NULL, holder_environment TEXT,
+            lease_until TEXT NOT NULL, executor TEXT, state TEXT NOT NULL DEFAULT 'running',
+            fencing TEXT, attempt INTEGER NOT NULL, claim_idempotency_key TEXT,
+            renew_idempotency_key TEXT, renew_lease_until TEXT, release_idempotency_key TEXT,
+            parent_task_id TEXT, task_status TEXT NOT NULL DEFAULT 'working',
+            picked_up INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (repo, issue, task_id)
+          )`;
+        yield* old`
+          INSERT INTO node_claims (fleet_id, repo, issue, task_id, claimed_by, holder_environment,
+            lease_until, executor, state, fencing, attempt, parent_task_id, task_status)
+          VALUES ('coordinator', 'example/one', 7, 'child-old', 'redispatch', 'machine-b',
+            '2999-01-01T00:00:00.000Z', 'fleet', 'running', '2', 2, 'root', 'working')`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename })));
+      const { claims, summary, sql } = yield* buildHarness(filename);
+      assert.strictEqual(yield* pickupFailureOf(sql, "child-old"), null);
+      const result = yield* claims.reportStatus(caller("machine-b"), {
+        ...statusInput("child-old", "failed", 2, "2"),
+        pickupFailure: "diverged",
+      });
+      assert.strictEqual(result.outcome, "recorded");
+      assert.strictEqual(yield* pickupFailureOf(sql, "child-old"), "diverged");
+      const pages = yield* Stream.runCollect((yield* summary.subscribe({})).pipe(Stream.take(1)));
+      const snapshot = pages[0];
+      if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+      const row = snapshot.rows.find((item) => item.taskId === "child-old");
+      assert.strictEqual(row?.taskStatus, "failed");
+      assert.strictEqual(row?.staleReason, "diverged");
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("决策 tick：写入过期（快照后被别的写入方改过）的行不记变更，只记真正派出的那一行", () =>
   withLedger(({ claims, redispatch, summary, sql }) =>
     Effect.gen(function* () {

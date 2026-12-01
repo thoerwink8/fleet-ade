@@ -69,12 +69,16 @@ export type FleetClaimLeaseResult = typeof FleetClaimLeaseResult.Type;
  * Status writes are set-shaped, so identical retries land the same row without a
  * replay key; the fence is attempt + fencing.
  */
+/** Why an executor gave up on picking a task up; older executors omit it. */
+export const FleetPickupFailure = Schema.Literals(["diverged", "unreadable"]);
+export type FleetPickupFailure = typeof FleetPickupFailure.Type;
+
 export const FleetClaimStatusInput = Schema.Struct({
   ...FleetClaimKey.fields,
   attempt: Schema.Int.check(Schema.isGreaterThan(0)),
   fencing: TrimmedNonEmptyString,
   status: FleetTaskStatus,
-  pickupFailure: Schema.optionalKey(Schema.Literals(["diverged", "unreadable"])),
+  pickupFailure: Schema.optionalKey(FleetPickupFailure),
 });
 export type FleetClaimStatusInput = typeof FleetClaimStatusInput.Type;
 

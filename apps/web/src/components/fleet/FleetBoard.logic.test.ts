@@ -280,6 +280,15 @@ it.each([
     detail: [redispatch],
   },
   {
+    name: "missed pickup mark on a row that already reports work",
+    row: subtask({ reason: "working", stale: true, staleReason: "missed pickup" }),
+    signals: {},
+    badge: "运行中",
+    reason: null,
+    board: [],
+    detail: [open, stop],
+  },
+  {
     name: "unexpired pickup on a running task",
     row: subtask(),
     signals: {},
@@ -388,6 +397,15 @@ it.each([
   {
     name: "X diverged",
     row: subtask({ taskStatus: "interrupted", phase: "done", staleReason: "diverged" }),
+    signals: {},
+    badge: "出错了",
+    reason: "分支和远端分叉",
+    board: [redispatch],
+    detail: [redispatch, open],
+  },
+  {
+    name: "X diverged reported as failed",
+    row: subtask({ taskStatus: "failed", phase: "done", staleReason: "diverged" }),
     signals: {},
     badge: "出错了",
     reason: "分支和远端分叉",
