@@ -117,23 +117,29 @@ const make = Effect.fn("FleetTaskControl.make")(function* (activeLeaseCap: numbe
       );
 
   const stop = Effect.fn("FleetTaskControl.stop")((input: FleetTaskControlInput) =>
-    guarded(
-      Effect.gen(function* () {
-        const row = yield* readRow(input);
-        if (row === undefined || row.parent_task_id === null) return refused("not-subtask", row);
-        if (row.attempt !== input.expectedAttempt)
-          return { outcome: "already", claim: claimOf(row) };
-        if (row.task_status === "completed") return refused("completed", row);
-        if (row.task_status === "cancelled") return { outcome: "already", claim: claimOf(row) };
-        yield* sql`
+    summary.withPublishLock(
+      guarded(
+        Effect.gen(function* () {
+          const row = yield* readRow(input);
+          if (row === undefined || row.parent_task_id === null) return refused("not-subtask", row);
+          if (row.attempt !== input.expectedAttempt)
+            return { outcome: "already", claim: claimOf(row) };
+          if (row.task_status === "completed") return refused("completed", row);
+          if (row.task_status === "cancelled") return { outcome: "already", claim: claimOf(row) };
+          yield* sql`
           UPDATE node_claims SET task_status = 'cancelled', state = 'released'
           WHERE repo = ${row.repo} AND issue = ${row.issue} AND task_id = ${row.task_id}
             AND attempt = ${input.expectedAttempt}
             AND task_status NOT IN ('completed', 'cancelled')
         `;
-        const after = yield* readRow(input);
-        return { outcome: "done", claim: claimOf(after ?? row) } as const;
-      }),
+          // The row stays on the board as stopped: an open board is told now, not at its next snapshot.
+          yield* summary
+            .announceStoppedRow(sql, { repo: row.repo, issue: row.issue, taskId: row.task_id })
+            .pipe(Effect.mapError(asFleetClaimsError));
+          const after = yield* readRow(input);
+          return { outcome: "done", claim: claimOf(after ?? row) } as const;
+        }),
+      ),
     ),
   );
 

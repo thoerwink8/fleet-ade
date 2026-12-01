@@ -105,6 +105,15 @@ export class FleetSummary extends Context.Service<
       previousHolder?: string,
     ) => Effect.Effect<void, FleetSummaryError>;
     /**
+     * Record the stopped (cancelled) state of a claim's board row as an upsert,
+     * inside the caller's transaction after it wrote the stop; the publish is
+     * buffered with `sql.afterCommit`. Covers a reported row and a synthesized one.
+     */
+    readonly announceStoppedRow: (
+      sql: SqlClient.SqlClient,
+      key: FleetClaimKey,
+    ) => Effect.Effect<void, FleetSummaryError>;
+    /**
      * Run a write transaction that calls `announceAssignedRow` under the same
      * lock as every other writer, so its commit and publish cannot interleave
      * with another writer's. The lock is not reentrant: never nest it.
@@ -372,8 +381,8 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
       LEFT JOIN fleet_task_specs AS spec
         ON spec.repo = claim.repo AND spec.issue = claim.issue AND spec.task_id = claim.task_id
       WHERE claim.claimed_by = ${FleetTasks.REDISPATCH_HOLDER}
-        AND (claim.picked_up = 0 OR claim.task_status IN ('failed', 'interrupted'))
-        AND claim.state = 'running'
+        AND (claim.picked_up = 0 OR claim.task_status IN ('failed', 'interrupted', 'cancelled'))
+        AND (claim.state = 'running' OR claim.task_status = 'cancelled')
         AND claim.holder_environment IS NOT NULL AND claim.parent_task_id IS NOT NULL
         AND (${key?.repo ?? null} IS NULL OR claim.repo = ${key?.repo ?? null})
         AND (${key?.issue ?? null} IS NULL OR claim.issue = ${key?.issue ?? null})
@@ -610,6 +619,36 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
     },
     Effect.mapError((error: unknown) => (isFleetSummaryError(error) ? error : storageError(error))),
   );
+  const announceStoppedRow = Effect.fn("FleetSummary.announceStoppedRow")(
+    function* (client: SqlClient.SqlClient, key: FleetClaimKey) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const [stored] = yield* client<RowRecord & { readonly row_id: string }>`
+        SELECT ${joinedColumns}
+        FROM fleet_summary_rows AS summary ${claimJoin}
+        WHERE summary.repo = ${key.repo} AND summary.issue = ${key.issue}
+          AND summary.task_id = ${key.taskId}
+          AND NOT EXISTS (${supersedingClaim})
+      `;
+      const [assignment] = stored === undefined ? yield* pendingAssignments(client, key) : [];
+      if (stored === undefined && assignment === undefined) return;
+      const revision = yield* nextRevisionOn(client);
+      if (stored !== undefined) {
+        yield* client`UPDATE fleet_summary_rows SET revision = ${revision} WHERE row_id = ${stored.row_id}`;
+      }
+      const event: FleetSummaryChangeEvent = {
+        type: "upsert",
+        revision,
+        row:
+          stored !== undefined
+            ? { ...toRow(stored), revision }
+            : synthesizeRow(assignment!, now, revision),
+      };
+      yield* recordChangeOn(client)(revision, event);
+      yield* client.afterCommit(publish([event]));
+    },
+    Effect.mapError((error: unknown) => (isFleetSummaryError(error) ? error : storageError(error))),
+  );
+
   // The previous session-lookup migration missed deleted sessions. Run this
   // independently even if it completed; rows for deleted connections are derived
   // data and may be discarded, including completed rows. Keep linked environments.
@@ -848,8 +887,16 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
               const row = toRow(record);
               // A newer attempt already owns this task: the report is history.
               if (record.superseded === 1) {
-                const revision = yield* nextRevision;
+                // The new attempt's synthesized row of the same machine shares this row's key, and its upsert
+                // is already out: a tombstone now would remove the live row, not the old report.
+                const replacement = (yield* pendingAssignments(sql, {
+                  repo: record.repo ?? "",
+                  issue: record.issue ?? 0,
+                  taskId: record.task_id ?? "",
+                })).some((assignment) => assignment.holder_environment === row.environmentId);
                 yield* sql`DELETE FROM fleet_summary_rows WHERE row_id = ${rowIdOfRow(row)}`;
+                if (replacement) continue;
+                const revision = yield* nextRevision;
                 const event: FleetSummaryChangeEvent = {
                   type: "tombstone",
                   revision,
@@ -960,6 +1007,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
     sweepStale,
     cleanupDone,
     announceAssignedRow,
+    announceStoppedRow,
     withPublishLock: publishLock.withPermits(1),
     setAwaitingMachine,
     setRedispatchCapped,

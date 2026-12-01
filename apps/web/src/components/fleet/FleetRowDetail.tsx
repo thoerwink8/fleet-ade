@@ -1,7 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, FleetSummaryRow, ThreadId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeftIcon, ArrowUpRightIcon } from "lucide-react";
+import { ArrowLeftIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useClientSettings } from "~/hooks/useSettings";
@@ -12,12 +12,30 @@ import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Sheet, SheetDescription, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
 import {
+  type FleetTaskControlEntry,
+  type FleetTaskSignals,
   fleetFullReason,
   fleetReason,
   fleetStaleReason,
   fleetStatusAge,
+  fleetTaskActions,
+  fleetTaskAttemptText,
+  fleetTaskControlNote,
+  fleetTaskControlSignals,
+  fleetTaskLocationText,
+  fleetTaskStateText,
   isFleetOfflineRow,
 } from "./FleetBoard.logic";
+import { FleetTaskActionButton } from "./FleetTaskActionButton";
+import type { FleetTaskControlKind } from "./useFleetTaskControl";
+
+const BADGE_VARIANT = {
+  运行中: "dot-active",
+  等你处理: "dot-attention",
+  出错了: "dot-blocked",
+  已完成: "dot-done",
+  已停止: "secondary",
+} as const;
 
 function DetailItem({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -35,6 +53,9 @@ export function FleetRowDetail({
   isMobile,
   now,
   onClose,
+  controls,
+  entry,
+  onControl,
 }: {
   /** The row to show, or null while the drawer is closed. */
   row: FleetSummaryRow | null;
@@ -43,6 +64,10 @@ export function FleetRowDetail({
   isMobile: boolean;
   now: number;
   onClose: () => void;
+  controls: Pick<FleetTaskSignals, "coordinatorConnected" | "canOperate">;
+  /** What the last click on this row left behind. */
+  entry: FleetTaskControlEntry | undefined;
+  onControl: (kind: FleetTaskControlKind, row: FleetSummaryRow) => void;
 }) {
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const threadRef =
@@ -56,6 +81,28 @@ export function FleetRowDetail({
   const staleText = row === null ? null : fleetStaleReason(row);
   const offline = row !== null && isFleetOfflineRow(row);
   const needsYouAge = row !== null && row.needsYou ? fleetStatusAge(row.updatedAt, now, true) : "";
+  const signals: FleetTaskSignals = {
+    machineName,
+    machineConnected,
+    ...controls,
+    ...(row === null ? {} : fleetTaskControlSignals(row, entry, now)),
+  };
+  const state = row === null ? null : fleetTaskStateText(row, signals);
+  const isSubtask = row?.parentTaskId !== undefined;
+  const attemptText = row === null ? null : fleetTaskAttemptText(row);
+  const locationText = row === null || !isSubtask ? null : fleetTaskLocationText(row, machineName);
+  const note = row === null ? null : fleetTaskControlNote(row, entry, now);
+  const actions =
+    row === null
+      ? []
+      : fleetTaskActions(row, signals).detail.filter(
+          (action) => action.kind !== "open-session" || machineConnected,
+        );
+  const disabledReasons = actions.flatMap((action) =>
+    action.enabled || action.disabledReason === undefined || action.disabledReason === action.label
+      ? []
+      : [action.disabledReason],
+  );
 
   return (
     <Sheet
@@ -92,16 +139,12 @@ export function FleetRowDetail({
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-6">
               <div className="flex flex-wrap items-center gap-2">
                 {offline ? <Badge variant="secondary">最后已知</Badge> : null}
-                {row.needsYou ? <Badge variant="dot-attention">等你处理</Badge> : null}
-                {!row.needsYou && row.phase === "stuck" ? (
-                  <Badge variant="dot-blocked">出错了</Badge>
+                {state !== null ? (
+                  <Badge variant={BADGE_VARIANT[state.badge]}>{state.badge}</Badge>
                 ) : null}
-                {!row.needsYou && row.phase === "working" ? (
-                  <Badge variant="dot-active">运行中</Badge>
-                ) : null}
-                {row.phase === "done" ? <Badge variant="dot-done">已完成</Badge> : null}
               </div>
-              {row.needsYou || row.phase === "stuck" ? (
+              {isSubtask && state?.reason ? <p className="text-prose">{state.reason}</p> : null}
+              {!isSubtask && (row.needsYou || row.phase === "stuck") ? (
                 <div className="flex flex-col gap-1">
                   {shortReason ? <p className="text-prose">{shortReason}</p> : null}
                   {fullReason && fullReason !== shortReason ? (
@@ -111,7 +154,10 @@ export function FleetRowDetail({
                   ) : null}
                 </div>
               ) : null}
-              {staleText !== null ? <p className="text-prose text-warning">{staleText}</p> : null}
+              {staleText !== null &&
+              !(isSubtask && (state?.reason || state?.badge !== "出错了")) ? (
+                <p className="text-prose text-warning">{staleText}</p>
+              ) : null}
               <section aria-label="最新进展" className="rounded-lg border bg-card p-3">
                 <p className="text-xs text-muted-foreground">最新进展</p>
                 <p className="mt-1 whitespace-pre-wrap break-words text-prose">
@@ -124,6 +170,10 @@ export function FleetRowDetail({
                   {needsYouAge ? ` · ${needsYouAge}` : ""}
                 </DetailItem>
                 {row.repo !== undefined ? <DetailItem label="仓库">{row.repo}</DetailItem> : null}
+                {attemptText !== null ? <DetailItem label="次数">{attemptText}</DetailItem> : null}
+                {locationText !== null ? (
+                  <DetailItem label="位置">{locationText}</DetailItem>
+                ) : null}
                 {row.taskId !== undefined ? (
                   <DetailItem label="任务">{row.taskId}</DetailItem>
                 ) : null}
@@ -145,22 +195,32 @@ export function FleetRowDetail({
                     </Button>
                   </div>
                 </div>
-              ) : row.threadId !== undefined ? (
-                <div className="mt-auto flex pt-2">
-                  <Button
-                    render={
-                      <Link
-                        to="/$environmentId/$threadId"
-                        params={{
-                          environmentId: row.environmentId as EnvironmentId,
-                          threadId: row.threadId as ThreadId,
-                        }}
+              ) : null}
+              {actions.length > 0 || note !== null ? (
+                <div
+                  className={
+                    machineConnected ? "mt-auto flex flex-col gap-2 pt-2" : "flex flex-col gap-2"
+                  }
+                >
+                  {note !== null ? (
+                    <p role="status" className="text-prose text-warning">
+                      {note}
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap gap-2">
+                    {actions.map((action) => (
+                      <FleetTaskActionButton
+                        key={action.kind}
+                        action={action}
+                        row={row}
+                        size="sm"
+                        onControl={onControl}
                       />
-                    }
-                  >
-                    打开会话
-                    <ArrowUpRightIcon aria-hidden />
-                  </Button>
+                    ))}
+                  </div>
+                  {disabledReasons.length > 0 ? (
+                    <p className="text-xs text-muted-foreground">{disabledReasons[0]}</p>
+                  ) : null}
                 </div>
               ) : null}
             </div>
