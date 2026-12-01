@@ -3532,9 +3532,9 @@ export default function ChatView(props: ChatViewProps) {
   const headerContextPercent = formatHeaderContextPercent(activeContextWindow);
   // Only a commander session counts its background work in the header.
   const headerTasksVisible = isServerThread && activeThreadShell?.commander === true;
-  // Only a fork has an original session to open or merge back into.
-  const headerRelationsVisible =
-    isServerThread && activeThread?.lineage.relationshipToParent === "fork";
+  // The button decides for itself whether anything is on offer (original session and merge on a
+  // fork, forks of this thread, disconnecting the agent session), so any started thread mounts it.
+  const headerRelationsVisible = isServerThread;
   const panelLayoutControls = (
     <WorkspaceTitlebarControls
       showMaximizeControl={!shouldUsePlanSidebarSheet}
