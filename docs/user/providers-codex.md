@@ -152,6 +152,15 @@ in the thread on web or desktop. Some tools offer access for one request,
 the current session, or permanently. See [Permission modes](./permission-modes.md)
 for command and file approvals.
 
+## Bot threads
+
+A bot thread keeps full access, but Codex asks about every command and tool call it does not
+already know to be safe, and Fleet ADE answers instead of you. A command or third-party tool call
+that deletes something or spends money is declined once, and the held action waits for your
+approval. Everything else is accepted once, so a bot never waits on you and never gets a
+session-wide or permanent approval. File edits are not held. Fleet ADE's own tools are checked by
+their own rules, not here.
+
 ## Use Daybreak
 
 Models with cyber access programs show a Cyber Access option in the model
