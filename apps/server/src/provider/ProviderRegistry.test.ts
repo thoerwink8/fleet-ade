@@ -821,6 +821,234 @@ it.layer(
         assert.isFalse(yield* fs.exists(path.join(directory, "ran")));
       }),
     );
+
+    describe("through a relay", () => {
+      const relaySettings = decodeCodexSettings({
+        setupMode: "existing",
+        // Nothing at this path: the --version fallback after a failed probe must not run a real Codex.
+        binaryPath: "codex-not-installed.example",
+        relay: { baseUrl: "https://relay.example.com/v1", apiKey: "relay-key-value" },
+      });
+      const relayAvailable = Effect.succeed({ status: "available", reason: "ok" } as const);
+
+      it.effect("does not ask a relay instance to log in to OpenAI", () =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(
+            relaySettings,
+            () =>
+              Effect.succeed(
+                makeCodexProbeSnapshot({ account: { account: null, requiresOpenaiAuth: true } }),
+              ),
+            undefined,
+            undefined,
+            relayAvailable,
+          );
+
+          assert.strictEqual(status.status, "ready");
+          assert.strictEqual(status.auth.status, "authenticated");
+          assert.strictEqual(status.auth.type, "relay");
+          assert.notInclude(status.message ?? "", "codex login");
+        }),
+      );
+
+      it.effect("does not present a login left in the shared home as the account in use", () =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(
+            relaySettings,
+            () => Effect.succeed(makeCodexProbeSnapshot()),
+            undefined,
+            undefined,
+            relayAvailable,
+          );
+
+          assert.strictEqual(status.auth.type, "relay");
+          assert.isUndefined(status.auth.email);
+          assert.strictEqual(status.auth.label, "中转站");
+        }),
+      );
+
+      it.effect("hands the relay to the app-server probe", () =>
+        Effect.gen(function* () {
+          let probed: unknown;
+          yield* checkCodexProviderStatus(
+            relaySettings,
+            (input) => {
+              probed = input.relay;
+              return Effect.succeed(makeCodexProbeSnapshot());
+            },
+            undefined,
+            undefined,
+            relayAvailable,
+          );
+
+          assert.deepStrictEqual(probed, relaySettings.relay);
+        }),
+      );
+
+      it.effect.each([
+        [{ status: "unauthorized", reason: "key_rejected" }, "unauthenticated", "拒绝了密钥"],
+        [{ status: "unauthorized", reason: "forbidden" }, "unauthenticated", "拒绝了这次访问"],
+        [{ status: "unreachable", reason: "connection" }, "unknown", "无法连接中转站"],
+        [{ status: "unreachable", reason: "timeout" }, "unknown", "连接中转站超时"],
+        [{ status: "unreachable", reason: "not_found" }, "unknown", "没有找到 /responses"],
+        [{ status: "unreachable", reason: "server_error" }, "unknown", "服务端错误"],
+        [{ status: "unreachable", reason: "unexpected_status" }, "unknown", "意外的响应"],
+      ] as const)("reports %j as an error with the reason", ([check, auth, message]) =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(
+            relaySettings,
+            () => Effect.succeed(makeCodexProbeSnapshot()),
+            undefined,
+            undefined,
+            Effect.succeed(check),
+          );
+
+          assert.strictEqual(status.status, "error");
+          assert.strictEqual(status.auth.status, auth);
+          assert.include(status.message ?? "", message);
+          assert.notInclude(JSON.stringify(status), "relay-key-value");
+        }),
+      );
+
+      it.effect("names the relay, not the app-server, when both fail", () =>
+        Effect.gen(function* () {
+          const probeFailure = () =>
+            Effect.fail(
+              new CodexErrors.CodexAppServerProcessExitedError({ code: 1, stderr: "no response" }),
+            );
+          const unreachable = Effect.succeed({
+            status: "unreachable",
+            reason: "connection",
+          } as const);
+          const relayDown = yield* checkCodexProviderStatus(
+            relaySettings,
+            probeFailure,
+            undefined,
+            undefined,
+            unreachable,
+          );
+          const relayUp = yield* checkCodexProviderStatus(
+            relaySettings,
+            probeFailure,
+            undefined,
+            undefined,
+            relayAvailable,
+          );
+
+          assert.include(relayDown.message ?? "", "无法连接中转站");
+          assert.strictEqual(relayDown.installed, true);
+          assert.include(relayUp.message ?? "", "app-server 提供方探测失败");
+        }),
+      );
+
+      it.effect("names the relay when the app-server probe times out", () =>
+        Effect.gen(function* () {
+          const fiber = yield* checkCodexProviderStatus(
+            relaySettings,
+            () => Effect.never,
+            undefined,
+            undefined,
+            Effect.succeed({ status: "unauthorized", reason: "key_rejected" } as const),
+          ).pipe(Effect.forkChild);
+          yield* TestClock.adjust("20 seconds");
+          const status = yield* Fiber.join(fiber);
+
+          assert.include(status.message ?? "", "拒绝了密钥");
+        }),
+      );
+
+      it.effect("keeps the probed version when the relay is down", () =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(
+            relaySettings,
+            () => Effect.succeed(makeCodexProbeSnapshot({ version: "9.9.9" })),
+            undefined,
+            undefined,
+            Effect.succeed({ status: "unreachable", reason: "timeout" } as const),
+          );
+
+          assert.strictEqual(status.version, "9.9.9");
+        }),
+      );
+
+      it.effect("still reports a missing Codex executable before the relay", () =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(
+            relaySettings,
+            () =>
+              Effect.fail(
+                new CodexErrors.CodexAppServerSpawnError({
+                  command: "codex app-server",
+                  cause: new Error("spawn ENOENT"),
+                }),
+              ),
+            undefined,
+            undefined,
+            Effect.succeed({ status: "unreachable", reason: "connection" } as const),
+          );
+
+          assert.strictEqual(status.installed, false);
+          assert.notInclude(status.message ?? "", "中转站");
+        }),
+      );
+
+      it.effect("does not touch the relay while the instance is off", () =>
+        Effect.gen(function* () {
+          let checked = false;
+          yield* checkCodexProviderStatus(
+            { ...relaySettings, enabled: false },
+            () => Effect.succeed(makeCodexProbeSnapshot()),
+            undefined,
+            undefined,
+            Effect.sync(() => {
+              checked = true;
+              return { status: "available", reason: "ok" } as const;
+            }),
+          );
+
+          assert.isFalse(checked);
+        }),
+      );
+
+      it.effect("keeps the configured custom models when the relay is down", () =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(
+            decodeCodexSettings({
+              setupMode: "existing",
+              customModels: ["relay-model"],
+              relay: { baseUrl: "https://relay.example.com/v1" },
+            }),
+            () => Effect.succeed(makeCodexProbeSnapshot()),
+            undefined,
+            undefined,
+            Effect.succeed({ status: "unreachable", reason: "connection" } as const),
+          );
+
+          assert.deepStrictEqual(
+            status.models.map((model) => model.slug),
+            ["relay-model"],
+          );
+        }),
+      );
+
+      it.effect("lists a custom model next to what the relay serves", () =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(
+            decodeCodexSettings({
+              setupMode: "existing",
+              customModels: ["relay-model"],
+              relay: { baseUrl: "https://relay.example.com/v1" },
+            }),
+            () => Effect.succeed(makeCodexProbeSnapshot()),
+            undefined,
+            undefined,
+            relayAvailable,
+          );
+
+          assert.isTrue(status.models.some((model) => model.slug === "relay-model"));
+        }),
+      );
+    });
   });
 
   it.effect(

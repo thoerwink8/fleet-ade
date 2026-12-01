@@ -23,6 +23,7 @@ import {
   codexMcpListLaunchArgs,
   resolveCodexLaunchArgs,
 } from "../provider/codexLaunchArgs.ts";
+import { applyCodexRelay } from "../provider/codexRelay.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   classifyTextGenerationCliFailure,
@@ -290,7 +291,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       const serviceTier =
         resolved || fellBack ? undefined : getCodexServiceTierOptionValue(modelSelection);
       const binary = effectiveConfig.binaryPath || "codex";
-      const env = {
+      const baseEnv = {
         ...effectiveEnvironment,
         ...(effectiveConfig.homePath
           ? {
@@ -301,10 +302,13 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
             }
           : {}),
       };
+      const relay = applyCodexRelay(effectiveConfig.relay, baseEnv);
+      const env = relay.environment;
+      // Listing MCP servers sends no model request, so the relay's secrets stay out of it.
       const mcpServersOff = yield* listEnabledMcpServers({
         binary,
         cwd,
-        env,
+        env: baseEnv,
         launchArgs: codexMcpListLaunchArgs(launchArgs),
       }).pipe(Effect.map(codexMcpServersOff));
       const spawnCommand = yield* resolveSpawnCommand(
@@ -312,6 +316,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         [
           "exec",
           ...codexExecLaunchArgs(launchArgs),
+          ...relay.configArgs,
           // A user's MCP server could act on the text-generation prompt.
           ...CODEX_NO_PLUGIN_ARGS,
           ...(mcpServersOff ? ["--config", mcpServersOff] : []),

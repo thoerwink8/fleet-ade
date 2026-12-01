@@ -126,6 +126,7 @@ import {
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { isCommandMissingCause } from "@t3tools/provider-core/server/snapshotProbe";
 import { codexAppServerArgs, resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
+import { applyCodexRelay } from "../../provider/codexRelay.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -1759,8 +1760,18 @@ function redactCodexProtocolValue(value: unknown): unknown {
   return Object.fromEntries(
     Object.entries(value).map(([key, nested]) => [
       key,
-      isSensitiveCodexProtocolKey(key) ? "[REDACTED]" : redactCodexProtocolValue(nested),
+      isSensitiveCodexProtocolKey(key) || isCodexProtocolHeaderMapKey(key)
+        ? "[REDACTED]"
+        : redactCodexProtocolValue(nested),
     ]),
+  );
+}
+
+/** A relay's header names are the user's own, so no name rule can tell which values are credentials. */
+function isCodexProtocolHeaderMapKey(key: string): boolean {
+  const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
+  return (
+    normalized === "httpheaders" || normalized === "envhttpheaders" || normalized === "headers"
   );
 }
 
@@ -1789,16 +1800,17 @@ export const layerAppServerClientFactory: Layer.Layer<
     return CodexAppServerClientFactory.of({
       open: Effect.fn("CodexAdapterV2.open")(function* (input) {
         const scope = yield* Scope.Scope;
-        const environment = {
+        const relay = applyCodexRelay(input.settings.relay, {
           ...codexAppServerEnvironment(input.environment),
           ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
-        };
+        });
         const command = yield* makeCodexAppServerSpawnCommand({
           command: input.settings.binaryPath || "codex",
           args: codexAppServerArgs(
             resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
+            relay.configArgs,
           ),
-          env: environment,
+          env: relay.environment,
           threadId: input.threadId,
         }).pipe(Effect.provideService(AgentScope, agentScope));
         const handle = yield* spawner.spawn(command).pipe(
@@ -1850,6 +1862,9 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     "onUsageLimits" | "resolveRuntime" | "compatibility" | "models"
   > = {},
 ) {
+  const instanceScope = yield* Scope.Scope;
+  const instanceRetired = yield* Deferred.make<void>();
+  yield* Scope.addFinalizer(instanceScope, Deferred.succeed(instanceRetired, undefined));
   const clientFactory = yield* CodexAppServerClientFactory;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const digest = yield* Digest.Digest;
@@ -1882,6 +1897,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     instanceId,
     settings,
     environment: yield* mergeProviderInstanceEnvironment(environment, hostEnvironment),
+    instanceRetired,
     clientFactory,
     digest,
     fileSystem,
@@ -1901,6 +1917,8 @@ export interface CodexAdapterV2Options {
   /** The provider's published models, read per turn for catalog defaults. */
   readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
   readonly resolveRuntime?: Effect.Effect<CodexEffectiveRuntime, ProviderSetupError, Scope.Scope>;
+  /** Completes when this instance is replaced or removed. */
+  readonly instanceRetired?: Deferred.Deferred<void>;
   readonly compatibility?: (
     version: string,
   ) => Effect.Effect<ServerProviderCompatibilityAdvisory | undefined>;
@@ -2012,6 +2030,25 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ProviderAdapter.ProviderAdapterV2Event,
           ProviderAdapter.ProviderAdapterEventStreamError
         >();
+        // A relay instance is rebuilt on any settings change and its sessions keep the app-server
+        // they started with. Failing the event stream retires the session, so the next turn starts
+        // an app-server that reads the new relay.
+        const instanceRetired = adapterOptions.instanceRetired;
+        if (adapterOptions.settings.relay !== undefined && instanceRetired !== undefined) {
+          yield* Deferred.await(instanceRetired).pipe(
+            Effect.andThen(
+              Queue.fail(
+                events,
+                new ProviderAdapter.ProviderAdapterEventStreamError({
+                  driver: CODEX_PROVIDER,
+                  providerSessionId: input.providerSessionId,
+                  cause: "The relay settings changed; Codex restarts on the next turn.",
+                }),
+              ),
+            ),
+            Effect.forkIn(scope),
+          );
+        }
         const initialized = yield* Ref.make(false);
         // After a timeout the session is retiring; waiters must not re-send to the hung app-server.
         const initializeTimeout = yield* Ref.make<

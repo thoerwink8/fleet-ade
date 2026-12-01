@@ -52,6 +52,50 @@ type SecretFieldsMapper = (
   name: SecretSlotName,
 ) => Record<string, unknown>;
 type ProviderEnvironment = NonNullable<ProviderInstanceConfig["environment"]>;
+type SecretLeafMapper = (value: unknown, secretName: string) => unknown;
+
+const providerConfigSecretName = (
+  instanceId: string,
+  driver: string,
+  field: string,
+  serverHost: string | null,
+) =>
+  `provider-config-${encode(instanceId)}-${encode(driver)}-${encode(field)}` +
+  (serverHost === null ? "" : `-${encode(serverHost)}`);
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * A Codex relay keeps its key and each sensitive header value inside the `relay` object, so the
+ * top-level secret fields never see them. A header is named by its lowercased name: reordering
+ * the list keeps its secret, and renaming it is a new credential.
+ */
+function mapRelaySecrets(
+  driver: string,
+  config: Record<string, unknown>,
+  slotName: (slot: string) => string,
+  mapLeaf: SecretLeafMapper,
+): Record<string, unknown> {
+  const relay = config.relay;
+  if (driver !== "codex" || !isPlainRecord(relay)) return config;
+  const next = { ...relay };
+  if ("apiKey" in next) next.apiKey = mapLeaf(next.apiKey, slotName("relay.apiKey"));
+  if (Array.isArray(next.headers)) {
+    next.headers = next.headers.map((header: unknown) =>
+      isPlainRecord(header) &&
+      header.sensitive === true &&
+      typeof header.name === "string" &&
+      "value" in header
+        ? {
+            ...header,
+            value: mapLeaf(header.value, slotName(`relay.header.${header.name.toLowerCase()}`)),
+          }
+        : header,
+    );
+  }
+  return { ...config, relay: next };
+}
 
 export function mapSettingsSecrets(
   settings: ServerSettings,
@@ -78,7 +122,19 @@ export function mapSettingsSecrets(
     return next;
   };
 
-  return mapSecretFieldGroups(settings, mapFields, (instanceId, environment) =>
+  const mapLeaf: SecretLeafMapper = (value, secretName) => {
+    if (typeof value !== "string") return value;
+    const result = map({
+      secretName,
+      kind: "field",
+      value,
+      redacted: value === SECRET_REDACTED,
+      sensitive: true,
+    });
+    return result.redacted ? SECRET_REDACTED : result.value;
+  };
+
+  return mapSecretFieldGroups(settings, mapFields, mapLeaf, (instanceId, environment) =>
     environment.map((variable) => {
       const { valueRedacted: _omit, ...rest } = variable;
       // A secret reference is not itself secret; storage sees the value cleared.
@@ -112,31 +168,36 @@ export function mapSettingsSecretValues(
 ): ServerSettings {
   const mapValue = (value: unknown, secretName: string) =>
     typeof value === "string" || isSecretReference(value) ? map(value, secretName) : value;
-  return mapSecretFieldGroups(settings, (fields, secretFields, name) => {
-    const next = { ...fields };
-    for (const field of secretFields) {
-      if (!(field in next)) continue;
-      const value = next[field];
-      next[field] =
-        value !== null &&
-        typeof value === "object" &&
-        !Array.isArray(value) &&
-        !isSecretReference(value)
-          ? Object.fromEntries(
-              Object.entries(value).map(([serverHost, entry]) => [
-                serverHost,
-                mapValue(entry, name(field, serverHost.trim().toLowerCase())),
-              ]),
-            )
-          : mapValue(value, name(field, null));
-    }
-    return next;
-  });
+  return mapSecretFieldGroups(
+    settings,
+    (fields, secretFields, name) => {
+      const next = { ...fields };
+      for (const field of secretFields) {
+        if (!(field in next)) continue;
+        const value = next[field];
+        next[field] =
+          value !== null &&
+          typeof value === "object" &&
+          !Array.isArray(value) &&
+          !isSecretReference(value)
+            ? Object.fromEntries(
+                Object.entries(value).map(([serverHost, entry]) => [
+                  serverHost,
+                  mapValue(entry, name(field, serverHost.trim().toLowerCase())),
+                ]),
+              )
+            : mapValue(value, name(field, null));
+      }
+      return next;
+    },
+    mapValue,
+  );
 }
 
 function mapSecretFieldGroups(
   settings: ServerSettings,
   mapFields: SecretFieldsMapper,
+  mapLeaf: SecretLeafMapper,
   mapEnvironment: (instanceId: string, environment: ProviderEnvironment) => ProviderEnvironment = (
     _instanceId,
     environment,
@@ -151,12 +212,16 @@ function mapSecretFieldGroups(
           ...instance,
           ...(config !== null && typeof config === "object" && !Array.isArray(config)
             ? {
-                config: mapFields(
-                  config as Record<string, unknown>,
-                  providerSecretFields.get(instance.driver) ?? [],
-                  (field, serverHost) =>
-                    `provider-config-${encode(instanceId)}-${encode(instance.driver)}-${encode(field)}` +
-                    (serverHost === null ? "" : `-${encode(serverHost)}`),
+                config: mapRelaySecrets(
+                  instance.driver,
+                  mapFields(
+                    config as Record<string, unknown>,
+                    providerSecretFields.get(instance.driver) ?? [],
+                    (field, serverHost) =>
+                      providerConfigSecretName(instanceId, instance.driver, field, serverHost),
+                  ),
+                  (slot) => providerConfigSecretName(instanceId, instance.driver, slot, null),
+                  mapLeaf,
                 ),
               }
             : {}),
