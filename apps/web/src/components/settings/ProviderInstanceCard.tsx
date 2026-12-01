@@ -60,6 +60,7 @@ import {
   seedRowsDraft,
 } from "./ProviderSettingsForm";
 import { ProviderModelsSection } from "./ProviderModelsSection";
+import { CodexRelayInstanceSection } from "./CodexRelayInstanceSection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ErrorDetailsDisclosure } from "../chat/ErrorDetailsDisclosure";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
@@ -702,6 +703,15 @@ interface ProviderInstanceCardProps {
 
 const EMPTY_ACP_PROJECTS: NonNullable<ProviderInstanceCardProps["acpProjects"]> = [];
 const NO_SECRET_SOURCES: ReadonlyArray<SecretSource> = [];
+/** A Codex config that routes through an OpenAI-compatible endpoint rather than the official login. */
+function isRelayConfigRecord(config: unknown): config is Record<string, unknown> {
+  return (
+    config !== null &&
+    typeof config === "object" &&
+    (config as Record<string, unknown>).relay !== null &&
+    typeof (config as Record<string, unknown>).relay === "object"
+  );
+}
 const NO_CUSTOM_MODELS: ReadonlyArray<CustomModelDefinition> = [];
 
 /** Unknown drivers stay read-only to preserve fork config. projectOverride switches affect only the
@@ -1358,6 +1368,25 @@ export function ProviderInstanceCard({
           className={readOnly ? "opacity-50 select-none" : undefined}
         >
           {runtimeFields}
+        </SettingsSection>
+      ) : null}
+
+      {instance.driver === "codex" &&
+      environmentId !== undefined &&
+      isRelayConfigRecord(instance.config) ? (
+        <SettingsSection
+          title="兼容接口"
+          inert={readOnly}
+          aria-disabled={readOnly || undefined}
+          className={readOnly ? "opacity-50 select-none" : undefined}
+        >
+          <CodexRelayInstanceSection
+            environmentId={environmentId}
+            instanceId={instanceId}
+            config={instance.config}
+            readOnly={readOnly}
+            onConfigChange={updateConfig}
+          />
         </SettingsSection>
       ) : null}
 

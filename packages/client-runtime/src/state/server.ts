@@ -1689,6 +1689,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:check-secret-source",
       tag: WS_METHODS.serverCheckSecretSource,
     }),
+    testCodexRelay: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:test-codex-relay",
+      tag: WS_METHODS.serverTestCodexRelay,
+    }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",
       tag: WS_METHODS.serverListTextGeneratorModels,

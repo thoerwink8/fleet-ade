@@ -86,6 +86,10 @@ describe("searchSettings", () => {
     expect(searchSettings("vault").map((item) => item.to)).not.toContain("/settings/secrets");
   });
 
+  it.each(["兼容接口", "中转", "relay"])("finds the agents page for %s", (query) => {
+    expect(searchSettings(query).map((item) => item.id)).toContain("providers");
+  });
+
   it("finds the Scheduled tasks page", () => {
     expect(searchSettings("定时任务")[0]).toMatchObject({
       id: "scheduled-tasks",

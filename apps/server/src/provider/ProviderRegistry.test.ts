@@ -863,7 +863,7 @@ it.layer(
 
           assert.strictEqual(status.auth.type, "relay");
           assert.isUndefined(status.auth.email);
-          assert.strictEqual(status.auth.label, "中转站");
+          assert.strictEqual(status.auth.label, "兼容接口");
         }),
       );
 
@@ -888,8 +888,8 @@ it.layer(
       it.effect.each([
         [{ status: "unauthorized", reason: "key_rejected" }, "unauthenticated", "拒绝了密钥"],
         [{ status: "unauthorized", reason: "forbidden" }, "unauthenticated", "拒绝了这次访问"],
-        [{ status: "unreachable", reason: "connection" }, "unknown", "无法连接中转站"],
-        [{ status: "unreachable", reason: "timeout" }, "unknown", "连接中转站超时"],
+        [{ status: "unreachable", reason: "connection" }, "unknown", "无法连接兼容接口"],
+        [{ status: "unreachable", reason: "timeout" }, "unknown", "连接兼容接口超时"],
         [{ status: "unreachable", reason: "not_found" }, "unknown", "没有找到 /responses"],
         [{ status: "unreachable", reason: "server_error" }, "unknown", "服务端错误"],
         [{ status: "unreachable", reason: "unexpected_status" }, "unknown", "意外的响应"],
@@ -935,7 +935,7 @@ it.layer(
             relayAvailable,
           );
 
-          assert.include(relayDown.message ?? "", "无法连接中转站");
+          assert.include(relayDown.message ?? "", "无法连接兼容接口");
           assert.strictEqual(relayDown.installed, true);
           assert.include(relayUp.message ?? "", "app-server 提供方探测失败");
         }),
@@ -988,7 +988,7 @@ it.layer(
           );
 
           assert.strictEqual(status.installed, false);
-          assert.notInclude(status.message ?? "", "中转站");
+          assert.notInclude(status.message ?? "", "兼容接口");
         }),
       );
 

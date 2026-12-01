@@ -350,7 +350,7 @@ interface ProviderSettingsFormProps {
   readonly environmentId?: EnvironmentId | undefined;
 }
 
-function SecretSettingsControl({
+export function SecretSettingsControl({
   field,
   value,
   inputId,
