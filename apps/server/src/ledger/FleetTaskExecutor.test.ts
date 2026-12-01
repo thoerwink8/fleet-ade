@@ -17,6 +17,7 @@ import {
   EnvironmentId,
   type FleetTaskStatus,
   MessageId,
+  OrchestrationV2ForceStopThreadError,
   OrchestratorMcpFailure,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
@@ -349,7 +350,11 @@ const projectionsLayer = (
   });
 
 /** Records stop calls into the shared event log and answers `interruptScript` in order. */
-const managementLayer = (events: Array<PickupEvent>, interruptScript: Array<InterruptOutcome>) =>
+const managementLayer = (
+  events: Array<PickupEvent>,
+  interruptScript: Array<InterruptOutcome>,
+  forceStopFails = false,
+) =>
   Layer.mock(ThreadManagementService.ThreadManagementService)({
     interruptThread: (input) =>
       Effect.gen(function* () {
@@ -383,8 +388,11 @@ const managementLayer = (events: Array<PickupEvent>, interruptScript: Array<Inte
         return { type: "no_active_run" as const };
       }),
     forceStopThread: (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         events.push({ kind: "forceStop", threadId: input.threadId });
+        if (forceStopFails) {
+          return yield* new OrchestrationV2ForceStopThreadError({ threadId: input.threadId });
+        }
         return { outcome: "killed" as const, sharedWithThreadIds: [] };
       }),
   });
@@ -403,6 +411,7 @@ const executorLayer = (
     readonly lsRemoteFails?: boolean;
     readonly leases?: Leases;
     readonly interruptScript?: Array<InterruptOutcome>;
+    readonly forceStopFails?: boolean;
     readonly shells?: Readonly<Record<string, string>>;
     readonly unreadableShells?: ReadonlySet<string>;
   },
@@ -426,7 +435,9 @@ const executorLayer = (
         : fakeWorktreeDriverLayer(fake),
     ),
     Layer.provideMerge(NodeSqliteClient.layer({ filename })),
-    Layer.provideMerge(managementLayer(events, options?.interruptScript ?? [])),
+    Layer.provideMerge(
+      managementLayer(events, options?.interruptScript ?? [], options?.forceStopFails),
+    ),
     Layer.provideMerge(projectionsLayer(options?.shells ?? {}, options?.unreadableShells)),
   );
 
@@ -1101,6 +1112,10 @@ it.effect(
       expect(warnings.filter((warning) => warning.name === "fleet.executor.force-stop")).toEqual([
         { name: "fleet.executor.force-stop", rounds: 3 },
       ]);
+      // Force stop fails from round 3 on but is reported only on rounds 6 and 12.
+      expect(
+        warnings.filter((warning) => warning.name === "fleet.executor.force-stop-failed"),
+      ).toHaveLength(2);
       expect(leases.has(threadId)).toBe(true);
     }).pipe(
       Effect.provide(
@@ -1109,6 +1124,7 @@ it.effect(
             leases,
             shells: { [threadId]: project.id },
             interruptScript: Array.from({ length: 14 }, () => "fail" as const),
+            forceStopFails: true,
           }),
           Logger.layer([captureWarnings], { mergeWithExisting: false }),
         ),
