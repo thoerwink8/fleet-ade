@@ -23,6 +23,10 @@
       "types": "./src/server/auth.ts",
       "import": "./src/server/auth.ts"
     },
+    "./server/botActionPolicy": {
+      "types": "./src/server/botActionPolicy.ts",
+      "import": "./src/server/botActionPolicy.ts"
+    },
     "./server/botPreamble": {
       "types": "./src/server/botPreamble.ts",
       "import": "./src/server/botPreamble.ts"
@@ -146,6 +150,10 @@
     "./server/selectionTransition": {
       "types": "./src/server/selectionTransition.ts",
       "import": "./src/server/selectionTransition.ts"
+    },
+    "./server/shellTokens": {
+      "types": "./src/server/shellTokens.ts",
+      "import": "./src/server/shellTokens.ts"
     },
     "./server/snapshot": {
       "types": "./src/server/snapshot.ts",
