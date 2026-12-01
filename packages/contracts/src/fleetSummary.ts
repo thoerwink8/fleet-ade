@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { FleetTaskStatus } from "./fleetClaims.ts";
 import type { OrchestrationV2RuntimeRequest } from "./orchestrationV2.ts";
 
 /** Snapshot pages stay at or under this many rows. */
@@ -83,6 +84,9 @@ export const FleetSummaryRow = Schema.Struct({
   stale: Schema.Boolean,
   staleReason: Schema.optional(Schema.String),
   revision: NonNegativeInt,
+  attempt: Schema.optional(PositiveInt),
+  taskStatus: Schema.optional(FleetTaskStatus),
+  parentTaskId: Schema.optional(TrimmedNonEmptyString),
 });
 export type FleetSummaryRow = typeof FleetSummaryRow.Type;
 

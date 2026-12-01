@@ -9,7 +9,7 @@ export const THREAD_DETAILS_ITEMS = [
   { id: "branch", label: "分支与 PR", defaultVisible: true },
   { id: "gitActions", label: "Git 操作", defaultVisible: true },
   { id: "changes", label: "更改", defaultVisible: true },
-  { id: "automations", label: "自动化", defaultVisible: true },
+  { id: "automations", label: "定时", defaultVisible: true },
   { id: "lineage", label: "会话关系", defaultVisible: true },
   { id: "sideChats", label: "侧聊", defaultVisible: true },
   { id: "usage", label: "用量限制", defaultVisible: false },

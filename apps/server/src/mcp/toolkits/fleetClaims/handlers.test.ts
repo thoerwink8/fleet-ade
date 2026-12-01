@@ -127,3 +127,17 @@ it.effect("MCP 续租走完整装配，错误持有人拿到 not-owned，过期�
     expect(stale.results[0].outcome).toBe("taken-over");
   }).pipe(Effect.provide(serverLayer)),
 );
+
+it.effect("heartbeat exposes a stable not-coordinator marker", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO fleet_coordinator_terms (fleet_id, term, coordinator_id)
+      VALUES ('fleet', 1, 'another-coordinator')`;
+    const result = yield* call("fleet_heartbeat", linkedClient("session-a", "node-a"), {
+      sequence: 1,
+      leases: [],
+    });
+    expect(result.code).toBe("orchestration_error");
+    expect(result.message).toMatch(/^fleet-claims:not-coordinator\b/);
+  }).pipe(Effect.provide(serverLayer)),
+);

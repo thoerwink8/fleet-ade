@@ -98,7 +98,10 @@ function Card({
                 Details for {threadRef.threadId}
               </p>
               {density === "full" && automationRows > 0 ? (
-                <section data-thread-automations-panel style={{ height: automationRows * 100 }} />
+                <section
+                  data-thread-details-scheduled-list
+                  style={{ height: automationRows * 100 }}
+                />
               ) : null}
               {foldedList ? <FoldedFiles /> : null}
               {density === "full" && serverOverflowRows > 0 ? (

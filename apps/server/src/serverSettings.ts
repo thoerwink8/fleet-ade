@@ -561,6 +561,10 @@ const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "pullRequestMergeMethod",
 ]);
 
+// Records whose rows carry a required field. A row is kept whole or dropped, never thinned:
+// stripping a row's default `enabled` leaves a shape the schema cannot decode.
+const ATOMIC_ROW_SETTINGS_KEYS: ReadonlySet<string> = new Set(["commandAssist"]);
+
 function stripDefaultServerSettings(current: unknown, defaults: unknown): unknown | undefined {
   if (Array.isArray(current) || Array.isArray(defaults)) {
     return Equal.equals(current, defaults) ? undefined : current;
@@ -577,7 +581,14 @@ function stripDefaultServerSettings(current: unknown, defaults: unknown): unknow
     const next: Record<string, unknown> = {};
 
     for (const key of Object.keys(currentRecord)) {
-      if (ATOMIC_SETTINGS_KEYS.has(key)) {
+      if (ATOMIC_ROW_SETTINGS_KEYS.has(key)) {
+        const rows = currentRecord[key] as Record<string, unknown>;
+        const defaultRows = (defaultsRecord[key] ?? {}) as Record<string, unknown>;
+        const keptRows = Object.fromEntries(
+          Object.entries(rows).filter(([id, row]) => !Equal.equals(row, defaultRows[id])),
+        );
+        if (Object.keys(keptRows).length > 0) next[key] = keptRows;
+      } else if (ATOMIC_SETTINGS_KEYS.has(key)) {
         if (!Equal.equals(currentRecord[key], defaultsRecord[key])) {
           next[key] = currentRecord[key];
         }
