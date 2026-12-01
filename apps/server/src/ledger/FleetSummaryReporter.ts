@@ -1050,6 +1050,8 @@ const make = Effect.gen(function* () {
                         error.code === "orchestration_error" &&
                         error.message.startsWith("fleet-claims:not-coordinator "))
                     ) {
+                      // A coordinator change clears the deadline, so the next request starts its
+                      // own 80 seconds: the session keeps running while the term may still come back.
                       for (const entry of tasks)
                         deadlines.delete(keyFor(entry.threadId, entry.coordinator));
                     }

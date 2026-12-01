@@ -2556,6 +2556,66 @@ it.effect("heartbeatNow sends another round without waiting for the periodic int
   ),
 );
 
+it.effect("heartbeatNow waits on the same send lane as the round already in flight", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const firstEntered = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      const heartbeats = yield* Ref.make<Array<number>>([]);
+      const context = yield* FleetSummaryReporter.layerForTest(
+        "file:lane?mode=memory&cache=shared",
+      ).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            localReporterDependencies,
+            Scheduler.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: () => Effect.succeed(null),
+              listActiveShellIndex: () => Effect.succeed([]),
+            }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (request) =>
+                Effect.gen(function* () {
+                  const sent = yield* Ref.updateAndGet(heartbeats, (items) => [
+                    ...items,
+                    request.arguments.sequence as number,
+                  ]);
+                  if (sent.length === 1) {
+                    yield* Deferred.succeed(firstEntered, undefined);
+                    yield* Deferred.await(releaseFirst);
+                  }
+                  return yield* decodeHeartbeat({
+                    sequence: request.arguments.sequence,
+                    results: [],
+                  }).pipe(Effect.orDie);
+                }),
+            }),
+          ),
+        ),
+        Layer.build,
+      );
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      const sql = Context.get(
+        yield* NodeSqliteClient.layer({ filename: "file:lane?mode=memory&cache=shared" }).pipe(
+          Layer.build,
+        ),
+        SqlClient.SqlClient,
+      );
+      yield* sql`INSERT INTO fleet_coordinator_terms (fleet_id, term, coordinator_id)
+        VALUES ('fleet', 1, 'coordinator')`.pipe(Effect.orDie);
+      yield* reporter.start();
+      yield* Deferred.await(firstEntered);
+      const second = yield* Effect.forkChild(reporter.heartbeatNow());
+      yield* TestClock.adjust("1 second");
+      expect(yield* Ref.get(heartbeats)).toEqual([1]);
+      yield* Deferred.succeed(releaseFirst, undefined);
+      yield* Fiber.join(second);
+      expect(yield* Ref.get(heartbeats)).toEqual([1, 2]);
+    }),
+  ),
+);
+
 it.effect.each(["offline", "timeout"] as const)(
   "subtask expires at the request-based deadline after %s, but root does not",
   (failure) =>
@@ -2636,6 +2696,207 @@ it.effect.each(["offline", "timeout"] as const)(
         ]);
       }),
     ),
+);
+
+it.effect("a slow renewal counts its deadline from the request, not the answer", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const filename = "file:deadline-slow?mode=memory&cache=shared";
+      const calls = yield* Ref.make(0);
+      const context = yield* FleetSummaryReporter.layerForTest(filename).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            localReporterDependencies,
+            Scheduler.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) => Effect.succeed(shell(id, "running")),
+              listActiveShellIndex: () => Effect.succeed([]),
+            }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (request) =>
+                Effect.gen(function* () {
+                  if (request.tool !== "fleet_heartbeat")
+                    return yield* decodePeerResult(request.success, {
+                      revision: 1,
+                      changed: true,
+                    }).pipe(Effect.orDie);
+                  const count = yield* Ref.updateAndGet(calls, (n) => n + 1);
+                  if (count === 1) yield* Effect.sleep("19 seconds");
+                  else return yield* Effect.never;
+                  const leases = request.arguments.leases as FleetClaimHeartbeatInput["leases"];
+                  return yield* decodeHeartbeat({
+                    sequence: request.arguments.sequence,
+                    results: leases.map((lease) => ({ ...lease, outcome: "renewed", claim: null })),
+                  }).pipe(Effect.orDie);
+                }),
+            }),
+          ),
+        ),
+        Layer.build,
+      );
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      const sql = Context.get(
+        yield* NodeSqliteClient.layer({ filename }).pipe(Layer.build),
+        SqlClient.SqlClient,
+      );
+      const threadId = ThreadId.make("slow-subtask");
+      yield* reporter.trackTask(
+        threadId,
+        {
+          fleetId: "remote",
+          repo: "example/one",
+          issue: 7,
+          taskId: "subtask",
+          attempt: 1,
+          fencing: "1",
+        },
+        { subtask: true },
+      );
+      yield* reporter.handle(fakeEvent(threadId, "run.updated"));
+      yield* reporter.start();
+      const deleting = () =>
+        sql<{
+          deleting: number;
+        }>`SELECT deleting FROM fleet_summary_registrations WHERE thread_id = ${threadId}`;
+      yield* TestClock.adjust("79 seconds");
+      expect(yield* deleting()).toEqual([{ deleting: 0 }]);
+      yield* TestClock.adjust("1 second");
+      expect(yield* deleting()).toEqual([{ deleting: 2 }]);
+    }),
+  ),
+);
+
+it.effect("a subtask that never renews expires from the deadline armed before the request", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const filename = "file:deadline-never?mode=memory&cache=shared";
+      const context = yield* FleetSummaryReporter.layerForTest(filename).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            localReporterDependencies,
+            Scheduler.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) => Effect.succeed(shell(id, "running")),
+              listActiveShellIndex: () => Effect.succeed([]),
+            }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (request) =>
+                request.tool === "fleet_heartbeat"
+                  ? Effect.fail(
+                      new OrchestratorMcpFailure({
+                        code: "orchestration_error",
+                        message: "offline",
+                      }),
+                    )
+                  : decodePeerResult(request.success, { revision: 1, changed: true }).pipe(
+                      Effect.orDie,
+                    ),
+            }),
+          ),
+        ),
+        Layer.build,
+      );
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      const sql = Context.get(
+        yield* NodeSqliteClient.layer({ filename }).pipe(Layer.build),
+        SqlClient.SqlClient,
+      );
+      const threadId = ThreadId.make("never-renewed");
+      yield* reporter.trackTask(
+        threadId,
+        {
+          fleetId: "remote",
+          repo: "example/one",
+          issue: 7,
+          taskId: "subtask",
+          attempt: 1,
+          fencing: "1",
+        },
+        { subtask: true },
+      );
+      yield* reporter.handle(fakeEvent(threadId, "run.updated"));
+      yield* reporter.start();
+      const deleting = () =>
+        sql<{
+          deleting: number;
+        }>`SELECT deleting FROM fleet_summary_registrations WHERE thread_id = ${threadId}`;
+      yield* TestClock.adjust("79 seconds");
+      expect(yield* deleting()).toEqual([{ deleting: 0 }]);
+      yield* TestClock.adjust("1 second");
+      expect(yield* deleting()).toEqual([{ deleting: 2 }]);
+    }),
+  ),
+);
+
+it.effect("a refusal restarts the deadline from the next request when the link then drops", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const filename = "file:deadline-refusal-then-drop?mode=memory&cache=shared";
+      const calls = yield* Ref.make(0);
+      const context = yield* FleetSummaryReporter.layerForTest(filename).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            localReporterDependencies,
+            Scheduler.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) => Effect.succeed(shell(id, "running")),
+              listActiveShellIndex: () => Effect.succeed([]),
+            }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (request) =>
+                Effect.gen(function* () {
+                  if (request.tool !== "fleet_heartbeat")
+                    return yield* decodePeerResult(request.success, {
+                      revision: 1,
+                      changed: true,
+                    }).pipe(Effect.orDie);
+                  const count = yield* Ref.updateAndGet(calls, (n) => n + 1);
+                  return yield* new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message:
+                      count === 1
+                        ? "fleet-claims:not-coordinator the coordinator changed"
+                        : "offline",
+                  });
+                }),
+            }),
+          ),
+        ),
+        Layer.build,
+      );
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      const sql = Context.get(
+        yield* NodeSqliteClient.layer({ filename }).pipe(Layer.build),
+        SqlClient.SqlClient,
+      );
+      const threadId = ThreadId.make("refusal-then-drop");
+      yield* reporter.trackTask(
+        threadId,
+        {
+          fleetId: "remote",
+          repo: "example/one",
+          issue: 7,
+          taskId: "subtask",
+          attempt: 1,
+          fencing: "1",
+        },
+        { subtask: true },
+      );
+      yield* reporter.handle(fakeEvent(threadId, "run.updated"));
+      yield* reporter.start();
+      const deleting = () =>
+        sql<{
+          deleting: number;
+        }>`SELECT deleting FROM fleet_summary_registrations WHERE thread_id = ${threadId}`;
+      yield* TestClock.adjust("109 seconds");
+      expect(yield* deleting()).toEqual([{ deleting: 0 }]);
+      yield* TestClock.adjust("1 second");
+      expect(yield* deleting()).toEqual([{ deleting: 2 }]);
+    }),
+  ),
 );
 
 it.effect("a real peer not-coordinator refusal freezes the subtask deadline", () =>
