@@ -887,8 +887,16 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
               const row = toRow(record);
               // A newer attempt already owns this task: the report is history.
               if (record.superseded === 1) {
-                const revision = yield* nextRevision;
+                // The new attempt's synthesized row of the same machine shares this row's key, and its upsert
+                // is already out: a tombstone now would remove the live row, not the old report.
+                const replacement = (yield* pendingAssignments(sql, {
+                  repo: record.repo ?? "",
+                  issue: record.issue ?? 0,
+                  taskId: record.task_id ?? "",
+                })).some((assignment) => assignment.holder_environment === row.environmentId);
                 yield* sql`DELETE FROM fleet_summary_rows WHERE row_id = ${rowIdOfRow(row)}`;
+                if (replacement) continue;
+                const revision = yield* nextRevision;
                 const event: FleetSummaryChangeEvent = {
                   type: "tombstone",
                   revision,

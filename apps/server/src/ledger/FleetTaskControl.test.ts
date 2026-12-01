@@ -400,6 +400,63 @@ it.effect.each(["failed", "interrupted"] as const)(
     ),
 );
 
+it.effect(
+  "redispatching a stopped reported row to the same machine keeps the new row live through the next sweep",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* seed;
+        const sql = yield* SqlClient.SqlClient;
+        const claims = yield* FleetClaims.FleetClaims;
+        const control = yield* FleetTaskControl.FleetTaskControl;
+        const summary = yield* FleetSummary.FleetSummary;
+        yield* sql`DELETE FROM fleet_environment_heartbeats WHERE environment_id = 'machine-b'`;
+        yield* claims.heartbeat("machine-a", {
+          sequence: 1,
+          leases: [],
+          accepts: { repos: ["example/one"] },
+        });
+        yield* summary.report("machine-a", {
+          type: "upsert-task",
+          repo: "example/one",
+          issue: 7,
+          taskId: "child",
+          threadId: "child-thread",
+          title: "child",
+          sessionRun: "running",
+          reason: "working",
+          needsYou: false,
+          lastProgress: "",
+        });
+        yield* sql`UPDATE fleet_summary_rows SET attempt = 1 WHERE task_id = 'child'`;
+        yield* control.stop(key("child", yield* attemptOf("child")));
+        const live = yield* summary.subscribe({ cursor: yield* snapshotRevision(summary) });
+        assert.strictEqual(
+          (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+          "done",
+        );
+        yield* summary.sweepStale;
+        yield* summary.report("machine-b", unblock);
+        const events = yield* Stream.runCollect(
+          live.pipe(
+            Stream.takeUntil(
+              (event) => event.type === "upsert" && event.row.threadId === "unblock",
+            ),
+          ),
+        );
+        assert.strictEqual(
+          events.some((event) => event.type === "tombstone"),
+          false,
+        );
+        const snapshot = yield* firstEvent(yield* summary.subscribe({}));
+        if (snapshot?.type !== "snapshot") throw new Error("Expected snapshot");
+        const row = snapshot.rows.find((candidate) => candidate.taskId === "child");
+        assert(row !== undefined, "the new attempt stays on the board");
+        assert.strictEqual(row.attempt, 2);
+      }).pipe(Effect.provide(ledgerLayer)),
+    ),
+);
+
 const stopAssigned = (prepare: string) =>
   Effect.scoped(
     Effect.gen(function* () {
