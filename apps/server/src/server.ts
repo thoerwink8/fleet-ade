@@ -770,8 +770,7 @@ const layerMakeRoutes = Layer.mergeAll(
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
-    // Gates fleet_task_create: hidden while the switch is off, and from every
-    // session that is not this machine's own.
+    // The switch hides fleet_task_create. Identity is the fleet id stamped on new tasks.
     Layer.provide(layerFleetRedispatchConfig),
     Layer.provide(ServerEnvironment.layerIdentity),
   ),

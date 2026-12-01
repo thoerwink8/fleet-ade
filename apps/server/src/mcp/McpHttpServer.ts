@@ -605,16 +605,13 @@ const fleetTaskCreateVisibility = McpServer.visibility(
   Effect.gen(function* () {
     const config = yield* Effect.serviceOption(FleetRedispatch.FleetRedispatchConfigService);
     const enabled = Option.isSome(config) && config.value.enabled;
-    const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironmentIdentity);
-    const fleetId = Option.isSome(environment)
-      ? yield* environment.value.getEnvironmentId
-      : undefined;
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* (options: McpServer.MiddlewareOptions) {
       if (options.target !== "fleet_task_create") return true;
-      if (!enabled || fleetId === undefined) return false;
+      if (!enabled) return false;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      return Option.isSome(scope) && scope.value.environmentId === fleetId;
+      // A linked client's scope.environmentId is still this machine; the peer is client.linked.
+      return Option.isSome(scope) && scope.value.client?.linked !== true;
     });
   }),
 );

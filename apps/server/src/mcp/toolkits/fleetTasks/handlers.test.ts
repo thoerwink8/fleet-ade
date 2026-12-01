@@ -41,7 +41,7 @@ const mcpClient = McpSchema.McpServerClient.of({
 });
 
 /** The coordinator's own session: a thread on this machine, not a linked client. */
-const coordinatorSession: McpInvocationContext.McpInvocationScope = {
+const coordinatorSession: McpInvocationContext.McpThreadInvocationScope = {
   environmentId,
   requestNamespace: "coordinator-session",
   thread: {
@@ -54,9 +54,9 @@ const coordinatorSession: McpInvocationContext.McpInvocationScope = {
   issuedAt: 1,
 };
 
-/** Another machine calling in over its peer link. */
+/** Another machine over its peer link. environmentId stays local; the peer is on the client. */
 const linkedSession = (caller: string): McpInvocationContext.McpInvocationScope => ({
-  environmentId: EnvironmentId.make(caller),
+  environmentId,
   requestNamespace: `client:${caller}`,
   thread: undefined,
   client: {
@@ -133,10 +133,10 @@ it.effect("开关关着：工具列表里没有 fleet_task_create", () =>
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
-          Layer.succeed(McpSessionRegistry.McpSessionRegistry, {
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
             resolve: (token) =>
               Effect.succeed(token === "coordinatorToken" ? coordinatorSession : undefined),
-          } as never),
+          }),
         ),
         Layer.provide(
           Layer.mock(McpHttpServer.McpClientAuthenticator)({
@@ -201,10 +201,10 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
-          Layer.succeed(McpSessionRegistry.McpSessionRegistry, {
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
             resolve: (token) =>
               Effect.succeed(token === "coordinatorToken" ? coordinatorSession : undefined),
-          } as never),
+          }),
         ),
         Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
 
