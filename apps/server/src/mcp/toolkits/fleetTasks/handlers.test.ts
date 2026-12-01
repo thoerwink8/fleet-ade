@@ -25,6 +25,7 @@ import * as FleetTasks from "../../../ledger/FleetTasks.ts";
 import * as FleetRedispatch from "../../../ledger/FleetRedispatch.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as FleetTaskControl from "../../../ledger/FleetTaskControl.ts";
 import * as PeerChallengeRegistry from "../../../peer/PeerChallengeRegistry.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
@@ -626,4 +627,42 @@ it.effect("同一条 stop 调两次：第一次 done，第二次回幂等结果�
     expect(second.result).toMatchObject({ outcome: "already" });
     expect(decodeFleetTaskControlResult(second.result)).toEqual(second.result);
   }).pipe(Effect.provide(serverLayerRealControl)),
+);
+
+/**
+ * The toolkit as server.ts wires it: the ambient SqlClient is the orchestration
+ * database, which has no fleet tables, while FleetClaims and CoordinatorTerm carry
+ * their own ledger and never export its SqlClient.
+ */
+const seededLedgerServices = Layer.mergeAll(
+  Layer.effect(FleetClaims.FleetClaims, FleetClaims.FleetClaims),
+  Layer.effect(CoordinatorTerm.CoordinatorTerm, CoordinatorTerm.CoordinatorTerm),
+).pipe(
+  Layer.provide(Layer.effectDiscard(seedRoot).pipe(Layer.provideMerge(FleetClaims.layerForTest()))),
+);
+
+const serverLayerSplitDatabases = McpHttpServer.layerFleetTasksToolkit.pipe(
+  Layer.provide(BotActionGuard.layerAllowAll),
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(seededLedgerServices),
+  Layer.provide(Layer.succeed(FleetTaskControl.FleetTaskControl, controlDouble().control)),
+  Layer.provide(Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true })),
+  Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+  Layer.provide(
+    Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+      getEnvironmentId: Effect.succeed(environmentId),
+    }),
+  ),
+  Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+);
+
+// quarantine: #105 fleet_task_create runs FleetTasks.create on the ambient (orchestration) SqlClient, so on a real server every call fails with "Failed to prepare statement"
+it.effect.fails(
+  "fleet_task_create writes to the fleet ledger when the ambient database is another one",
+  () =>
+    Effect.gen(function* () {
+      const created = yield* call(coordinatorSession, "fleet_task_create", input);
+      expect(created.isError).toBe(false);
+      expect(created.result).toMatchObject({ outcome: "created", dispatch: "assigned" });
+    }).pipe(Effect.provide(serverLayerSplitDatabases)),
 );
