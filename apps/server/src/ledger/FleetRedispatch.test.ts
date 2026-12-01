@@ -362,6 +362,34 @@ it.effect.each(["diverged", "unreadable", undefined] as const)(
       }),
     ),
 );
+const renewAssignment = (
+  claims: FleetClaims.FleetClaims["Service"],
+  lease: LeaseSnapshot,
+  sequence: number,
+  taskId = "child-dead",
+) =>
+  claims.heartbeat("machine-b", {
+    sequence,
+    leases: [
+      {
+        repo: "example/one",
+        issue: 7,
+        taskId,
+        attempt: lease.attempt,
+        fencing: lease.fencing ?? "",
+      },
+    ],
+    accepts: { repos: ["example/one"] },
+  });
+
+const pickedUpOf = (sql: SqlClient.SqlClient, taskId: string) =>
+  Effect.map(
+    sql<{ readonly picked_up: number }>`
+      SELECT picked_up FROM node_claims
+      WHERE repo = 'example/one' AND issue = 7 AND task_id = ${taskId}`,
+    (rows) => rows[0]?.picked_up,
+  );
+
 // Keeps a live subscription's collection finite: an adhoc report from another
 // machine is always the last event the tests wait for.
 const unblockReport = {
@@ -383,6 +411,9 @@ it.effect.each(["diverged", "unreadable"] as const)(
         yield* expireLease(sql, "child-dead");
         assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
         const current = yield* snapshotOf(sql, "child-dead");
+        // The holder renews the lease it was handed, which marks the task picked up.
+        yield* renewAssignment(claims, current, 2);
+        assert.strictEqual(yield* pickedUpOf(sql, "child-dead"), 1);
         const live = yield* summary.subscribe({ cursor: yield* revisionOf(summary) });
         const result = yield* claims.reportStatus(caller("machine-b"), {
           ...statusInput("child-dead", "failed", current.attempt, current.fencing ?? ""),

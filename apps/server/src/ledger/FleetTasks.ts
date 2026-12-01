@@ -60,6 +60,17 @@ export interface ClaimRow {
 }
 
 /**
+ * The environment whose synthesized board row a new attempt of `row` replaces,
+ * if the board shows one: the rows `FleetSummary` synthesizes are exactly an
+ * unpicked assignment and a failed or interrupted one.
+ */
+export const synthesizedHolder = (row: ClaimRow): string | undefined =>
+  row.claimed_by === REDISPATCH_HOLDER &&
+  (row.picked_up === 0 || row.task_status === "failed" || row.task_status === "interrupted")
+    ? (row.holder_environment ?? undefined)
+    : undefined;
+
+/**
  * Write one new attempt over the snapshot. The WHERE clause re-verifies every
  * column of the row inside the write transaction, so a racing write of any
  * kind — even one invisible to the decision rules — cannot be overwritten;

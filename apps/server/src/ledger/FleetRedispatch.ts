@@ -180,9 +180,7 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
                     issue: row.issue,
                     taskId: row.task_id,
                   },
-                  row.claimed_by === FleetTasks.REDISPATCH_HOLDER && row.picked_up === 0
-                    ? (row.holder_environment ?? undefined)
-                    : undefined,
+                  FleetTasks.synthesizedHolder(row),
                 );
               }
               return assigned;
