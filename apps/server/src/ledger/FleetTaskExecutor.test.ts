@@ -1,18 +1,21 @@
 import { expect, it } from "@effect/vitest";
+import * as Stream from "effect/Stream";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import * as DateTime from "effect/DateTime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
   CommandId,
-  type EnvironmentId,
+  EnvironmentId,
   type FleetTaskStatus,
   OrchestratorMcpFailure,
   ProviderDriverKind,
@@ -20,12 +23,14 @@ import {
   ThreadId,
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts";
+import { ProjectId, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import * as FleetSummaryReporter from "./FleetSummaryReporter.ts";
 import * as FleetTaskExecutor from "./FleetTaskExecutor.ts";
 import * as FleetRedispatch from "./FleetRedispatch.ts";
 import * as FleetTaskPickups from "./FleetTaskPickups.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
@@ -97,11 +102,13 @@ interface PickupEvent {
     | "worktree"
     | "open"
     | "report"
+    | "interrupt"
     | "untrack";
   readonly threadId?: string;
   readonly subtask?: boolean;
   readonly status?: string;
   readonly coordinator?: string;
+  readonly projectId?: string;
   readonly session?: {
     readonly threadId: string;
     readonly branch: string;
@@ -160,12 +167,17 @@ const reporterLayer = (
       Effect.sync(() => {
         events.push({ kind: "untrack", threadId: id });
       }),
+    leaseLost: Stream.never,
     handle: () => Effect.void,
     start: () => Effect.void,
   });
 };
 
-const openerLayer = (events: Array<PickupEvent>, openError?: Orchestrator.OrchestratorV2Error) =>
+const openerLayer = (
+  events: Array<PickupEvent>,
+  openError?: Orchestrator.OrchestratorV2Error,
+  onOpen?: () => Effect.Effect<void>,
+) =>
   Layer.succeed(
     SessionOpener,
     SessionOpener.of({
@@ -181,6 +193,7 @@ const openerLayer = (events: Array<PickupEvent>, openError?: Orchestrator.Orches
               text: session.text,
             },
           });
+          if (onOpen !== undefined) yield* onOpen();
         }),
     }),
   );
@@ -234,6 +247,61 @@ const lsRemoteFailingDriverLayer = (fake: FakeWorktreeGit) =>
     }).pipe(Effect.provide(fakeWorktreeDriverLayer(fake))),
   );
 
+/** The minimal shell fields the stop path reads; the rest follow the reporter test's shape. */
+const shellOf = (threadId: string, projectId: string): OrchestrationV2ThreadShell => ({
+  id: threadId as ThreadId,
+  projectId: projectId as ProjectId,
+  title: `Shell ${threadId}`,
+  providerInstanceId: ProviderInstanceId.make("test-instance"),
+  modelSelection: { instanceId: ProviderInstanceId.make("test-instance"), model: "test" },
+  runtimeMode: "auto",
+  interactionMode: "default",
+  branch: null,
+  worktreePath: null,
+  createdBy: "user",
+  creationSource: "web",
+  lineage: {
+    rootThreadId: threadId as ThreadId,
+    parentThreadId: null,
+    relationshipToParent: null,
+  },
+  forkedFrom: null,
+  activeProviderThreadId: null,
+  latestRunId: null,
+  activeRunId: null,
+  status: "running",
+  pendingRuntimeRequest: null,
+  latestVisibleMessage: null,
+  latestUserMessageAt: null,
+  hasActionableProposedPlan: false,
+  itemCount: 0,
+  visibleItemCount: 0,
+  createdAt: DateTime.makeUnsafe(1_700_000_000_000),
+  updatedAt: DateTime.makeUnsafe(1_700_000_000_000),
+  archivedAt: null,
+  settledOverride: null,
+  settledAt: null,
+  deletedAt: null,
+});
+
+/** Shells the stop path resolves interrupt targets from; absent ids read as purged. */
+const projectionsLayer = (shells: Readonly<Record<string, string>>) =>
+  Layer.mock(ProjectionStore.ProjectionStoreV2)({
+    getThreadShell: (id: ThreadId) => {
+      const projectId = shells[id];
+      return Effect.succeed(projectId === undefined ? null : shellOf(id, projectId));
+    },
+  });
+
+/** Records interruptThread calls into the shared event log; everything else is unimplemented. */
+const managementLayer = (events: Array<PickupEvent>) =>
+  Layer.mock(ThreadManagementService.ThreadManagementService)({
+    interruptThread: (input) =>
+      Effect.sync(() => {
+        events.push({ kind: "interrupt", threadId: input.threadId, projectId: input.projectId });
+      }).pipe(Effect.as({ type: "no_active_run" as const })),
+  });
+
 // Sqlite is merged into the output so the test body reads rows with the same client.
 const executorLayer = (
   filename: string,
@@ -243,12 +311,14 @@ const executorLayer = (
     readonly gate?: Deferred.Deferred<void>;
     readonly script?: { outcomes: Array<ReportOutcome>; onReport?: () => Effect.Effect<void> };
     readonly openError?: Orchestrator.OrchestratorV2Error;
+    readonly onOpen?: () => Effect.Effect<void>;
     readonly lsRemoteFails?: boolean;
+    readonly shells?: Readonly<Record<string, string>>;
   },
 ) =>
   FleetTaskExecutor.layer.pipe(
     Layer.provideMerge(reporterLayer(events, options?.gate, options?.script)),
-    Layer.provideMerge(openerLayer(events, options?.openError)),
+    Layer.provideMerge(openerLayer(events, options?.openError, options?.onOpen)),
     Layer.provideMerge(projectsLayer),
     Layer.provideMerge(gitLayer(fake, events)),
     Layer.provideMerge(
@@ -257,6 +327,8 @@ const executorLayer = (
         : fakeWorktreeDriverLayer(fake),
     ),
     Layer.provideMerge(NodeSqliteClient.layer({ filename })),
+    Layer.provideMerge(managementLayer(events)),
+    Layer.provideMerge(projectionsLayer(options?.shells ?? { [threadId]: project.id })),
   );
 
 /** A task branch nobody pushed yet, based on the root branch head. */
@@ -640,11 +712,173 @@ it.effect(
       );
     }),
 );
+it.effect("a newer attempt interrupts and untracks the previous thread before opening", () =>
+  Effect.gen(function* () {
+    const events: Array<PickupEvent> = [];
+    const fake = pushedFixture();
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* FleetTaskPickups.migrate;
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+      yield* FleetTaskPickups.markOpened(sql, { ...assignment.value, threadId });
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, {
+        ...assignment.value,
+        attempt: 3,
+        fencing: "3",
+      });
+      const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+      yield* executor.poll();
+      expect(events.map((event) => event.kind)).toEqual([
+        "interrupt",
+        "untrack",
+        "trackDurable",
+        "heartbeat",
+        "worktree",
+        "open",
+      ]);
+      expect(events[0]).toMatchObject({ threadId, projectId: project.id });
+      expect(events[1]).toMatchObject({ threadId });
+    }).pipe(Effect.provide(executorLayer(":memory:", events, fake)));
+  }),
+);
+
+it.effect("a lost lease stops only its own opened attempt once", () =>
+  Effect.gen(function* () {
+    const events: Array<PickupEvent> = [];
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* FleetTaskPickups.migrate;
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+      yield* FleetTaskPickups.markOpened(sql, { ...assignment.value, threadId });
+      const other = { ...assignment.value, taskId: "other" };
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, other);
+      const otherId = "fleet:example/one:7:other:a2";
+      yield* FleetTaskPickups.markOpened(sql, { ...other, threadId: otherId });
+      const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+      const event = {
+        threadId: ThreadId.make(threadId),
+        coordinator: EnvironmentId.make("coordinator"),
+      };
+      yield* executor.handleLeaseLost(event);
+      yield* executor.handleLeaseLost(event);
+      expect(events.filter((event) => event.kind === "interrupt")).toEqual([
+        { kind: "interrupt", threadId, projectId: project.id },
+      ]);
+      expect(events.filter((event) => event.kind === "untrack")).toEqual([
+        { kind: "untrack", threadId },
+      ]);
+      const rows = yield* FleetTaskPickups.list(sql);
+      expect(rows.find((row) => row.taskId === "subtask-a")?.phase).toBe("stopped");
+      expect(rows.find((row) => row.taskId === "other")?.phase).toBe("opened");
+    }).pipe(Effect.provide(executorLayer(":memory:", events, pushedFixture())));
+  }),
+);
+
+it.effect("a lost lease for the superseded thread leaves the live attempt alone", () =>
+  Effect.gen(function* () {
+    const events: Array<PickupEvent> = [];
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* FleetTaskPickups.migrate;
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+      yield* FleetTaskPickups.markOpened(sql, { ...assignment.value, threadId });
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, {
+        ...assignment.value,
+        attempt: 3,
+        fencing: "3",
+      });
+      const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+      const event = {
+        threadId: ThreadId.make(threadId),
+        coordinator: EnvironmentId.make("coordinator"),
+      };
+      yield* executor.handleLeaseLost(event);
+      expect(events.filter((event) => event.kind === "interrupt")).toEqual([
+        { kind: "interrupt", threadId, projectId: project.id },
+      ]);
+      expect(events.filter((event) => event.kind === "untrack")).toEqual([
+        { kind: "untrack", threadId },
+      ]);
+      const rows = yield* FleetTaskPickups.list(sql);
+      expect(rows[0]).toMatchObject({ phase: "accepted", previousThreadId: null });
+      yield* executor.handleLeaseLost(event);
+      expect(events.filter((event) => event.kind === "interrupt")).toHaveLength(1);
+    }).pipe(Effect.provide(executorLayer(":memory:", events, pushedFixture())));
+  }),
+);
+
+it.effect(
+  "a lost lease for a row reporting its terminal status is left to the reporting flow",
+  () =>
+    Effect.gen(function* () {
+      const events: Array<PickupEvent> = [];
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* FleetTaskPickups.migrate;
+        yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+        yield* FleetTaskPickups.markOpened(sql, { ...assignment.value, threadId });
+        yield* sql`UPDATE fleet_task_pickups SET phase = 'reporting-failed' WHERE task_id = 'subtask-a'`;
+        const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+        yield* executor.handleLeaseLost({
+          threadId: ThreadId.make(threadId),
+          coordinator: EnvironmentId.make("coordinator"),
+        });
+        expect(events.filter((event) => event.kind === "interrupt")).toEqual([]);
+        expect(events.filter((event) => event.kind === "untrack")).toEqual([]);
+        expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({ phase: "reporting-failed" });
+      }).pipe(Effect.provide(executorLayer(":memory:", events, pushedFixture())));
+    }),
+);
+
+it.effect("an attempt bump while opening stops the superseded session instead of tracking it", () =>
+  Effect.gen(function* () {
+    const events: Array<PickupEvent> = [];
+    const filename = "file:fleet-executor-mid-open?mode=memory&cache=shared";
+    const hookSqlLayer = NodeSqliteClient.layer({ filename });
+    const bump = Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, {
+        ...assignment.value,
+        attempt: 3,
+        fencing: "3",
+      });
+    }).pipe(Effect.provide(hookSqlLayer), Effect.orDie);
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* FleetTaskPickups.migrate;
+      yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+      const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+      yield* executor.poll();
+      expect(events.filter((event) => event.kind === "interrupt")).toEqual([
+        { kind: "interrupt", threadId, projectId: project.id },
+      ]);
+      expect(events.filter((event) => event.kind === "untrack")).toEqual([
+        { kind: "untrack", threadId },
+      ]);
+      expect((yield* FleetTaskPickups.list(sql))[0]).toMatchObject({
+        attempt: 3,
+        phase: "accepted",
+        threadId: null,
+      });
+    }).pipe(
+      Effect.provide(executorLayer(filename, events, pushedFixture(), { onOpen: () => bump })),
+    );
+  }),
+);
+
+const fakeExecutor = (polls: Ref.Ref<number>, leaseLosses?: Ref.Ref<Array<string>>) =>
+  Layer.succeed(FleetTaskExecutor.FleetTaskExecutor, {
+    poll: () => Ref.update(polls, (count) => count + 1),
+    handleLeaseLost: (event: { readonly threadId: ThreadId }) =>
+      leaseLosses === undefined
+        ? Effect.void
+        : Ref.update(leaseLosses, (items) => [...items, event.threadId]),
+  });
+
 const workerExecutorLayer = (polls: Ref.Ref<number>) =>
   Layer.mergeAll(
-    Layer.succeed(FleetTaskExecutor.FleetTaskExecutor, {
-      poll: () => Ref.update(polls, (count) => count + 1),
-    } as unknown as FleetTaskExecutor.FleetTaskExecutor["Service"]),
+    fakeExecutor(polls),
+    reporterLayer([]),
     Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true }),
   );
 
@@ -652,9 +886,8 @@ it.effect("the polling worker never runs while the redispatch switch is off", ()
   Effect.gen(function* () {
     const polls = yield* Ref.make(0);
     const deps = Layer.mergeAll(
-      Layer.succeed(FleetTaskExecutor.FleetTaskExecutor, {
-        poll: () => Ref.update(polls, (count) => count + 1),
-      } as unknown as FleetTaskExecutor.FleetTaskExecutor["Service"]),
+      fakeExecutor(polls),
+      reporterLayer([]),
       Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: false }),
     );
     yield* Layer.build(FleetTaskExecutor.layerWorker.pipe(Layer.provide(deps)));
@@ -677,6 +910,77 @@ it.effect("the polling worker polls at the configured interval while the switch 
     // No poll runs faster than the interval: just before the next tick nothing new ran.
     yield* TestClock.adjust("8 seconds");
     expect(yield* Ref.get(polls)).toBe(2);
+  }),
+);
+
+/** A reporter fake whose lease-loss stream the test publishes into directly. */
+const leaseLostReporterLayer = (
+  pubsub: PubSub.PubSub<{
+    readonly threadId: ThreadId;
+    readonly coordinator: EnvironmentId;
+  }>,
+) =>
+  Layer.succeed(FleetSummaryReporter.FleetSummaryReporter, {
+    trackTask: () => Effect.void,
+    trackTaskDurable: () => Effect.void,
+    trackAdhoc: () => Effect.void,
+    reportStatus: () => Effect.succeed("untracked" as const),
+    untrack: () => Effect.void,
+    handle: () => Effect.void,
+    heartbeatNow: () => Effect.void,
+    start: () => Effect.void,
+    leaseLost: Stream.fromPubSub(pubsub),
+  });
+
+it.effect("the lease-loss subscription never runs while the redispatch switch is off", () =>
+  Effect.gen(function* () {
+    const leaseLosses = yield* Ref.make<Array<string>>([]);
+    const pubsub = yield* PubSub.unbounded<{
+      readonly threadId: ThreadId;
+      readonly coordinator: EnvironmentId;
+    }>();
+    const deps = Layer.mergeAll(
+      fakeExecutor(yield* Ref.make(0), leaseLosses),
+      leaseLostReporterLayer(pubsub),
+      Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: false }),
+    );
+    yield* Layer.build(FleetTaskExecutor.layerWorker.pipe(Layer.provide(deps)));
+    yield* PubSub.publish(pubsub, {
+      threadId: ThreadId.make(threadId),
+      coordinator: EnvironmentId.make("coordinator"),
+    });
+    yield* TestClock.adjust("1 seconds");
+    expect(yield* Ref.get(leaseLosses)).toEqual([]);
+  }),
+);
+
+it.effect("the worker forwards lease losses to the executor while the switch is on", () =>
+  Effect.gen(function* () {
+    const leaseLosses = yield* Ref.make<Array<string>>([]);
+    const delivered = yield* Deferred.make<void>();
+    const pubsub = yield* PubSub.unbounded<{
+      readonly threadId: ThreadId;
+      readonly coordinator: EnvironmentId;
+    }>();
+    const executor = Layer.succeed(FleetTaskExecutor.FleetTaskExecutor, {
+      poll: () => Effect.void,
+      handleLeaseLost: (event: { readonly threadId: ThreadId }) =>
+        Ref.update(leaseLosses, (items) => [...items, event.threadId]).pipe(
+          Effect.andThen(Deferred.succeed(delivered, undefined)),
+        ),
+    });
+    const deps = Layer.mergeAll(
+      executor,
+      leaseLostReporterLayer(pubsub),
+      Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true }),
+    );
+    yield* Layer.build(FleetTaskExecutor.layerWorker.pipe(Layer.provide(deps)));
+    yield* PubSub.publish(pubsub, {
+      threadId: ThreadId.make(threadId),
+      coordinator: EnvironmentId.make("coordinator"),
+    });
+    yield* Deferred.await(delivered);
+    expect(yield* Ref.get(leaseLosses)).toEqual([threadId]);
   }),
 );
 
@@ -722,6 +1026,8 @@ it.effect(
             Layer.provideMerge(projectsLayer),
             Layer.provideMerge(gitLayer(fake, [])),
             Layer.provideMerge(fakeWorktreeDriverLayer(fake)),
+            Layer.provideMerge(managementLayer([])),
+            Layer.provideMerge(projectionsLayer({})),
             Layer.provideMerge(openLayer),
           ),
         ),

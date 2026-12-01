@@ -35,6 +35,7 @@ import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 
 import { forkParked } from "../serverActivation.ts";
@@ -103,6 +104,11 @@ interface TrackedTask {
 
 const keyFor = (threadId: string, coordinator: string) => `${threadId}\n${coordinator}`;
 
+export interface FleetLeaseLost {
+  readonly threadId: ThreadId;
+  readonly coordinator: EnvironmentId;
+}
+
 /** Reports registered local shells to their coordinators; failed sends remain pending. */
 export class FleetSummaryReporter extends Context.Service<
   FleetSummaryReporter,
@@ -144,6 +150,8 @@ export class FleetSummaryReporter extends Context.Service<
     readonly handle: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
     readonly heartbeatNow: () => Effect.Effect<void>;
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+    /** Every lease-loss transition exactly once; listeners stop the local session. */
+    readonly leaseLost: Stream.Stream<FleetLeaseLost>;
   }
 >()("t3/ledger/FleetSummaryReporter") {}
 
@@ -159,6 +167,7 @@ const make = Effect.gen(function* () {
   const scheduler = yield* Scheduler.Scheduler;
   const git = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
   const projects = yield* Effect.serviceOption(ProjectService.ProjectService);
+  const leaseLostPubSub = yield* PubSub.unbounded<FleetLeaseLost>();
   yield* NodeReads.migrate;
   const selfId = yield* identity.getEnvironmentId;
   const rows = yield* sql<RegistrationRecord>`
@@ -280,6 +289,7 @@ const make = Effect.gen(function* () {
           : items;
       });
       deadlines.delete(key);
+      yield* publishLeaseLost(entry);
     }).pipe(Effect.forkIn(reporterScope));
   });
 
@@ -314,10 +324,17 @@ const make = Effect.gen(function* () {
     return send;
   };
 
+  const publishLeaseLost = (entry: TrackedTask) =>
+    PubSub.publish(leaseLostPubSub, {
+      threadId: entry.threadId,
+      coordinator: entry.coordinator,
+    });
+
   const markLost = Effect.fnUntraced(function* (key: string, entry: TrackedTask) {
     const lost = { ...entry, lost: true };
     yield* persist(lost);
     yield* Ref.update(tracked, (current) => new Map(current).set(key, lost));
+    yield* publishLeaseLost(lost);
   });
 
   const resolveCommit = Effect.fn("FleetSummaryReporter.resolveCommit")(function* (
@@ -645,10 +662,8 @@ const make = Effect.gen(function* () {
         : { type: "upsert-adhoc", threadId: entry.threadId, ...fields };
     const result = yield* sendReport(entry, input);
     if (result === "lost") {
-      const lost = { ...entry, lost: true };
       if (entry.lost) return;
-      yield* persist(lost);
-      yield* Ref.update(tracked, (current) => new Map(current).set(key, lost));
+      yield* markLost(key, entry);
     } else if (result === "sent") {
       yield* sql`UPDATE fleet_summary_registrations SET sent = ${encodeSent(fields)}
         WHERE thread_id = ${entry.threadId} AND coordinator = ${entry.coordinator}
@@ -1106,9 +1121,7 @@ const make = Effect.gen(function* () {
                             current.fencing !== entry.fencing
                           )
                             return;
-                          const lost = { ...current, lost: true };
-                          yield* persist(lost);
-                          yield* Ref.update(tracked, (items) => new Map(items).set(key, lost));
+                          yield* markLost(key, current);
                         });
                       },
                       { discard: true },
@@ -1191,6 +1204,7 @@ const make = Effect.gen(function* () {
     handle,
     heartbeatNow,
     start,
+    leaseLost: Stream.fromPubSub(leaseLostPubSub),
   });
 });
 

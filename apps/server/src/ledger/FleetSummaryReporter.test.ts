@@ -26,6 +26,7 @@ import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as DateTime from "effect/DateTime";
+import * as Queue from "effect/Queue";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -1121,6 +1122,74 @@ it.effect("negative heartbeat outcomes stop only the matching leased registratio
       for (const threadId of threadIds) yield* reporter.handle(fakeEvent(threadId, "run.updated"));
       yield* TestClock.adjust("30 seconds");
       expect(yield* Ref.get(calls)).toEqual(before);
+    }),
+  ),
+);
+it.effect("a rejected heartbeat lease publishes leaseLost once for the matching thread", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("lease-lost-publish");
+      const context = yield* FleetSummaryReporter.layerForTest().pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            localReporterDependencies,
+            Scheduler.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) => Effect.succeed(shell(id, "running")),
+              listActiveShellIndex: () => Effect.succeed([]),
+            }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (request) =>
+                Effect.gen(function* () {
+                  if (request.tool === "fleet_heartbeat") {
+                    const leases = request.arguments.leases as ReadonlyArray<{
+                      repo: string;
+                      issue: number;
+                      taskId: string;
+                      attempt: number;
+                    }>;
+                    return yield* decodeHeartbeat({
+                      sequence: request.arguments.sequence,
+                      results: leases.map((lease) => ({
+                        ...lease,
+                        outcome: "taken-over",
+                        claim: null,
+                      })),
+                    }).pipe(Effect.orDie);
+                  }
+                  return yield* decodePeerResult(request.success, {
+                    revision: 1,
+                    changed: true,
+                  }).pipe(Effect.orDie);
+                }),
+            }),
+          ),
+        ),
+        Layer.build,
+      );
+      const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+      const losses = yield* Queue.unbounded<FleetSummaryReporter.FleetLeaseLost>();
+      yield* reporter.leaseLost.pipe(
+        Stream.runForEach((loss) => Queue.offer(losses, loss)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* reporter.trackTaskDurable(
+        threadId,
+        {
+          fleetId: "coordinator",
+          repo: "example/one",
+          issue: 7,
+          taskId: "subtask",
+          attempt: 1,
+          fencing: "1",
+        },
+        { subtask: true },
+      );
+      yield* reporter.handle(fakeEvent(threadId, "run.updated"));
+      yield* reporter.heartbeatNow();
+      const loss = yield* Queue.take(losses);
+      expect(loss).toEqual({ threadId, coordinator: EnvironmentId.make("coordinator") });
     }),
   ),
 );
@@ -3142,6 +3211,11 @@ it.effect("a subtask that never renews expires from the deadline armed before th
         SqlClient.SqlClient,
       );
       const threadId = ThreadId.make("never-renewed");
+      const losses = yield* Queue.unbounded<FleetSummaryReporter.FleetLeaseLost>();
+      yield* reporter.leaseLost.pipe(
+        Stream.runForEach((loss) => Queue.offer(losses, loss)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
       yield* reporter.trackTask(
         threadId,
         {
@@ -3164,6 +3238,10 @@ it.effect("a subtask that never renews expires from the deadline armed before th
       expect(yield* deleting()).toEqual([{ deleting: 0 }]);
       yield* TestClock.adjust("1 second");
       expect(yield* deleting()).toEqual([{ deleting: 2 }]);
+      expect(yield* Queue.take(losses)).toEqual({
+        threadId,
+        coordinator: EnvironmentId.make("remote"),
+      });
     }),
   ),
 );

@@ -146,11 +146,57 @@ export const markOpened = Effect.fn("FleetTaskPickups.markOpened")(function* (
   },
 ) {
   const updatedAt = DateTime.formatIso(yield* DateTime.now);
-  yield* sql`
+  const rows = yield* sql`
     UPDATE fleet_task_pickups SET
       phase = 'opened', thread_id = ${input.threadId}, updated_at = ${updatedAt}
     WHERE repo = ${input.repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
-      AND attempt = ${input.attempt}
+      AND attempt = ${input.attempt} AND phase = 'accepted'
+    RETURNING thread_id
+  `;
+  return rows.length > 0;
+});
+
+/**
+ * A lease loss stops the session while it still accepted or opened work. Rows
+ * already terminal or reporting stay untouched: the reporting flow owns their
+ * final phase, and a terminal row never re-arms.
+ */
+export const markStopped = Effect.fn("FleetTaskPickups.markStopped")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly repo: string;
+    readonly issue: number;
+    readonly taskId: string;
+    readonly attempt: number;
+    readonly reason: string;
+  },
+) {
+  const updatedAt = DateTime.formatIso(yield* DateTime.now);
+  const rows = yield* sql`
+    UPDATE fleet_task_pickups SET phase = 'stopped', reason = ${input.reason}, updated_at = ${updatedAt}
+    WHERE repo = ${input.repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
+      AND attempt = ${input.attempt} AND phase IN ('accepted', 'opened')
+    RETURNING thread_id
+  `;
+  return rows.length > 0;
+});
+
+/** The superseded session is stopped and untracked, so nothing references it anymore. */
+export const clearPreviousThread = Effect.fn("FleetTaskPickups.clearPreviousThread")(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly repo: string;
+    readonly issue: number;
+    readonly taskId: string;
+    readonly attempt: number;
+    readonly threadId: string;
+  },
+) {
+  const updatedAt = DateTime.formatIso(yield* DateTime.now);
+  yield* sql`
+    UPDATE fleet_task_pickups SET previous_thread_id = NULL, updated_at = ${updatedAt}
+    WHERE repo = ${input.repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
+      AND attempt = ${input.attempt} AND previous_thread_id = ${input.threadId}
   `;
 });
 

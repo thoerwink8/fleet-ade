@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -16,6 +16,9 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { SessionOpener, projectForRepository } from "../pipeline/sessionOpening.ts";
 import { parseWorktreeCheckouts, prepareTaskWorktree } from "../pipeline/taskWorktree.ts";
 import { parseRepo, subtaskBranch, worktreeBranch } from "../pipeline/repoAllowlist.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as Stream from "effect/Stream";
 import { forkParked } from "../serverActivation.ts";
 
 /**
@@ -46,6 +49,10 @@ export class FleetTaskExecutor extends Context.Service<
   {
     /** One pass over every `accepted` pickup row. Rows are taken one at a time. */
     readonly poll: () => Effect.Effect<void, SqlError.SqlError>;
+    /** Stop the local session of a lease the reporter declared lost. Idempotent. */
+    readonly handleLeaseLost: (
+      event: FleetSummaryReporter.FleetLeaseLost,
+    ) => Effect.Effect<void, unknown>;
   }
 >()("t3/ledger/FleetTaskExecutor") {}
 
@@ -56,6 +63,21 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const git = yield* GitWorkflowService.GitWorkflowService;
   const driver = yield* GitVcsDriver.GitVcsDriver;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+
+  const stopThread = Effect.fn("FleetTaskExecutor.stopThread")(function* (threadId: string) {
+    const id = ThreadId.make(threadId);
+    const shell = yield* projections.getThreadShell(id);
+    if (shell !== null) {
+      yield* threadManagement.interruptThread({
+        projectId: shell.projectId,
+        commandId: CommandId.make(`fleet-lease-stop:${threadId}`),
+        threadId: id,
+        reason: "Fleet lease lost",
+      });
+    }
+  });
 
   const retry = (
     pickup: FleetTaskPickups.FleetTaskPickup,
@@ -106,10 +128,18 @@ const make = Effect.gen(function* () {
   const pickup = Effect.fn("FleetTaskExecutor.pickup")(function* (
     row: FleetTaskPickups.FleetTaskPickup,
   ) {
-    // Registration first and durable: the lease renews while the worktree is
-    // prepared, and a crash anywhere below reconciles on the next pass. The
-    // heartbeat right after return starts the renewal clock now, not at the
-    // next periodic round.
+    // Stop the old attempt before registering or opening its replacement.
+    if (row.previousThreadId !== null) {
+      yield* stopThread(row.previousThreadId);
+      yield* reporter.untrack(ThreadId.make(row.previousThreadId));
+      yield* FleetTaskPickups.clearPreviousThread(sql, {
+        repo: row.repo,
+        issue: row.issue,
+        taskId: row.taskId,
+        attempt: row.attempt,
+        threadId: row.previousThreadId,
+      });
+    }
     yield* reporter.trackTaskDurable(
       threadIdFor(row),
       {
@@ -201,13 +231,60 @@ const make = Effect.gen(function* () {
         row,
         `开会话失败：${Cause.prettyErrors(opened.cause)[0]?.message ?? "未知错误"}`,
       );
-    yield* FleetTaskPickups.markOpened(sql, {
+    // The session is open even if the write misses: a newer attempt re-armed
+    // the row underneath this slow pickup, so the just-opened session is the
+    // superseded one and is stopped right away.
+    const applied = yield* FleetTaskPickups.markOpened(sql, {
       repo: row.repo,
       issue: row.issue,
       taskId: row.taskId,
       attempt: row.attempt,
       threadId: threadIdFor(row),
     });
+    if (!applied) {
+      yield* stopThread(threadIdFor(row));
+      yield* reporter.untrack(threadIdFor(row));
+    }
+  });
+
+  const handleLeaseLost: FleetTaskExecutor["Service"]["handleLeaseLost"] = Effect.fn(
+    "FleetTaskExecutor.handleLeaseLost",
+  )(function* (event) {
+    const rows = yield* FleetTaskPickups.list(sql);
+    for (const row of rows) {
+      if (row.previousThreadId === event.threadId) {
+        // The lost lease belongs to an already-superseded attempt: just make
+        // sure its session is down; the live attempt is untouched.
+        yield* stopThread(row.previousThreadId);
+        yield* reporter.untrack(ThreadId.make(row.previousThreadId));
+        yield* FleetTaskPickups.clearPreviousThread(sql, {
+          repo: row.repo,
+          issue: row.issue,
+          taskId: row.taskId,
+          attempt: row.attempt,
+          threadId: row.previousThreadId,
+        });
+        return;
+      }
+      if (row.threadId !== event.threadId) continue;
+      // Rows reporting a terminal status own their final transition; their
+      // session is already down, and a lost lease makes the report stale,
+      // which the reporting flow records on its own.
+      if (row.phase === "reporting-failed" || row.phase === "reporting-interrupted") return;
+      // Terminal rows are exactly what a repeated event looks like: the stop
+      // already happened, nothing to redo.
+      if (row.phase === "stopped" || row.phase === "lost") return;
+      yield* stopThread(row.threadId);
+      yield* FleetTaskPickups.markStopped(sql, {
+        repo: row.repo,
+        issue: row.issue,
+        taskId: row.taskId,
+        attempt: row.attempt,
+        reason: "租约已丢失",
+      });
+      yield* reporter.untrack(event.threadId);
+      return;
+    }
   });
 
   const poll: FleetTaskExecutor["Service"]["poll"] = Effect.fn("FleetTaskExecutor.poll")(
@@ -234,18 +311,18 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return FleetTaskExecutor.of({ poll });
+  return FleetTaskExecutor.of({ poll, handleLeaseLost });
 });
 
 export const layer = Layer.effect(FleetTaskExecutor, make);
 
 const POLL_INTERVAL = "10 seconds";
-
 export const layerWorker = Layer.effectDiscard(
   Effect.gen(function* () {
     const config = yield* FleetRedispatch.FleetRedispatchConfigService;
     if (!config.enabled) return;
     const executor = yield* FleetTaskExecutor;
+    const reporter = yield* FleetSummaryReporter.FleetSummaryReporter;
     const once = executor
       .poll()
       .pipe(
@@ -255,5 +332,18 @@ export const layerWorker = Layer.effectDiscard(
       );
     // Sleep first so interruption lands in the sleep, not inside a poll.
     yield* forkParked(Effect.sleep(POLL_INTERVAL).pipe(Effect.andThen(once), Effect.forever));
+    // Lease losses stop their local sessions as long as this worker lives.
+    yield* forkParked(
+      Stream.runForEach(reporter.leaseLost, (event) =>
+        executor.handleLeaseLost(event).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("fleet.executor.lease-lost-failed", {
+              threadId: event.threadId,
+              cause: Cause.pretty(cause),
+            }),
+          ),
+        ),
+      ),
+    );
   }),
 );
