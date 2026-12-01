@@ -66,6 +66,10 @@ type BotActionGuardShape = Context.Service.Shape<typeof BotActionGuard>;
 
 const GUARD_NOT_INSTALLED = "No bot guard has been installed in this process.";
 
+/** True when the link failed because the server has not installed the guard yet, not because a check broke. */
+export const isGuardNotInstalled = (error: BotActionGuardError): boolean =>
+  error.cause === GUARD_NOT_INSTALLED;
+
 type BotActionGuardLinkShape = {
   readonly install: (guard: BotActionGuardShape) => Effect.Effect<void>;
   readonly check: BotActionGuardShape["check"];

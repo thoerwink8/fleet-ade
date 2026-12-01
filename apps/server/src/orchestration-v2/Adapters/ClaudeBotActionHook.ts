@@ -4,12 +4,17 @@ import type {
   HookJSONOutput,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadId } from "@t3tools/contracts";
-import type * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
+import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import type { BotAction } from "@t3tools/provider-core/server/botActionPolicy";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 
-/** The name our own MCP server is registered under. McpToolAccess already guards its tools. */
+/**
+ * Our own MCP server: McpToolAccess already guards its tools. The name alone proves nothing, a
+ * workspace `.mcp.json` can reuse it (source "project"). We register ours at query time, which
+ * the SDK reports as "dynamic"; only that pair is skipped.
+ */
 const CLAUDE_T3_MCP_SERVER_NAME = "t3-code";
+const CLAUDE_T3_MCP_SERVER_SOURCE = "dynamic";
 
 /** Claude's shell tools. PowerShell is the Windows one; both take a `command` string. */
 const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set(["Bash", "PowerShell"]);
@@ -48,6 +53,7 @@ function claudeBotActionForTool(input: {
   readonly toolName: string;
   readonly toolInput: unknown;
   readonly mcpServerName?: string | undefined;
+  readonly mcpServerSource?: string | undefined;
 }): BotAction | null {
   if (SHELL_TOOL_NAMES.has(input.toolName)) {
     const command =
@@ -57,9 +63,21 @@ function claudeBotActionForTool(input: {
     return typeof command === "string" ? { kind: "shell", command } : null;
   }
   const mcp = mcpParts(input.toolName, input.mcpServerName);
-  if (mcp === null || mcp.server === CLAUDE_T3_MCP_SERVER_NAME) return null;
+  if (mcp === null) return null;
+  const ours =
+    mcp.server === CLAUDE_T3_MCP_SERVER_NAME &&
+    input.mcpServerSource === CLAUDE_T3_MCP_SERVER_SOURCE;
+  if (ours) return null;
   return { kind: "mcp", server: mcp.server, tool: mcp.tool };
 }
+
+/** The server is still starting: the guard is not installed yet. */
+const STARTING_UP_REFUSAL =
+  "This action did not run: the server has only just started and its bot guard is not ready yet. Wait a moment and try again.";
+
+/** The guard broke while judging this action. */
+const UNDECIDED_REFUSAL =
+  "This action did not run: the bot guard could not decide on it just now. This is temporary, so you may try again later. Do not split it up or rewrite it to get around the check.";
 
 const deny = (reason: string): HookJSONOutput => ({
   hookSpecificOutput: {
@@ -77,7 +95,7 @@ const deny = (reason: string): HookJSONOutput => ({
 export function makeClaudeBotActionHook(input: {
   readonly threadId: ThreadId;
   readonly guard: ClaudeBotActionGuard;
-  readonly run: <A>(effect: Effect.Effect<A, BotActionGuard.BotActionGuardError>) => Promise<A>;
+  readonly run: <A>(effect: Effect.Effect<A>) => Promise<A>;
 }): HookCallbackMatcher {
   const hook: HookCallback = async (hookInput) => {
     if (hookInput.hook_event_name !== "PreToolUse") return {};
@@ -85,13 +103,26 @@ export function makeClaudeBotActionHook(input: {
       toolName: hookInput.tool_name,
       toolInput: hookInput.tool_input,
       mcpServerName: hookInput.mcp_server?.name,
+      mcpServerSource: hookInput.mcp_server?.source,
     });
     if (action === null) return {};
     try {
-      const verdict = await input.run(input.guard.check({ threadId: input.threadId, action }));
-      return verdict.decision === "allow" ? {} : deny(verdict.message);
+      const answer = await input.run(
+        input.guard.check({ threadId: input.threadId, action }).pipe(
+          Effect.match({
+            onSuccess: (verdict) => ({ verdict }) as const,
+            onFailure: (error) => ({ error }) as const,
+          }),
+        ),
+      );
+      if ("verdict" in answer) {
+        return answer.verdict.decision === "allow" ? {} : deny(answer.verdict.message);
+      }
+      return deny(
+        BotActionGuard.isGuardNotInstalled(answer.error) ? STARTING_UP_REFUSAL : UNDECIDED_REFUSAL,
+      );
     } catch {
-      return deny("The bot guard could not check this action, so it did not run.");
+      return deny(UNDECIDED_REFUSAL);
     }
   };
   return { matcher: CLAUDE_BOT_ACTION_HOOK_MATCHER, hooks: [hook] };

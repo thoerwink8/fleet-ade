@@ -853,3 +853,186 @@ it.effect("an agent cannot reach the held-action answer through any MCP tool", (
     assert.deepEqual(scan, []);
   }),
 );
+
+// Counts the statements the guard's own projection store sends; the harness keeps its own.
+const statementCount = { value: 0 };
+const countingSql = (sql: SqlClient.SqlClient): SqlClient.SqlClient =>
+  new Proxy(sql, {
+    apply: (target, thisArg, args) => {
+      statementCount.value += 1;
+      return Reflect.apply(target, thisArg, args);
+    },
+  });
+const layerCountingGuard = BotActionGuard.layer.pipe(
+  Layer.provide(
+    Layer.fresh(ProjectionStore.layer).pipe(
+      Layer.provide(
+        Layer.effect(
+          SqlClient.SqlClient,
+          Effect.map(Effect.service(SqlClient.SqlClient), countingSql),
+        ).pipe(Layer.provide(layerDatabase)),
+      ),
+    ),
+  ),
+  Layer.provideMerge(layerBase),
+);
+
+const interfereAfterRead = { value: Effect.void as Effect.Effect<void> };
+const runInterference = () => {
+  const once = interfereAfterRead.value;
+  interfereAfterRead.value = Effect.void;
+  return once;
+};
+const layerRacingStore = Layer.effect(
+  ProjectionStore.ProjectionStoreV2,
+  Effect.map(Effect.service(ProjectionStore.ProjectionStoreV2), (store) => ({
+    ...store,
+    hasLiveBots: store.hasLiveBots.pipe(Effect.tap(() => runInterference())),
+    getLiveBotByThread: (threadId: ThreadId) =>
+      store.getLiveBotByThread(threadId).pipe(Effect.tap(() => runInterference())),
+  })),
+).pipe(Layer.provide(Layer.fresh(ProjectionStore.layer).pipe(Layer.provide(layerDatabase))));
+const layerRacingGuard = BotActionGuard.layer.pipe(
+  Layer.provide(layerRacingStore),
+  Layer.provideMerge(layerBase),
+);
+
+const CHECKS = 25;
+
+it.effect("a thread that is no bot's costs a fixed number of reads, however many calls", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const plain = yield* startPlainThread("perf-plain");
+
+    // No bot exists: one answer for the whole process, then none.
+    statementCount.value = 0;
+    for (let call = 0; call < CHECKS; call += 1) {
+      assert.deepEqual(yield* guard.check({ threadId: plain, action: FORCE_PUSH }), {
+        decision: "allow",
+      });
+    }
+    assert.isAtMost(statementCount.value, 1);
+
+    // A bot elsewhere: the first call works out that this thread is nobody's, the rest reuse it.
+    yield* startBot("perf-owner");
+    const second = yield* startPlainThread("perf-second");
+    statementCount.value = 0;
+    for (let call = 0; call < CHECKS; call += 1) {
+      yield* guard.check({ threadId: second, action: FORCE_PUSH });
+    }
+    assert.isAtMost(statementCount.value, 3);
+
+    // A child's walk to its bot leaves the threads on the way answered too.
+    const { threadId: botThread } = yield* startBot("perf-lineage");
+    const child = yield* startChildOf(botThread, "perf-lineage-child");
+    const grandchild = yield* startChildOf(child, "perf-lineage-grandchild");
+    assert.equal(
+      (yield* guard.check({ threadId: grandchild, action: FORCE_PUSH })).decision,
+      "hold",
+    );
+    statementCount.value = 0;
+    // An ordinary command is allowed once the bot is known, so only the lookup is counted.
+    yield* guard.check({ threadId: child, action: { kind: "shell", command: "ls" } });
+    assert.equal(statementCount.value, 0);
+  }).pipe(Effect.provide(layerCountingGuard)),
+);
+
+it.effect("a thread cached as no bot's is judged a bot's as soon as a bot takes it", () =>
+  Effect.gen(function* () {
+    const guard = yield* BotActionGuardTag.BotActionGuard;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const marked = yield* startPlainThread("fresh-marked");
+    const moved = yield* startPlainThread("fresh-moved");
+    const child = yield* startPlainThread("fresh-child");
+
+    // No bot yet: all three are cached as nobody's.
+    for (const threadId of [marked, moved, child]) {
+      assert.deepEqual(yield* guard.check({ threadId, action: FORCE_PUSH }), { decision: "allow" });
+    }
+
+    // A new bot on one of them, then a bot that moves onto another, take effect at once.
+    yield* orchestrator.dispatch({
+      type: "thread.commander.mark",
+      commandId: CommandId.make("mark-fresh-marked"),
+      threadId: marked,
+    });
+    assert.equal((yield* guard.check({ threadId: marked, action: FORCE_PUSH })).decision, "hold");
+    assert.deepEqual(yield* guard.check({ threadId: moved, action: FORCE_PUSH }), {
+      decision: "allow",
+    });
+    yield* orchestrator.dispatch({
+      type: "bot.switch-thread",
+      commandId: CommandId.make("fresh-switch"),
+      botId: BotId.make("bot:mark-fresh-marked"),
+      threadId: marked,
+      targetThreadId: moved,
+    });
+    assert.equal((yield* guard.check({ threadId: moved, action: FORCE_PUSH })).decision, "hold");
+
+    // And a retired bot stops holding what it held while cached.
+    yield* orchestrator.dispatch({
+      type: "thread.commander.unmark",
+      commandId: CommandId.make("fresh-unmark"),
+      threadId: moved,
+    });
+    assert.deepEqual(yield* guard.check({ threadId: moved, action: FORCE_PUSH }), {
+      decision: "allow",
+    });
+    assert.deepEqual(yield* guard.check({ threadId: child, action: FORCE_PUSH }), {
+      decision: "allow",
+    });
+  }).pipe(Effect.provide(layerCountingGuard)),
+);
+
+// The read finds nobody; a bot row is then written, and another call, which re-reads, runs
+// before this read's answer is stored. What the first read found must not be kept.
+const raceWith = Effect.fnUntraced(function* (key: string, botFirst: boolean) {
+  const guard = yield* BotActionGuardTag.BotActionGuard;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  if (botFirst) yield* startBot(`${key}-owner`);
+  const racing = yield* startPlainThread(`${key}-plain`);
+  const other = yield* startPlainThread(`${key}-other`);
+  // Warm, so the interference lands on the owner lookup and not on the "any bot" read.
+  if (botFirst) yield* guard.check({ threadId: other, action: FORCE_PUSH });
+  interfereAfterRead.value = orchestrator
+    .dispatch({
+      type: "thread.commander.mark",
+      commandId: CommandId.make(`mark-${key}-plain`),
+      threadId: racing,
+    })
+    .pipe(
+      Effect.andThen(guard.check({ threadId: other, action: FORCE_PUSH })),
+      Effect.asVoid,
+      Effect.orDie,
+    );
+  assert.deepEqual(yield* guard.check({ threadId: racing, action: FORCE_PUSH }), {
+    decision: "allow",
+  });
+  assert.equal((yield* guard.check({ threadId: racing, action: FORCE_PUSH })).decision, "hold");
+});
+
+it.effect("a bot's thread found mid-read is not hidden by the owner lookup that missed it", () =>
+  raceWith("race-owner", true).pipe(Effect.provide(layerRacingGuard)),
+);
+
+it.effect("a first bot written mid-read is not hidden by the 'no bots' answer that missed it", () =>
+  raceWith("race-first", false).pipe(Effect.provide(layerRacingGuard)),
+);
+
+it.effect("the revision moves again once the write that moved it has committed", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = yield* startPlainThread("revision-plain");
+    const inside = yield* sql.withTransaction(
+      orchestrator
+        .dispatch({
+          type: "thread.commander.mark",
+          commandId: CommandId.make("mark-revision-plain"),
+          threadId,
+        })
+        .pipe(Effect.andThen(Effect.sync(() => ProjectionStore.currentBotRevision()))),
+    );
+    assert.isAbove(ProjectionStore.currentBotRevision(), inside);
+  }).pipe(Effect.provide(layerTest)),
+);
