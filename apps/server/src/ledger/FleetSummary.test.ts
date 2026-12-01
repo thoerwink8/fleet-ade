@@ -1179,3 +1179,73 @@ it.effect("announce 所在事务回滚：订阅方收不到，变更行和 revis
     }),
   ),
 );
+
+it.effect("创建时没电脑接的子任务（attempt 0）读出合成行：等空位，attempt 为 0", () =>
+  serviceTest(
+    Effect.gen(function* () {
+      const summary = yield* FleetSummary.FleetSummary;
+      const sql = yield* SqlClient.SqlClient;
+      // What FleetTasks.create writes when nobody can take the work: the
+      // redispatch holder, no machine, the epoch lease, attempt 0.
+      yield* sql`INSERT INTO node_claims (
+          fleet_id, repo, issue, task_id, claimed_by, holder_environment, lease_until, executor,
+          state, fencing, attempt, parent_task_id, task_status, picked_up)
+        VALUES ('coordinator', 'example/one', 7, 'child-wait', 'redispatch', NULL,
+          '1970-01-01T00:00:00.000Z', 'fleet', 'released', '0', 0, 'root', 'working', 0)`;
+      yield* sql`INSERT INTO fleet_task_specs (repo, issue, task_id, parent_task_id, title, message, created_at)
+        VALUES ('example/one', 7, 'child-wait', 'root', 'Child wait', 'do the thing', '2026-01-01T00:00:00.000Z')`;
+      const rows = (yield* snapshotRows(summary)).filter((row) => row.taskId === "child-wait");
+      expect(rows).toMatchObject([
+        {
+          repo: "example/one",
+          issue: 7,
+          taskId: "child-wait",
+          title: "Child wait",
+          attempt: 0,
+          taskStatus: "working",
+          parentTaskId: "root",
+          stale: true,
+          staleReason: "awaiting machine",
+        },
+      ]);
+    }),
+  ),
+);
+
+it.effect("attempt-0 行派出去后，旧的等空位合成行被墓碑掉", () =>
+  serviceTest(
+    Effect.gen(function* () {
+      const summary = yield* FleetSummary.FleetSummary;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO node_claims (
+          fleet_id, repo, issue, task_id, claimed_by, holder_environment, lease_until, executor,
+          state, fencing, attempt, parent_task_id, task_status, picked_up)
+        VALUES ('coordinator', 'example/one', 7, 'child-gone', 'redispatch', NULL,
+          '1970-01-01T00:00:00.000Z', 'fleet', 'released', '0', 0, 'root', 'working', 0)`;
+      const rows = (yield* snapshotRows(summary)).filter((row) => row.taskId === "child-gone");
+      const awaiting = rows[0];
+      assert(awaiting !== undefined);
+      // The tick assigns it: writeAssignmentAttempt over the same snapshot, then
+      // announceAssignedRow with synthesizedHolder of the pre-assignment row.
+      yield* sql`UPDATE node_claims SET holder_environment = 'environment-a', attempt = 1,
+        fencing = '1', state = 'running', lease_until = '2999-01-01T00:00:00.000Z'
+        WHERE task_id = 'child-gone'`;
+      const live = yield* summary.subscribe({ cursor: yield* revisionOf(summary) });
+      yield* summary.withPublishLock(
+        sql.withTransaction(
+          summary.announceAssignedRow(
+            sql,
+            { repo: "example/one", issue: 7, taskId: "child-gone" },
+            awaiting.environmentId,
+          ),
+        ),
+      );
+      const upsert = yield* first(live);
+      assert(upsert?.type === "upsert");
+      expect(upsert.row.environmentId).toBe("environment-a");
+      const tombstone = yield* first(live);
+      assert(tombstone?.type === "tombstone");
+      expect(tombstone.key.environmentId).toBe(awaiting.environmentId);
+    }),
+  ),
+);

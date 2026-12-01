@@ -4,6 +4,12 @@ import { NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "./baseSchema
 import { FleetTaskStatus } from "./fleetClaims.ts";
 import type { OrchestrationV2RuntimeRequest } from "./orchestrationV2.ts";
 
+/**
+ * Row key of a subtask nobody could take: not a machine, so the waiting row can
+ * never collide with a reported row of any real environment.
+ */
+export const FLEET_AWAITING_MACHINE_ID = "awaiting-machine";
+
 /** Snapshot pages stay at or under this many rows. */
 export const FLEET_SUMMARY_PAGE_SIZE = 200;
 
@@ -84,7 +90,8 @@ export const FleetSummaryRow = Schema.Struct({
   stale: Schema.Boolean,
   staleReason: Schema.optional(Schema.String),
   revision: NonNegativeInt,
-  attempt: Schema.optional(PositiveInt),
+  /** 0 names a subtask nobody could take yet; real attempts start at 1. */
+  attempt: Schema.optional(NonNegativeInt),
   taskStatus: Schema.optional(FleetTaskStatus),
   parentTaskId: Schema.optional(TrimmedNonEmptyString),
 });

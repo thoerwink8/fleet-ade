@@ -806,3 +806,25 @@ it("counts a finished row under done even when it still needs you", () => {
   expect(fleetBoardStatusOf(done)).toBe("done");
   expect(fleetBoardStatusOf(row({ phase: "done", needsYou: true }))).toBe("needsYou");
 });
+
+it("attempt-0 row keyed by the sentinel: awaiting-machine state, redispatch on board and detail, machine label is its state", () => {
+  const waiting = subtask({
+    environmentId: "awaiting-machine",
+    threadId: undefined,
+    attempt: 0,
+    stale: true,
+    staleReason: "awaiting machine",
+    reason: "awaiting pickup",
+  });
+  expect(fleetTaskStateText(waiting)).toEqual({
+    badge: "出错了",
+    reason: "等空位，没有能接手的电脑",
+  });
+  expect(fleetTaskActions(waiting, connected)).toEqual({
+    board: [redispatch],
+    detail: [redispatch],
+  });
+  expect(fleetMachineName("awaiting-machine", new Map(), new Map())).toBe("等空位");
+  expect(fleetTaskAttemptText(waiting)).toBe("第 0 次");
+  expect(fleetTaskLocationText(waiting, "未命名电脑")).toBeNull();
+});

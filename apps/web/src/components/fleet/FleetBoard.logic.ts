@@ -1,3 +1,4 @@
+import { FLEET_AWAITING_MACHINE_ID } from "@t3tools/contracts";
 import type { FleetSummaryRow, FleetTaskControlRefusal } from "@t3tools/contracts";
 export const FLEET_BOARD_STATUSES = ["needsYou", "stuck", "working", "stopped", "done"] as const;
 export type FleetBoardStatus = (typeof FLEET_BOARD_STATUSES)[number];
@@ -12,13 +13,15 @@ export type FleetBoardFilter = {
 /**
  * The machine name a row's environmentId reads as: the name the summary source
  * gives it when it reports one (peer link label), else this client's own name
- * for the machine, else a placeholder.
+ * for the machine, else a placeholder. The waiting row of a subtask nobody
+ * could take is keyed by a sentinel, not by a machine, and reads as its state.
  */
 export function fleetMachineName(
   id: string,
   linked: ReadonlyMap<string, string>,
   directory: ReadonlyMap<string, string>,
 ): string {
+  if (id === FLEET_AWAITING_MACHINE_ID) return "等空位";
   return linked.get(id) || directory.get(id) || "未命名电脑";
 }
 

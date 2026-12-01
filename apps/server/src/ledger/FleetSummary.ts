@@ -191,7 +191,7 @@ const toRow = (record: RowRecord): FleetSummaryRow => ({
 });
 
 interface PendingAssignment {
-  readonly holder_environment: string;
+  readonly holder_environment: string | null;
   readonly repo: string;
   readonly issue: number;
   readonly task_id: string;
@@ -205,41 +205,54 @@ interface PendingAssignment {
 
 /**
  * An assignment nobody picked up before its lease ran out. A reported failure is
- * a different story, so only a task still marked working counts.
+ * a different story, so only a task still marked working counts. A row nobody
+ * could take is not missed: no machine was ever assigned, so nothing failed to
+ * pick it up; its epoch lease would otherwise mark it forever.
  */
 const missedPickup = (assignment: PendingAssignment, now: string) =>
-  assignment.task_status === "working" && assignment.lease_until <= now;
+  assignment.holder_environment !== null &&
+  assignment.task_status === "working" &&
+  assignment.lease_until <= now;
 
 /** Read-time only: the new holder has not reported yet, so nothing is stored for it. */
 const synthesizeRow = (
   assignment: PendingAssignment,
   now: string,
   revision: number,
-): FleetSummaryRow => ({
-  environmentId: assignment.holder_environment,
-  repo: assignment.repo,
-  issue: assignment.issue,
-  taskId: assignment.task_id,
-  title: assignment.spec_title ?? assignment.task_id,
-  phase: "working",
-  reason: "awaiting pickup",
-  needsYou: false,
-  lastProgress: "",
-  updatedAt: now,
-  stale: assignment.pickup_failure !== null || missedPickup(assignment, now),
-  ...(assignment.pickup_failure !== null
-    ? { staleReason: assignment.pickup_failure }
-    : missedPickup(assignment, now)
-      ? { staleReason: "missed pickup" }
-      : {}),
-  revision,
-  attempt: assignment.attempt,
-  taskStatus: assignment.task_status,
-  parentTaskId: assignment.parent_task_id,
-});
+): FleetSummaryRow => {
+  // A machine nobody holds waits for a free one: the row is keyed by a sentinel
+  // so it can never collide with a reported row of any real environment.
+  const unassigned = assignment.holder_environment === null;
+  const stale = unassigned || assignment.pickup_failure !== null || missedPickup(assignment, now);
+  const staleReason = unassigned
+    ? "awaiting machine"
+    : assignment.pickup_failure !== null
+      ? assignment.pickup_failure
+      : missedPickup(assignment, now)
+        ? "missed pickup"
+        : undefined;
+  return {
+    environmentId: assignment.holder_environment ?? FleetTasks.AWAITING_MACHINE_HOLDER,
+    repo: assignment.repo,
+    issue: assignment.issue,
+    taskId: assignment.task_id,
+    title: assignment.spec_title ?? assignment.task_id,
+    phase: "working",
+    reason: "awaiting pickup",
+    needsYou: false,
+    lastProgress: "",
+    updatedAt: now,
+    stale,
+    ...(staleReason === undefined ? {} : { staleReason }),
+    revision,
+    attempt: assignment.attempt,
+    taskStatus: assignment.task_status,
+    parentTaskId: assignment.parent_task_id,
+  };
+};
 
 const keyOfAssignment = (assignment: PendingAssignment) =>
-  `${assignment.holder_environment}
+  `${assignment.holder_environment ?? FleetTasks.AWAITING_MACHINE_HOLDER}
 ${assignment.repo}
 ${assignment.issue}
 ${assignment.task_id}
@@ -382,8 +395,8 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
         ON spec.repo = claim.repo AND spec.issue = claim.issue AND spec.task_id = claim.task_id
       WHERE claim.claimed_by = ${FleetTasks.REDISPATCH_HOLDER}
         AND (claim.picked_up = 0 OR claim.task_status IN ('failed', 'interrupted', 'cancelled'))
-        AND (claim.state = 'running' OR claim.task_status = 'cancelled')
-        AND claim.holder_environment IS NOT NULL AND claim.parent_task_id IS NOT NULL
+        AND (claim.state = 'running' OR claim.task_status = 'cancelled' OR claim.holder_environment IS NULL)
+        AND claim.parent_task_id IS NOT NULL
         AND (${key?.repo ?? null} IS NULL OR claim.repo = ${key?.repo ?? null})
         AND (${key?.issue ?? null} IS NULL OR claim.issue = ${key?.issue ?? null})
         AND (${key?.taskId ?? null} IS NULL OR claim.task_id = ${key?.taskId ?? null})
