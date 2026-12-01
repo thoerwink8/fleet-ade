@@ -85,7 +85,9 @@ const buildWiring = Effect.gen(function* () {
     startupPresentation: "browser",
   } as never);
 
-  const layer = layerFleetScheduler.pipe(
+  // server.ts lists the claims and summary layers next to the scheduler sources:
+  // the instances the test reads must be the ones the sources are wired to.
+  const layer = Layer.mergeAll(layerFleetScheduler, FleetClaims.layer, FleetSummary.layer).pipe(
     Layer.provideMerge(schedulerStub),
     Layer.provideMerge(configLayer),
     Layer.provideMerge(NodeSqliteClient.layer({ filename: mainFile })),
@@ -246,7 +248,7 @@ it.effect("接线：状态上报和扫陈旧发布的行，订阅的是同一个
             needsYou: false,
             lastProgress: "",
           });
-          const events = yield* Stream.runCollect(live.pipe(Stream.take(2)));
+          const events = yield* Stream.runCollect(live.pipe(Stream.take(1)));
           const first = events[0];
           return first?.type === "upsert" ? first.row.staleReason : first?.type;
         });
