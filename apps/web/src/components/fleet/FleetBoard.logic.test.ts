@@ -249,8 +249,13 @@ it.each([
   },
   {
     name: "P0 missed pickup",
-    row: subtask({ reason: "awaiting pickup", threadId: undefined }),
-    signals: { pickupExpired: true },
+    row: subtask({
+      reason: "awaiting pickup",
+      threadId: undefined,
+      stale: true,
+      staleReason: "missed pickup",
+    }),
+    signals: {},
     badge: "出错了",
     reason: "甲电脑 没接手",
     board: [redispatch],
@@ -277,7 +282,7 @@ it.each([
   {
     name: "unexpired pickup on a running task",
     row: subtask(),
-    signals: { pickupExpired: true },
+    signals: {},
     badge: "运行中",
     reason: null,
     board: [],
@@ -382,8 +387,8 @@ it.each([
   },
   {
     name: "X diverged",
-    row: subtask({ taskStatus: "interrupted", phase: "done" }),
-    signals: { pickupFailure: "diverged" as const },
+    row: subtask({ taskStatus: "interrupted", phase: "done", staleReason: "diverged" }),
+    signals: {},
     badge: "出错了",
     reason: "分支和远端分叉",
     board: [redispatch],
@@ -391,8 +396,8 @@ it.each([
   },
   {
     name: "X unreadable",
-    row: subtask({ taskStatus: "failed", phase: "done" }),
-    signals: { pickupFailure: "unreadable" as const },
+    row: subtask({ taskStatus: "failed", phase: "done", staleReason: "unreadable" }),
+    signals: {},
     badge: "出错了",
     reason: "读不到远端",
     board: [redispatch],
