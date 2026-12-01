@@ -37,6 +37,7 @@ import * as BotActionGuard from "@t3tools/provider-core/server/BotActionGuard";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import { ACP_SESSION_MODE_OPTION_ID } from "@t3tools/provider-acp/server/sessionConfig";
 import { makeAntigravityAcpRuntime } from "../../provider/acp/AntigravityAcpSupport.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
@@ -151,6 +152,70 @@ const layerSession = Layer.mergeAll(
   ),
 );
 
+describe("Antigravity bot native mode", () => {
+  it.live("keeps asking after a conflicting stored mode selection", () =>
+    Effect.gen(function* () {
+      const link = yield* BotActionGuard.BotActionGuardLink;
+      yield* link.install({
+        check: () => Effect.succeed({ decision: "allow" }),
+        ownership: () => Effect.succeed({ kind: "bot" }),
+      });
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const path = yield* Path.Path;
+      const crypto = yield* SecureRandom.SecureRandom;
+      const mockAgentPath = yield* path.fromFileUrl(
+        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+      );
+      const instanceId = ProviderInstanceId.make("antigravity-bot-mode");
+      let actualMode = "";
+      const adapter = yield* makeAntigravityAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        makeRuntime: (input) =>
+          makeAntigravityAcpRuntime({
+            ...input,
+            childProcessSpawner,
+            spawn: {
+              command: process.execPath,
+              args: [mockAgentPath],
+              cwd: input.cwd,
+              env: { T3_ACP_ANTIGRAVITY: "1" },
+            },
+          }).pipe(
+            Effect.provideService(SecureRandom.SecureRandom, crypto),
+            Effect.map((runtime) => ({
+              ...runtime,
+              setMode: (modeId) =>
+                runtime.setMode(modeId).pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      actualMode = modeId;
+                    }),
+                  ),
+                ),
+            })),
+          ),
+        withProcess: (_stop, task) => task,
+        defaultModel: Effect.undefined,
+      });
+      yield* adapter.openSession({
+        threadId: ThreadId.make("antigravity-bot-mode"),
+        providerSessionId: ProviderSessionId.make("antigravity-bot-mode"),
+        modelSelection: {
+          instanceId,
+          model: "gemini-test-low",
+          options: [{ id: ACP_SESSION_MODE_OPTION_ID, value: "yolo" }],
+        },
+        runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        }),
+      });
+      assert.equal(actualMode, "default");
+    }).pipe(Effect.provide(Layer.mergeAll(layerSession, BotActionGuard.layerLink))),
+  );
+});
 describe("Antigravity bot launch", () => {
   it.effect("selects the asking session mode for a bot thread", () =>
     Effect.gen(function* () {

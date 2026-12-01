@@ -109,7 +109,7 @@ const layerInjectedRuntimeCatalog = Layer.mock(AcpRegistrySupport.AcpRegistryCat
   resolve: () => Effect.die("the runtime is injected"),
 });
 
-const layerTest = Layer.mergeAll(
+const layerBase = Layer.mergeAll(
   NodeServices.layer,
   NodeCrypto.layer,
   IdAllocator.layer,
@@ -118,6 +118,18 @@ const layerTest = Layer.mergeAll(
   layerRegistry,
   ServerSettings.layerTest(),
 );
+const layerPlainGuard = Layer.effect(
+  BotActionGuard.BotActionGuardLink,
+  Effect.gen(function* () {
+    const link = yield* BotActionGuard.BotActionGuardLink;
+    yield* link.install({
+      check: () => Effect.succeed({ decision: "allow" }),
+      ownership: () => Effect.succeed({ kind: "plain" }),
+    });
+    return link;
+  }).pipe(Effect.provide(BotActionGuard.layerLink)),
+);
+const layerTest = Layer.mergeAll(layerBase, layerPlainGuard);
 
 describe("ACP Registry bot launch", () => {
   it.effect("does not start a bot turn for an agent without a verified approval mode", () =>
@@ -149,7 +161,7 @@ describe("ACP Registry bot launch", () => {
       assert.equal(result._tag, "Failure");
       if (result._tag === "Failure")
         assert.include(String(result.failure.cause), "no verified approval mode");
-    }).pipe(Effect.provide(Layer.mergeAll(layerTest, BotActionGuard.layerLink))),
+    }).pipe(Effect.provide(Layer.mergeAll(layerBase, BotActionGuard.layerLink))),
   );
 });
 const REGISTRY_ROOT_SESSION = "registry-session";
