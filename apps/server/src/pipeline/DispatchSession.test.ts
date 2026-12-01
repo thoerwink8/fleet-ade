@@ -240,6 +240,7 @@ describe("fleet lease binding", () => {
         threadId: ThreadId,
         claim: Parameters<FleetSummaryReporter.FleetSummaryReporter["Service"]["trackTask"]>[1],
       ) => Effect.sync(() => tracked.value.push({ threadId, claim })),
+      trackTaskDurable: () => Effect.void,
       trackAdhoc: () => Effect.void,
       reportStatus: () => Effect.succeed("untracked" as const),
       untrack: () => Effect.void,

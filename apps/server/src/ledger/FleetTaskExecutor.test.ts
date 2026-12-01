@@ -1,4 +1,6 @@
 import { expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as FileSystem from "effect/FileSystem";
@@ -82,7 +84,7 @@ const branch = "local/7.subtask-a";
 const rootBranch = "local/7";
 
 interface PickupEvent {
-  readonly kind: "track" | "worktree" | "open";
+  readonly kind: "track" | "trackDurable" | "heartbeat" | "worktree" | "open";
   readonly threadId?: string;
   readonly subtask?: boolean;
   readonly session?: {
@@ -104,11 +106,19 @@ const projectsLayer = Layer.succeed(ProjectService.ProjectService, {
   listPage: () => Effect.succeed({ projects: [project], nextCursor: null }),
 } as unknown as ProjectService.ProjectService["Service"]);
 
-const reporterLayer = (events: Array<PickupEvent>) =>
+const reporterLayer = (events: Array<PickupEvent>, gate?: Deferred.Deferred<void>) =>
   Layer.succeed(FleetSummaryReporter.FleetSummaryReporter, {
     trackTask: (id: ThreadId, _claim: unknown, options?: { readonly subtask?: boolean }) =>
       Effect.sync(() => {
         events.push({ kind: "track", threadId: id, subtask: options?.subtask ?? false });
+      }),
+    trackTaskDurable: (id: ThreadId, _claim: unknown, options?: { readonly subtask?: boolean }) =>
+      Effect.sync(() => {
+        events.push({ kind: "trackDurable", threadId: id, subtask: options?.subtask ?? false });
+      }).pipe(Effect.andThen(gate === undefined ? Effect.void : Deferred.await(gate))),
+    heartbeatNow: () =>
+      Effect.sync(() => {
+        events.push({ kind: "heartbeat" });
       }),
     trackAdhoc: () => Effect.void,
     reportStatus: () => Effect.succeed("untracked" as const),
@@ -164,9 +174,14 @@ const gitLayer = (fake: FakeWorktreeGit, events: Array<PickupEvent>) =>
   } as unknown as GitWorkflowService.GitWorkflowService["Service"]);
 
 // Sqlite is merged into the output so the test body reads rows with the same client.
-const executorLayer = (filename: string, events: Array<PickupEvent>, fake: FakeWorktreeGit) =>
+const executorLayer = (
+  filename: string,
+  events: Array<PickupEvent>,
+  fake: FakeWorktreeGit,
+  gate?: Deferred.Deferred<void>,
+) =>
   FleetTaskExecutor.layer.pipe(
-    Layer.provideMerge(reporterLayer(events)),
+    Layer.provideMerge(reporterLayer(events, gate)),
     Layer.provideMerge(openerLayer(events)),
     Layer.provideMerge(projectsLayer),
     Layer.provideMerge(gitLayer(fake, events)),
@@ -204,9 +219,9 @@ it.effect(
         yield* executor.poll();
 
         const kinds = events.map((event) => event.kind);
-        expect(kinds).toEqual(["track", "worktree", "open"]);
-        expect(events[0]).toMatchObject({ kind: "track", threadId, subtask: true });
-        const opened = events[2]?.session;
+        expect(kinds).toEqual(["trackDurable", "heartbeat", "worktree", "open"]);
+        expect(events[0]).toMatchObject({ kind: "trackDurable", threadId, subtask: true });
+        const opened = events.find((event) => event.kind === "open")?.session;
         expect(opened?.threadId).toBe(threadId);
         expect(opened?.branch).toBe(branch);
         expect(opened?.worktreePath).toBe(`/worktrees/${branch}`);
@@ -221,6 +236,37 @@ it.effect(
         expect(rows[0]).toMatchObject({ phase: "opened", threadId });
       }).pipe(Effect.provide(executorLayer(":memory:", events, fake)));
     }),
+);
+
+it.effect("the worktree is not prepared while the durable registration is still pending", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const events: Array<PickupEvent> = [];
+      const fake = unpushedFixture();
+      const gate = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* FleetTaskPickups.migrate;
+        yield* FleetTaskPickups.record(sql, assignment.coordinator, assignment.value);
+        const executor = yield* FleetTaskExecutor.FleetTaskExecutor;
+        const polling = yield* Effect.forkChild(executor.poll());
+
+        // The registration call has been made but has not returned: no heartbeat,
+        // no worktree, no session while the wait drags on.
+        yield* TestClock.adjust("5 seconds");
+        expect(events.map((event) => event.kind)).toEqual(["trackDurable"]);
+
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(polling);
+        expect(events.map((event) => event.kind)).toEqual([
+          "trackDurable",
+          "heartbeat",
+          "worktree",
+          "open",
+        ]);
+      }).pipe(Effect.provide(executorLayer(":memory:", events, fake, gate)));
+    }),
+  ),
 );
 
 it.effect("a restart picks up an accepted row and opens its session exactly once", () =>

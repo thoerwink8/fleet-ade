@@ -2615,6 +2615,166 @@ it.effect("heartbeatNow waits on the same send lane as the round already in flig
     }),
   ),
 );
+/**
+ * A reporter whose send lane is already held by a first heartbeat: track calls
+ * queue behind it until `releaseFirst` completes.
+ */
+const laneBlockedReporter = Effect.fn("laneBlockedReporter")(function* (memoryName: string) {
+  const filename = `file:${memoryName}?mode=memory&cache=shared`;
+  const firstEntered = yield* Deferred.make<void>();
+  const releaseFirst = yield* Deferred.make<void>();
+  const context = yield* FleetSummaryReporter.layerForTest(filename).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        localReporterDependencies,
+        Scheduler.layer,
+        Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: () => Effect.succeed(null),
+          listActiveShellIndex: () => Effect.succeed([]),
+        }),
+        Layer.mock(PeerMcpClient.PeerMcpClient)({
+          call: (request) =>
+            Effect.gen(function* () {
+              if (request.tool === "fleet_heartbeat") {
+                if ((request.arguments.sequence as number) === 1) {
+                  yield* Deferred.succeed(firstEntered, undefined);
+                  yield* Deferred.await(releaseFirst);
+                }
+                return yield* decodeHeartbeat({
+                  sequence: request.arguments.sequence,
+                  results: [],
+                }).pipe(Effect.orDie);
+              }
+              return yield* decodePeerResult(request.success, {
+                revision: 1,
+                changed: true,
+              }).pipe(Effect.orDie);
+            }),
+        }),
+      ),
+    ),
+    Layer.build,
+  );
+  const sqlContext = yield* NodeSqliteClient.layer({ filename }).pipe(Layer.build);
+  const reporter = Context.get(context, FleetSummaryReporter.FleetSummaryReporter);
+  const sql = Context.get(sqlContext, SqlClient.SqlClient);
+  // Hold the send lane with the sequence-1 heartbeat before any track runs.
+  yield* sql`INSERT INTO fleet_coordinator_terms (fleet_id, term, coordinator_id)
+    VALUES ('fleet', 1, 'coordinator')`.pipe(Effect.orDie);
+  yield* Effect.forkChild(reporter.heartbeatNow());
+  yield* Deferred.await(firstEntered);
+  return { reporter, sql, releaseFirst };
+});
+
+const durableClaim = (attempt: number) => ({
+  fleetId: "coordinator" as never,
+  repo: "example/one",
+  issue: 7,
+  taskId: "subtask-a",
+  attempt,
+  fencing: `fence-${attempt}`,
+});
+
+it.effect("trackTaskDurable does not return until the registration is durable", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("durable-basic");
+      const { reporter, sql, releaseFirst } = yield* laneBlockedReporter("durable-basic");
+      const finished = yield* Ref.make(false);
+      const fiber = yield* Effect.forkChild(
+        reporter
+          .trackTaskDurable(threadId, durableClaim(2), { subtask: true })
+          .pipe(Effect.andThen(Ref.set(finished, true))),
+      );
+      // The registration fiber has run while the lane stays blocked across a
+      // long window: no return, no row.
+      yield* TestClock.adjust("5 seconds");
+      expect(yield* Ref.get(finished)).toBe(false);
+      expect(
+        yield* sql`SELECT thread_id FROM fleet_summary_registrations WHERE thread_id = ${threadId}`,
+      ).toEqual([]);
+
+      yield* Deferred.succeed(releaseFirst, undefined);
+      yield* Fiber.join(fiber);
+      expect(yield* Ref.get(finished)).toBe(true);
+      const rows = yield* sql<{
+        readonly thread_id: string;
+        readonly attempt: number;
+        readonly subtask: number;
+      }>`SELECT thread_id, attempt, subtask FROM fleet_summary_registrations WHERE thread_id = ${threadId}`;
+      expect(rows).toEqual([{ thread_id: threadId, attempt: 2, subtask: 1 }]);
+    }),
+  ),
+);
+
+it.effect("superseded trackTaskDurable callers return together on the final landing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("durable-superseded");
+      const { reporter, sql, releaseFirst } = yield* laneBlockedReporter("durable-superseded");
+      const aSawAttempt = yield* Ref.make<number | null>(null);
+      const bSawAttempt = yield* Ref.make<number | null>(null);
+      const readAttempt =
+        sql`SELECT attempt FROM fleet_summary_registrations WHERE thread_id = ${threadId}`.pipe(
+          Effect.orDie,
+          Effect.map(
+            (rows) => (rows[0] as { readonly attempt: number } | undefined)?.attempt ?? null,
+          ),
+        );
+      // Both tracks pend behind the blocked lane; the second supersedes the first.
+      const fiberA = yield* Effect.forkChild(
+        reporter
+          .trackTaskDurable(threadId, durableClaim(1), { subtask: true })
+          .pipe(
+            Effect.andThen(Effect.flatMap(readAttempt, (attempt) => Ref.set(aSawAttempt, attempt))),
+          ),
+      );
+      yield* TestClock.adjust("1 second");
+      const fiberB = yield* Effect.forkChild(
+        reporter
+          .trackTaskDurable(threadId, durableClaim(2), { subtask: true })
+          .pipe(
+            Effect.andThen(Effect.flatMap(readAttempt, (attempt) => Ref.set(bSawAttempt, attempt))),
+          ),
+      );
+      yield* TestClock.adjust("5 seconds");
+      expect(yield* Ref.get(aSawAttempt)).toBeNull();
+      expect(yield* Ref.get(bSawAttempt)).toBeNull();
+
+      yield* Deferred.succeed(releaseFirst, undefined);
+      yield* Fiber.join(fiberA);
+      yield* Fiber.join(fiberB);
+      // Both waiters were released by the landing of the superseding attempt:
+      // a caller that returned on its own superseded version would read attempt 1.
+      expect(yield* Ref.get(aSawAttempt)).toBe(2);
+      expect(yield* Ref.get(bSawAttempt)).toBe(2);
+    }),
+  ),
+);
+
+it.effect("trackTask still returns before its registration lands", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("fire-and-forget");
+      const { reporter, sql, releaseFirst } = yield* laneBlockedReporter("fire-and-forget");
+      const finished = yield* Ref.make(false);
+      const fiber = yield* Effect.forkChild(
+        reporter
+          .trackTask(threadId, durableClaim(2), { subtask: true })
+          .pipe(Effect.andThen(Ref.set(finished, true))),
+      );
+      yield* TestClock.adjust("1 second");
+      expect(yield* Ref.get(finished)).toBe(true);
+      expect(
+        yield* sql`SELECT thread_id FROM fleet_summary_registrations WHERE thread_id = ${threadId}`,
+      ).toEqual([]);
+
+      yield* Deferred.succeed(releaseFirst, undefined);
+      yield* Fiber.join(fiber);
+    }),
+  ),
+);
 
 it.effect.each(["offline", "timeout"] as const)(
   "subtask expires at the request-based deadline after %s, but root does not",

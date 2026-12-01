@@ -26,6 +26,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -108,6 +109,17 @@ export class FleetSummaryReporter extends Context.Service<
   {
     /** Explicitly bind a local executor thread to a winning claim and report its shell. */
     readonly trackTask: (
+      threadId: ThreadId,
+      claim: Pick<FleetClaim, "fleetId" | "repo" | "issue" | "taskId" | "attempt" | "fencing">,
+      options?: { readonly subtask?: boolean },
+    ) => Effect.Effect<void>;
+    /**
+     * Track like `trackTask`, but return only after the registration is durable:
+     * superseded callers on the same key are released together when the final
+     * landing completes. Never call it while holding the send lane (`report`,
+     * `heartbeatNow`, `reportStatus`): the lane never frees and the wait deadlocks.
+     */
+    readonly trackTaskDurable: (
       threadId: ThreadId,
       claim: Pick<FleetClaim, "fleetId" | "repo" | "issue" | "taskId" | "attempt" | "fencing">,
       options?: { readonly subtask?: boolean },
@@ -212,6 +224,9 @@ const make = Effect.gen(function* () {
       subtask = excluded.subtask, status_reported = excluded.status_reported
   `.pipe(Effect.orDie);
   const pendingTracks = new Map<string, { version: symbol; kind: "task" | "adhoc" }>();
+  // One Deferred per key; every durable caller waits on it, so a superseded
+  // caller is released by the landing of whatever version registers last.
+  const durableWaiters = new Map<string, Deferred.Deferred<void>>();
   const sendLane = yield* Semaphore.make(1);
   const reporterScope = yield* Scope.Scope;
   const deadlines = new Map<string, { readonly entry: TrackedTask; readonly at: number }>();
@@ -652,18 +667,34 @@ const make = Effect.gen(function* () {
 
   const untrack: FleetSummaryReporter["Service"]["untrack"] = (threadId) =>
     Effect.suspend(() => {
+      // A pending registration this deletes can never land, so its durable
+      // waiters would hang forever; cancel them instead.
+      const cancelled: Array<Deferred.Deferred<void>> = [];
       for (const key of pendingTracks.keys())
-        if (key.startsWith(`${threadId}\n`)) pendingTracks.delete(key);
-      return sendLane.withPermits(1)(
-        Effect.gen(function* () {
-          for (const [key, entry] of yield* Ref.get(tracked)) {
-            if (entry.threadId !== threadId) continue;
-            const pending = { ...entry, deleting: true, lost: false };
-            yield* persist(pending);
-            yield* Ref.update(tracked, (current) => new Map(current).set(key, pending));
-            yield* report(key);
+        if (key.startsWith(`${threadId}\n`)) {
+          pendingTracks.delete(key);
+          const waiter = durableWaiters.get(key);
+          if (waiter !== undefined) {
+            durableWaiters.delete(key);
+            cancelled.push(waiter);
           }
-        }),
+        }
+      const interruptWaiters = Effect.forEach(cancelled, (waiter) => Deferred.interrupt(waiter), {
+        discard: true,
+      });
+      return Effect.andThen(
+        interruptWaiters,
+        sendLane.withPermits(1)(
+          Effect.gen(function* () {
+            for (const [key, entry] of yield* Ref.get(tracked)) {
+              if (entry.threadId !== threadId) continue;
+              const pending = { ...entry, deleting: true, lost: false };
+              yield* persist(pending);
+              yield* Ref.update(tracked, (current) => new Map(current).set(key, pending));
+              yield* report(key);
+            }
+          }),
+        ),
       );
     });
 
@@ -750,10 +781,22 @@ const make = Effect.gen(function* () {
               !previous.deleting
                 ? previous
                 : { ...entry, threadId, deleteAdhocFirst: previous?.kind === "adhoc" };
-            if (next !== previous) {
-              yield* persist(next);
-              yield* Ref.update(tracked, (items) => new Map(items).set(key, next));
+            const landed = yield* Effect.exit(
+              Effect.asVoid(
+                Effect.gen(function* () {
+                  if (next !== previous) {
+                    yield* persist(next);
+                    yield* Ref.update(tracked, (items) => new Map(items).set(key, next));
+                  }
+                }),
+              ),
+            );
+            const waiter = durableWaiters.get(key);
+            if (waiter !== undefined) {
+              durableWaiters.delete(key);
+              yield* Deferred.done(waiter, landed);
             }
+            yield* landed;
             if (entry.kind === "task" && entry.coordinator !== selfId) {
               const localKey = keyFor(threadId, selfId);
               const local = (yield* Ref.get(tracked)).get(localKey);
@@ -786,6 +829,36 @@ const make = Effect.gen(function* () {
 
   const trackAdhoc: FleetSummaryReporter["Service"]["trackAdhoc"] = (threadId, coordinator) =>
     track(threadId, { kind: "adhoc", coordinator });
+
+  const trackTaskDurable: FleetSummaryReporter["Service"]["trackTaskDurable"] = Effect.fn(
+    "FleetSummaryReporter.trackTaskDurable",
+  )(function* (
+    threadId: ThreadId,
+    claim: Pick<FleetClaim, "fleetId" | "repo" | "issue" | "taskId" | "attempt" | "fencing">,
+    options?: { readonly subtask?: boolean },
+  ) {
+    const entry = {
+      kind: "task" as const,
+      coordinator: EnvironmentId.make(claim.fleetId),
+      repo: claim.repo,
+      issue: claim.issue,
+      taskId: claim.taskId,
+      attempt: claim.attempt,
+      fencing: claim.fencing,
+      ...(options?.subtask === true ? { subtask: true as const } : {}),
+    };
+    // Registration happens in the forked track fiber; this fiber only waits.
+    const waiter = yield* Effect.sync(() => {
+      const trackKey = keyFor(threadId, entry.coordinator);
+      const existing = durableWaiters.get(trackKey);
+      if (existing !== undefined) return existing;
+      const created = Deferred.makeUnsafe<void>();
+      durableWaiters.set(trackKey, created);
+      return created;
+    });
+    yield* track(threadId, entry);
+    yield* Deferred.await(waiter);
+  });
 
   const reportStatus: FleetSummaryReporter["Service"]["reportStatus"] = Effect.fn(
     "FleetSummaryReporter.reportStatus",
@@ -1111,6 +1184,7 @@ const make = Effect.gen(function* () {
 
   return FleetSummaryReporter.of({
     trackTask,
+    trackTaskDurable,
     trackAdhoc,
     reportStatus,
     untrack,
