@@ -816,6 +816,7 @@ it.effect("子任务经真实 RPC 登记父号、上报状态并被接管 fencin
         attempt: registered.claim!.attempt,
         fencing: registered.claim!.fencing,
         status: "failed" as const,
+        pickupFailure: "diverged" as const,
       };
       const recorded = yield* reportStatus(a.client, report);
       expect(recorded.outcome).toBe("recorded");

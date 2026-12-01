@@ -173,8 +173,6 @@ export type FleetTaskSignals = {
   readonly canOperate?: boolean;
   readonly machineConnected?: boolean;
   readonly stopping?: boolean;
-  readonly pickupExpired?: boolean;
-  readonly pickupFailure?: "diverged" | "unreadable";
   readonly controlResult?: FleetTaskControlSignal;
 };
 export type FleetTaskAction = {
@@ -218,16 +216,16 @@ export function fleetTaskStateText(
     return { badge: "出错了", reason: "等空位，没有能接手的电脑" };
   if (row.taskStatus === "failed" || row.taskStatus === "interrupted") {
     const reason =
-      signals.pickupFailure === "diverged"
+      row.staleReason === "diverged"
         ? "分支和远端分叉"
-        : signals.pickupFailure === "unreadable"
+        : row.staleReason === "unreadable"
           ? "读不到远端"
           : row.attempt === undefined
             ? null
             : `失败了（第 ${row.attempt} 次）`;
     return { badge: "出错了", reason };
   }
-  if (signals.pickupExpired && row.reason === "awaiting pickup")
+  if (row.staleReason === "missed pickup" && row.reason === "awaiting pickup")
     return { badge: "出错了", reason: `${computer} 没接手` };
   if (row.staleReason === "lease lost")
     return { badge: "出错了", reason: `${computer} 已不在处理这一步` };

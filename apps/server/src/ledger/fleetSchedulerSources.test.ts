@@ -6,6 +6,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
@@ -83,7 +85,9 @@ const buildWiring = Effect.gen(function* () {
     startupPresentation: "browser",
   } as never);
 
-  const layer = layerFleetScheduler.pipe(
+  // server.ts lists the claims and summary layers next to the scheduler sources:
+  // the instances the test reads must be the ones the sources are wired to.
+  const layer = Layer.mergeAll(layerFleetScheduler, FleetClaims.layer, FleetSummary.layer).pipe(
     Layer.provideMerge(schedulerStub),
     Layer.provideMerge(configLayer),
     Layer.provideMerge(NodeSqliteClient.layer({ filename: mainFile })),
@@ -216,6 +220,70 @@ it.effect("接线：丢了协调者任期的 tick 清空等机器集合，看板
   ),
 );
 
+it.effect("接线：状态上报和扫陈旧发布的行，订阅的是同一个 FleetSummary 实例", () =>
+  withWiring((harness) =>
+    Effect.gen(function* () {
+      const { claims, redispatch, summary, sql } = harness;
+      yield* claims.claim(caller("machine-a"), claimInput("root", "claim-root"));
+      yield* claims.claim(caller("machine-a"), claimInput("child-a", "claim-child", "root"));
+      yield* claims.heartbeat("machine-b", {
+        sequence: 1,
+        leases: [],
+        accepts: { repos: ["example/one"] },
+      });
+      yield* sql`UPDATE node_claims SET lease_until = '1970-01-01T00:00:00.000Z'
+        WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'`;
+      assert.strictEqual((yield* redispatch.tick).assigned.length, 1);
+      const latest = (
+        live: Effect.Success<ReturnType<typeof summary.subscribe>>,
+        sentinel: string,
+      ) =>
+        Effect.gen(function* () {
+          yield* summary.report("coordinator", {
+            type: "upsert-adhoc",
+            threadId: sentinel,
+            title: sentinel,
+            sessionRun: "running",
+            reason: "working",
+            needsYou: false,
+            lastProgress: "",
+          });
+          const events = yield* Stream.runCollect(live.pipe(Stream.take(1)));
+          const first = events[0];
+          return first?.type === "upsert" ? first.row.staleReason : first?.type;
+        });
+      const revisionNow = Effect.gen(function* () {
+        const pages = yield* Stream.runCollect((yield* summary.subscribe({})).pipe(Stream.take(1)));
+        const page = pages[0];
+        if (page?.type !== "snapshot") throw new Error("Expected snapshot");
+        return page.revision;
+      });
+
+      // The scheduler runs the registered sweep once the assignment's lease is over.
+      const sweepLive = yield* summary.subscribe({ cursor: yield* revisionNow });
+      yield* TestClock.adjust("91 seconds");
+      const sweep = harness.registrations.get("fleet-summary-stale");
+      assert.notStrictEqual(sweep, undefined);
+      if (sweep === undefined) return;
+      yield* sweep;
+      assert.strictEqual(yield* latest(sweepLive, "sentinel-sweep"), "missed pickup");
+
+      // A holder's own failure report travels through the claims service.
+      const reportLive = yield* summary.subscribe({ cursor: yield* revisionNow });
+      const failed = yield* claims.reportStatus(caller("machine-b"), {
+        repo: "example/one",
+        issue: 7,
+        taskId: "child-a",
+        attempt: 2,
+        fencing: "2",
+        status: "failed",
+        pickupFailure: "diverged",
+      });
+      assert.strictEqual(failed.outcome, "recorded");
+      assert.strictEqual(yield* latest(reportLive, "sentinel-report"), "diverged");
+    }),
+  ),
+);
 it.effect("落库：机群表建在 ledger.sqlite，主状态库一张都没有", () =>
   withWiring((harness) =>
     Effect.gen(function* () {

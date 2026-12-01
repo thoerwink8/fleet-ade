@@ -24,6 +24,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as FleetSummary from "./FleetSummary.ts";
 import * as FleetTasks from "./FleetTasks.ts";
 import * as NodeClaims from "./nodeClaims.ts";
 import * as NodeReads from "./nodeReads.ts";
@@ -108,6 +109,7 @@ export class FleetClaims extends Context.Service<
 const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
   const sql = yield* SqlClient.SqlClient;
   const terms = yield* CoordinatorTerm.CoordinatorTerm;
+  const summary = yield* FleetSummary.FleetSummary;
   const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const fleetId = yield* environment.getEnvironmentId;
   yield* NodeReads.migrate;
@@ -279,7 +281,7 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
               claim_idempotency_key = excluded.claim_idempotency_key,
               renew_idempotency_key = NULL, renew_lease_until = NULL, release_idempotency_key = NULL,
               parent_task_id = COALESCE(node_claims.parent_task_id, excluded.parent_task_id),
-              task_status = 'working'
+              task_status = 'working', pickup_failure = NULL
           `;
           return {
             outcome: "claimed" as const,
@@ -392,41 +394,48 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
   ) {
     const repo = yield* canonicalRepo(input.repo);
     const key = { ...input, repo };
-    return yield* sql
-      .withTransaction(
-        Effect.gen(function* () {
-          yield* requireCoordinator;
-          const current = (yield* read(key))[0];
-          const matches =
-            current !== undefined &&
-            sameEnvironment(current, caller) &&
-            current.attempt === input.attempt &&
-            current.fencing === input.fencing;
-          if (!matches || current.state !== "running") {
-            return { outcome: "stale" as const, claim: null };
-          }
-          // Status is the holder's per-attempt fact; expiry alone must not lose
-          // a completion that raced the takeover decision, fencing does. Completed
-          // and cancelled are terminal: a late report must not reopen the attempt
-          // for redispatch; identical retries record, failed stays correctable.
-          if (
-            (current.task_status === "completed" || current.task_status === "cancelled") &&
-            current.task_status !== input.status
-          ) {
-            return { outcome: "stale" as const, claim: null };
-          }
-          yield* sql`
-            UPDATE node_claims SET task_status = ${input.status}
+    // The status can change the synthesized row of an unreported assignment, so
+    // the write and its announcement share one lock and one transaction.
+    return yield* summary
+      .withPublishLock(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* requireCoordinator;
+            const current = (yield* read(key))[0];
+            const matches =
+              current !== undefined &&
+              sameEnvironment(current, caller) &&
+              current.attempt === input.attempt &&
+              current.fencing === input.fencing;
+            if (!matches || current.state !== "running") {
+              return { outcome: "stale" as const, claim: null };
+            }
+            // Status is the holder's per-attempt fact; expiry alone must not lose
+            // a completion that raced the takeover decision, fencing does. Completed
+            // and cancelled are terminal: a late report must not reopen the attempt
+            // for redispatch; identical retries record, failed stays correctable.
+            if (
+              (current.task_status === "completed" || current.task_status === "cancelled") &&
+              current.task_status !== input.status
+            ) {
+              return { outcome: "stale" as const, claim: null };
+            }
+            yield* sql`
+            UPDATE node_claims SET task_status = ${input.status}, pickup_failure = ${input.pickupFailure ?? null}
             WHERE repo = ${repo} AND issue = ${input.issue} AND task_id = ${input.taskId}
               AND attempt = ${input.attempt} AND fencing = ${input.fencing} AND state = 'running'
               AND ((holder_environment = claimed_by AND claimed_by = ${caller.sessionId})
                 OR (holder_environment != claimed_by AND holder_environment = ${caller.environmentId}))
           `;
-          return {
-            outcome: "recorded" as const,
-            claim: toClaim({ ...current, task_status: input.status }),
-          };
-        }),
+            yield* summary
+              .announceAssignedRow(sql, { repo, issue: input.issue, taskId: input.taskId })
+              .pipe(Effect.mapError(asFleetClaimsError));
+            return {
+              outcome: "recorded" as const,
+              claim: toClaim({ ...current, task_status: input.status }),
+            };
+          }),
+        ),
       )
       .pipe(Effect.mapError(asFleetClaimsError));
   });
@@ -601,12 +610,22 @@ const make = Effect.fn("FleetClaims.make")(function* (leaseTtlMs: number) {
   });
 });
 
-/** Same service on the caller's ambient SqlClient: one connection per ledger. */
-export const layerShared = Layer.effect(FleetClaims, make(FLEET_LEASE_TTL_MS)).pipe(
+/**
+ * The claims service announces status changes through the summary, so both
+ * services must be the one instance the board subscribes to: a second summary
+ * would publish on a hub nobody listens to.
+ */
+const layerBase = Layer.effect(FleetClaims, make(FLEET_LEASE_TTL_MS)).pipe(
   Layer.provideMerge(CoordinatorTerm.layer),
 );
 
-export const layer = layerShared.pipe(Layer.provide(LedgerDb.layer));
+/** Same service on the caller's ambient SqlClient: one connection per ledger. */
+export const layerShared = layerBase.pipe(Layer.provideMerge(FleetSummary.layerShared()));
+
+export const layer = layerBase.pipe(
+  Layer.provide(LedgerDb.layer),
+  Layer.provideMerge(FleetSummary.layer),
+);
 
 export const layerForTest = (
   filename = ":memory:",
@@ -615,6 +634,7 @@ export const layerForTest = (
 ) =>
   Layer.effect(FleetClaims, make(leaseTtlMs)).pipe(
     Layer.provideMerge(CoordinatorTerm.layer),
+    Layer.provideMerge(FleetSummary.layerShared()),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
         getEnvironmentId: Effect.succeed(EnvironmentId.make(fleetId)),

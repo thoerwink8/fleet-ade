@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import { FleetTaskControlResult } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -255,6 +256,133 @@ it.effect("重派成功后订阅方收到合成行，和随后快照里的那一
       assert.deepStrictEqual(change.row, synthesized);
     }).pipe(Effect.provide(ledgerLayer)),
   ),
+);
+
+it.effect(
+  "cross-machine redispatch tombstones the live synthesized row of the skipped holder",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* seed;
+        const sql = yield* SqlClient.SqlClient;
+        yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+        const control = yield* FleetTaskControl.FleetTaskControl;
+        const summary = yield* FleetSummary.FleetSummary;
+        assert.strictEqual(
+          (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+          "done",
+        );
+        yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+        yield* sql`DELETE FROM fleet_environment_heartbeats WHERE environment_id = 'machine-b'`;
+        yield* sql`INSERT INTO fleet_environment_heartbeats (environment_id, last_seen, accepts_json)
+        VALUES ('machine-c', ${DateTime.formatIso(DateTime.makeUnsafe(0))}, '{"repos":["example/one"]}')`;
+        const before = yield* snapshotRevision(summary);
+        const live = yield* summary.subscribe({ cursor: before });
+        assert.strictEqual(
+          (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+          "done",
+        );
+        yield* summary.report("machine-c", unblock);
+        const events = yield* Stream.runCollect(live.pipe(Stream.take(2)));
+        const tombstone = events.find((event) => event.type === "tombstone");
+        assert(
+          tombstone?.type === "tombstone",
+          "the skipped holder's synthesized row must be tombstoned",
+        );
+        assert.strictEqual(tombstone.key.environmentId, "machine-b");
+        assert.strictEqual(tombstone.key.taskId, "child");
+      }).pipe(Effect.provide(ledgerLayer)),
+    ),
+);
+
+it.effect("redispatching a row that was never an unpicked assignment tombstones nothing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* seed;
+      yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+      const control = yield* FleetTaskControl.FleetTaskControl;
+      const summary = yield* FleetSummary.FleetSummary;
+      const live = yield* summary.subscribe({ cursor: yield* snapshotRevision(summary) });
+      assert.strictEqual(
+        (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+        "done",
+      );
+      yield* summary.report("machine-b", unblock);
+      const events = yield* Stream.runCollect(live.pipe(Stream.take(2)));
+      assert.deepStrictEqual(
+        events.map((event) => event.type),
+        ["upsert", "upsert"],
+      );
+    }).pipe(Effect.provide(ledgerLayer)),
+  ),
+);
+
+it.effect("redispatching an assignment the holder already picked up tombstones nothing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* seed;
+      const sql = yield* SqlClient.SqlClient;
+      yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+      const control = yield* FleetTaskControl.FleetTaskControl;
+      const summary = yield* FleetSummary.FleetSummary;
+      assert.strictEqual(
+        (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+        "done",
+      );
+      // machine-b picked the assignment up, then went quiet; machine-c is online.
+      yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z', picked_up = 1");
+      yield* sql`DELETE FROM fleet_environment_heartbeats WHERE environment_id = 'machine-b'`;
+      yield* sql`INSERT INTO fleet_environment_heartbeats (environment_id, last_seen, accepts_json)
+        VALUES ('machine-c', ${DateTime.formatIso(DateTime.makeUnsafe(0))}, '{"repos":["example/one"]}')`;
+      const live = yield* summary.subscribe({ cursor: yield* snapshotRevision(summary) });
+      assert.strictEqual(
+        (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+        "done",
+      );
+      yield* summary.report("machine-c", unblock);
+      const events = yield* Stream.runCollect(live.pipe(Stream.take(2)));
+      assert.deepStrictEqual(
+        events.map((event) => event.type),
+        ["upsert", "upsert"],
+      );
+    }).pipe(Effect.provide(ledgerLayer)),
+  ),
+);
+
+it.effect.each(["failed", "interrupted"] as const)(
+  "redispatching an assignment that was picked up and then %s tombstones the old row",
+  (status) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* seed;
+        const sql = yield* SqlClient.SqlClient;
+        yield* setRow("child", "lease_until = '1970-01-01T00:00:00.000Z'");
+        const control = yield* FleetTaskControl.FleetTaskControl;
+        const summary = yield* FleetSummary.FleetSummary;
+        assert.strictEqual(
+          (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+          "done",
+        );
+        yield* setRow(
+          "child",
+          `lease_until = '1970-01-01T00:00:00.000Z', picked_up = 1, task_status = '${status}', pickup_failure = 'diverged'`,
+        );
+        yield* sql`DELETE FROM fleet_environment_heartbeats WHERE environment_id = 'machine-b'`;
+        yield* sql`INSERT INTO fleet_environment_heartbeats (environment_id, last_seen, accepts_json)
+        VALUES ('machine-c', ${DateTime.formatIso(DateTime.makeUnsafe(0))}, '{"repos":["example/one"]}')`;
+        const live = yield* summary.subscribe({ cursor: yield* snapshotRevision(summary) });
+        assert.strictEqual(
+          (yield* control.redispatch(key("child", yield* attemptOf("child")))).outcome,
+          "done",
+        );
+        yield* summary.report("machine-c", unblock);
+        const events = yield* Stream.runCollect(live.pipe(Stream.take(3)));
+        const tombstone = events.find((event) => event.type === "tombstone");
+        assert(tombstone?.type === "tombstone", "the failed row of the old holder must go");
+        assert.strictEqual(tombstone.key.environmentId, "machine-b");
+        assert.strictEqual(tombstone.key.taskId, "child");
+      }).pipe(Effect.provide(ledgerLayer)),
+    ),
 );
 
 it.effect("重派被拒时不记变更：revision 不前进，订阅方收不到合成行", () =>

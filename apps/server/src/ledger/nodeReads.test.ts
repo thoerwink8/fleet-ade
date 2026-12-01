@@ -606,6 +606,39 @@ it.effect(
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
+it.effect("旧库升级补 pickup_failure，原有行保留且读作没有原因，补完能写能读", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // The shape main shipped before pickup_failure: columns up to picked_up.
+    yield* sql`
+      CREATE TABLE node_claims (
+        fleet_id TEXT NOT NULL, repo TEXT NOT NULL, issue INTEGER NOT NULL, task_id TEXT NOT NULL,
+        claimed_by TEXT NOT NULL, holder_environment TEXT, lease_until TEXT NOT NULL,
+        executor TEXT, state TEXT NOT NULL DEFAULT 'running', fencing TEXT,
+        attempt INTEGER NOT NULL, claim_idempotency_key TEXT, renew_idempotency_key TEXT,
+        renew_lease_until TEXT, release_idempotency_key TEXT, parent_task_id TEXT,
+        task_status TEXT NOT NULL DEFAULT 'working', picked_up INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (repo, issue, task_id)
+      )
+    `;
+    yield* sql`
+      INSERT INTO node_claims (fleet_id, repo, issue, task_id, claimed_by, holder_environment,
+        lease_until, executor, state, fencing, attempt, parent_task_id, task_status)
+      VALUES ('coordinator', 'example/one', 7, 'child', 'redispatch', 'machine-b',
+        '2999-01-01T00:00:00.000Z', 'fleet', 'running', '2', 2, 'root', 'working')
+    `;
+    yield* NodeReads.migrate;
+    yield* NodeReads.migrate;
+    expect(yield* sql`SELECT task_id, attempt, pickup_failure FROM node_claims`).toEqual([
+      { task_id: "child", attempt: 2, pickup_failure: null },
+    ]);
+    yield* sql`UPDATE node_claims SET pickup_failure = 'unreadable' WHERE task_id = 'child'`;
+    expect(yield* sql`SELECT pickup_failure FROM node_claims`).toEqual([
+      { pickup_failure: "unreadable" },
+    ]);
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
 it.effect("迁移恢复遗留 before_fleet 表里的行并清理备份表", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
