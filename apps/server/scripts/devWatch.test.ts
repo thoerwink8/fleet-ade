@@ -50,7 +50,7 @@ function makeFixture(): Fixture {
       `const counter = ${JSON.stringify(NodePath.join(root, "starts.txt"))};`,
       'const n = (fs.existsSync(counter) ? Number(fs.readFileSync(counter, "utf8")) : 0) + 1;',
       "fs.writeFileSync(counter, String(n));",
-      "console.log(`child-start ${n} ${JSON.stringify(process.execArgv)}`);",
+      "console.log(`child-start ${n} watch-report=${process.env.WATCH_REPORT_DEPENDENCIES ?? 'none'}`);",
       'process.stdin.on("end", () => process.exit(0));',
       "process.stdin.resume();",
     ].join("\n"),
@@ -121,6 +121,14 @@ async function withDevWatch(
   }
 }
 
+// Only Windows reports an access-time change of a directory itself; the inotify-based watcher
+// on Linux rescans a directory on such events without emitting one.
+function directoryTouches(fixture: Fixture): ReadonlyArray<string> {
+  return HostProcess.Platform.defaultValue() === "win32"
+    ? [NodePath.join(fixture.root, "packages", "p")]
+    : [];
+}
+
 function touchAccessOnly(path: string): void {
   NodeFS.utimesSync(path, ACCESSED, NodeFS.statSync(path).mtime);
 }
@@ -134,18 +142,9 @@ describe("dev watch", () => {
 
   it("starts the server the way this platform's default mode says", async () => {
     await withDevWatch([], async ({ waitFor }) => {
-      const started = await waitFor("child-start 1");
-      const execArgv = JSON.parse(started.slice("child-start 1 ".length)) as Array<string>;
-      if (HostProcess.Platform.defaultValue() !== "win32") {
-        expect(execArgv).toEqual([
-          "--watch",
-          "--watch-path=src",
-          "--watch-path=../../packages",
-          "--watch-path=package.json",
-        ]);
-      } else {
-        expect(execArgv).toEqual([]);
-      }
+      // node --watch tells its child so through this variable; the filtering watcher does not.
+      const expected = HostProcess.Platform.defaultValue() === "win32" ? "none" : "1";
+      await waitFor(`child-start 1 watch-report=${expected}`);
     });
   });
 
@@ -165,7 +164,7 @@ describe("dev watch", () => {
       for (const path of [
         fixture.path("src", "a.txt"),
         NodePath.join(fixture.root, "packages", "p", "x.txt"),
-        NodePath.join(fixture.root, "packages", "p"),
+        ...directoryTouches(fixture),
         fixture.path("package.json"),
       ]) {
         touchAccessOnly(path);
@@ -249,6 +248,8 @@ describe("dev watch", () => {
       await waitFor("child-start 1");
       NodeFS.writeFileSync(fixture.path("src", "a.txt"), "two!");
       await waitFor("child-start 2");
+      NodeFS.writeFileSync(NodePath.join(fixture.root, "packages", "p", "x.txt"), "two!");
+      await waitFor("child-start 3");
     });
   });
 });
