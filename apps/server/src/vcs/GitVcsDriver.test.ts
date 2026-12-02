@@ -49,6 +49,13 @@ const layerGitCaptureContract = Layer.merge(
   ProcessRunner.layer.pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it("normalizes Windows object-store paths for rollback matching", () => {
+  assert.strictEqual(
+    GitVcsDriver.normalizeObjectStoreRelativePath("ab\\01234567890123456789012345678901234567"),
+    "ab/01234567890123456789012345678901234567",
+  );
+});
+
 const runGit = (cwd: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const driver = yield* GitVcsDriver.GitVcsDriver;
