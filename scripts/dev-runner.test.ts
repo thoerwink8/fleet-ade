@@ -88,8 +88,14 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         } as const;
         const web = yield* createDevRunnerEnv({ ...input, mode: "dev" });
         const desktop = yield* createDevRunnerEnv({ ...input, mode: "dev:desktop" });
-        assert.equal(web.VITE_T3_UI_AUTO_ALLOW, "1");
-        assert.equal(desktop.VITE_T3_UI_AUTO_ALLOW, "1");
+        assert.isUndefined(web.VITE_T3_UI_AUTO_ALLOW);
+        assert.isUndefined(desktop.VITE_T3_UI_AUTO_ALLOW);
+        const optedIn = yield* createDevRunnerEnv({
+          ...input,
+          mode: "dev",
+          baseEnv: { VITE_T3_UI_AUTO_ALLOW: "1" },
+        });
+        assert.equal(optedIn.VITE_T3_UI_AUTO_ALLOW, "1");
 
         assert.equal(web.T3CODE_DEV_AUTH_TOKEN, input.baseEnv.T3CODE_DEV_AUTH_TOKEN);
         assert.equal(desktop.T3CODE_DEV_AUTH_TOKEN, undefined);
@@ -636,6 +642,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           const { env, vpArgs, tailscaleCalls } = yield* shareSpawned({});
           assert.include(vpArgs, "dev");
           assert.notInclude(vpArgs, "dev:built");
+          assert.isUndefined(env?.VITE_T3_UI_AUTO_ALLOW);
           assert.equal(env?.T3CODE_BUNDLED_DEV, "1");
           const serve = tailscaleCalls.find((args) => args.includes("--bg"));
           assert.equal(serve?.at(-1), `http://localhost:${env?.PORT}`);
