@@ -300,9 +300,19 @@ it.effect("the same action held twice keeps one pending record and one id", () =
     const guard = yield* BotActionGuardTag.BotActionGuard;
     const { threadId, botId } = yield* startBot("dedupe");
     const child = yield* startChildOf(threadId, "dedupe-child");
-    const first = yield* guard.check({ threadId, action: FORCE_PUSH });
+    const [first, fromChild] = yield* Effect.all(
+      [
+        guard.check({ threadId, action: FORCE_PUSH }),
+        guard.check({ threadId: child, action: FORCE_PUSH }),
+      ],
+      { concurrency: 2 },
+    );
     const again = yield* guard.check({ threadId, action: FORCE_PUSH });
-    const fromChild = yield* guard.check({ threadId: child, action: FORCE_PUSH });
+    const sql = yield* SqlClient.SqlClient;
+    const events = yield* sql<{ total: number }>`
+      SELECT COUNT(*) AS total FROM orchestration_events WHERE event_type = 'bot.action-held'
+    `;
+    assert.equal(events[0]?.total, 1);
     const other = yield* guard.check({ threadId, action: RESET_HARD });
     assert.equal(heldIdOf(again), heldIdOf(first));
     assert.equal(heldIdOf(fromChild), heldIdOf(first));
