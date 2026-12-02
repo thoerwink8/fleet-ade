@@ -549,6 +549,7 @@ export const WS_METHODS = {
   subscribeWorktreeSetup: "subscribeWorktreeSetup",
   worktreeSetupCancel: "worktreeSetup.cancel",
   subscribeTerminalMetadata: "subscribeTerminalMetadata",
+  windowControlScreenshot: "windowControl.screenshot",
   windowControlSubscribe: "windowControl.subscribe",
   windowControlConsent: "windowControl.consent",
   windowControlRespond: "windowControl.respond",
@@ -1794,8 +1795,16 @@ const WsSubscribeTerminalMetadataRpc = Rpc.make(WS_METHODS.subscribeTerminalMeta
   stream: true,
 });
 
+const WindowControlScreenshotRpc = Rpc.make(WS_METHODS.windowControlScreenshot, {
+  payload: Schema.Struct({ client: Schema.optionalKey(Schema.String.check(Schema.isUUID())) }),
+  success: WindowControlResult,
+  error: Schema.Union([Schema.String, EnvironmentAuthorizationError]),
+});
 const WindowControlSubscribeRpc = Rpc.make(WS_METHODS.windowControlSubscribe, {
-  payload: Schema.Struct({ allowed: Schema.Boolean }),
+  payload: Schema.Struct({
+    allowed: Schema.Boolean,
+    canCapture: Schema.optionalKey(Schema.Boolean),
+  }),
   success: Schema.Union([Schema.Literal("ready"), WindowControlRequest]),
   error: Schema.Union([Schema.String, EnvironmentAuthorizationError]),
   stream: true,
@@ -2095,6 +2104,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsTerminalClearRpc,
   WsTerminalCloseRpc,
   WsSubscribeTerminalMetadataRpc,
+  WindowControlScreenshotRpc,
   WindowControlSubscribeRpc,
   WindowControlConsentRpc,
   WindowControlRespondRpc,

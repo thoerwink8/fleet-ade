@@ -1,4 +1,4 @@
-import { AuthUiReadScope, AuthUiOperateScope } from "./auth.ts";
+import { AuthUiCaptureScope, AuthUiReadScope, AuthUiOperateScope } from "./auth.ts";
 import * as Schema from "effect/Schema";
 
 export const UiCommandId = Schema.Literals([
@@ -15,6 +15,7 @@ export const UiSettingsSection = Schema.Literals([
   "diagnostics",
 ]);
 export const uiControlScopes = {
+  screenshot: AuthUiCaptureScope,
   clients: AuthUiReadScope,
   list: AuthUiReadScope,
   state: AuthUiReadScope,
@@ -22,6 +23,7 @@ export const uiControlScopes = {
 } as const;
 
 export const WindowControlOperation = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("screenshot") }),
   Schema.Struct({ kind: Schema.Literal("state") }),
   Schema.Struct({ kind: Schema.Literal("list") }),
   Schema.Struct({
@@ -43,6 +45,11 @@ export const WindowControlRequest = Schema.Struct({
 });
 
 export const WindowControlResult = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("unsupported") }),
+  Schema.Struct({
+    kind: Schema.Literal("screenshot"),
+    png: Schema.String.check(Schema.isMaxLength(16 * 1024 * 1024)),
+  }),
   Schema.Struct({ kind: Schema.Literal("unavailable") }),
   Schema.Struct({ kind: Schema.Literal("run") }),
   Schema.Struct({

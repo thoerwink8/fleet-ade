@@ -478,6 +478,7 @@ export const DesktopMediaReadSchema = Schema.Struct({
 export type DesktopMediaRead = typeof DesktopMediaReadSchema.Type;
 
 export interface DesktopBridge {
+  capturePage?(): Promise<string | null>;
   getAppBranding: () => DesktopAppBranding | null;
   getPathForFile: (file: File) => string;
   getClientPlatform: () => string;
