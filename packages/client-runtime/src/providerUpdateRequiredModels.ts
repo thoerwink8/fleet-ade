@@ -3,12 +3,13 @@ import { compareSemverVersions } from "@t3tools/shared/semver";
 
 const RUNTIME_NAMES: Partial<Record<string, string>> = {
   claudeAgent: "Claude Code",
-  codex: "the Codex CLI",
+  codex: "Codex",
 };
 
 function formatModelList(names: ReadonlyArray<string>): string {
-  if (names.length <= 2) return names.join(" and ");
-  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length === 2) return `${names[0]} 和 ${names[1]}`;
+  return `${names.slice(0, -1).join("、")} 和 ${names[names.length - 1]}`;
 }
 
 export function formatProviderUpdateRequiredNotice(

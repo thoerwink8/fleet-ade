@@ -4,7 +4,11 @@ import {
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
 import type { ProviderOptionDescriptor, RuntimeMode } from "@t3tools/contracts";
-import { getProviderOptionCurrentLabel } from "@t3tools/shared/model";
+import {
+  displayProviderDescriptorLabel,
+  displayProviderOptionLabel,
+  getProviderOptionCurrentLabel,
+} from "@t3tools/shared/model";
 import { CheckIcon, ChevronRightIcon, ChevronUpIcon, WorkflowIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, use, useRef, useState } from "react";
 
@@ -275,7 +279,11 @@ function EffortRows(props: { control: ColumnControl; traits: TraitsSelection; lo
   const { descriptor } = control;
   if (control.kind === "boolean") {
     return (
-      <div role="radiogroup" aria-label={descriptor.label} className="flex flex-col gap-0.5">
+      <div
+        role="radiogroup"
+        aria-label={displayProviderDescriptorLabel(descriptor)}
+        className="flex flex-col gap-0.5"
+      >
         {([true, false] as const).map((value) => (
           <ColumnRow
             key={String(value)}
@@ -294,7 +302,11 @@ function EffortRows(props: { control: ColumnControl; traits: TraitsSelection; lo
   // An "Ultrathink:" prefix selects a level the column does not offer.
   const shown = choices.some((option) => option.id === value);
   return (
-    <div role="radiogroup" aria-label={descriptor.label} className="flex flex-col gap-0.5">
+    <div
+      role="radiogroup"
+      aria-label={displayProviderDescriptorLabel(descriptor)}
+      className="flex flex-col gap-0.5"
+    >
       {locked ? (
         <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">
           {ULTRATHINK_IN_BODY_NOTE}
@@ -303,7 +315,7 @@ function EffortRows(props: { control: ColumnControl; traits: TraitsSelection; lo
       {choices.map((option, index) => (
         <ColumnRow
           key={option.id}
-          label={option.label}
+          label={displayProviderOptionLabel(descriptor, option)}
           selected={option.id === value}
           tabStop={shown ? option.id === value : index === 0}
           description={option.description}
@@ -343,7 +355,8 @@ function OptionMenuRow(props: {
   const popupRef = useRef<HTMLDivElement>(null);
   const choices = selectableProviderOptionChoices(descriptor);
   const value = traits.selectValue(descriptor);
-  const current = choices.find((choice) => choice.id === value)?.label ?? "";
+  const currentOption = choices.find((choice) => choice.id === value);
+  const current = currentOption ? displayProviderOptionLabel(descriptor, currentOption) : "";
   return (
     <Menu
       open={open}
@@ -366,7 +379,7 @@ function OptionMenuRow(props: {
             type="button"
             data-effort-row
             tabIndex={props.tabStop ? 0 : -1}
-            aria-label={`${descriptor.label}: ${current}`}
+            aria-label={`${displayProviderDescriptorLabel(descriptor)}: ${current}`}
             className={cn(OPTION_ROW, "data-popup-open:bg-foreground/[0.09]")}
             onKeyDown={(event) => {
               if (event.key !== "ArrowRight") return;
@@ -377,7 +390,7 @@ function OptionMenuRow(props: {
           />
         }
       >
-        <OptionRowText label={descriptor.label} value={current} />
+        <OptionRowText label={displayProviderDescriptorLabel(descriptor)} value={current} />
         <ChevronRightIcon
           aria-hidden="true"
           className="-me-1 size-3.5 shrink-0 text-muted-foreground"
@@ -401,7 +414,7 @@ function OptionMenuRow(props: {
         }}
       >
         <MenuRadioGroup
-          aria-label={descriptor.label}
+          aria-label={displayProviderDescriptorLabel(descriptor)}
           value={value}
           onValueChange={(next: string) => {
             if (next !== value) traits.changeSelect(descriptor, next);
@@ -411,7 +424,7 @@ function OptionMenuRow(props: {
             <MenuRadioItem key={choice.id} value={choice.id} closeOnClick>
               <span className="flex items-center gap-3">
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{choice.label}</span>
+                  <span className="truncate">{displayProviderOptionLabel(descriptor, choice)}</span>
                   {choice.description ? (
                     <span className="line-clamp-2 text-muted-foreground text-xs">
                       {choice.description}
@@ -441,12 +454,15 @@ function OptionSwitchRow(props: {
   const checked = descriptor.currentValue === true;
   return (
     <label className={cn(OPTION_ROW, "has-focus-visible:bg-foreground/[0.09]")}>
-      <OptionRowText label={descriptor.label} value={checked ? "开" : "关"} />
+      <OptionRowText
+        label={displayProviderDescriptorLabel(descriptor)}
+        value={checked ? "开" : "关"}
+      />
       <Switch
         size="sm"
         checked={checked}
         onCheckedChange={(next) => traits.changeBoolean(descriptor.id, next)}
-        aria-label={descriptor.label}
+        aria-label={displayProviderDescriptorLabel(descriptor)}
         data-effort-row
         tabIndex={props.tabStop ? 0 : -1}
       />
@@ -476,7 +492,11 @@ export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | nul
       <div className="shrink-0 px-3 pt-2.5">
         <div className="flex h-8.25 -translate-y-px items-center gap-2 border-b border-border/70 pb-1.5 text-row">
           <span className="text-muted-foreground">
-            {controls?.effort?.descriptor.label ?? (controls?.others.length ? "选项" : "推理强度")}
+            {controls?.effort
+              ? displayProviderDescriptorLabel(controls.effort.descriptor)
+              : controls?.others.length
+                ? "选项"
+                : "推理强度"}
           </span>
           <span className="ms-auto min-w-0 truncate text-muted-foreground text-meta">
             {picker.modelLabel}
@@ -547,7 +567,7 @@ function SpeedControl(props: { traits: TraitsSelectionInput }) {
             <SpeedSegment
               key={option.id}
               checked={option.id === traits.selectValue(speedSelect)}
-              label={option.label}
+              label={displayProviderOptionLabel(speedSelect, option)}
               description={option.description}
               onPick={() => traits.changeSelect(speedSelect, option.id)}
             />

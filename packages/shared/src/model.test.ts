@@ -7,6 +7,9 @@ import {
   buildProviderOptionSelectionsFromDescriptors,
   createModelCapabilities,
   createModelSelection,
+  displayProviderDescriptorLabel,
+  displayProviderOptionLabel,
+  displayReasoningEffortValue,
   getProviderOptionCurrentLabel,
   getProviderOptionDescriptors,
   readCustomModelEntries,
@@ -226,6 +229,60 @@ describe("provider-reported option display", () => {
     { ...selection, options: [{ id: "variant", value: "none" }] },
   ])("ignores reports after changing the model, instance, or option: %j", (selected) => {
     expect(getProviderOptionCurrentLabel(descriptor, selected, reported)).toBe("未知");
+  });
+});
+
+describe("reasoning effort display", () => {
+  const effort = {
+    id: "effort",
+    label: "Reasoning",
+    type: "select" as const,
+    options: [
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High Effort" },
+      { id: "xhigh", label: "超高" },
+      { id: "max", label: "Max (capped to High)" },
+      { id: "custom", label: "极高" },
+    ],
+  };
+
+  it("shows catalog effort words in Chinese and leaves custom labels", () => {
+    expect(displayProviderDescriptorLabel(effort)).toBe("推理");
+    expect(displayProviderDescriptorLabel({ ...effort, label: "正在思考" })).toBe("正在思考");
+    expect(displayProviderDescriptorLabel({ id: "thinking", label: "Thinking" })).toBe("Thinking");
+    expect(getProviderOptionCurrentLabel({ ...effort, currentValue: "low" })).toBe("低");
+    expect(getProviderOptionCurrentLabel({ ...effort, currentValue: "high" })).toBe("高");
+    expect(getProviderOptionCurrentLabel({ ...effort, currentValue: "xhigh" })).toBe("超高");
+    expect(getProviderOptionCurrentLabel({ ...effort, currentValue: "max" })).toBe(
+      "最大（上限 高）",
+    );
+    expect(getProviderOptionCurrentLabel({ ...effort, currentValue: "custom" })).toBe("极高");
+    expect(displayProviderOptionLabel({ id: "mode" }, { id: "high", label: "High" })).toBe("High");
+    expect(displayProviderOptionLabel(effort, { id: "named", label: "High" })).toBe("High");
+  });
+
+  it("takes the reasoning role as a tier even when the id is not a known one", () => {
+    const depth = { id: "depth", role: "reasoning" as const };
+    expect(displayProviderOptionLabel(depth, { id: "high", label: "High" })).toBe("高");
+    expect(displayProviderOptionLabel({ id: "depth" }, { id: "high", label: "High" })).toBe("High");
+  });
+
+  it("renames only a reasoning descriptor titled Reasoning", () => {
+    expect(displayProviderDescriptorLabel({ id: "mode", label: "Reasoning" })).toBe("Reasoning");
+    expect(
+      displayProviderDescriptorLabel({ id: "depth", label: "Reasoning", role: "reasoning" }),
+    ).toBe("推理");
+  });
+
+  it.each([
+    ["effort", "high", "高"],
+    ["reasoningEffort", "xhigh", "超高"],
+    ["thought_level", "low", "低"],
+    ["effort", "minimal", "minimal"],
+    ["variant", "high", "high"],
+  ])("shows a saved %s value %s as %s", (id, value, shown) => {
+    expect(displayReasoningEffortValue(id, value)).toBe(shown);
   });
 });
 

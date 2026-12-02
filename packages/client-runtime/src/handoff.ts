@@ -7,6 +7,8 @@ import type {
   ServerProvider,
 } from "@t3tools/contracts";
 import {
+  displayProviderOptionLabel,
+  displayReasoningEffortValue,
   getModelSelectionStringOptionValue,
   getProviderOptionCurrentValue,
 } from "@t3tools/shared/model";
@@ -139,10 +141,14 @@ function resolveEffort(
   });
   if (model === undefined) {
     // Pi states its effort as `thinking`; the catalog would otherwise mark it a reasoning control.
-    const value = [...REASONING_EFFORT_OPTION_IDS, "thinking"]
-      .map((id) => getModelSelectionStringOptionValue(selection, id))
-      .find((candidate) => candidate !== undefined);
-    return value === undefined ? undefined : { value, label: value };
+    const matched = [...REASONING_EFFORT_OPTION_IDS, "thinking"]
+      .map((id) => ({ id, value: getModelSelectionStringOptionValue(selection, id) }))
+      .find((candidate) => candidate.value !== undefined);
+    if (matched?.value === undefined) return undefined;
+    return {
+      value: matched.value,
+      label: displayReasoningEffortValue(matched.id, matched.value),
+    };
   }
   const descriptor = model.capabilities?.optionDescriptors?.find(isReasoningSelect);
   if (descriptor === undefined) return undefined;
@@ -150,5 +156,9 @@ function resolveEffort(
     getModelSelectionStringOptionValue(selection, descriptor.id) ??
     getProviderOptionCurrentValue(descriptor, selection);
   if (typeof value !== "string") return undefined;
-  return { value, label: descriptor.options.find((option) => option.id === value)?.label ?? value };
+  const option = descriptor.options.find((candidate) => candidate.id === value);
+  return {
+    value,
+    label: option ? displayProviderOptionLabel(descriptor, option) : value,
+  };
 }

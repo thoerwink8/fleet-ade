@@ -30,6 +30,7 @@ import {
   derivePendingBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
+  displayReasoningEffortValue,
   getModelSelectionStringOptionValue,
   getProviderOptionCurrentLabel,
   getProviderOptionStatedValue,
@@ -253,7 +254,7 @@ export function formatModelSelectionEffort(
   return null;
 }
 
-/** A reported model the picker catalog does not know, such as `claude-opus-5[1m]`, keeps its raw effort. */
+/** A reported model the picker catalog does not know, such as `claude-opus-5[1m]`, shows its saved effort without a catalog. */
 export function formatSubagentEffort(input: {
   readonly modelSlug: string | null;
   readonly modelSelection: ModelSelection | undefined;
@@ -268,11 +269,11 @@ export function formatSubagentEffort(input: {
   if (provider.models.some((model) => model.slug === modelSlug)) {
     return formatModelSelectionEffort({ ...selection, model: modelSlug }, provider.models);
   }
-  return (
-    REASONING_EFFORT_OPTION_IDS.map((id) => getModelSelectionStringOptionValue(selection, id)).find(
-      Boolean,
-    ) ?? null
+  const id = REASONING_EFFORT_OPTION_IDS.find((candidate) =>
+    getModelSelectionStringOptionValue(selection, candidate),
   );
+  const value = id ? getModelSelectionStringOptionValue(selection, id) : undefined;
+  return id && value ? displayReasoningEffortValue(id, value) : null;
 }
 
 const SUBAGENT_STATUS_LABELS: Record<OrchestrationV2ExecutionNode["status"], string> = {

@@ -212,7 +212,7 @@ describe("model switch change", () => {
         { from: selection("gpt"), to: selection("gpt", { thought_level: "high" }) },
         providers,
       ),
-    ).toEqual({ modelChanged: false, effort: { from: "Medium", to: "High" } });
+    ).toEqual({ modelChanged: false, effort: { from: "中", to: "高" } });
     expect(
       resolveModelSwitchChange({ from: selection("gpt"), to: selection("mini") }, providers),
     ).toEqual({ modelChanged: true, effort: null });
@@ -252,7 +252,7 @@ describe("model switch change", () => {
         },
         [],
       ),
-    ).toEqual({ modelChanged: false, effort: { from: "low", to: "high" } });
+    ).toEqual({ modelChanged: false, effort: { from: "低", to: "高" } });
     expect(
       resolveModelSwitchChange(
         {
@@ -261,7 +261,7 @@ describe("model switch change", () => {
         },
         [],
       ),
-    ).toEqual({ modelChanged: false, effort: { from: "low", to: "high" } });
+    ).toEqual({ modelChanged: false, effort: { from: "低", to: "高" } });
     expect(
       resolveModelSwitchChange(
         { from: selection("gpt"), to: selection("gpt", { reasoningEffort: "high" }) },
