@@ -98,7 +98,7 @@ export async function render(
       try {
         await unmount();
       } finally {
-        appAtomRegistry.reset();
+        appAtomRegistry.reset?.();
         container.remove();
       }
     },
