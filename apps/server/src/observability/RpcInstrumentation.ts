@@ -181,6 +181,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.vcsRefreshBranch]: "vcs",
   [WS_METHODS.subscribeWorktreeSetup]: "vcs",
   [WS_METHODS.worktreeSetupCancel]: "vcs",
+  [WS_METHODS.windowControlScreenshot]: "server",
   [WS_METHODS.windowControlSubscribe]: "server",
   [WS_METHODS.windowControlConsent]: "server",
   [WS_METHODS.windowControlRespond]: "server",

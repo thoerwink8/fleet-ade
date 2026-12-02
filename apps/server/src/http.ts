@@ -330,8 +330,12 @@ export const layerWindowControlRoute = Layer.unwrap(
           yield* Effect.logInfo("Window control request", {
             caller: session.sessionId,
             client: input.client,
-            command:
-              input.operation.kind === "run" ? input.operation.command : input.operation.kind,
+            ...(input.operation.kind === "screenshot"
+              ? { bytes: 0 }
+              : {
+                  command:
+                    input.operation.kind === "run" ? input.operation.command : input.operation.kind,
+                }),
             result: "insufficient_scope",
           });
           return yield* failEnvironmentScopeRequired(scope);
@@ -345,9 +349,12 @@ export const layerWindowControlRoute = Layer.unwrap(
           });
           return HttpServerResponse.jsonUnsafe(yield* service.clients);
         }
-        return HttpServerResponse.jsonUnsafe(
-          yield* service.request(session.sessionId, input.client, input.operation),
-        );
+        const result = yield* service.request(session.sessionId, input.client, input.operation);
+        if (result.kind === "screenshot")
+          return HttpServerResponse.uint8Array(Buffer.from(result.png, "base64"), {
+            contentType: "image/png",
+          });
+        return HttpServerResponse.jsonUnsafe(result);
       }).pipe(
         Effect.catchTags({
           EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,

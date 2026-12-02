@@ -469,6 +469,7 @@ export function subscribeDynamic<TTag extends EnvironmentSubscriptionRpcTag>(
 
 export function windowControlSubscription(
   allowed: () => boolean,
+  canCapture: boolean,
   changes: Stream.Stream<boolean>,
   handle: (
     request: typeof WindowControlRequest.Type,
@@ -476,7 +477,7 @@ export function windowControlSubscription(
 ) {
   return subscribeDynamicMapped(
     WS_METHODS.windowControlSubscribe,
-    () => Effect.succeed({ allowed: allowed() }),
+    () => Effect.succeed({ allowed: allowed(), canCapture }),
     (session, requests) =>
       requests.pipe(
         Stream.flatMap(

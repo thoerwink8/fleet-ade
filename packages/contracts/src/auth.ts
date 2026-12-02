@@ -33,6 +33,7 @@ export const AuthSettingsWriteScope = "settings:write" as const;
 export const AuthProvidersManageScope = "providers:manage" as const;
 export const AuthEnvironmentMaintainScope = "environment:maintain" as const;
 export const AuthDiagnosticsReadScope = "diagnostics:read" as const;
+export const AuthUiCaptureScope = "ui:capture" as const;
 export const AuthUiReadScope = "ui:read" as const;
 export const AuthUiOperateScope = "ui:operate" as const;
 export const AuthTerminalReadScope = "terminal:read" as const;
@@ -51,6 +52,7 @@ const AuthRelayReadScope = "relay:read" as const;
 /** Retained for decoding existing credentials; grants no current RPC access. */
 const AuthRelayWriteScope = "relay:write" as const;
 export const AuthEnvironmentScope = Schema.Literals([
+  AuthUiCaptureScope,
   AuthUiReadScope,
   AuthUiOperateScope,
   AuthOrchestrationReadScope,
@@ -124,7 +126,7 @@ const legacyParents: Partial<Record<AuthEnvironmentScope, AuthEnvironmentScope>>
 export function authScopeRequiredResponse(requiredPermission: AuthEnvironmentScope) {
   return {
     requiredScope:
-      requiredPermission === AuthUiReadScope
+      requiredPermission === AuthUiReadScope || requiredPermission === AuthUiCaptureScope
         ? AuthOrchestrationReadScope
         : requiredPermission === AuthUiOperateScope
           ? AuthOrchestrationOperateScope

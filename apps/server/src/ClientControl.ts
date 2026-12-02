@@ -20,6 +20,7 @@ export function make() {
     string,
     {
       allowed: boolean;
+      canCapture: boolean | undefined;
       queue: Queue.Queue<Request>;
       pending: Map<
         string,
@@ -35,12 +36,16 @@ export function make() {
     window.pending.clear();
     for (const { reply } of pending) yield* Deferred.fail(reply, new ControlError({ reason }));
   });
-  const register = Effect.fn("ClientControl.register")(function* (id: string, allowed: boolean) {
+  const register = Effect.fn("ClientControl.register")(function* (
+    id: string,
+    allowed: boolean,
+    canCapture?: boolean,
+  ) {
     const queue = yield* Queue.unbounded<Request>();
     yield* Effect.acquireRelease(
       Effect.gen(function* () {
         if (windows.has(id)) return yield* new ControlError({ reason: "already subscribed" });
-        windows.set(id, { allowed, queue, pending: new Map() });
+        windows.set(id, { allowed, canCapture, queue, pending: new Map() });
       }),
       () =>
         cancel(id, "disconnected").pipe(Effect.tap(() => Effect.sync(() => windows.delete(id)))),
@@ -49,10 +54,16 @@ export function make() {
   });
   return {
     register,
-    clients: Effect.sync(() => Array.from(windows, ([id, { allowed }]) => ({ id, allowed }))),
-    subscribe: (id: string, allowed: boolean) =>
+    clients: Effect.sync(() =>
+      Array.from(windows, ([id, { allowed, canCapture }]) => ({
+        id,
+        allowed,
+        canCapture: canCapture === true,
+      })),
+    ),
+    subscribe: (id: string, allowed: boolean, canCapture?: boolean) =>
       Stream.unwrap(
-        register(id, allowed).pipe(
+        register(id, allowed, canCapture).pipe(
           Effect.map((queue) =>
             Stream.make("ready" as const).pipe(Stream.concat(Stream.fromQueue(queue))),
           ),
@@ -73,11 +84,17 @@ export function make() {
       const pending = window?.pending.get(request);
       if (
         !pending ||
-        (result.kind === "unavailable" ? pending.kind !== "run" : pending.kind !== result.kind)
+        (result.kind === "unavailable"
+          ? pending.kind !== "run"
+          : result.kind === "unsupported"
+            ? pending.kind !== "screenshot"
+            : pending.kind !== result.kind)
       )
         return yield* new ControlError({ reason: "unknown or mismatched request" });
       window?.pending.delete(request);
-      if (result.kind === "unavailable") {
+      if (result.kind === "unsupported") {
+        yield* Deferred.fail(pending.reply, new ControlError({ reason: "unsupported" }));
+      } else if (result.kind === "unavailable") {
         yield* Deferred.fail(pending.reply, new ControlError({ reason: "command unavailable" }));
       } else {
         yield* Deferred.succeed(pending.reply, result);
@@ -98,6 +115,9 @@ export function make() {
         const window = client === undefined ? undefined : windows.get(client);
         if (!client || !window?.allowed)
           return yield* new ControlError({ reason: "select an allowed window", candidates });
+        // Older renderers cannot decode a screenshot operation on their existing subscription.
+        if (operation.kind === "screenshot" && window.canCapture === undefined)
+          return yield* new ControlError({ reason: "unsupported" });
         const id = SecureRandom.uuidV4Unsafe();
         window.pending.set(id, { kind: operation.kind, reply });
         return yield* Queue.offer(window.queue, { id, client, operation, deadline }).pipe(
@@ -117,8 +137,18 @@ export function make() {
           Effect.logInfo("Window control request", {
             caller,
             client,
-            command: operation.kind === "run" ? operation.command : operation.kind,
+            ...(operation.kind === "screenshot"
+              ? {}
+              : { command: operation.kind === "run" ? operation.command : operation.kind }),
             result: exit._tag,
+            ...(operation.kind === "screenshot"
+              ? {
+                  bytes:
+                    exit._tag === "Success" && exit.value.kind === "screenshot"
+                      ? Buffer.byteLength(exit.value.png, "base64")
+                      : 0,
+                }
+              : {}),
           }),
         ),
       );

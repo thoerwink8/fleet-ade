@@ -34,6 +34,7 @@ describe("authorization grants", () => {
   );
   it.each(AuthMcpClientAccess.literals)("keeps UI permissions out of %s MCP sessions", (access) => {
     const grants = mcpClientScopes(access);
+    expect(grants).not.toContain("ui:capture");
     expect(grants).not.toContain("ui:read");
     expect(grants).not.toContain("ui:operate");
   });

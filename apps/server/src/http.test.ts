@@ -135,6 +135,8 @@ it.effect("checks UI read and operate grants before selecting a window", () =>
     for (const kind of ["clients", "list", "state"]) {
       expect((yield* call(kind, ["ui:operate"])).status).toBe(403);
     }
+    expect((yield* call("screenshot", ["ui:read", "ui:operate"])).status).toBe(403);
+    expect((yield* call("screenshot", ["ui:capture"])).status).toBe(409);
     expect((yield* call("run", ["ui:read"])).status).toBe(403);
     expect((yield* call("run", ["ui:operate"])).status).toBe(409);
   }),
