@@ -405,11 +405,9 @@ describe("Grok launch permission mode", () => {
     }),
   );
 
-  it.effect("leaves a full-access launch unchanged when ownership cannot be read", () =>
+  it.effect("refuses a full-access launch when ownership cannot be read", () =>
     Effect.gen(function* () {
-      assert.deepEqual(yield* launchArgs(policy("full-access"), "error"), [
-        ["agent", "--always-approve", "stdio"],
-      ]);
+      assert.deepEqual(yield* launchArgs(policy("full-access"), "error"), []);
     }),
   );
 });

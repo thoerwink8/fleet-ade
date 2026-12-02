@@ -6790,12 +6790,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             botNativeModeRestricted = false;
             return policy;
           }
-          // A missing or failed lookup is not a bot. Claude leaves the session mode
-          // unchanged when the guard cannot say, and refuses the action itself.
-          // Only a thread the guard calls a bot changes mode here.
-          const ownership = yield* botActionGuard
-            .ownership(threadId)
-            .pipe(Effect.orElseSucceed(() => ({ kind: "plain" as const })));
+          const ownership = yield* BotActionGuard.ownershipForLaunch(
+            botActionGuard,
+            threadId,
+            driver,
+          );
           botNativeModeRestricted = ownership.kind === "bot";
           return yield* flavor.botLaunchPolicy(policy, ownership);
         });

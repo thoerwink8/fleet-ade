@@ -3855,7 +3855,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           undefined,
           guard,
         );
-        yield* harness.runtime.startTurn({
+        const start = harness.runtime.startTurn({
           ...makeCodexTestTurnInput({
             threadId: harness.threadId,
             providerThread: harness.providerThread,
@@ -3865,6 +3865,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           }),
           runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, runtimeMode: "approval-required" },
         });
+        if (ownership === "error") {
+          const failure = yield* Effect.flip(start);
+          assert.include(String(failure.cause), "Could not determine bot thread ownership");
+          return;
+        }
+        yield* start;
         // The user is asked, and the session-wide answer still goes through.
         yield* harness.until(() =>
           harness.events.some((event) => event.type === "runtime_request.updated"),
