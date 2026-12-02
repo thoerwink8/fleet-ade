@@ -151,6 +151,9 @@ it.effect("checks UI read and operate grants before selecting a window", () =>
     expect((yield* call("run", ["ui:operate"], open)).status).toBe(409);
     expect((yield* call("run", ["ui:operate"], { command: "thread.open" })).status).toBe(400);
     expect(
+      (yield* call("run", ["ui:operate"], { command: "thread.open", thread: "" })).status,
+    ).toBe(400);
+    expect(
       (yield* call("run", ["ui:operate"], { command: "thread.delete", thread: "t" })).status,
     ).toBe(400);
   }),
