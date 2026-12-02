@@ -35,7 +35,8 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-// Its own file: the app's shell subscription outlives a test, and it must list both threads.
+// Keep this file separate because importing ChatView here takes 6-11s and the browser test
+// timeout must include the initial transform.
 it("toggles panels and opens a thread through their menu actions", async () => {
   const current = threadWithHistory("thread-current", 1);
   const target = threadWithHistory("thread-target", 1);

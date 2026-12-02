@@ -10,6 +10,8 @@ import { createRoot } from "react-dom/client";
 import { vi } from "vite-plus/test";
 import { page, utils, type Locator, type LocatorSelectors } from "vite-plus/test/browser";
 
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
 }
@@ -96,6 +98,7 @@ export async function render(
       try {
         await unmount();
       } finally {
+        appAtomRegistry.reset();
         container.remove();
       }
     },

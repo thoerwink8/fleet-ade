@@ -88,8 +88,7 @@ it("opens a remote parent that still exists", async () => {
 });
 
 it("guards the open button of a delegated subagent's bar the same way", async () => {
-  // Its own id: the app's thread store outlives a test and would keep the earlier shape.
-  const thread = delegated({ providerSubagent: true }, ThreadId.make("subagent-thread"));
+  const thread = delegated({ providerSubagent: true });
   using _environment = installFakeEnvironment([thread]);
   const { app, router } = await renderChild(thread);
   await using _app = app;
