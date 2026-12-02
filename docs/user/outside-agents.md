@@ -144,8 +144,8 @@ The window must stay open and allowed for a command to run. `rightPanel.toggle`
 and `terminal.toggle` show or hide those panels; opening the terminal starts a
 shell, exactly as its keyboard shortcut does. `commandPalette.toggle` opens or
 closes the command palette. `thread.open` jumps to a thread the window already
-lists in its sidebar; pass `--environment` when the window is connected to more
-than one environment. A thread the window does not list is left
+knows about; pass `--environment` when the window is connected to more
+than one environment. A thread the window does not know is left
 unopened. `t3 ui list` shows what the window currently accepts.
 
 To save a desktop window as a PNG, run `t3 ui screenshot --out <file>`. Only the

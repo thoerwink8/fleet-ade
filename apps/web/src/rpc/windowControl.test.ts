@@ -81,7 +81,7 @@ it.effect.each([true, false])(
     }),
 );
 
-it.effect("reports thread.open unavailable unless its handler navigates", () =>
+it.effect("reports a run unavailable when its handler did nothing", () =>
   Effect.gen(function* () {
     const environmentId = EnvironmentId.make("window-control-run");
     const ready = yield* Deferred.make<void>();
@@ -115,8 +115,8 @@ it.effect("reports thread.open unavailable unless its handler navigates", () =>
     });
     getRuntime.mockReturnValue(Atom.runtime(registry));
     dispatchMenuAction.mockImplementation(
-      (_action: string, _source: string, _section: unknown, params?: { thread?: string }) =>
-        params?.thread === "known" ? true : undefined,
+      (action: string, _source: string, _section: unknown, params?: { thread?: string }) =>
+        action === "terminal.toggle" ? false : params?.thread === "known" ? true : undefined,
     );
     vi.stubGlobal("window", {});
     if (!windowControlConsent.allowed) windowControlConsent.toggle();
@@ -150,6 +150,15 @@ it.effect("reports thread.open unavailable unless its handler navigates", () =>
         thread: "known",
         environment: "env-1",
       });
+
+      // A handler that did nothing (no thread, or no terminal permission) is not a success.
+      yield* Queue.offer(requests, {
+        id: "idle",
+        client: "cli",
+        deadline: Number.POSITIVE_INFINITY,
+        operation: { kind: "run", command: "terminal.toggle" },
+      });
+      expect((yield* Queue.take(responses)).result.kind).toBe("unavailable");
     } finally {
       stop();
       dispatchMenuAction.mockReset();

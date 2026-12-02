@@ -18,8 +18,6 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
 import { dispatchMenuAction } from "../../shortcuts/dispatcher";
 interface RightPanelActionsInput {
-  /** A side chat keeps its own toggle; only the main chat shares the action with the menu and command line. */
-  readonly embedded: boolean;
   readonly activeThreadRef: ScopedThreadRef | null;
   readonly activeProject: EnvironmentProject | null;
   readonly activeRightPanelSurface: RightPanelSurface | null;
@@ -45,7 +43,6 @@ interface RightPanelActionsInput {
  */
 export function useRightPanelActions(input: RightPanelActionsInput) {
   const {
-    embedded,
     closeRightPanelSurface,
     activeThreadRef,
     activeProject,
@@ -120,14 +117,16 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     }
   };
   const activateRightPanelSurfaceStable = useStableCallback(activateRightPanelSurface);
-  const toggleRightPanel = () => {
-    if (!activeThreadRef) return;
+  /** Whether it changed anything; the command line reports "unavailable" otherwise. */
+  const toggleRightPanel = (): boolean => {
+    if (!activeThreadRef) return false;
     if (rightPanelOpen) {
       closePreviewPanelStable();
-      return;
+      return true;
     }
     useRightPanelStore.getState().toggleVisibility(activeThreadRef);
     focusActivePanelTerminal(activeThreadRef);
+    return true;
   };
   const toggleRightPanelStable = useStableCallback(toggleRightPanel);
   const toggleThreadPanel = () => {
@@ -214,8 +213,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const onOpenTurnDiffStable = useStableCallback(onOpenTurnDiff);
 
   const shortcuts = {
-    "rightPanel.toggle": () =>
-      embedded ? toggleRightPanel() : void dispatchMenuAction("rightPanel.toggle", "shortcut"),
+    "rightPanel.toggle": () => void dispatchMenuAction("rightPanel.toggle", "shortcut"),
     "rightPanel.toggleMaximized": ({ event }) => {
       if (!event.repeat) toggleRightPanelMaximized();
     },

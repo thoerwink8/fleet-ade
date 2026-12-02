@@ -80,13 +80,15 @@ export function watchWindowControl(
                     );
                     if (navigated !== true) return { kind: "unavailable" as const };
                   } else {
-                    yield* Effect.promise(async () =>
+                    const acted = yield* Effect.promise(async () =>
                       dispatchMenuAction(
                         operation.command,
                         "cli",
                         operation.command === "open-settings" ? operation.section : undefined,
                       ),
                     );
+                    // A handler that reports false did nothing.
+                    if (acted === false) return { kind: "unavailable" as const };
                   }
                   result = { kind: "run" };
                   break;

@@ -2022,7 +2022,6 @@ export default function ChatView(props: ChatViewProps) {
     toggleTerminalVisibilityStable,
     shortcuts: terminalShortcuts,
   } = useChatTerminalActions({
-    embedded,
     environmentId,
     composerRef,
     terminalUiState,
@@ -2502,7 +2501,6 @@ export default function ChatView(props: ChatViewProps) {
     toggleThreadPanelStable,
     shortcuts: rightPanelShortcuts,
   } = useRightPanelActions({
-    embedded,
     activeThreadRef,
     activeProject,
     activeRightPanelSurface,
@@ -2920,7 +2918,8 @@ export default function ChatView(props: ChatViewProps) {
   // Desktop menu, keyboard and command-line control share one action per command.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the chat's panel menu actions while it is mounted
   useEffect(() => {
-    if (embedded) return;
+    // A side chat or a thread kept mounted under Settings is not what the window shows.
+    if (embedded || backgroundThread) return;
     const unregisterRightPanel = registerMenuAction("rightPanel.toggle", toggleRightPanelStable);
     const unregisterRightPanelMaximized = registerMenuAction(
       "rightPanel.toggleMaximized",
@@ -2937,6 +2936,7 @@ export default function ChatView(props: ChatViewProps) {
     };
   }, [
     embedded,
+    backgroundThread,
     toggleRightPanelStable,
     toggleRightPanelMaximizedStable,
     toggleTerminalVisibilityStable,

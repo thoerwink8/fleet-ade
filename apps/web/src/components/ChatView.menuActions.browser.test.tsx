@@ -4,7 +4,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { createMemoryHistory } from "@tanstack/react-router";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
@@ -12,7 +12,7 @@ import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { dispatchMenuAction } from "~/shortcuts/dispatcher";
+import { dispatchMenuAction, hasMenuAction } from "~/shortcuts/dispatcher";
 import { waitForThreadShell } from "~/state/entities";
 import { readEnvironmentScope } from "~/state/session";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "~/terminalUiStateStore";
@@ -64,6 +64,11 @@ it("toggles panels and opens a thread through their menu actions", async () => {
   expect(useRightPanelStore.getState().byThreadKey[panelKey]?.isOpen).toBe(true);
   await act(() => dispatchMenuAction("rightPanel.toggle", "cli"));
   await expect.element(toggleButton).not.toHaveAttribute("aria-pressed", "true");
+  // The keyboard chord reaches the same registered action.
+  await userEvent.keyboard("{Control>}{Alt>}b{/Alt}{/Control}");
+  await expect.element(toggleButton).toHaveAttribute("aria-pressed", "true");
+  await userEvent.keyboard("{Control>}{Alt>}b{/Alt}{/Control}");
+  await expect.element(toggleButton).not.toHaveAttribute("aria-pressed", "true");
 
   // The handler refuses to open the drawer until the session's terminal
   // scope is known, and that arrives with the session handshake.
@@ -94,6 +99,16 @@ it("toggles panels and opens a thread through their menu actions", async () => {
     ).terminalOpen,
   ).toBe(true);
 
+  // Ctrl+J closes it again through the same action.
+  await userEvent.keyboard("{Control>}j{/Control}");
+  await act(async () => {});
+  expect(
+    selectThreadTerminalUiState(
+      useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
+      threadRef,
+    ).terminalOpen,
+  ).toBe(false);
+
   // With one environment connected the jump needs no --environment. An
   // environment the window is not connected to is unavailable and changes nothing.
   const currentPath = `/${ENVIRONMENT_ID}/${current.id}`;
@@ -115,4 +130,13 @@ it("toggles panels and opens a thread through their menu actions", async () => {
   await vi.waitFor(() => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${target.id}`);
   });
+
+  // A thread kept mounted under Settings is not what the window shows, so it
+  // offers no panel commands, and the command line cannot act on it.
+  expect(hasMenuAction("rightPanel.toggle")).toBe(true);
+  expect(hasMenuAction("terminal.toggle")).toBe(true);
+  await act(() => router.navigate({ to: "/settings" }));
+  await act(async () => {});
+  expect(hasMenuAction("rightPanel.toggle")).toBe(false);
+  expect(hasMenuAction("terminal.toggle")).toBe(false);
 });

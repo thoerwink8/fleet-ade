@@ -49,8 +49,8 @@ export const WindowControlOperation = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("run"),
     command: Schema.Literal("thread.open"),
-    thread: Schema.String,
-    environment: Schema.optionalKey(Schema.String),
+    thread: Schema.NonEmptyString,
+    environment: Schema.optionalKey(Schema.NonEmptyString),
   }),
 ]);
 
