@@ -308,14 +308,12 @@ export function getProviderOptionCurrentValue(
 
 const EFFORT_WORDS: Readonly<Record<string, string>> = {
   none: "无",
-  minimal: "最低",
   low: "低",
   medium: "中",
   high: "高",
   xhigh: "超高",
   extrahigh: "超高",
   max: "最大",
-  ultra: "极致",
 };
 
 // `variant` reports provider words such as None and Thinking; it is not an effort tier.
@@ -360,6 +358,11 @@ export function displayProviderOptionLabel(
   const capWord = (capped[2] ?? "").replace(/\s+effort$/i, "").trim();
   const cap = EFFORT_WORDS[effortKey(capWord)] ?? capWord;
   return `${base}（上限 ${cap}）`;
+}
+
+/** A saved effort value shown without its descriptor, e.g. in a thread tooltip. */
+export function displayReasoningEffortValue(optionId: string, value: string): string {
+  return displayProviderOptionLabel({ id: optionId }, { id: value, label: value });
 }
 
 export function displayProviderDescriptorLabel(descriptor: {

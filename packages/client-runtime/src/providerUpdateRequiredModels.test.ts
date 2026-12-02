@@ -6,28 +6,33 @@ import { formatProviderUpdateRequiredNotice } from "./providerUpdateRequiredMode
 const model = (slug: string, name: string, minVersion: string) => ({ slug, name, minVersion });
 
 describe("formatProviderUpdateRequiredNotice", () => {
-  it("names the runtime in Chinese and joins model names with 和", () => {
+  it.each([
+    [
+      "codex",
+      ["Alpha", "Beta", "Gamma"],
+      "1.2.0",
+      "请将 Codex 更新到 v1.2.0 或更高版本，以使用 Alpha、Beta 和 Gamma。",
+    ],
+    [
+      "codex",
+      ["Alpha", "Beta"],
+      "1.2.0",
+      "请将 Codex 更新到 v1.2.0 或更高版本，以使用 Alpha 和 Beta。",
+    ],
+    [
+      "claudeAgent",
+      ["Alpha"],
+      "v1.0.0",
+      "请将 Claude Code 更新到 v1.0.0 或更高版本，以使用 Alpha。",
+    ],
+  ])("%s names the runtime in Chinese and joins %j", (driver, names, version, notice) => {
     expect(
       formatProviderUpdateRequiredNotice({
-        driver: ProviderDriverKind.make("codex"),
-        updateRequiredModels: [
-          model("a", "Alpha", "1.0.0"),
-          model("b", "Beta", "1.2.0"),
-          model("c", "Gamma", "1.1.0"),
-        ],
+        driver: ProviderDriverKind.make(driver),
+        updateRequiredModels: names.map((name, index) =>
+          model(name.toLowerCase(), name, index === names.length - 1 ? version : "1.0.0"),
+        ),
       }),
-    ).toBe("请将 Codex 更新到 v1.2.0 或更高版本，以使用 Alpha、Beta 和 Gamma。");
-    expect(
-      formatProviderUpdateRequiredNotice({
-        driver: ProviderDriverKind.make("codex"),
-        updateRequiredModels: [model("a", "Alpha", "1.0.0"), model("b", "Beta", "1.2.0")],
-      }),
-    ).toBe("请将 Codex 更新到 v1.2.0 或更高版本，以使用 Alpha 和 Beta。");
-    expect(
-      formatProviderUpdateRequiredNotice({
-        driver: ProviderDriverKind.make("claudeAgent"),
-        updateRequiredModels: [model("a", "Alpha", "v1.0.0")],
-      }),
-    ).toBe("请将 Claude Code 更新到 v1.0.0 或更高版本，以使用 Alpha。");
+    ).toBe(notice);
   });
 });

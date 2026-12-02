@@ -12,7 +12,11 @@ import {
   subagentDetailPreview,
 } from "@t3tools/client-runtime/state/subagent-display";
 import { REASONING_EFFORT_OPTION_IDS } from "@t3tools/client-runtime/state/thread-execution";
-import { getModelSelectionStringOptionValue, resolveSelectableModel } from "@t3tools/shared/model";
+import {
+  displayReasoningEffortValue,
+  getModelSelectionStringOptionValue,
+  resolveSelectableModel,
+} from "@t3tools/shared/model";
 import { getTraitsSpeedDisplay, TraitsSpeedIcon } from "./TraitsSpeed";
 import type { ReactNode } from "react";
 import {
@@ -72,9 +76,14 @@ export function SubagentTooltipContent(props: {
     childModel === modelSlug && childSelection?.instanceId === props.providerInstanceId
       ? childSelection
       : undefined;
-  const effort = REASONING_EFFORT_OPTION_IDS.map((id) =>
+  const effortId = REASONING_EFFORT_OPTION_IDS.find((id) =>
     getModelSelectionStringOptionValue(matchingSelection, id),
-  ).find(Boolean);
+  );
+  const effortValue = effortId
+    ? getModelSelectionStringOptionValue(matchingSelection, effortId)
+    : undefined;
+  const effort =
+    effortId && effortValue ? displayReasoningEffortValue(effortId, effortValue) : undefined;
   const speed = provider
     ? providerModel?.capabilities?.optionDescriptors
         ?.map((descriptor) => {

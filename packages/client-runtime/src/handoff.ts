@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   displayProviderOptionLabel,
+  displayReasoningEffortValue,
   getModelSelectionStringOptionValue,
   getProviderOptionCurrentValue,
 } from "@t3tools/shared/model";
@@ -146,10 +147,7 @@ function resolveEffort(
     if (matched?.value === undefined) return undefined;
     return {
       value: matched.value,
-      label: displayProviderOptionLabel(
-        { id: matched.id },
-        { id: matched.value, label: matched.value },
-      ),
+      label: displayReasoningEffortValue(matched.id, matched.value),
     };
   }
   const descriptor = model.capabilities?.optionDescriptors?.find(isReasoningSelect);

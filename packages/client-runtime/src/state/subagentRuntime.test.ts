@@ -109,7 +109,7 @@ describe("projectedSubagentsToRuntime workflow expansion", () => {
       modelSelection,
       provider,
     });
-    expect(formatSubagentEffort({ modelSlug, modelSelection, provider })).toBe("xhigh");
+    expect(formatSubagentEffort({ modelSlug, modelSelection, provider })).toBe("超高");
   });
 
   it("names a workflow by the model it runs on when the provider reports none", () => {

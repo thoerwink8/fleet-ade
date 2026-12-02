@@ -55,16 +55,13 @@ interface InheritanceModelProvider {
 }
 
 function formatModelSelection(
-  value: object,
+  value: { readonly model: string; readonly instanceId?: string },
   providers: ReadonlyArray<InheritanceModelProvider> | undefined,
 ): string {
-  if (!("model" in value) || typeof value.model !== "string") return "自定义";
   const model = value.model.trim();
   if (!model) return "";
-  const instanceId =
-    "instanceId" in value && typeof value.instanceId === "string" ? value.instanceId : undefined;
-  const provider = instanceId
-    ? providers?.find((candidate) => candidate.instanceId === instanceId)
+  const provider = value.instanceId
+    ? providers?.find((candidate) => candidate.instanceId === value.instanceId)
     : undefined;
   if (!provider) return model;
   return resolveModelDisplayName({
@@ -129,7 +126,15 @@ function formatValue(
       return BACKGROUND_ACTIVITY_PROFILE_LABELS[value.profile] ?? value.profile;
     }
     if ("model" in value && typeof value.model === "string") {
-      return formatModelSelection(value, providers);
+      return formatModelSelection(
+        {
+          model: value.model,
+          ...("instanceId" in value && typeof value.instanceId === "string"
+            ? { instanceId: value.instanceId }
+            : {}),
+        },
+        providers,
+      );
     }
     if ("mode" in value && typeof value.mode === "string") {
       if (key === "worktreeCleanup") return value.mode === "off" ? "关" : "自定义";
@@ -210,15 +215,7 @@ export interface SettingOverridingProject extends ProjectOverrideEntry {
   readonly open: () => void;
 }
 
-export function SettingInheritance({
-  state,
-  summary,
-  targets,
-  environments,
-  keys,
-  overridingProjects = [],
-  onClearOverrides,
-}: {
+type SettingInheritanceProps = {
   state: SettingInheritanceState;
   summary: string;
   targets: readonly ScopedSettingsTarget[];
@@ -229,9 +226,34 @@ export function SettingInheritance({
   keys: readonly (keyof ServerSettings)[];
   overridingProjects?: readonly SettingOverridingProject[];
   onClearOverrides?: (entries: readonly ProjectOverrideEntry[]) => void;
+};
+
+/** Provider statuses change on every push, so only the rows that name a model subscribe to them. */
+export function SettingInheritance(props: SettingInheritanceProps) {
+  return /ModelSelection$/.test(props.keys[0] ?? "") ? (
+    <ModelSettingInheritance {...props} />
+  ) : (
+    <SettingInheritanceView {...props} providersByEnvironment={undefined} />
+  );
+}
+
+function ModelSettingInheritance(props: SettingInheritanceProps) {
+  return <SettingInheritanceView {...props} providersByEnvironment={useEnvironmentProviders()} />;
+}
+
+function SettingInheritanceView({
+  state,
+  summary,
+  targets,
+  environments,
+  keys,
+  overridingProjects = [],
+  onClearOverrides,
+  providersByEnvironment,
+}: SettingInheritanceProps & {
+  providersByEnvironment: ReturnType<typeof useEnvironmentProviders> | undefined;
 }) {
   const scopeContext = useOptionalSettingsScope();
-  const providersByEnvironment = useEnvironmentProviders();
   const key = keys[0];
   if (!key || targets.length === 0) return null;
   const hasMultipleEnvironments = new Set(targets.map((target) => target.environmentId)).size > 1;
@@ -255,7 +277,7 @@ export function SettingInheritance({
       target,
       environment.serverConfig.settings,
       key,
-      providersByEnvironment.get(target.environmentId),
+      providersByEnvironment?.get(target.environmentId),
     );
     const winningLayer = layers.find((layer) => layer.effective);
     return [
@@ -491,7 +513,7 @@ export function SettingInheritance({
                                     (member) =>
                                       member.target.environmentId === project.environmentId,
                                   )?.overrides[project.projectId]?.[key],
-                                  providersByEnvironment.get(project.environmentId),
+                                  providersByEnvironment?.get(project.environmentId),
                                 )
                               : null}
                           </span>
