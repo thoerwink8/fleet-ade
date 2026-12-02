@@ -288,6 +288,16 @@ ends, as for any delegated task. It keeps following the task across restarts.
 If the other computer revokes the link, or the link is removed here, the task
 fails with that reason.
 
+If a computer goes offline or shuts down while working on a fleet subtask,
+another online computer with the same repository and a free slot can take over
+about 90 seconds after the last check-in. It continues from the latest commit
+pushed to the subtask's remote branch. A subtask gets up to two automatic
+retries after its first assignment, for three attempts in all. If the third
+attempt fails, automatic retries stop and the board shows **出错了** with
+**失败了（第 3 次）**. If no computer can take the subtask, the board shows
+**出错了 · 等空位，没有能接手的电脑**. To stop or redispatch a subtask manually,
+open **机群** and select **租约任务**.
+
 ## See what every computer is doing
 
 Open **机群** from the sidebar or the command palette. It has two tabs:
@@ -301,8 +311,11 @@ Open **机群** from the sidebar or the command palette. It has two tabs:
   the computer you pick: what each is working on, what is waiting for you, and
   what it last finished. It reads only what that computer has recorded, so a
   computer that has not reported in shows its last known state rather than a live
-  one. Finished threads stay listed for 24 hours, then drop off. Nothing there
-  changes a computer; to act on a thread, open it from its row.
+  one. Finished threads stay listed for 24 hours, then drop off. Choose **去处理**
+  on a row that needs your attention, or **打开会话** in the details to open an
+  available thread. With permission to manage subtasks, you can choose **停止**
+  in the details of a running subtask or **重派** on the row of a stopped or
+  failed subtask.
 
 Both tabs follow the computer you pick, so a remote connection shows that
 computer's own board and its own recorded work. A remote board stays open on
