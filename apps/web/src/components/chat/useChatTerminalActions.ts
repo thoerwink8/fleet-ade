@@ -46,6 +46,7 @@ import {
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { readEnvironmentScope } from "../../state/session";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
+import { dispatchMenuAction } from "../../shortcuts/dispatcher";
 const SCRIPT_TERMINAL_COLS = 120;
 const SCRIPT_TERMINAL_ROWS = 30;
 
@@ -56,6 +57,8 @@ export interface TerminalLaunchContext {
 }
 
 interface ChatTerminalActionsInput {
+  /** A side chat keeps its own toggle; only the main chat shares the action with the menu and command line. */
+  readonly embedded: boolean;
   readonly environmentId: EnvironmentId;
   readonly composerRef: ComposerHandleRef;
   readonly terminalUiState: ReturnType<typeof selectThreadTerminalUiState>;
@@ -80,6 +83,7 @@ interface ChatTerminalActionsInput {
  */
 export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   const {
+    embedded,
     environmentId,
     composerRef,
     terminalUiState,
@@ -392,7 +396,8 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         !hasTerminalWriteAccess()
       )
         return false;
-      toggleTerminalVisibility();
+      if (embedded) toggleTerminalVisibility();
+      else void dispatchMenuAction("terminal.toggle", "shortcut");
     },
     "terminal.split": ({ terminalFocusOwner }) => {
       if (!hasTerminalWriteAccess()) return false;

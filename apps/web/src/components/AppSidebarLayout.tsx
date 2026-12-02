@@ -67,7 +67,12 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { dispatchMenuAction, registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
-import { resolveThreadRouteRef } from "../threadRoutes";
+import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
+import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
+import { environmentCatalog } from "../connection/catalog";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { readThreadShell } from "../state/entities";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
 
@@ -309,6 +314,29 @@ function registerAppShellCommands(router: AnyRouter): () => void {
       }
       if (source === "palette" || !/^\/settings(\/|$)/.test(router.state.location.pathname))
         return router.navigate({ to: "/settings" });
+    }),
+    registerMenuAction("thread.open", (_source, section, params) => {
+      const threadId = params?.thread;
+      if (!threadId) return;
+      const catalog = appAtomRegistry.get(environmentCatalog.catalogValueAtom);
+      const enabled = [...enabledEnvironmentIds(catalog)];
+      const environmentId =
+        params?.environment !== undefined
+          ? (params.environment as EnvironmentId)
+          : enabled.length === 1
+            ? enabled[0]
+            : undefined;
+      if (environmentId === undefined || !enabled.includes(environmentId)) return;
+      // Only a thread this window already lists: a made-up id would open a not-found page.
+      if (readThreadShell(scopeThreadRef(environmentId, threadId as ThreadId)) === null) return;
+      void router.navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams({
+          environmentId,
+          threadId: threadId as ThreadId,
+        }),
+      });
+      return true;
     }),
   ];
   return () => {

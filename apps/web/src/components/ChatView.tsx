@@ -67,6 +67,7 @@ import { armFreshSession, disarmFreshSession, useFreshSessionArmed } from "./cha
 import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
 import { useWorktreeSetup } from "./chat/useWorktreeSetup";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
+import { registerMenuAction } from "../shortcuts/dispatcher";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Schema from "effect/Schema";
 import {
@@ -2021,6 +2022,7 @@ export default function ChatView(props: ChatViewProps) {
     toggleTerminalVisibilityStable,
     shortcuts: terminalShortcuts,
   } = useChatTerminalActions({
+    embedded,
     environmentId,
     composerRef,
     terminalUiState,
@@ -2500,6 +2502,7 @@ export default function ChatView(props: ChatViewProps) {
     toggleThreadPanelStable,
     shortcuts: rightPanelShortcuts,
   } = useRightPanelActions({
+    embedded,
     activeThreadRef,
     activeProject,
     activeRightPanelSurface,
@@ -2914,15 +2917,30 @@ export default function ChatView(props: ChatViewProps) {
     },
   });
 
-  // A focused desktop browser page forwards these chords as menu actions.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to desktop bridge menu actions that toggle the right panel
+  // Desktop menu, keyboard and command-line control share one action per command.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the chat's panel menu actions while it is mounted
   useEffect(() => {
     if (embedded) return;
-    return window.desktopBridge?.onMenuAction((action) => {
-      if (action === "rightPanel.toggle") toggleRightPanelStable();
-      else if (action === "rightPanel.toggleMaximized") toggleRightPanelMaximizedStable();
-    });
-  }, [embedded, toggleRightPanelStable, toggleRightPanelMaximizedStable]);
+    const unregisterRightPanel = registerMenuAction("rightPanel.toggle", toggleRightPanelStable);
+    const unregisterRightPanelMaximized = registerMenuAction(
+      "rightPanel.toggleMaximized",
+      toggleRightPanelMaximizedStable,
+    );
+    const unregisterTerminal = registerMenuAction(
+      "terminal.toggle",
+      toggleTerminalVisibilityStable,
+    );
+    return () => {
+      unregisterRightPanel();
+      unregisterRightPanelMaximized();
+      unregisterTerminal();
+    };
+  }, [
+    embedded,
+    toggleRightPanelStable,
+    toggleRightPanelMaximizedStable,
+    toggleTerminalVisibilityStable,
+  ]);
 
   usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
   // A delegated task is a remote thread's subagent.

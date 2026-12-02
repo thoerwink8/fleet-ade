@@ -16,7 +16,10 @@ import { focusActivePanelTerminal, focusTerminal } from "../../lib/terminalFocus
 import type { threadPullRequestPanelTarget } from "../pullRequest/pullRequestDetail.logic";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
+import { dispatchMenuAction } from "../../shortcuts/dispatcher";
 interface RightPanelActionsInput {
+  /** A side chat keeps its own toggle; only the main chat shares the action with the menu and command line. */
+  readonly embedded: boolean;
   readonly activeThreadRef: ScopedThreadRef | null;
   readonly activeProject: EnvironmentProject | null;
   readonly activeRightPanelSurface: RightPanelSurface | null;
@@ -42,6 +45,7 @@ interface RightPanelActionsInput {
  */
 export function useRightPanelActions(input: RightPanelActionsInput) {
   const {
+    embedded,
     closeRightPanelSurface,
     activeThreadRef,
     activeProject,
@@ -210,7 +214,8 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const onOpenTurnDiffStable = useStableCallback(onOpenTurnDiff);
 
   const shortcuts = {
-    "rightPanel.toggle": () => toggleRightPanel(),
+    "rightPanel.toggle": () =>
+      embedded ? toggleRightPanel() : void dispatchMenuAction("rightPanel.toggle", "shortcut"),
     "rightPanel.toggleMaximized": ({ event }) => {
       if (!event.repeat) toggleRightPanelMaximized();
     },

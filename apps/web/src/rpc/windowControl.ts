@@ -69,13 +69,25 @@ export function watchWindowControl(
                   break;
                 case "run":
                   if (!hasMenuAction(operation.command)) return { kind: "unavailable" as const };
-                  yield* Effect.promise(async () =>
-                    dispatchMenuAction(
-                      operation.command,
-                      "cli",
-                      operation.command === "open-settings" ? operation.section : undefined,
-                    ),
-                  );
+                  if (operation.command === "thread.open") {
+                    const navigated = yield* Effect.promise(async () =>
+                      dispatchMenuAction(operation.command, "cli", undefined, {
+                        thread: operation.thread,
+                        ...(operation.environment !== undefined
+                          ? { environment: operation.environment }
+                          : {}),
+                      }),
+                    );
+                    if (navigated !== true) return { kind: "unavailable" as const };
+                  } else {
+                    yield* Effect.promise(async () =>
+                      dispatchMenuAction(
+                        operation.command,
+                        "cli",
+                        operation.command === "open-settings" ? operation.section : undefined,
+                      ),
+                    );
+                  }
                   result = { kind: "run" };
                   break;
                 case "state": {
