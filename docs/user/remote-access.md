@@ -288,6 +288,16 @@ ends, as for any delegated task. It keeps following the task across restarts.
 If the other computer revokes the link, or the link is removed here, the task
 fails with that reason.
 
+If a computer goes offline or shuts down while working on a fleet subtask,
+another online computer with the same repository and a free slot can take over
+about 90 seconds after the last check-in. It continues from the latest commit
+pushed to the subtask's remote branch. A subtask gets up to two automatic
+retries after its first assignment, for three attempts in all. When those
+attempts run out, the board shows **重试到头 · 不再自动重派**. If no computer
+can take the subtask, the board shows **出错了 · 等空位，没有能接手的电脑**.
+To stop a running subtask or retry one that stopped or failed, open **机群**,
+select **租约任务**, and choose **停止** or **重派** on the subtask.
+
 ## See what every computer is doing
 
 Open **机群** from the sidebar or the command palette. It has two tabs:
