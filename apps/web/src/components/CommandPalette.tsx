@@ -1362,7 +1362,7 @@ function OpenCommandPaletteDialog(props: {
   actionItems.push({
     kind: "action",
     value: "action:toggle-window-control",
-    searchTerms: ["Allow command-line control of this window", "cli", "t3 ui"],
+    searchTerms: ["allow command-line control of this window", "cli", "t3 ui"],
     title: windowControlConsent.allowed ? "关闭当前窗口的命令行控制" : "允许命令行控制当前窗口",
     icon: <PanelLeftIcon className={ITEM_ICON_CLASS} />,
     run: async () => windowControlConsent.toggle(),
