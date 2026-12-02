@@ -1,4 +1,9 @@
-import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProjectId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -98,5 +103,42 @@ describe("settingInheritanceLayers", () => {
       ["继承", false],
       ["项目目录", false],
     ]);
+  });
+
+  it("shows a catalog model name and keeps an unknown slug", () => {
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const selection = { instanceId, model: "claude-opus-4-5" };
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: {
+        [projectId]: { defaultModelSelection: selection },
+      },
+    };
+    const target = {
+      environmentId,
+      label: "笔记本电脑",
+      projectId,
+      ...resolveProjectSettings(settings, projectId),
+    };
+    const named = settingInheritanceLayers(target, settings, "defaultModelSelection", [
+      {
+        instanceId,
+        driver: "claudeAgent",
+        models: [{ slug: "claude-opus-4-5", name: "Claude Opus 4.5" }],
+      },
+    ]);
+    expect(named.find((layer) => layer.effective)?.value).toBe("Claude Opus 4.5");
+    const unknown = settingInheritanceLayers(target, settings, "defaultModelSelection", [
+      { instanceId, driver: "claudeAgent", models: [] },
+    ]);
+    expect(unknown.find((layer) => layer.effective)?.value).toBe("claude-opus-4-5");
+    const unmatched = settingInheritanceLayers(target, settings, "defaultModelSelection", [
+      {
+        instanceId: ProviderInstanceId.make("other"),
+        driver: "claudeAgent",
+        models: [{ slug: "claude-opus-4-5", name: "Claude Opus 4.5" }],
+      },
+    ]);
+    expect(unmatched.find((layer) => layer.effective)?.value).toBe("claude-opus-4-5");
   });
 });

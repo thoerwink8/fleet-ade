@@ -6,11 +6,15 @@ import {
   type ServerSettings,
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
+import {
+  resolveModelDisplayName,
+  type ModelDisplayCandidate,
+} from "@t3tools/client-runtime/model-display";
 import { CheckIcon, ChevronRightIcon, LayersIcon } from "lucide-react";
 import * as Equal from "effect/Equal";
 
 import { cn } from "../../lib/utils";
-import type { EnvironmentPresentation } from "../../state/environments";
+import { useEnvironmentProviders, type EnvironmentPresentation } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { resolveEnvModeLabel, WORKTREE_SUBMODULES_LABELS } from "../BranchToolbar.logic";
 import { PULL_REQUEST_MERGE_METHOD_LABELS } from "../pullRequest/pullRequestDetail.logic";
@@ -44,7 +48,37 @@ const BACKGROUND_ACTIVITY_PROFILE_LABELS: Record<string, string> = {
   custom: "高级",
 };
 
-function formatValue(key: keyof ServerSettings, value: unknown): string {
+interface InheritanceModelProvider {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly models?: ReadonlyArray<ModelDisplayCandidate>;
+}
+
+function formatModelSelection(
+  value: object,
+  providers: ReadonlyArray<InheritanceModelProvider> | undefined,
+): string {
+  if (!("model" in value) || typeof value.model !== "string") return "自定义";
+  const model = value.model.trim();
+  if (!model) return "";
+  const instanceId =
+    "instanceId" in value && typeof value.instanceId === "string" ? value.instanceId : undefined;
+  const provider = instanceId
+    ? providers?.find((candidate) => candidate.instanceId === instanceId)
+    : undefined;
+  if (!provider) return model;
+  return resolveModelDisplayName({
+    driverKind: provider.driver,
+    model,
+    models: provider.models,
+  });
+}
+
+function formatValue(
+  key: keyof ServerSettings,
+  value: unknown,
+  providers?: ReadonlyArray<InheritanceModelProvider>,
+): string {
   if (value === null || value === undefined) {
     return key === "pullRequestMergeMethod"
       ? "上次选择"
@@ -94,7 +128,9 @@ function formatValue(key: keyof ServerSettings, value: unknown): string {
     if (key === "backgroundActivity" && "profile" in value && typeof value.profile === "string") {
       return BACKGROUND_ACTIVITY_PROFILE_LABELS[value.profile] ?? value.profile;
     }
-    if ("model" in value && typeof value.model === "string") return value.model;
+    if ("model" in value && typeof value.model === "string") {
+      return formatModelSelection(value, providers);
+    }
     if ("mode" in value && typeof value.mode === "string") {
       if (key === "worktreeCleanup") return value.mode === "off" ? "关" : "自定义";
       return key === "sourceControlWritingStyle"
@@ -110,6 +146,7 @@ export function settingInheritanceLayers(
   target: ScopedSettingsTarget,
   environmentSettings: ServerSettings,
   key: keyof ServerSettings,
+  providers?: ReadonlyArray<InheritanceModelProvider>,
 ): readonly InheritanceLayer[] {
   const environmentValue = environmentSettings[key];
   const source = isProjectScopedSettingKey(key) ? target.sources[key] : "environment";
@@ -120,7 +157,7 @@ export function settingInheritanceLayers(
     layers.push({
       key: "project",
       label: "项目",
-      value: source === "project" ? formatValue(key, target.settings[key]) : "继承",
+      value: source === "project" ? formatValue(key, target.settings[key], providers) : "继承",
       effective: source === "project",
       set: source === "project",
     });
@@ -128,7 +165,7 @@ export function settingInheritanceLayers(
   layers.push({
     key: "environment",
     label: target.label,
-    value: environmentSet ? formatValue(key, environmentValue) : "继承",
+    value: environmentSet ? formatValue(key, environmentValue, providers) : "继承",
     effective: source === "environment" && environmentSet,
     set: environmentSet,
   });
@@ -136,7 +173,7 @@ export function settingInheritanceLayers(
     layers.push({
       key: "t3.json",
       label: "t3.json",
-      value: source === "t3.json" ? formatValue(key, target.settings[key]) : "继承",
+      value: source === "t3.json" ? formatValue(key, target.settings[key], providers) : "继承",
       effective: source === "t3.json",
       set: source === "t3.json",
     });
@@ -148,7 +185,7 @@ export function settingInheritanceLayers(
   layers.push({
     key: "built-in",
     label: "默认",
-    value: formatValue(key, builtIn),
+    value: formatValue(key, builtIn, providers),
     effective: source === "environment" && !environmentSet,
     set: true,
   });
@@ -194,6 +231,7 @@ export function SettingInheritance({
   onClearOverrides?: (entries: readonly ProjectOverrideEntry[]) => void;
 }) {
   const scopeContext = useOptionalSettingsScope();
+  const providersByEnvironment = useEnvironmentProviders();
   const key = keys[0];
   if (!key || targets.length === 0) return null;
   const hasMultipleEnvironments = new Set(targets.map((target) => target.environmentId)).size > 1;
@@ -213,7 +251,12 @@ export function SettingInheritance({
     const secondary = [labels.secondary, path?.split(/[\\/]/).filter(Boolean).slice(-2).join("/")]
       .filter(Boolean)
       .join(" · ");
-    const layers = settingInheritanceLayers(target, environment.serverConfig.settings, key);
+    const layers = settingInheritanceLayers(
+      target,
+      environment.serverConfig.settings,
+      key,
+      providersByEnvironment.get(target.environmentId),
+    );
     const winningLayer = layers.find((layer) => layer.effective);
     return [
       {
@@ -448,6 +491,7 @@ export function SettingInheritance({
                                     (member) =>
                                       member.target.environmentId === project.environmentId,
                                   )?.overrides[project.projectId]?.[key],
+                                  providersByEnvironment.get(project.environmentId),
                                 )
                               : null}
                           </span>

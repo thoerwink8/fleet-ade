@@ -7,6 +7,8 @@ import {
   buildProviderOptionSelectionsFromDescriptors,
   createModelCapabilities,
   createModelSelection,
+  displayProviderDescriptorLabel,
+  displayProviderOptionLabel,
   getProviderOptionCurrentLabel,
   getProviderOptionDescriptors,
   readCustomModelEntries,
@@ -226,6 +228,37 @@ describe("provider-reported option display", () => {
     { ...selection, options: [{ id: "variant", value: "none" }] },
   ])("ignores reports after changing the model, instance, or option: %j", (selected) => {
     expect(getProviderOptionCurrentLabel(descriptor, selected, reported)).toBe("未知");
+  });
+});
+
+describe("reasoning effort display", () => {
+  const effort = {
+    id: "effort",
+    label: "Reasoning",
+    type: "select" as const,
+    options: [
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High Effort" },
+      { id: "xhigh", label: "超高" },
+      { id: "max", label: "Max (capped to High)" },
+      { id: "custom", label: "极高" },
+    ],
+  };
+
+  it("shows catalog effort words in Chinese and leaves custom labels", () => {
+    expect(displayProviderDescriptorLabel(effort)).toBe("推理");
+    expect(displayProviderDescriptorLabel({ ...effort, label: "正在思考" })).toBe("正在思考");
+    expect(displayProviderDescriptorLabel({ id: "thinking", label: "Thinking" })).toBe("Thinking");
+    expect(getProviderOptionCurrentLabel({ ...effort, currentValue: "low" })).toBe("低");
+    expect(getProviderOptionCurrentLabel({ ...effort, currentValue: "high" })).toBe("高");
+    expect(getProviderOptionCurrentLabel({ ...effort, currentValue: "xhigh" })).toBe("超高");
+    expect(getProviderOptionCurrentLabel({ ...effort, currentValue: "max" })).toBe(
+      "最大（上限 高）",
+    );
+    expect(getProviderOptionCurrentLabel({ ...effort, currentValue: "custom" })).toBe("极高");
+    expect(displayProviderOptionLabel({ id: "mode" }, { id: "high", label: "High" })).toBe("High");
+    expect(displayProviderOptionLabel(effort, { id: "named", label: "High" })).toBe("High");
   });
 });
 

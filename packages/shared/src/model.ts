@@ -306,6 +306,71 @@ export function getProviderOptionCurrentValue(
   return descriptor.options.find((option) => option.isDefault)?.id;
 }
 
+const EFFORT_WORDS: Readonly<Record<string, string>> = {
+  none: "无",
+  minimal: "最低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "超高",
+  extrahigh: "超高",
+  max: "最大",
+  ultra: "极致",
+};
+
+// `variant` reports provider words such as None and Thinking; it is not an effort tier.
+const DISPLAY_REASONING_IDS: ReadonlySet<string> = new Set([
+  "reasoningEffort",
+  "effort",
+  "reasoning",
+  "reasoning_effort",
+  "thinking_level",
+  "thought_level",
+  "thinking",
+]);
+
+function effortKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+}
+
+function displayEffortWord(optionId: string, label: string): string {
+  const byLabel = EFFORT_WORDS[effortKey(label.replace(/\s+effort$/i, ""))];
+  if (!byLabel) return label;
+  return EFFORT_WORDS[effortKey(optionId)] === byLabel ? byLabel : label;
+}
+
+function showsReasoningWords(descriptor: {
+  readonly id: string;
+  readonly role?: string | undefined;
+}): boolean {
+  return descriptor.role === "reasoning" || DISPLAY_REASONING_IDS.has(descriptor.id);
+}
+
+export function displayProviderOptionLabel(
+  descriptor: { readonly id: string; readonly role?: "reasoning" | undefined },
+  option: { readonly id: string; readonly label: string },
+): string {
+  if (!showsReasoningWords(descriptor)) return option.label;
+  const capped = /^(.*?) \(capped to ([^)]+)\)$/.exec(option.label);
+  if (!capped) return displayEffortWord(option.id, option.label);
+  const base = displayEffortWord(option.id, capped[1] ?? option.label);
+  const capWord = (capped[2] ?? "").replace(/\s+effort$/i, "").trim();
+  const cap = EFFORT_WORDS[effortKey(capWord)] ?? capWord;
+  return `${base}（上限 ${cap}）`;
+}
+
+export function displayProviderDescriptorLabel(descriptor: {
+  readonly id: string;
+  readonly label: string;
+  readonly role?: "reasoning" | undefined;
+}): string {
+  if (!showsReasoningWords(descriptor)) return descriptor.label;
+  return /^reasoning(?: effort)?$/i.test(descriptor.label) ? "推理" : descriptor.label;
+}
+
 export function getProviderOptionCurrentLabel(
   descriptor: ProviderOptionDescriptor | null | undefined,
   selection?: ModelSelection | null,
@@ -322,14 +387,13 @@ export function getProviderOptionCurrentLabel(
       : undefined;
   }
   const currentValue = getProviderOptionCurrentValue(descriptor, selection, reportedSelection);
-  return (
-    descriptor.options.find((option) => option.id === currentValue)?.label ??
-    (getReportedOptionValue(descriptor.id, selection, reportedSelection) === "default"
-      ? "默认"
-      : descriptor.id === "variant"
-        ? "未知"
-        : undefined)
-  );
+  const matched = descriptor.options.find((option) => option.id === currentValue);
+  if (matched) return displayProviderOptionLabel(descriptor, matched);
+  return getReportedOptionValue(descriptor.id, selection, reportedSelection) === "default"
+    ? "默认"
+    : descriptor.id === "variant"
+      ? "未知"
+      : undefined;
 }
 
 export function buildProviderOptionSelectionsFromDescriptors(

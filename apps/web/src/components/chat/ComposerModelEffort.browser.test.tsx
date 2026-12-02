@@ -89,7 +89,7 @@ function Column() {
 
 it("names an agent's reasoning level and keeps its mode out of the levels", async () => {
   await using screen = await render(<Column />, { router: false }); // no routes involved
-  await expect.element(screen.getByRole("status")).toHaveTextContent("·Medium");
+  await expect.element(screen.getByRole("status")).toHaveTextContent("·中");
 
   const levels = screen.getByRole("radiogroup", { name: "正在思考" });
   await expect.element(levels.getByRole("radio")).toHaveLength(3);
@@ -97,7 +97,7 @@ it("names an agent's reasoning level and keeps its mode out of the levels", asyn
 
   // Up and Down walk from the levels through the option rows without opening their menus.
   await userEvent.tab();
-  await expect.element(screen.getByRole("radio", { name: "Medium" })).toHaveFocus();
+  await expect.element(screen.getByRole("radio", { name: "中" })).toHaveFocus();
   await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
   const speed = screen.getByRole("button", { name: "速度: 标准" });
   await expect.element(speed).toHaveFocus();
