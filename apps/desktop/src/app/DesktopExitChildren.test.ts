@@ -59,4 +59,60 @@ describe.runIf(NodeFS.existsSync("/proc/self/task"))("stopChildProcessesBeforeEx
       utility.kill("SIGKILL");
     }
   });
+  it("settles a mid-exec child whose cmdline reads empty at first", async () => {
+    const child = NodeChildProcess.spawn("sleep", ["60"], { stdio: "ignore" });
+    await new Promise((resolve) => child.once("spawn", resolve));
+    try {
+      // First read hits the exec window: the child is alive but has no memory mappings yet.
+      let reads = 0;
+      const readCmdline = (pid: number) => {
+        if (pid !== child.pid) return "unrelated";
+        reads += 1;
+        return reads === 1 ? "" : "/opt/Fleet ADE/t3code --type=zygote --no-sandbox";
+      };
+
+      stopZygotesBeforeExit(process.pid, readCmdline);
+
+      assert.isTrue(reads >= 2);
+      assert.isFalse(isRunning(child.pid!));
+    } finally {
+      child.kill("SIGKILL");
+    }
+  });
+
+  it("does not settle an exited child whose cmdline reads empty", async () => {
+    // The inner shell exits holding the only fd 3 copy, so the pipe's EOF is a post-exit
+    // signal. Its parent runs builtins only and never reaps it: the zombie stays in the
+    // parent's children list, which is the only dead-but-listed shape settle can meet.
+    const parent = NodeChildProcess.spawn(
+      "sh",
+      ["-c", 'sh -c "exit 0" 1>&3 3>&- & z=$!; echo "$z"; exec 3>&-; exec sleep 60'],
+      { stdio: ["ignore", "pipe", "ignore", "pipe"] },
+    );
+    try {
+      const zombiePid = await new Promise<number>((resolve) => {
+        parent.stdout.on("data", (chunk: Buffer) => {
+          const pid = Number(chunk.toString().trim());
+          if (pid > 0) resolve(pid);
+        });
+      });
+      const fd3 = parent.stdio[3]!;
+      fd3.resume();
+      await new Promise((resolve) => fd3.once("end", resolve));
+
+      let reads = 0;
+      const readCmdline = (pid: number) => {
+        if (pid !== zombiePid) return "unrelated";
+        reads += 1;
+        return "";
+      };
+
+      stopZygotesBeforeExit(parent.pid!, readCmdline);
+
+      assert.isFalse(isRunning(zombiePid));
+      assert.strictEqual(reads, 1);
+    } finally {
+      parent.kill("SIGKILL");
+    }
+  });
 });

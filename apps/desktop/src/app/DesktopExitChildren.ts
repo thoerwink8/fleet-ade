@@ -43,12 +43,12 @@ const isRunning = (pid: number): boolean => {
 // A zygote rewrites its argv into one space-separated title. During exec a process briefly has
 // no memory mappings, so its cmdline reads empty; a live child in that window is mid-exec and
 // is given a bounded moment to finish before being classified.
-const isZygote = (pid: number): boolean => {
+const isZygote = (pid: number, readCmdline: (pid: number) => string): boolean => {
   const tick = new Int32Array(new SharedArrayBuffer(4));
-  let value = readProc(`/proc/${pid}/cmdline`) ?? "";
+  let value = readCmdline(pid);
   for (let waited = 0; value === "" && isRunning(pid) && waited < EXEC_SETTLE_MS; waited += 1) {
     Atomics.wait(tick, 0, 0, 1);
-    value = readProc(`/proc/${pid}/cmdline`) ?? "";
+    value = readCmdline(pid);
   }
   return value.replaceAll("\0", " ").split(" ").includes("--type=zygote");
 };
@@ -89,8 +89,11 @@ export const stopChildProcessesBeforeExit = (pid: number): ReadonlyArray<number>
  * Chromium's zygotes exit only after main does, so on an AppImage they outlive the mount even on
  * an orderly quit. Kills them while main still holds the image mounted. Linux only (/proc).
  */
-export const stopZygotesBeforeExit = (pid: number): void => {
-  const zygotes = childPids(pid).filter(isZygote);
+export const stopZygotesBeforeExit = (
+  pid: number,
+  readCmdline: (pid: number) => string = (child) => readProc(`/proc/${child}/cmdline`) ?? "",
+): void => {
+  const zygotes = childPids(pid).filter((child) => isZygote(child, readCmdline));
   signal(zygotes, "SIGKILL");
   waitUntilStopped(zygotes, KILL_WAIT_MS);
 };
