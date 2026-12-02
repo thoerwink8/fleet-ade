@@ -41,8 +41,6 @@ import {
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
 
-export const normalizeObjectStoreRelativePath = (relative: string) =>
-  relative.replaceAll("\\", "/");
 import { isMissingExecutable } from "@t3tools/source-control-core/server/discovery";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
@@ -1474,7 +1472,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                       Effect.uninterruptible,
                     );
                   const names = yield* fileSystem.readDirectory(source);
-                  const relativeName = (name: string) => path.join(directory, name);
+                  const relativeName = (name: string) => `${directory}/${name}`;
                   // Snapshot which of this scan's objects already exist in the shared store.
                   // Objects present before publication are never rolled back.
                   yield* Effect.forEach(
@@ -1616,11 +1614,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 .readDirectory(path.join(privateObjects, directory))
                 .pipe(Effect.option);
               if (Option.isNone(entries)) continue;
-              for (const name of entries.value)
-                candidates.add(normalizeObjectStoreRelativePath(path.join(directory, name)));
+              for (const name of entries.value) candidates.add(`${directory}/${name}`);
             }
-          for (const present of preExistingObjects)
-            candidates.delete(normalizeObjectStoreRelativePath(present));
+          for (const present of preExistingObjects) candidates.delete(present);
           const publishedObjects = [...candidates].filter(
             (relative) =>
               /^pack\/pack-/.test(relative) ||
