@@ -6,6 +6,10 @@ export const UiCommandId = Schema.Literals([
   "open-settings",
   "workspace.focusNext",
   "workspace.focusPrevious",
+  "rightPanel.toggle",
+  "terminal.toggle",
+  "commandPalette.toggle",
+  "thread.open",
 ]);
 
 export const UiSettingsSection = Schema.Literals([
@@ -33,7 +37,20 @@ export const WindowControlOperation = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("run"),
-    command: Schema.Literals(["sidebar.toggle", "workspace.focusNext", "workspace.focusPrevious"]),
+    command: Schema.Literals([
+      "sidebar.toggle",
+      "workspace.focusNext",
+      "workspace.focusPrevious",
+      "rightPanel.toggle",
+      "terminal.toggle",
+      "commandPalette.toggle",
+    ]),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("run"),
+    command: Schema.Literal("thread.open"),
+    thread: Schema.NonEmptyString,
+    environment: Schema.optionalKey(Schema.NonEmptyString),
   }),
 ]);
 

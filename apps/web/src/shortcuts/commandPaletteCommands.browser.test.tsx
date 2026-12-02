@@ -11,6 +11,7 @@ import {
 } from "../commandPaletteStore";
 import { ShortcutCheatsheetDialog } from "../components/ShortcutCheatsheet";
 import { installCommandPaletteCommands } from "./commandPaletteCommands";
+import { dispatchMenuAction } from "./dispatcher";
 
 const keybindings = compileResolvedKeybindingsConfig([
   { key: "mod+k", command: "commandPalette.toggle" },
@@ -162,5 +163,24 @@ describe("openCommandPalette", () => {
       open: true,
       openIntent: { kind: "new-thread-in" },
     });
+  });
+});
+
+describe("commandPalette.toggle menu action", () => {
+  it("opens the palette only while its commands are registered", async () => {
+    setup();
+    await using screen = await render(<MountedPalette />, { router: "/" });
+
+    dispatchMenuAction("commandPalette.toggle", "cli");
+    expect(useCommandPaletteStore.getState().open).toBe(false);
+
+    using commands = new DisposableStack();
+    commands.defer(installCommandPaletteCommands(screen.router!));
+    dispatchMenuAction("commandPalette.toggle", "cli");
+    expect(useCommandPaletteStore.getState().open).toBe(true);
+
+    commands.dispose();
+    dispatchMenuAction("commandPalette.toggle", "cli");
+    expect(useCommandPaletteStore.getState().open).toBe(true);
   });
 });
