@@ -37,9 +37,9 @@ export interface DescriptorPreset {
 }
 
 const EFFORT_CHOICES = [
-  { id: "low", label: "Low" },
-  { id: "medium", label: "Medium", isDefault: true },
-  { id: "high", label: "High" },
+  { id: "low", label: "低" },
+  { id: "medium", label: "中", isDefault: true },
+  { id: "high", label: "高" },
   { id: "xhigh", label: "超高" },
 ] as const;
 
@@ -64,9 +64,9 @@ export const DESCRIPTOR_PRESETS_BY_KIND: Partial<
       label: "推理",
       type: "select",
       choices: [
-        { id: "low", label: "Low" },
-        { id: "medium", label: "Medium" },
-        { id: "high", label: "High", isDefault: true },
+        { id: "low", label: "低" },
+        { id: "medium", label: "中" },
+        { id: "high", label: "高", isDefault: true },
         { id: "xhigh", label: "超高" },
         { id: "max", label: "最大" },
       ],

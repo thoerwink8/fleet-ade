@@ -6,9 +6,9 @@ import { buildTraitsTriggerDisplay, getDescriptorStringValue } from "./modelTrai
 describe("buildTraitsTriggerDisplay", () => {
   it.each([
     { currentValue: undefined, defaultValue: undefined, value: null, label: "Thinking" },
-    { currentValue: undefined, defaultValue: "high", value: "high", label: "High" },
-    { currentValue: "low", defaultValue: undefined, value: "low", label: "Low" },
-    { currentValue: "max", defaultValue: "high", value: "max", label: "Max" },
+    { currentValue: undefined, defaultValue: "high", value: "high", label: "高" },
+    { currentValue: "low", defaultValue: undefined, value: "low", label: "低" },
+    { currentValue: "max", defaultValue: "high", value: "max", label: "最大" },
     { id: "effort", currentValue: undefined, defaultValue: undefined, value: null, label: "" },
   ])("labels Pi thinking without inventing a selection: $label ($value)", (input) => {
     const descriptor: Extract<ProviderOptionDescriptor, { type: "select" }> = {

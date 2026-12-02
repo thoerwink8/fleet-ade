@@ -871,7 +871,8 @@ function AnchoredToasts() {
                   toast={toast}
                 >
                   {tooltipStyle ? (
-                    <Toast.Content className="pointer-events-auto px-2 py-1">
+                    // keep-all wraps Chinese at punctuation, not inside a word; anywhere still splits an overlong run.
+                    <Toast.Content className="pointer-events-auto px-2 py-1 [overflow-wrap:anywhere] [word-break:keep-all]">
                       <Toast.Title data-slot="toast-title" />
                     </Toast.Content>
                   ) : (

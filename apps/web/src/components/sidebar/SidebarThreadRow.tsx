@@ -22,6 +22,7 @@ import {
 import { type EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
 import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/models";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { displayReasoningEffortValue } from "@t3tools/shared/model";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -177,7 +178,7 @@ function extractReasoningEffortLabel(
         entry.id === "thought_level" ||
         entry.id === "thinking_level")
     ) {
-      return entry.value;
+      return displayReasoningEffortValue(entry.id, entry.value);
     }
   }
   return null;
