@@ -115,3 +115,17 @@ it("reads once for two clicks and leaves the user where they went when the read 
   expect(threadTitleReads()).toHaveLength(1);
   expect(router.state.location.pathname).toBe("/settings");
 });
+
+it("reads once for two clicks in the same frame", async () => {
+  using _environment = installFakeEnvironment([delegated()], { holdThreadTitles: true });
+  const { app } = await renderChild(delegated());
+  await using _app = app;
+  const button = openParent().element() as HTMLElement;
+  await act(async () => {
+    button.click();
+    button.click();
+  });
+  await vi.waitFor(() => expect(threadTitleReads()).toHaveLength(1));
+  await act(() => answerPendingThreadTitles({ [PARENT_ID]: "父线程" }));
+  expect(threadTitleReads()).toHaveLength(1);
+});

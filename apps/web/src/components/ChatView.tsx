@@ -955,15 +955,12 @@ export default function ChatView(props: ChatViewProps) {
   const delegatedFromThread = useQuietThreadShell(delegatedFromRef);
   const router = useRouter();
   const readDelegatedParent = useAtomCommand(threadTitlesRead);
-  const [openingDelegatedParent, setOpeningDelegatedParent] = useState(false);
   const openDelegatedParent = (): void => {
-    if (delegatedFrom === null || delegatedFromRef === null || openingDelegatedParent) {
-      return;
-    }
+    if (delegatedFrom === null || delegatedFromRef === null) return;
     const parentRef = delegatedFromRef;
     const location = router.latestLocation;
-    setOpeningDelegatedParent(true);
     void checkDelegatedParent({
+      environmentId: delegatedFrom.environmentId,
       parentThreadId: delegatedFrom.threadId,
       read: () =>
         readDelegatedParent({
@@ -971,21 +968,17 @@ export default function ChatView(props: ChatViewProps) {
           input: { threadIds: [delegatedFrom.threadId] },
         }),
       leftSince: () => router.latestLocation !== location,
-    })
-      .then((opening) => {
-        if (opening === "deleted") toastManager.add({ type: "info", title: "父会话已删除" });
-        else if (opening === "unreadable") {
-          toastManager.add({ type: "error", title: "无法打开父会话" });
-        } else if (opening === "open") {
-          void navigate({
-            to: "/$environmentId/$threadId",
-            params: buildThreadRouteParams(parentRef),
-          });
-        }
-      })
-      .finally(() => {
-        setOpeningDelegatedParent(false);
-      });
+    }).then((opening) => {
+      if (opening === "deleted") toastManager.add({ type: "info", title: "父会话已删除" });
+      else if (opening === "unreadable") {
+        toastManager.add({ type: "error", title: "无法打开父会话" });
+      } else if (opening === "open") {
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(parentRef),
+        });
+      }
+    });
   };
   const sideChatParentRef =
     activeThread?.lineage.sideChat === true && activeThread.lineage.parentThreadId !== null
