@@ -195,6 +195,10 @@
       "types": "./src/state/itemSupport.ts",
       "default": "./src/state/itemSupport.ts"
     },
+    "./state/delegated-parent": {
+      "types": "./src/state/delegatedParent.ts",
+      "default": "./src/state/delegatedParent.ts"
+    },
     "./state/bot-held-actions": {
       "types": "./src/state/botHeldActions.ts",
       "default": "./src/state/botHeldActions.ts"

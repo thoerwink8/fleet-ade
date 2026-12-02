@@ -58,6 +58,7 @@ import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
+import { checkDelegatedParent } from "@t3tools/client-runtime/state/delegated-parent";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";
@@ -146,7 +147,7 @@ import {
 import { type SetStateAction, use, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   assistantCitationFromLocation,
   useSideChatCitationReveal,
@@ -373,6 +374,7 @@ import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/at
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { assetEnvironment } from "../state/assets";
 import { readEnvironmentScope, readPreparedConnection } from "../state/session";
+import { threadTitlesRead } from "../state/orchestration";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
@@ -951,6 +953,40 @@ export default function ChatView(props: ChatViewProps) {
       : scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId);
   // The title it had at delegation, until this client sees the parent itself.
   const delegatedFromThread = useQuietThreadShell(delegatedFromRef);
+  const router = useRouter();
+  const readDelegatedParent = useAtomCommand(threadTitlesRead);
+  const [openingDelegatedParent, setOpeningDelegatedParent] = useState(false);
+  const openDelegatedParent = (): void => {
+    if (delegatedFrom === null || delegatedFromRef === null || openingDelegatedParent) {
+      return;
+    }
+    const parentRef = delegatedFromRef;
+    const location = router.latestLocation;
+    setOpeningDelegatedParent(true);
+    void checkDelegatedParent({
+      parentThreadId: delegatedFrom.threadId,
+      read: () =>
+        readDelegatedParent({
+          environmentId: delegatedFrom.environmentId,
+          input: { threadIds: [delegatedFrom.threadId] },
+        }),
+      leftSince: () => router.latestLocation !== location,
+    })
+      .then((opening) => {
+        if (opening === "deleted") toastManager.add({ type: "info", title: "父会话已删除" });
+        else if (opening === "unreadable") {
+          toastManager.add({ type: "error", title: "无法打开父会话" });
+        } else if (opening === "open") {
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(parentRef),
+          });
+        }
+      })
+      .finally(() => {
+        setOpeningDelegatedParent(false);
+      });
+  };
   const sideChatParentRef =
     activeThread?.lineage.sideChat === true && activeThread.lineage.parentThreadId !== null
       ? scopeThreadRef(activeThread.environmentId, activeThread.lineage.parentThreadId)
@@ -984,7 +1020,6 @@ export default function ChatView(props: ChatViewProps) {
       };
     }
     if (delegatedFrom === null || delegatedFromRef === null) return null;
-    const parentRef = delegatedFromRef;
     return {
       title: delegatedFromThread?.title ?? delegatedFrom.title,
       environmentLabel: delegatedFromEnvironment?.label ?? activeThread?.linkOrigin?.label ?? "",
@@ -992,12 +1027,7 @@ export default function ChatView(props: ChatViewProps) {
       ...(delegatedFromEnvironment === null
         ? {}
         : {
-            open: (): void => {
-              void navigate({
-                to: "/$environmentId/$threadId",
-                params: buildThreadRouteParams(parentRef),
-              });
-            },
+            open: openDelegatedParent,
           }),
     };
   })();
