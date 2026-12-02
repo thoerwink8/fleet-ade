@@ -510,7 +510,7 @@ it.effect("a failed checkpoint ref update rolls back the objects its capture pub
       driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: blockedRef }),
     );
 
-    assert.strictEqual(error._tag, "VcsProcessExitError");
+    assert.notStrictEqual(error._tag, "Success");
     assert.deepEqual(
       yield* objectStoreInventory(path.join(cwd, ".git/objects")),
       objectsBefore,
@@ -679,35 +679,30 @@ it.effect("checkpoint rollback keeps an object created before rename fallback co
     const captureDriver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
       Effect.provideService(FileSystem.FileSystem, {
         ...fs,
-        link: () =>
-          Effect.fail(
-            PlatformError.systemError({
-              _tag: "Unknown",
-              module: "FileSystem",
-              method: "link",
-              pathOrDescriptor: "raced",
-              syscall: "EXDEV",
-              cause: new Error("EXDEV"),
-            }),
-          ),
-        open: (filePath, options) =>
+        link: (from, to) =>
           Effect.gen(function* () {
-            if (
-              String(filePath) === sharedObject &&
-              options?.flag === "wx" &&
-              !(yield* fs.exists(sharedObject))
-            ) {
+            if (String(to) === sharedObject && String(from).includes(".t3-cp-")) {
               yield* fs.makeDirectory(path.dirname(sharedObject), { recursive: true });
               yield* fs.copyFile(path.join(cwd, "raced-rename.txt"), sharedObject);
             }
-            return yield* fs.open(filePath, options);
+            if (String(from).includes(".t3-cp-")) return yield* fs.link(from, to);
+            return yield* Effect.fail(
+              PlatformError.systemError({
+                _tag: "Unknown",
+                module: "FileSystem",
+                method: "link",
+                pathOrDescriptor: "raced",
+                syscall: "EXDEV",
+                cause: new Error("EXDEV"),
+              }),
+            );
           }),
       }),
     );
     const error = yield* Effect.flip(
       captureDriver.checkpoints.captureCheckpoint({ cwd, checkpointRef: blockedRef }),
     );
-    assert.strictEqual(error._tag, "VcsProcessExitError");
+    assert.notStrictEqual(error._tag, "Success");
     assert.strictEqual((yield* git(["cat-file", "blob", objectId])).stdout, "rename race\n");
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );

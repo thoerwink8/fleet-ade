@@ -1500,41 +1500,28 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                               preExistingObjects.add(relativeName(name));
                               return;
                             }
-                            // Git also falls back to rename without hardlinks; identical object names are interchangeable.
-                            // Renames move the object out of the private store, so they are tracked for rollback.
-                            yield* fileSystem.rename(from, to).pipe(
-                              Effect.andThen(
-                                Effect.sync(() => movedObjects.push(relativeName(name))),
-                              ),
-                              Effect.catchIf(
-                                (cause) => cause.reason._tag === "Unknown",
-                                () =>
-                                  Effect.gen(function* () {
-                                    if (yield* fileSystem.exists(to)) {
-                                      preExistingObjects.add(relativeName(name));
-                                      return;
-                                    }
-                                    // A rename would replace a destination created by a
-                                    // concurrent writer. Create the destination exclusively
-                                    // and write the object into that file instead.
-                                    yield* Effect.gen(function* () {
-                                      const file = yield* fileSystem.open(to, { flag: "wx" });
-                                      yield* Effect.scoped(
-                                        Effect.gen(function* () {
-                                          yield* file.writeAll(yield* fileSystem.readFile(from));
-                                          yield* file.sync;
-                                        }),
-                                      );
-                                    }).pipe(
-                                      Effect.catchIf(
-                                        (cause) => cause.reason._tag === "AlreadyExists",
-                                        () =>
-                                          Effect.sync(() =>
-                                            preExistingObjects.add(relativeName(name)),
-                                          ),
-                                      ),
-                                    );
-                                  }),
+                            const temporary = `${to}.t3-cp-${indexId}`;
+                            yield* Effect.gen(function* () {
+                              yield* fileSystem.copy(from, temporary);
+                              yield* Effect.scoped(
+                                Effect.flatMap(fileSystem.open(temporary), (file) => file.sync),
+                              );
+                              yield* fileSystem.link(temporary, to).pipe(
+                                Effect.catchIf(
+                                  (cause) => cause.reason._tag === "AlreadyExists",
+                                  () =>
+                                    Effect.sync(() => preExistingObjects.add(relativeName(name))),
+                                ),
+                                Effect.catchIf(
+                                  (cause) =>
+                                    cause.reason._tag === "PermissionDenied" ||
+                                    cause.reason._tag === "Unknown",
+                                  () => fileSystem.rename(temporary, to),
+                                ),
+                              );
+                            }).pipe(
+                              Effect.ensuring(
+                                fileSystem.remove(temporary, { force: true }).pipe(Effect.ignore),
                               ),
                             );
                           }),
