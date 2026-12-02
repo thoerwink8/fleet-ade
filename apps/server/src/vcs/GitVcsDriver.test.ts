@@ -510,7 +510,7 @@ it.effect("a failed checkpoint ref update rolls back the objects its capture pub
       driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: blockedRef }),
     );
 
-    assert.notStrictEqual(error._tag, "Success");
+    assert.strictEqual(error._tag, "VcsProcessExitError");
     assert.deepEqual(
       yield* objectStoreInventory(path.join(cwd, ".git/objects")),
       objectsBefore,
