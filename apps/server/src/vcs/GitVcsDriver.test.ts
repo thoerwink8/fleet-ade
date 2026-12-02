@@ -649,6 +649,8 @@ it.effect("checkpoint publication falls back to rename where hardlinks are unava
               method: "link",
             }),
           ),
+        open: (filePath, options) =>
+          fs.open(filePath, options).pipe(Effect.map((file) => ({ ...file, sync: Effect.void }))),
       }),
     );
     yield* captureDriver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
