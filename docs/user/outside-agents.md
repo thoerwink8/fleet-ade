@@ -120,6 +120,24 @@ Any agent that supports remote MCP servers over HTTP with OAuth can connect. Giv
 it the MCP URL and choose OAuth, and the agent finds the sign-in settings itself.
 Agents without OAuth support cannot connect.
 
+## Control an open window
+
+In the window you want to control, open the command palette and search for
+**Allow command-line control of this window**. Run the command again to revoke
+access. Reloading or closing the window clears the grant.
+
+On the computer running the background service, use `t3 ui clients` to see
+window IDs and their permission status. With one allowed window, run:
+
+```sh
+t3 ui list
+t3 ui run sidebar.toggle
+t3 ui run open-settings --section general
+t3 ui state
+```
+
+With several allowed windows, pass `--client <id>` to select one.
+
 ## Scripts on the computer
 
 On the computer that runs the background service, `t3 thread` uses the same tools

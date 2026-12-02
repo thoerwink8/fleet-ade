@@ -1,7 +1,10 @@
+import { uiControlScopes } from "./windowControl.ts";
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import {
+  AuthMcpClientAccess,
+  mcpClientScopes,
   AuthEnvironmentScopes,
   AuthEnvironmentScope,
   authScopeRequiredResponse,
@@ -13,6 +16,27 @@ import {
 } from "./auth.ts";
 
 describe("authorization grants", () => {
+  it.each(["clients", "list", "state", "run"] as const)(
+    "requires an explicit UI grant for %s",
+    (operation) => {
+      const required = uiControlScopes[operation];
+      expect(required).toBe(operation === "run" ? "ui:operate" : "ui:read");
+      expect(
+        sessionGrantsScope(
+          { authenticated: true, scopes: ["orchestration:operate", "terminal:operate"] },
+          required,
+        ),
+      ).toBe(false);
+      expect(sessionGrantsScope({ authenticated: true, permissions: [required] }, required)).toBe(
+        true,
+      );
+    },
+  );
+  it.each(AuthMcpClientAccess.literals)("keeps UI permissions out of %s MCP sessions", (access) => {
+    const grants = mcpClientScopes(access);
+    expect(grants).not.toContain("ui:read");
+    expect(grants).not.toContain("ui:operate");
+  });
   it("decodes retired scopes without offering them in new grants", () => {
     const decodeAuthEnvironmentScopes = Schema.decodeSync(AuthEnvironmentScopes);
 

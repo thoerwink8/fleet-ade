@@ -1,7 +1,8 @@
+import { uiControlScopes, WindowControlOperation } from "@t3tools/contracts";
+import * as ClientControl from "./ClientControl.ts";
 import * as Mime from "effect/http/Mime";
 import {
   AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   EnvironmentHttpApi,
   FLEET_BOARD_ROUTE_PREFIX,
 } from "@t3tools/contracts";
@@ -288,29 +289,84 @@ function resolveDevRedirectUrl(devUrl: URL, requestUrl: URL): string {
   return redirectUrl.toString();
 }
 
-const authenticateRawRouteWithScope =
-  /* Request instrumentation already owns the span; keep this helper in that context. */
-  Effect.fnUntraced(function* (
-    scope: typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope,
-  ) {
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-    const session = yield* serverAuth.authenticateHttpRequest(request).pipe(
-      Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
-        failEnvironmentAuthInvalid(
-          EnvironmentAuth.serverAuthCredentialReason(error),
-          EnvironmentAuth.serverAuthDpopFailureReason(error),
-          EnvironmentAuth.serverAuthCredentialFailureReason(error),
-        ),
+const authenticateRawRoute = Effect.fn("http.authenticateRawRoute")(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+  return yield* serverAuth.authenticateHttpRequest(request).pipe(
+    Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
+      failEnvironmentAuthInvalid(
+        EnvironmentAuth.serverAuthCredentialReason(error),
+        EnvironmentAuth.serverAuthDpopFailureReason(error),
+        EnvironmentAuth.serverAuthCredentialFailureReason(error),
       ),
-      Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
-        failEnvironmentInternal("internal_error", error),
+    ),
+    Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
+      failEnvironmentInternal("internal_error", error),
+    ),
+  );
+});
+
+const decodeUiRequest = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    operation: Schema.Union([
+      WindowControlOperation,
+      Schema.Struct({ kind: Schema.Literal("clients") }),
+    ]),
+    client: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
+  }),
+);
+
+export const layerWindowControlRoute = Layer.unwrap(
+  Effect.map(ClientControl.ClientControl, (service) =>
+    HttpRouter.add(
+      "POST",
+      "/api/ui",
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const session = yield* authenticateRawRoute();
+        const input = yield* decodeUiRequest(yield* request.json);
+        const scope = uiControlScopes[input.operation.kind];
+        if (!session.scopes.includes(scope)) {
+          yield* Effect.logInfo("Window control request", {
+            caller: session.sessionId,
+            client: input.client,
+            command:
+              input.operation.kind === "run" ? input.operation.command : input.operation.kind,
+            result: "insufficient_scope",
+          });
+          return yield* failEnvironmentScopeRequired(scope);
+        }
+
+        if (input.operation.kind === "clients") {
+          yield* Effect.logInfo("Window control request", {
+            caller: session.sessionId,
+            command: "clients",
+            result: "Success",
+          });
+          return HttpServerResponse.jsonUnsafe(yield* service.clients);
+        }
+        return HttpServerResponse.jsonUnsafe(
+          yield* service.request(session.sessionId, input.client, input.operation),
+        );
+      }).pipe(
+        Effect.catchTags({
+          EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+          EnvironmentInternalError: HttpServerRespondable.toResponse,
+          EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+          SchemaError: () =>
+            Effect.succeed(HttpServerResponse.text("Invalid UI request", { status: 400 })),
+          ControlError: (error) =>
+            Effect.succeed(
+              HttpServerResponse.jsonUnsafe(
+                { error: error.reason, candidates: error.candidates },
+                { status: 409 },
+              ),
+            ),
+        }),
       ),
-    );
-    if (!session.scopes.includes(scope)) {
-      return yield* failEnvironmentScopeRequired(scope);
-    }
-  });
+    ),
+  ),
+);
 
 export const layerServerEnvironmentHttpApi = HttpApiBuilder.group(
   EnvironmentHttpApi,
@@ -337,7 +393,9 @@ export const layerOtlpTracesProxyRoute = HttpRouter.add(
   "POST",
   OTLP_TRACES_PROXY_PATH,
   Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+    const session = yield* authenticateRawRoute();
+    if (!session.scopes.includes(AuthOrchestrationOperateScope))
+      return yield* failEnvironmentScopeRequired(AuthOrchestrationOperateScope);
     const request = yield* HttpServerRequest.HttpServerRequest;
     const config = yield* ServerConfig.ServerConfig;
     const otlpTracesUrl = config.otlpTracesUrl;

@@ -1,3 +1,4 @@
+import { WindowControlRequest, WindowControlResult } from "./windowControl.ts";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -548,6 +549,9 @@ export const WS_METHODS = {
   subscribeWorktreeSetup: "subscribeWorktreeSetup",
   worktreeSetupCancel: "worktreeSetup.cancel",
   subscribeTerminalMetadata: "subscribeTerminalMetadata",
+  windowControlSubscribe: "windowControl.subscribe",
+  windowControlConsent: "windowControl.consent",
+  windowControlRespond: "windowControl.respond",
   subscribeServerConfig: "subscribeServerConfig",
   subscribeServerLifecycle: "subscribeServerLifecycle",
   subscribeAuthAccess: "subscribeAuthAccess",
@@ -1790,6 +1794,21 @@ const WsSubscribeTerminalMetadataRpc = Rpc.make(WS_METHODS.subscribeTerminalMeta
   stream: true,
 });
 
+const WindowControlSubscribeRpc = Rpc.make(WS_METHODS.windowControlSubscribe, {
+  payload: Schema.Struct({ allowed: Schema.Boolean }),
+  success: Schema.Union([Schema.Literal("ready"), WindowControlRequest]),
+  error: Schema.Union([Schema.String, EnvironmentAuthorizationError]),
+  stream: true,
+});
+const WindowControlConsentRpc = Rpc.make(WS_METHODS.windowControlConsent, {
+  payload: Schema.Struct({ allowed: Schema.Boolean }),
+  error: Schema.Union([Schema.String, EnvironmentAuthorizationError]),
+});
+const WindowControlRespondRpc = Rpc.make(WS_METHODS.windowControlRespond, {
+  payload: Schema.Struct({ id: Schema.String, result: WindowControlResult }),
+  error: Schema.Union([Schema.String, EnvironmentAuthorizationError]),
+});
+
 export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerConfig, {
   payload: Schema.Struct({
     usageLimitSources: Schema.optional(Schema.Boolean),
@@ -2076,6 +2095,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsTerminalClearRpc,
   WsTerminalCloseRpc,
   WsSubscribeTerminalMetadataRpc,
+  WindowControlSubscribeRpc,
+  WindowControlConsentRpc,
+  WindowControlRespondRpc,
   WsSubscribeServerConfigRpc,
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,

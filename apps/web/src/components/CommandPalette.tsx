@@ -1,3 +1,4 @@
+import { windowControlConsent } from "../shortcuts/windowControlConsent";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
@@ -105,10 +106,7 @@ import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstra
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { copyThreadReference } from "../lib/copyThreadReference";
-import {
-  queueWorkspaceFocusFromPalette,
-  restoreWorkspaceFocusFromPalette,
-} from "../lib/workspaceFocus";
+import { restoreWorkspaceFocusFromPalette } from "../lib/workspaceFocus";
 import {
   composerPromptLink,
   copyPromptLink,
@@ -1363,6 +1361,14 @@ function OpenCommandPaletteDialog(props: {
   }
   actionItems.push({
     kind: "action",
+    value: "action:toggle-window-control",
+    searchTerms: ["allow command-line control of this window", "cli", "t3 ui"],
+    title: windowControlConsent.allowed ? "关闭当前窗口的命令行控制" : "允许命令行控制当前窗口",
+    icon: <PanelLeftIcon className={ITEM_ICON_CLASS} />,
+    run: async () => windowControlConsent.toggle(),
+  });
+  actionItems.push({
+    kind: "action",
     value: "action:toggle-sidebar",
     searchTerms: ["sidebar", "main sidebar", "toggle sidebar", "panel"],
     title: "切换主侧栏",
@@ -1601,7 +1607,7 @@ function OpenCommandPaletteDialog(props: {
     title: "打开设置",
     icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
-      await navigate({ to: "/settings" });
+      await dispatchMenuAction("open-settings", "palette");
     },
   });
 
@@ -1745,7 +1751,10 @@ function OpenCommandPaletteDialog(props: {
       icon: <MonitorIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: direction === 1 ? "workspace.focusNext" : "workspace.focusPrevious",
       run: async () => {
-        queueWorkspaceFocusFromPalette(direction);
+        dispatchMenuAction(
+          direction === 1 ? "workspace.focusNext" : "workspace.focusPrevious",
+          "palette",
+        );
       },
     });
   }

@@ -1,3 +1,5 @@
+import * as ClientControl from "./ClientControl.ts";
+import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { expect, it } from "@effect/vitest";
 import { describe, vi } from "vite-plus/test";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
@@ -25,7 +27,11 @@ import {
   injectMcpAppThemeBootstrap,
   MCP_APP_MAX_HTML_BYTES,
 } from "@t3tools/shared/mcpApp";
-import { ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts";
+import {
+  AuthSessionId,
+  type AuthEnvironmentScope,
+  ORCHESTRATION_PROTOCOL_HEADER,
+} from "@t3tools/contracts";
 
 import * as ServerConfig from "./config.ts";
 
@@ -95,6 +101,44 @@ describe("MCP app asset responses", () => {
     }).pipe(Effect.provide(layerFileResponse)),
   );
 });
+
+it.effect("checks UI read and operate grants before selecting a window", () =>
+  Effect.gen(function* () {
+    const routes = ServerHttp.layerWindowControlRoute.pipe(Layer.provide(ClientControl.layer));
+    const web = yield* Effect.acquireRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true })),
+      (web) => Effect.promise(web.dispose),
+    );
+    const call = Effect.fn(function* (kind: string, scopes: ReadonlyArray<AuthEnvironmentScope>) {
+      const session = yield* Layer.build(
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          authenticateHttpRequest: () =>
+            Effect.succeed({
+              sessionId: AuthSessionId.make("operator"),
+              subject: "test",
+              method: "bearer-access-token",
+              scopes,
+            }),
+        }),
+      );
+      return yield* Effect.promise(() =>
+        web.handler(
+          new Request("https://server.example/api/ui", {
+            method: "POST",
+            body: JSON.stringify({ operation: { kind, command: "sidebar.toggle" } }),
+          }),
+          session,
+        ),
+      );
+    });
+    expect((yield* call("clients", ["ui:read"])).status).toBe(200);
+    for (const kind of ["clients", "list", "state"]) {
+      expect((yield* call(kind, ["ui:operate"])).status).toBe(403);
+    }
+    expect((yield* call("run", ["ui:read"])).status).toBe(403);
+    expect((yield* call("run", ["ui:operate"])).status).toBe(409);
+  }),
+);
 
 describe("browser API CORS", () => {
   it("accepts protocol negotiation with authenticated browser headers", async () => {

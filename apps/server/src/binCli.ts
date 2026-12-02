@@ -22,6 +22,7 @@ import { pairCommand } from "./cli/pair.ts";
 import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
 import { sharedServerCommandFlags } from "./cli/config.ts";
 import { projectCommand } from "./cli/project.ts";
+import { uiCommand } from "./cli/ui.ts";
 import { threadCommand } from "./cli/thread.ts";
 import { runDefaultServerCommand, serveCommand, startCommand } from "./cli/server.ts";
 import {
@@ -72,6 +73,7 @@ export const makeCli = () =>
       environmentCommand,
       browserCommand,
       projectCommand,
+      uiCommand,
       threadCommand,
       upCommand,
       statusCommand,

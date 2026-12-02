@@ -47,10 +47,14 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { Headers } from "effect/http";
-import { RpcGroup, RpcMessage, RpcServer } from "effect/rpc";
+import { Headers, HttpRouter, HttpServer } from "effect/http";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as Socket from "effect/socket/Socket";
+import * as ClientControl from "./ClientControl.ts";
+import { RpcClient, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
@@ -940,6 +944,78 @@ const layerConfigSources = Layer.mergeAll(
     ),
   ),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+it.live("binds window control replies to the WebSocket that received the request", () =>
+  Effect.gen(function* () {
+    const control = ClientControl.make();
+    const session = {
+      sessionId: AuthSessionId.make("shared-login"),
+      subject: "window-control",
+      method: "browser-session-cookie" as const,
+      scopes: [AuthOrchestrationReadScope],
+    };
+    const dependencies = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    );
+    const route = HttpRouter.add(
+      "GET",
+      "/ws",
+      Effect.gen(function* () {
+        const upgrade = yield* RpcServer.toHttpEffectWebsocket(WsRpcGroup).pipe(
+          Effect.provide(
+            layerWsRpc(session, { secretReferences: true }, control).pipe(
+              Layer.provide(dependencies),
+              Layer.merge(RpcAuthorization.layer(session.scopes)),
+              Layer.merge(RpcSerialization.layerJson),
+            ),
+          ),
+        );
+        return yield* upgrade;
+      }),
+    );
+    yield* Layer.build(HttpRouter.serve(route, { disableListenLog: true, disableLogger: true }));
+    const address = (yield* HttpServer.HttpServer).address;
+    if (!("port" in address)) return yield* Effect.die("Expected TCP server");
+    const connect = Effect.fn(function* () {
+      const protocol = yield* Layer.build(
+        RpcClient.layerProtocolSocket().pipe(
+          Layer.provide(
+            Socket.layerWebSocket(`ws://127.0.0.1:${address.port}/ws`).pipe(
+              Layer.provide(Socket.layerWebSocketConstructorGlobal),
+            ),
+          ),
+          Layer.provide(RpcSerialization.layerJson),
+        ),
+      );
+      return yield* RpcClient.make(WsRpcGroup).pipe(Effect.provide(protocol));
+    });
+    const a = yield* connect();
+    const b = yield* connect();
+    const events = yield* a[WS_METHODS.windowControlSubscribe]({ allowed: true }).pipe(
+      Stream.toQueue({ capacity: "unbounded" }),
+    );
+    assert.equal(yield* Queue.take(events), "ready");
+    const pending = yield* Effect.forkScoped(control.request("cli", undefined, { kind: "list" }));
+    const request = yield* Queue.take(events);
+    if (request === "ready") return yield* Effect.die("Expected a control request");
+    const reply = { id: request.id, result: { kind: "list" as const, commands: [] } };
+    assert.deepEqual(
+      yield* Effect.result(b[WS_METHODS.windowControlRespond](reply)),
+      Result.fail("unknown or mismatched request"),
+    );
+    yield* a[WS_METHODS.windowControlRespond](reply);
+    assert.deepEqual(yield* Fiber.join(pending), reply.result);
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerConfigSources, NodeHttpServer.layerTest))),
 );
 
 it.effect.each([
