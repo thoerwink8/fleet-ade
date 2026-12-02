@@ -1789,6 +1789,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         });
       });
       yield* recreateWorkspace;
+      // Git reports an emptied workspace as "./" and keeps listing it; only its children count.
+      const removedChildren = /^Removing (?!\.\/$)/m;
+      const wouldRemoveChildren = /^Would remove (?!\.\/$)/m;
       const clean = execute({
         operation,
         cwd: input.cwd,
@@ -1800,13 +1803,13 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       // Removing a new .gitignore exposes the files it hid; clean again until nothing is left.
       for (
         let pass = 1;
-        pass < 4 && cleaned.exitCode === 0 && /^Removing /m.test(cleaned.stdout);
+        pass < 4 && cleaned.exitCode === 0 && removedChildren.test(cleaned.stdout);
         pass++
       ) {
         yield* recreateWorkspace;
         cleaned = yield* clean;
       }
-      if (cleaned.exitCode === 0 && /^Removing /m.test(cleaned.stdout)) {
+      if (cleaned.exitCode === 0 && removedChildren.test(cleaned.stdout)) {
         yield* recreateWorkspace;
         const remaining = yield* execute({
           operation,
@@ -1814,7 +1817,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           args: [...longPaths, "clean", "-dn", "--", "."],
           env: { LC_ALL: "C" },
         });
-        if (/^Would remove /m.test(remaining.stdout)) {
+        if (wouldRemoveChildren.test(remaining.stdout)) {
           yield* resetIndex;
           return yield* new VcsProcessExitError({
             operation,
