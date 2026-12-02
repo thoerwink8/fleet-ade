@@ -59,8 +59,19 @@ import * as CoordinatorTerm from "./coordinatorTerm.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as FleetTaskPickups from "./FleetTaskPickups.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
+import * as PubSub from "effect/PubSub";
+import type { ApplicationStoredEvent } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { vi } from "vite-plus/test";
+
+const projectEvent = (
+  type: "project.created" | "project.meta-updated" | "project.deleted",
+): ApplicationStoredEvent =>
+  // The reporter's accepts watch reads only the aggregate kind; the rest of the
+  // stored event is committed wire shape it never decodes.
+  ({ aggregateKind: "project", type }) as ApplicationStoredEvent;
 
 // File-backed reporters in the mid-flight test write through the worker thread,
 // so a write suspends on the event loop instead of completing synchronously.
@@ -1899,11 +1910,27 @@ const acceptsReporterEnvironment = Effect.fn("acceptsReporterEnvironment")(funct
   assignments?: Ref.Ref<ReadonlyArray<FleetTaskAssignment>>,
   gitReads?: Ref.Ref<number>,
 ) {
+  // Subscribed eagerly, before the reporter exists and before any publish: the
+  // subscriptions below forward every event the test publishes, no subscribe race.
+  const events = yield* PubSub.unbounded<ApplicationStoredEvent>();
+  const eventSubscription = yield* PubSub.subscribe(events);
+  const enrichmentChanges =
+    yield* PubSub.unbounded<ProjectEnrichmentService.ProjectEnrichmentChange>();
+  const enrichmentSubscription = yield* PubSub.subscribe(enrichmentChanges);
   const filename = `file:${memoryName}?mode=memory&cache=shared`;
   const context = yield* FleetSummaryReporter.layerForTest(filename).pipe(
     Layer.provide(
       Layer.mergeAll(
         Scheduler.layer,
+        Layer.succeed(OrchestrationEventStore.OrchestrationEventStore, {
+          // Unbounded and never-ending like the store's live tail; offered rows
+          // wait for the watch fiber, so there is no subscribe race.
+          streamApplicationEvents: () => Stream.fromSubscription(eventSubscription),
+          latestApplicationSequence: Effect.succeed(0),
+        } as unknown as OrchestrationEventStore.OrchestrationEventStore["Service"]),
+        Layer.succeed(ProjectEnrichmentService.ProjectEnrichmentService, {
+          subscribeChanges: Effect.succeed(enrichmentSubscription),
+        } as unknown as ProjectEnrichmentService.ProjectEnrichmentService["Service"]),
         localReporterDependencies,
         Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
@@ -1958,6 +1985,27 @@ const acceptsReporterEnvironment = Effect.fn("acceptsReporterEnvironment")(funct
   return {
     reporter: Context.get(context, FleetSummaryReporter.FleetSummaryReporter),
     sql: Context.get(sqlContext, SqlClient.SqlClient),
+    publishProjectEvent: (type: Parameters<typeof projectEvent>[0]) =>
+      PubSub.publish(events, projectEvent(type)),
+    publishEnrichmentChange: (workspaceRoot: string, owner: string, name: string) =>
+      PubSub.publish(enrichmentChanges, {
+        workspaceRoot,
+        repositoryIdentityResolved: true,
+        enrichment: {
+          repositoryIdentity: {
+            canonicalKey: `github.com/${owner}/${name}`,
+            owner,
+            name,
+            locator: {
+              source: "git-remote" as const,
+              remoteName: "origin",
+              remoteUrl: `https://github.com/${owner}/${name}.git`,
+            },
+          },
+          faviconPath: null,
+          repositoryIdentityResolved: true,
+        },
+      }),
   };
 });
 
@@ -2052,6 +2100,136 @@ it.effect("an assignment in the heartbeat receipt is recorded as a subtask picku
       const finalRows = yield* FleetTaskPickups.list(sql);
       expect(finalRows).toHaveLength(1);
       expect(finalRows[0]?.taskId).toBe("subtask-a");
+    }),
+  ),
+);
+
+it.effect(
+  "a project added while the machine is idle: the assignment it earns is received within 35 seconds",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const assignment: FleetTaskAssignment = {
+          repo: "example/one",
+          issue: 7,
+          taskId: "subtask-late",
+          parentTaskId: "root",
+          attempt: 1,
+          fencing: "1",
+          leaseUntil: "2999-01-01T00:00:00.000Z",
+          spec: { title: "Late", message: "Work for a repository added late" },
+        };
+        const assignments = yield* Ref.make<ReadonlyArray<FleetTaskAssignment>>([]);
+        const heartbeats = yield* Ref.make<Array<FleetClaimHeartbeatInput>>([]);
+        const projects: Array<Project> = [];
+        const { reporter, sql, publishProjectEvent } = yield* acceptsReporterEnvironment(
+          "accepts-late-project",
+          projects,
+          heartbeats,
+          assignments,
+        );
+        yield* sql`
+          INSERT INTO fleet_coordinator_terms (fleet_id, term, coordinator_id)
+          VALUES ('fleet', 1, 'coordinator')
+        `.pipe(Effect.orDie);
+        yield* reporter.start();
+        yield* TestClock.adjust("1 second");
+        projects.push(acceptsProject("p-late", { owner: "example", name: "one" }));
+        // The commit publishes the project event the reporter watches; the
+        // coordinator hands work out on its own 5 second tick, to a machine
+        // whose newest heartbeat declares the repository.
+        yield* publishProjectEvent("project.created");
+        for (let second = 1; second <= 35; second++) {
+          yield* TestClock.adjust("1 second");
+          if (second % 5 !== 0) continue;
+          const declared = (yield* Ref.get(heartbeats)).some((beat) =>
+            beat.accepts?.repos.includes("example/one"),
+          );
+          if (declared) yield* Ref.set(assignments, [assignment]);
+        }
+        expect(yield* FleetTaskPickups.list(sql)).toHaveLength(1);
+      }),
+    ),
+);
+
+it.effect(
+  "a project change that does not move the declared repositories sends no extra heartbeat",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const heartbeats = yield* Ref.make<Array<FleetClaimHeartbeatInput>>([]);
+        const projects = [acceptsProject("p-rename", { owner: "example", name: "one" })];
+        const { reporter, sql, publishProjectEvent } = yield* acceptsReporterEnvironment(
+          "accepts-rename",
+          projects,
+          heartbeats,
+        );
+        yield* sql`
+          INSERT INTO fleet_coordinator_terms (fleet_id, term, coordinator_id)
+          VALUES ('fleet', 1, 'coordinator')
+        `.pipe(Effect.orDie);
+        yield* reporter.start();
+        yield* TestClock.adjust("1 second");
+        expect(yield* Ref.get(heartbeats)).toHaveLength(1);
+
+        // A rename bumps updatedAt, so the watch re-reads the project, but the
+        // repository is unchanged and no heartbeat leaves before the round.
+        projects[0] = {
+          ...projects[0]!,
+          title: "renamed",
+          updatedAt: "2026-11-17T00:00:00.000Z" as Project["updatedAt"],
+        };
+        yield* publishProjectEvent("project.meta-updated");
+        yield* TestClock.adjust("25 seconds");
+        expect(yield* Ref.get(heartbeats)).toHaveLength(1);
+
+        // The periodic round still runs on its own schedule.
+        yield* TestClock.adjust("6 seconds");
+        expect((yield* Ref.get(heartbeats)).length).toBeGreaterThan(1);
+      }),
+    ),
+);
+
+it.effect("a repository identity resolving to a different remote is declared right away", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const heartbeats = yield* Ref.make<Array<FleetClaimHeartbeatInput>>([]);
+      const projects = [acceptsProject("p-moved", { owner: "example", name: "one" })];
+      const { reporter, sql, publishEnrichmentChange } = yield* acceptsReporterEnvironment(
+        "accepts-enrichment",
+        projects,
+        heartbeats,
+      );
+      yield* sql`
+          INSERT INTO fleet_coordinator_terms (fleet_id, term, coordinator_id)
+          VALUES ('fleet', 1, 'coordinator')
+        `.pipe(Effect.orDie);
+      yield* reporter.start();
+      yield* TestClock.adjust("1 second");
+      expect(yield* Ref.get(heartbeats)).toHaveLength(1);
+      expect((yield* Ref.get(heartbeats))[0]?.accepts?.repos).toEqual(["example/one"]);
+
+      // The remote moved without a project event: updatedAt is unchanged, so
+      // only the invalidation that rides the enrichment change can move the
+      // declaration ahead of the cache expiry.
+      projects[0] = {
+        ...projects[0]!,
+        repositoryIdentity: {
+          canonicalKey: "github.com/moved/one",
+          owner: "moved",
+          name: "one",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: "https://github.com/moved/one.git",
+          },
+        },
+      };
+      yield* publishEnrichmentChange("/ws/p-moved", "moved", "one");
+      yield* TestClock.adjust("5 seconds");
+      const sent = yield* Ref.get(heartbeats);
+      expect(sent.length).toBeGreaterThan(1);
+      expect(sent[1]?.accepts?.repos).toEqual(["moved/one"]);
     }),
   ),
 );

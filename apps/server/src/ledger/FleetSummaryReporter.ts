@@ -41,8 +41,10 @@ import * as Schema from "effect/Schema";
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as FleetClaims from "./FleetClaims.ts";
@@ -196,6 +198,12 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const scheduler = yield* Scheduler.Scheduler;
   const git = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
+  const applicationEvents = yield* Effect.serviceOption(
+    OrchestrationEventStore.OrchestrationEventStore,
+  );
+  const projectEnrichment = yield* Effect.serviceOption(
+    ProjectEnrichmentService.ProjectEnrichmentService,
+  );
   const projects = yield* Effect.serviceOption(ProjectService.ProjectService);
   yield* NodeReads.migrate;
   const selfId = yield* identity.getEnvironmentId;
@@ -494,6 +502,12 @@ const make = Effect.gen(function* () {
       cursor = page.nextCursor;
     }
   });
+
+  // The set the coordinator last heard. A project event or an identity
+  // resolution that changes it triggers a heartbeat right away instead of
+  // waiting for the 30 second round; identical recomputations do nothing.
+  const lastDeclaredAccepts = yield* Ref.make<ReadonlyArray<string> | undefined>(undefined);
+  const acceptsLane = yield* Semaphore.make(1);
 
   // Self-coordination writes this environment's own summary; remote ones go over the link.
   const sendReport = (entry: TrackedTask, input: FleetSummaryReportInput) => {
@@ -1064,6 +1078,7 @@ const make = Effect.gen(function* () {
         const accepts = {
           repos: coordinators.size === 0 ? [] : yield* declaredRepos(),
         };
+        if (coordinators.size > 0) yield* Ref.set(lastDeclaredAccepts, accepts.repos);
         yield* Effect.forEach(
           coordinators,
           ([environmentId, tasks]) => {
@@ -1230,6 +1245,59 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const checkAccepts = Effect.fn("FleetSummaryReporter.checkAccepts")(function* (
+    enrichmentRoot?: string,
+  ) {
+    if (enrichmentRoot !== undefined) {
+      // The reporter cache outlives a resolution by minutes; the project that
+      // just resolved must be read fresh or the change is invisible here.
+      for (const [id, entry] of declaredRepoCache) {
+        if (entry.workspaceRoot === enrichmentRoot) declaredRepoCache.delete(id);
+      }
+    }
+    yield* acceptsLane.withPermits(1)(
+      Effect.gen(function* () {
+        const termSnapshot = yield* coordinatorTerms
+          .read(CoordinatorTerm.FLEET_TERM_KEY)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (termSnapshot === undefined || termSnapshot.term === 0) return;
+        const repos = yield* declaredRepos();
+        const last = yield* Ref.get(lastDeclaredAccepts);
+        if (
+          last !== undefined &&
+          last.length === repos.length &&
+          last.every((repo) => repos.includes(repo))
+        )
+          return;
+        yield* heartbeatNow();
+      }),
+    );
+  });
+
+  // Created, removed, or re-identified projects change what this machine can
+  // accept. The watcher recomputes the declared set and heartbeats only when
+  // it moved; both streams are optional because tests build the reporter
+  // without the persistence store or the enrichment service.
+  const acceptsChanges = Stream.merge(
+    Option.isNone(applicationEvents)
+      ? Stream.never
+      : applicationEvents.value.streamApplicationEvents().pipe(
+          Stream.filter(
+            (stored) => "aggregateKind" in stored && stored.aggregateKind === "project",
+          ),
+          Stream.as(undefined),
+        ),
+    Option.match(projectEnrichment, {
+      onNone: () => Stream.never as Stream.Stream<string>,
+      onSome: (enrichment) =>
+        Stream.unwrap(
+          Effect.map(enrichment.subscribeChanges, (subscription) =>
+            Stream.map(Stream.fromSubscription(subscription), (change) => change.workspaceRoot),
+          ),
+        ),
+    }),
+  );
+
   const start: FleetSummaryReporter["Service"]["start"] = Effect.fn("FleetSummaryReporter.start")(
     function* () {
       yield* scheduler.register(
@@ -1257,6 +1325,17 @@ const make = Effect.gen(function* () {
               : Effect.logWarning("fleet summary reporter event stream failed; resubscribing", {
                   cause,
                 }),
+          ),
+          Effect.andThen(Effect.sleep("5 seconds")),
+          Effect.forever,
+        ),
+      );
+      yield* forkParked(
+        Stream.runForEach(acceptsChanges, checkAccepts).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("fleet accepts watch failed; resubscribing", { cause }),
           ),
           Effect.andThen(Effect.sleep("5 seconds")),
           Effect.forever,
