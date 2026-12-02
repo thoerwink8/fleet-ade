@@ -1,7 +1,12 @@
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { dispatchMenuAction, registerCommands, registerMenuAction } from "./dispatcher";
+import {
+  dispatchMenuAction,
+  hasMenuAction,
+  registerCommands,
+  registerMenuAction,
+} from "./dispatcher";
 
 function bindings(entries: ReadonlyArray<[string, KeybindingCommand]>): ResolvedKeybindingsConfig {
   return entries.map(([key, command]) => ({
@@ -130,7 +135,7 @@ describe("command dispatcher", () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
-  it("routes a menu action to its newest handler", () => {
+  it("routes a menu action to its newest handler and drops it when the last handler leaves", () => {
     const older = vi.fn();
     const newer = vi.fn();
     using stack = new DisposableStack();
@@ -143,5 +148,9 @@ describe("command dispatcher", () => {
 
     expect(newer).toHaveBeenCalledOnce();
     expect(older).toHaveBeenCalledOnce();
+    expect(hasMenuAction("test-action")).toBe(true);
+
+    stack.dispose();
+    expect(hasMenuAction("test-action")).toBe(false);
   });
 });

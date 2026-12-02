@@ -18,13 +18,25 @@ class UiCliError extends Schema.TaggedError<UiCliError>()("UiCliError", { detail
 }
 const flags = { ...projectLocationFlags, client: Flag.String("client").pipe(Flag.optional) };
 const invoke = Effect.fn("cli.ui")(function* (
-  options: { baseDir: Option.Option<string>; client: Option.Option<string>; out?: string },
+  options: {
+    baseDir: Option.Option<string>;
+    client: Option.Option<string>;
+    out?: string;
+    thread?: Option.Option<string>;
+    environment?: Option.Option<string>;
+  },
   kind: keyof typeof uiControlScopes,
   command?: string,
   section?: string,
 ) {
   if (section !== undefined && command !== "open-settings")
     return yield* new UiCliError({ detail: "--section requires open-settings" });
+  const thread = options.thread ? Option.getOrUndefined(options.thread) : undefined;
+  const environment = options.environment ? Option.getOrUndefined(options.environment) : undefined;
+  if ((thread !== undefined || environment !== undefined) && command !== "thread.open")
+    return yield* new UiCliError({ detail: "--thread and --environment require thread.open" });
+  if (command === "thread.open" && thread === undefined)
+    return yield* new UiCliError({ detail: "thread.open requires --thread" });
   const config = yield* resolveCliAuthConfig(options, yield* GlobalFlag.LogLevel);
   const live = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
   if (Option.isNone(live)) return yield* new UiCliError({ detail: "Server is not running" });
@@ -41,7 +53,7 @@ const invoke = Effect.fn("cli.ui")(function* (
     const http = yield* HttpClient.HttpClient;
     const body = yield* HttpBody.json({
       client: Option.getOrUndefined(options.client),
-      operation: { kind, command, section },
+      operation: { kind, command, section, thread, environment },
     });
     const response = yield* http
       .post(new URL("/api/ui", live.value.origin), {
@@ -97,6 +109,14 @@ export const uiCommand = Command.make("ui").pipe(
         ...flags,
         command: Argument.Literals("id", UiCommandId.literals),
         section: Flag.Literals("section", UiSettingsSection.literals).pipe(Flag.optional),
+        thread: Flag.String("thread").pipe(
+          Flag.withDescription("Thread id for thread.open."),
+          Flag.optional,
+        ),
+        environment: Flag.String("environment").pipe(
+          Flag.withDescription("Environment id for thread.open, when more than one is connected."),
+          Flag.optional,
+        ),
       },
       (options) => invoke(options, "run", options.command, Option.getOrUndefined(options.section)),
     ),

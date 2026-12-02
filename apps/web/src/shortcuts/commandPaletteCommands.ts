@@ -9,7 +9,12 @@ import { overlayModeForCommand } from "../components/CommandPalette.logic";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
 import { toastManager } from "../components/ui/toast";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
-import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
+import {
+  type CommandHandler,
+  type CommandScopeOptions,
+  registerCommands,
+  registerMenuAction,
+} from "./dispatcher";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { toggleShortcutCheatsheet } from "../components/ShortcutCheatsheet";
@@ -27,6 +32,11 @@ const toggleOverlay =
     consume(event);
     dispatchCommandPalette({ _tag: "ToggleMode", mode });
   };
+
+function toggleCommandPalette(): void {
+  if (!isCommandPaletteMounted()) return;
+  dispatchCommandPalette({ _tag: "ToggleMode", mode: "command" });
+}
 
 /**
  * Palette, theme and usage shortcuts. They read the route, panels and theme
@@ -110,7 +120,10 @@ export function installCommandPaletteCommands(
         dispatchCommandPalette({ _tag: "SetOpen", open: false });
         void router.navigate({ to: "/fleet" });
       },
-      "commandPalette.toggle": toggleOverlay("commandPalette.toggle"),
+      "commandPalette.toggle": (event) => {
+        consume(event);
+        toggleCommandPalette();
+      },
       "filePicker.toggle": toggleOverlay("filePicker.toggle"),
       "projectSearch.toggle": toggleOverlay("projectSearch.toggle"),
     },
@@ -132,9 +145,12 @@ export function installCommandPaletteCommands(
     },
   );
 
+  const unregisterPalette = registerMenuAction("commandPalette.toggle", toggleCommandPalette);
+
   return () => {
     disposeEscape();
     disposeCheatsheet();
     disposeCommands();
+    unregisterPalette();
   };
 }

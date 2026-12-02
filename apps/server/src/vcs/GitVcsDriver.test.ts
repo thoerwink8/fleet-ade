@@ -660,6 +660,69 @@ it.effect("checkpoint publication falls back to rename where hardlinks are unava
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+const rollbackKeepsRacedObject = (temporaryLinkWorks: boolean) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-publish-rename-race-" });
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    yield* git(["update-ref", "refs/t3/checkpoints/blocked", "HEAD"]);
+    const blockedRef = CheckpointRef.make("refs/t3/checkpoints/blocked/child");
+    yield* fs.writeFileString(path.join(cwd, "raced-rename.txt"), "rename race\n");
+    const objectId = (yield* git([
+      "hash-object",
+      "--no-filters",
+      "raced-rename.txt",
+    ])).stdout.trim();
+    const sharedObject = path.join(cwd, ".git/objects", objectId.slice(0, 2), objectId.slice(2));
+    const publishConcurrently = (from: string, to: string) =>
+      String(to) === sharedObject
+        ? Effect.gen(function* () {
+            if (yield* fs.exists(sharedObject)) return;
+            yield* fs.makeDirectory(path.dirname(sharedObject), { recursive: true });
+            // Writable, so the racing object can be replaced where read-only files cannot be.
+            yield* fs.writeFile(sharedObject, yield* fs.readFile(String(from)), { mode: 0o644 });
+          })
+        : Effect.void;
+    const captureDriver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        // Another git writer publishes the same object right before this capture places it.
+        link: (from, to) =>
+          String(from).includes(".t3-cp-") && temporaryLinkWorks
+            ? publishConcurrently(from, to).pipe(Effect.andThen(fs.link(from, to)))
+            : Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "FileSystem",
+                  method: "link",
+                  pathOrDescriptor: "raced",
+                  syscall: "EXDEV",
+                  cause: new Error("EXDEV"),
+                }),
+              ),
+        rename: (from, to) =>
+          publishConcurrently(from, to).pipe(Effect.andThen(fs.rename(from, to))),
+      }),
+    );
+    const error = yield* Effect.flip(
+      captureDriver.checkpoints.captureCheckpoint({ cwd, checkpointRef: blockedRef }),
+    );
+    assert.notStrictEqual(error._tag, "Success");
+    assert.strictEqual((yield* git(["cat-file", "blob", objectId])).stdout, "rename race\n");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract));
+
+// Hardlinks work for the temporary: the writer lands before link(temporary, to) and gets EEXIST.
+it.effect("checkpoint rollback keeps an object created before the temporary link", () =>
+  rollbackKeepsRacedObject(true),
+);
+
+// No hardlinks at all: the writer lands between the failed link and the rename fallback.
+it.effect("checkpoint rollback keeps an object created before the rename fallback", () =>
+  rollbackKeepsRacedObject(false),
+);
+
 it.effect("checkpoint publication copies across volumes when rename reports EXDEV", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
