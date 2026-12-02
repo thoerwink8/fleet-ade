@@ -1,6 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeChildProcess from "node:child_process";
 import * as Layer from "effect/Layer";
 import * as ModelManifest from "./ModelManifest.ts";
 import { describe, expect, it } from "@effect/vitest";
@@ -26,8 +25,7 @@ const isWindows = HostProcess.Platform.defaultValue() === "win32";
 // Windows hosts exercise the real win32 paths; other hosts keep the darwin fixture.
 const testPlatform = isWindows ? "win32" : "darwin";
 // The native launcher fixtures are C sources that call execv.
-const hasCompiler =
-  !isWindows && NodeChildProcess.spawnSync("cc", ["--version"], { stdio: "ignore" }).status === 0;
+const canBuildNativeLaunchers = !isWindows;
 
 const archive = Buffer.from(
   "H4sIAAAAAAAC/+3W0W6DIBQGYB/FcD0sKNSkD7J7aom6tmAQtzXL3n3QZM3qdWVt+n8XoCckJp78wLY3q8bu9Ge2HBbUUp7nYD4H8s9zrNdSsCxnWQLT6JULn8ye09K9h/u2/c0/jSM9xqGzo0+bf3Gdf15WQiD/Kdy61/CA+z8dlO9Wrv2387+c5Z9VZY38p7BY0+Gh8t/sVauLt9Ga9Pnnop7ln1e4/6fxRQ7qZCf/qt3YW0M2OX/JyfvljbCCy3XBSaiGH9VqH4tKuaZbC6qG4aDpTrmP3sQV2nh3Gmxvzqsud0vyjaABAAAAAAAAAAAAAAAk8gOq19rvACgAAA==",
@@ -304,7 +302,7 @@ describe("CodexInstallation", () => {
       { kind: "native", name: "volta-shim" },
       { kind: "native", name: "mise" },
       { kind: "native", name: "aqua-proxy" },
-    ].filter(({ kind }) => kind === "script" || hasCompiler),
+    ].filter(({ kind }) => kind === "script" || canBuildNativeLaunchers),
   )("preserves the invoked name of $kind $name launcher symlinks", ({ kind, name }) =>
     Effect.gen(function* () {
       const h = yield* makeHarness({ local: { version: "0.156.1" } });
