@@ -2,6 +2,8 @@ import {
   EnvironmentAuthorizationError,
   clientRpcRequiredScopes,
   authScopeRequiredResponse,
+  type WindowControlRequest,
+  type WindowControlResult,
   type EnvironmentId,
   type ClientGuardedRpcTag,
   ORCHESTRATION_V2_WS_METHODS,
@@ -43,6 +45,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof ORCHESTRATION_V2_WS_METHODS.searchThreadStream
   | typeof WS_METHODS.subscribeAuthAccess
   | typeof WS_METHODS.subscribeServerConfig
+  | typeof WS_METHODS.windowControlSubscribe
   | typeof WS_METHODS.subscribeServerLifecycle
   | typeof WS_METHODS.scheduledTasksSubscribe
   | typeof WS_METHODS.serverGetStorageCleanupReport
@@ -462,6 +465,52 @@ export function subscribeDynamic<TTag extends EnvironmentSubscriptionRpcTag>(
   EnvironmentSupervisor.EnvironmentSupervisor
 > {
   return subscribeDynamicMapped(tag, makeInput, (_session, stream) => stream, options);
+}
+
+export function windowControlSubscription(
+  allowed: () => boolean,
+  changes: Stream.Stream<boolean>,
+  handle: (
+    request: typeof WindowControlRequest.Type,
+  ) => Effect.Effect<typeof WindowControlResult.Type | undefined>,
+) {
+  return subscribeDynamicMapped(
+    WS_METHODS.windowControlSubscribe,
+    () => Effect.succeed({ allowed: allowed() }),
+    (session, requests) =>
+      requests.pipe(
+        Stream.flatMap(
+          (request) => {
+            if (request === "ready") {
+              return changes.pipe(
+                Stream.mapEffect((allowed) =>
+                  session.client[WS_METHODS.windowControlConsent]({ allowed }),
+                ),
+                Stream.drain,
+              );
+            }
+            return Stream.fromEffect(
+              handle(request).pipe(
+                Effect.flatMap((result) =>
+                  result
+                    ? session.client[WS_METHODS.windowControlRespond]({
+                        id: request.id,
+                        result,
+                      }).pipe(
+                        Effect.catchIf(
+                          (error) => typeof error === "string",
+                          () => Effect.void,
+                        ),
+                      )
+                    : Effect.void,
+                ),
+              ),
+            );
+          },
+          { concurrency: "unbounded" },
+        ),
+      ),
+  );
 }
 
 /** Tags each value before `switchMap` can buffer it across a session change. */

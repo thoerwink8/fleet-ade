@@ -88,6 +88,8 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         } as const;
         const web = yield* createDevRunnerEnv({ ...input, mode: "dev" });
         const desktop = yield* createDevRunnerEnv({ ...input, mode: "dev:desktop" });
+        assert.equal(web.VITE_T3_UI_AUTO_ALLOW, "1");
+        assert.equal(desktop.VITE_T3_UI_AUTO_ALLOW, "1");
 
         assert.equal(web.T3CODE_DEV_AUTH_TOKEN, input.baseEnv.T3CODE_DEV_AUTH_TOKEN);
         assert.equal(desktop.T3CODE_DEV_AUTH_TOKEN, undefined);

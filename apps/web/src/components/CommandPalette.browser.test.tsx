@@ -101,6 +101,21 @@ describe("CommandPalette open intents", () => {
     }
   });
 
+  it("toggles command-line control from the palette", async () => {
+    setup();
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    const open = () => openCommandPalette({ query: "Allow command-line control of this window" });
+    open();
+    const allow = page.getByRole("option", { name: "允许命令行控制当前窗口" });
+    await expect.element(allow).toBeVisible();
+    await userEvent.click(allow);
+    open();
+    const revoke = page.getByRole("option", { name: "关闭当前窗口的命令行控制" });
+    await expect.element(revoke).toBeVisible();
+    await userEvent.click(revoke);
+    open();
+    await expect.element(allow).toBeVisible();
+  });
   it("opens New thread in... with focus in the search input, not the Back button", async () => {
     setup();
     await using _screen = await render(<CommandPalette>{null}</CommandPalette>);

@@ -1,0 +1,65 @@
+import { AuthUiReadScope, AuthUiOperateScope } from "./auth.ts";
+import * as Schema from "effect/Schema";
+
+export const UiCommandId = Schema.Literals([
+  "sidebar.toggle",
+  "open-settings",
+  "workspace.focusNext",
+  "workspace.focusPrevious",
+]);
+
+export const UiSettingsSection = Schema.Literals([
+  "general",
+  "projects",
+  "providers",
+  "diagnostics",
+]);
+export const uiControlScopes = {
+  clients: AuthUiReadScope,
+  list: AuthUiReadScope,
+  state: AuthUiReadScope,
+  run: AuthUiOperateScope,
+} as const;
+
+export const WindowControlOperation = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("state") }),
+  Schema.Struct({ kind: Schema.Literal("list") }),
+  Schema.Struct({
+    kind: Schema.Literal("run"),
+    command: Schema.Literal("open-settings"),
+    section: Schema.optionalKey(UiSettingsSection),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("run"),
+    command: Schema.Literals(["sidebar.toggle", "workspace.focusNext", "workspace.focusPrevious"]),
+  }),
+]);
+
+export const WindowControlRequest = Schema.Struct({
+  id: Schema.String,
+  client: Schema.String,
+  deadline: Schema.Number,
+  operation: WindowControlOperation,
+});
+
+export const WindowControlResult = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("unavailable") }),
+  Schema.Struct({ kind: Schema.Literal("run") }),
+  Schema.Struct({
+    kind: Schema.Literal("list"),
+    commands: Schema.Array(
+      Schema.Struct({
+        id: UiCommandId,
+        risk: Schema.Literal("low"),
+        sections: Schema.optionalKey(Schema.Array(UiSettingsSection)),
+      }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("state"),
+    route: Schema.String,
+    sidebarOpen: Schema.Boolean,
+    settingsOpen: Schema.Boolean,
+    settingsSection: Schema.NullOr(Schema.String),
+  }),
+]);

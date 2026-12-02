@@ -1,3 +1,4 @@
+import * as ClientControl from "./ClientControl.ts";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -1346,9 +1347,11 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   settingsClient: { readonly secretReferences: boolean },
+  windowControl = ClientControl.make(),
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
+      const windowId = SecureRandom.uuidV4Unsafe();
       const currentSessionId = currentSession.sessionId;
       const sql = yield* SqlClient.SqlClient;
       const fleetSummary = yield* FleetSummary.FleetSummary;
@@ -1859,6 +1862,15 @@ export const layerWsRpc = (
       });
 
       const handlers = ServerWsRpcGroup.of({
+        [WS_METHODS.windowControlSubscribe]: ({ allowed }) =>
+          windowControl.subscribe(windowId, allowed).pipe(Stream.mapError((e) => e.reason)),
+        [WS_METHODS.windowControlConsent]: ({ allowed }) =>
+          windowControl.consent(windowId, allowed).pipe(Effect.mapError((e) => e.reason)),
+        [WS_METHODS.windowControlRespond]: ({ id, result }) =>
+          windowControl.respond(windowId, id, result).pipe(
+            Effect.asVoid,
+            Effect.mapError((e) => e.reason),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
@@ -3326,6 +3338,7 @@ export const WS_RPC_SERVER_OPTIONS = {
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
+    const windowControl = yield* ClientControl.ClientControl;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const pullRequests = yield* PullRequestService.PullRequestService;
     const peerLinks = yield* PeerLinks.PeerLinks;
@@ -3376,7 +3389,7 @@ export const layer = Layer.unwrap(
           return httpEffect;
         }).pipe(
           Effect.provide(
-            layerWsRpc(session, readSettingsClient(url.value)).pipe(
+            layerWsRpc(session, readSettingsClient(url.value), windowControl).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),

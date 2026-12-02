@@ -136,13 +136,23 @@ export function registerCommands(
   return pushScope(scopes, { commands, options });
 }
 
-type MenuActionHandler = () => void;
+type UiSection = typeof import("@t3tools/contracts").UiSettingsSection.Type;
+type ActionSource = "menu" | "palette" | "shortcut" | "cli";
+type MenuActionHandler = (source: ActionSource, section?: UiSection) => void | Promise<void>;
 const menuActionHandlers = new Map<string, MenuActionHandler[]>();
 let menuActionInstalled = false;
 
-export function dispatchMenuAction(action: string): void {
+export function hasMenuAction(action: string): boolean {
+  return menuActionHandlers.has(action);
+}
+
+export function dispatchMenuAction(
+  action: string,
+  source: ActionSource = "menu",
+  section?: UiSection,
+): void | Promise<void> {
   const handlers = menuActionHandlers.get(action);
-  handlers?.at(-1)?.();
+  return handlers?.at(-1)?.(source, section);
 }
 
 function ensureMenuActionListener() {

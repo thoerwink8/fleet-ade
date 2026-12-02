@@ -1,7 +1,10 @@
+import { watchWindowControl } from "../rpc/windowControl";
+import { usePrimaryEnvironmentId } from "../state/environments";
 import { useAtomValue } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
 import {
   useEffect,
+  useEffectEvent,
   useState,
   useSyncExternalStore,
   type CSSProperties,
@@ -12,6 +15,7 @@ import { useLocation, useRouter, type AnyRouter } from "@tanstack/react-router";
 import {
   focusWorkspaceMainContent,
   moveWorkspaceFocus,
+  queueWorkspaceFocusFromPalette,
   workspaceAreaProps,
 } from "../lib/workspaceFocus";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
@@ -62,7 +66,7 @@ import {
 } from "./ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
+import { dispatchMenuAction, registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
 
 const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
@@ -175,7 +179,10 @@ function registerWorkspaceFocusCommands(router: AnyRouter): () => void {
     // Inside a dialog the move is refused, but the key is still consumed.
     event.preventDefault();
     event.stopPropagation();
-    moveWorkspaceFocus(direction);
+    dispatchMenuAction(
+      direction === 1 ? "workspace.focusNext" : "workspace.focusPrevious",
+      "shortcut",
+    );
   };
   const disposers = [
     registerCommands(
@@ -187,8 +194,15 @@ function registerWorkspaceFocusCommands(router: AnyRouter): () => void {
       },
     ),
     // A focused desktop browser forwards the keys; its renderer focus is stale.
-    registerMenuAction("workspace.focusNext", () => moveWorkspaceFocus(1, "panel")),
-    registerMenuAction("workspace.focusPrevious", () => moveWorkspaceFocus(-1, "panel")),
+    ...([1, -1] as const).map((direction) =>
+      registerMenuAction(
+        direction === 1 ? "workspace.focusNext" : "workspace.focusPrevious",
+        (source) => {
+          if (source === "palette") queueWorkspaceFocusFromPalette(direction);
+          else moveWorkspaceFocus(direction, source === "menu" ? "panel" : undefined);
+        },
+      ),
+    ),
   ];
   return () => {
     for (const dispose of disposers) dispose();
@@ -289,9 +303,12 @@ function registerAppShellCommands(router: AnyRouter): () => void {
     registerNavigationHistoryCommands(router),
     registerWorkspaceFocusCommands(router),
     registerPullRequestsEscapeCommand(router),
-    registerMenuAction("open-settings", () => {
-      if (!/^\/settings(\/|$)/.test(router.state.location.pathname))
-        void router.navigate({ to: "/settings" });
+    registerMenuAction("open-settings", (source, section) => {
+      if (section) {
+        return router.navigate({ to: `/settings/${section}` });
+      }
+      if (source === "palette" || !/^\/settings(\/|$)/.test(router.state.location.pathname))
+        return router.navigate({ to: "/settings" });
     }),
   ];
   return () => {
@@ -305,6 +322,12 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { toggleSidebar, isMobile, openMobile } = useSidebar();
   const isSidebarVisible = useSidebarVisibility();
+  const readSidebar = useEffectEvent(() => showSidebar && isSidebarVisible);
+  const controlEnvironmentId = usePrimaryEnvironmentId();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribe this window to its primary server connection
+  useEffect(() => {
+    if (controlEnvironmentId) return watchWindowControl(controlEnvironmentId, router, readSidebar);
+  }, [controlEnvironmentId, router]);
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
   const stageBackdropVariant = useSidebarStageBackdropVariant(environmentIdentificationMode);
   const shortcutLabel = useVisibleShortcutLabel(
@@ -343,7 +366,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
 
       event.preventDefault();
       event.stopPropagation();
-      toggleSidebar();
+      dispatchMenuAction("sidebar.toggle", "shortcut");
     };
 
     window.addEventListener("keydown", onKeyDown, true);
