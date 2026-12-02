@@ -1940,6 +1940,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           [SECRET_REDACTED, "blue"],
         );
 
+        for (const credential of [
+          { apiKey: SECRET_REDACTED, headers: [] },
+          { apiKey: "", headers: relayOf(client)!.headers },
+        ]) {
+          const failure = yield* Effect.flip(
+            service.updateProviderInstance({
+              operation: "upsert",
+              instanceId,
+              instance: {
+                ...client.providerInstances[instanceId]!,
+                config: {
+                  ...configOf(client),
+                  relay: { baseUrl: "https://relay2.example.com/v1", ...credential },
+                },
+              },
+            }),
+          );
+          assert.match(failure.detail ?? "", /enter.*again/i);
+        }
         const echoed = yield* service.updateProviderInstance({
           operation: "upsert",
           instanceId,
@@ -1947,11 +1966,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             ...client.providerInstances[instanceId]!,
             config: {
               ...configOf(client),
-              relay: { ...relayOf(client)!, baseUrl: "https://relay2.example.com/v1/" },
+              relay: { ...relayOf(client)!, baseUrl: "https://RELAY.example.com/v1/" },
             },
           },
         });
-        assert.equal(relayOf(echoed)?.baseUrl, "https://relay2.example.com/v1/");
+        assert.equal(relayOf(echoed)?.baseUrl, "https://RELAY.example.com/v1/");
         assert.equal(relayOf(echoed)?.apiKey, "relay-key-value");
         assert.deepEqual(
           relayOf(echoed)?.headers.map((header) => header.value),

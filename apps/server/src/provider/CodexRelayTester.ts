@@ -5,7 +5,6 @@ import {
   type CodexRelayCheckResult,
   type TestCodexRelayInput,
 } from "@t3tools/contracts";
-import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -13,10 +12,9 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
-import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
-import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { SECRET_REDACTED } from "../settingsSecrets.ts";
+import { relayKeySourceError } from "./codexRelay.ts";
+import { relayCredentialAddressError, SECRET_REDACTED } from "../settingsSecrets.ts";
 import { checkCodexRelay } from "./codexRelayCheck.ts";
 
 /** Runs the relay check from Settings' Test button on the form's current values. */
@@ -67,7 +65,6 @@ function restoreRelayCredentials(
 
 export const make = Effect.gen(function* () {
   const settingsService = yield* ServerSettings.ServerSettingsService;
-  const secrets = yield* SecretResolver.SecretResolver;
   const http = yield* HttpClient.HttpClient;
 
   const test = Effect.fn("CodexRelayTester.test")(function* (input: TestCodexRelayInput) {
@@ -82,27 +79,22 @@ export const make = Effect.gen(function* () {
       instance?.driver === "codex"
         ? Option.getOrUndefined(decodeCodexSettings(instance.config ?? {}))?.relay
         : undefined;
+    const addressError = relayCredentialAddressError(input.relay, saved);
+    if (addressError !== undefined) return yield* new CodexRelayTestError({ detail: addressError });
     const relay = restoreRelayCredentials(input.relay, saved);
     if (relay === undefined) {
       return yield* new CodexRelayTestError({
         detail: "There is no saved key or header value to test with. Enter it again.",
       });
     }
-    const apiKey =
-      relay.apiKey === undefined
-        ? undefined
-        : yield* requireSettingsSecret(secrets, relay.apiKey).pipe(
-            Effect.mapError((cause) => new CodexRelayTestError({ detail: cause.message })),
-          );
-    return yield* checkCodexRelay({
-      ...relay,
-      ...(apiKey === undefined ? {} : { apiKey }),
-    }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+    const detail = relayKeySourceError(relay);
+    if (detail !== undefined) return yield* new CodexRelayTestError({ detail });
+    return yield* checkCodexRelay(relay).pipe(Effect.provideService(HttpClient.HttpClient, http));
   });
 
   return CodexRelayTester.of({ test });
 });
 
 export const layer = Layer.effect(CodexRelayTester, make).pipe(
-  Layer.provide([SecretResolverLayer.layer, FetchHttpClient.layer]),
+  Layer.provide(FetchHttpClient.layer),
 );
