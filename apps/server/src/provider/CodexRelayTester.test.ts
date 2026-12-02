@@ -2,9 +2,9 @@ import { it } from "@effect/vitest";
 import {
   CodexRelayTestError,
   ProviderInstanceId,
+  SecretProviderId,
   type TestCodexRelayInput,
 } from "@t3tools/contracts";
-import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -35,7 +35,6 @@ const layer = Layer.effect(CodexRelayTester.CodexRelayTester, CodexRelayTester.m
     }),
   ),
   Layer.provide(FetchHttpClient.layer),
-  Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
 );
 
 const run = (input: TestCodexRelayInput, status = 200) =>
@@ -48,8 +47,11 @@ const run = (input: TestCodexRelayInput, status = 200) =>
     return { result, upstream };
   }).pipe(Effect.provide(layer));
 
-const relay = (overrides: Record<string, unknown>): TestCodexRelayInput["relay"] =>
-  ({ baseUrl: "https://form.test/v1", headers: [], ...overrides }) as TestCodexRelayInput["relay"];
+const relay = (overrides: Partial<TestCodexRelayInput["relay"]>): TestCodexRelayInput["relay"] => ({
+  baseUrl: "https://form.test/v1",
+  headers: [],
+  ...overrides,
+});
 
 it.effect("tests the form's values, so unsaved edits are what gets checked", () =>
   Effect.gen(function* () {
@@ -72,6 +74,7 @@ it.effect("sends the saved key and header value in place of their redacted place
     const { upstream } = yield* run({
       instanceId: SAVED,
       relay: relay({
+        baseUrl: "https://saved.test/v1",
         apiKey: SECRET_REDACTED,
         headers: [{ name: "x-team", value: SECRET_REDACTED, sensitive: true }],
       }),
@@ -86,6 +89,17 @@ it.effect("sends the saved key and header value in place of their redacted place
 );
 
 it.effect.each([
+  {
+    name: "changed address with saved key",
+    input: { instanceId: SAVED, relay: relay({ apiKey: SECRET_REDACTED }) },
+  },
+  {
+    name: "changed address with saved header",
+    input: {
+      instanceId: SAVED,
+      relay: relay({ headers: [{ name: "X-Team", sensitive: true, value: SECRET_REDACTED }] }),
+    },
+  },
   { name: "no instance named", input: { relay: relay({ apiKey: SECRET_REDACTED }) } },
   {
     name: "an instance without that key",
@@ -98,7 +112,10 @@ it.effect.each([
     name: "a header with nothing saved",
     input: {
       instanceId: SAVED,
-      relay: relay({ headers: [{ name: "X-Other", value: SECRET_REDACTED, sensitive: true }] }),
+      relay: relay({
+        baseUrl: "https://saved.test/v1",
+        headers: [{ name: "X-Other", value: SECRET_REDACTED, sensitive: true }],
+      }),
     },
   },
 ])("refuses to send a placeholder when $name has nothing saved behind it", ({ input }) =>
@@ -110,6 +127,20 @@ it.effect.each([
     );
     expect(failure).toBeInstanceOf(CodexRelayTestError);
     expect(upstream).not.toHaveBeenCalled();
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("rejects a relay key reference before contacting the endpoint", () =>
+  Effect.gen(function* () {
+    const tester = yield* CodexRelayTester.CodexRelayTester;
+    const failure = yield* Effect.flip(
+      tester.test({
+        relay: relay({
+          apiKey: { provider: SecretProviderId.make("vault"), reference: "relay-key" },
+        }),
+      }),
+    );
+    expect(failure.detail).toContain("enter the key itself");
   }).pipe(Effect.provide(layer)),
 );
 

@@ -2,6 +2,7 @@ import {
   AntigravitySettings,
   ClaudeSettings,
   CodexSettings,
+  CodexRelay,
   type ProviderInstanceConfig,
   type ServerSettings,
   SETTINGS_SECRET_PLACEHOLDER,
@@ -11,6 +12,8 @@ import {
   isSecretReference,
   secretSettingsFields,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import * as Option from "effect/Option";
 import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
 import { grokClient } from "@t3tools/provider-grok/client";
 import {
@@ -66,6 +69,33 @@ const providerConfigSecretName = (
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
+
+const decodeRelayUrl = Schema.decodeUnknownOption(CodexRelay.fields.baseUrl);
+
+export const relayCredentialAddressError = (relay: unknown, saved: unknown): string | undefined => {
+  if (!isPlainRecord(relay)) return undefined;
+  const usesSavedCredential =
+    relay.apiKey === SECRET_REDACTED ||
+    (Array.isArray(relay.headers) &&
+      relay.headers.some(
+        (header: unknown) =>
+          isPlainRecord(header) && header.sensitive === true && header.value === SECRET_REDACTED,
+      ));
+  if (!usesSavedCredential) return undefined;
+  const address = Option.getOrUndefined(decodeRelayUrl(relay.baseUrl));
+  if (
+    address !== undefined &&
+    isPlainRecord(saved) &&
+    address === Option.getOrUndefined(decodeRelayUrl(saved.baseUrl))
+  )
+    return undefined;
+  return "Enter the key and sensitive header values again for this relay address.";
+};
+
+export const instanceRelay = (instance: ProviderInstanceConfig | undefined) =>
+  instance?.driver === "codex" && isPlainRecord(instance.config)
+    ? instance.config.relay
+    : undefined;
 
 /**
  * A Codex relay keeps its key and each sensitive header value inside the `relay` object, so the
