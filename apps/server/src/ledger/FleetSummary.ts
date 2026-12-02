@@ -923,8 +923,7 @@ const make = Effect.fn("FleetSummary.make")(function* (keepEnvironments: KeepEnv
               }
               // A capped task's session ended, so its row reads done: the cap
               // is the one fact done rows still have to show, or the task would
-              // look like it finished normally. The set lives in the redispatch
-              // loop's memory, so with the feature off nothing here changes.
+              // look like it finished normally.
               const isCapped =
                 row.repo !== undefined &&
                 row.issue !== undefined &&

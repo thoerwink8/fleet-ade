@@ -156,7 +156,6 @@ import * as FleetTaskControl from "./ledger/FleetTaskControl.ts";
 import * as FleetHeartbeat from "./ledger/FleetHeartbeat.ts";
 import * as FleetTaskExecutor from "./ledger/FleetTaskExecutor.ts";
 import * as LedgerDb from "./ledger/LedgerDb.ts";
-import * as FleetRedispatch from "./ledger/FleetRedispatch.ts";
 import * as FleetSummaryReporter from "./ledger/FleetSummaryReporter.ts";
 import * as fleetSchedulerSources from "./ledger/fleetSchedulerSources.ts";
 import * as Scheduler from "./scheduling/Scheduler.ts";
@@ -553,11 +552,6 @@ export const layerFleetSummaryReporter = FleetSummaryReporter.layer.pipe(
   Layer.provide(FleetClaims.layer),
   Layer.provide(layerServerEnvironment),
 );
-// The switch gates the automatic redispatch tick and the create tool's
-// visibility; the pickup executor runs either way, or receipts go unanswered.
-const layerFleetRedispatchConfig = Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, {
-  enabled: process.env.T3CODE_FLEET_REDISPATCH === "1",
-});
 const layerFleetTaskExecutor = FleetTaskExecutor.layerWorker.pipe(
   Layer.provideMerge(FleetTaskExecutor.layer),
   Layer.provide(liveOpener),
@@ -653,11 +647,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     // Export this instance to the MCP handlers; its tracking map must be shared.
     Layer.provideMerge(layerFleetSummaryReporter),
   ),
-  fleetSchedulerSources.layerFleetScheduler.pipe(
-    Layer.provide(Scheduler.layer),
-    // Redispatch is off by default; the env switch opts in for development.
-    Layer.provide(layerFleetRedispatchConfig),
-  ),
+  fleetSchedulerSources.layerFleetScheduler.pipe(Layer.provide(Scheduler.layer)),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
@@ -779,8 +769,6 @@ const layerMakeRoutes = Layer.mergeAll(
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
-    // The switch hides the fleet task tools. Identity is the fleet id stamped on new tasks.
-    Layer.provide(layerFleetRedispatchConfig),
     Layer.provide(ServerEnvironment.layerIdentity),
   ),
   // Follows delegated tasks running in linked environments, including after a restart.

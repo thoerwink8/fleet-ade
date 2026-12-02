@@ -32,7 +32,6 @@ import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as CoordinatorTerm from "../ledger/coordinatorTerm.ts";
 import * as FleetClaims from "../ledger/FleetClaims.ts";
-import * as FleetRedispatch from "../ledger/FleetRedispatch.ts";
 import * as FleetTaskControl from "../ledger/FleetTaskControl.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -907,9 +906,6 @@ const withFleetTaskTool = <A, E, R>(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(guardLayer),
         Layer.provideMerge(FleetTaskControl.layerForTest()),
-        Layer.provide(
-          Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true }),
-        ),
         Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(
           Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
