@@ -1156,15 +1156,16 @@ const make = Effect.gen(function* () {
                     yield* Effect.forEach(
                       result.results,
                       (item) => {
+                        const entry = tasks.find(
+                          (task) =>
+                            task.repo === item.repo &&
+                            task.issue === item.issue &&
+                            task.taskId === item.taskId &&
+                            task.attempt === item.attempt,
+                        );
+                        if (entry === undefined) return Effect.void;
                         if (item.outcome === "renewed") {
-                          const entry = tasks.find(
-                            (task) =>
-                              task.repo === item.repo &&
-                              task.issue === item.issue &&
-                              task.taskId === item.taskId &&
-                              task.attempt === item.attempt,
-                          );
-                          if (entry === undefined || entry.subtask !== true) return Effect.void;
+                          if (entry.subtask !== true) return Effect.void;
                           return Effect.gen(function* () {
                             const key = keyFor(entry.threadId, entry.coordinator);
                             const current = (yield* Ref.get(tracked)).get(key);
@@ -1179,14 +1180,6 @@ const make = Effect.gen(function* () {
                               yield* scheduleDeadline(current, sentAt + 80_000);
                           });
                         }
-                        const entry = tasks.find(
-                          (task) =>
-                            task.repo === item.repo &&
-                            task.issue === item.issue &&
-                            task.taskId === item.taskId &&
-                            task.attempt === item.attempt,
-                        );
-                        if (entry === undefined) return Effect.void;
                         return Effect.gen(function* () {
                           const key = keyFor(entry.threadId, entry.coordinator);
                           if (pendingTracks.has(key)) return;

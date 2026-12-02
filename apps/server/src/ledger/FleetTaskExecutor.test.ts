@@ -117,6 +117,7 @@ interface PickupEvent {
   readonly status?: string;
   readonly coordinator?: string;
   readonly session?: {
+    readonly projectId: string;
     readonly threadId: string;
     readonly branch: string;
     readonly worktreePath: string;
@@ -127,12 +128,20 @@ interface PickupEvent {
 const project = {
   id: "project-1",
   workspaceRoot: "/repo",
-  repositoryIdentity: { owner: "example", name: "one" },
+  repositoryIdentity: { owner: "Example", name: "One" },
   defaultModelSelection: null,
 };
 
 const projectsLayer = Layer.succeed(ProjectService.ProjectService, {
-  listPage: () => Effect.succeed({ projects: [project], nextCursor: null }),
+  listPage: () =>
+    Effect.succeed({
+      projects: [
+        { ...project, id: "other-owner", repositoryIdentity: { owner: "other", name: "one" } },
+        { ...project, id: "other-repo", repositoryIdentity: { owner: "example", name: "other" } },
+        project,
+      ],
+      nextCursor: null,
+    }),
 } as unknown as ProjectService.ProjectService["Service"]);
 
 /** One scripted `reportStatus` outcome; a transport failure fails the effect itself. */
@@ -229,6 +238,7 @@ const openerLayer = (
           events.push({
             kind: "open",
             session: {
+              projectId: session.projectId,
               threadId: session.threadId,
               branch: session.branch,
               worktreePath: session.worktreePath,
@@ -486,6 +496,7 @@ it.effect(
         expect(events[0]).toMatchObject({ kind: "trackDurable", threadId, subtask: true });
         const opened = events.find((event) => event.kind === "open")?.session;
         expect(opened?.threadId).toBe(threadId);
+        expect(opened?.projectId).toBe(project.id);
         expect(opened?.branch).toBe(branch);
         expect(opened?.worktreePath).toBe(`/worktrees/${branch}`);
         expect(opened?.text).toContain("Make the parser accept UTF-16");
