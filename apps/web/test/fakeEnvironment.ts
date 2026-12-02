@@ -10,6 +10,8 @@ import {
   type OrchestrationV2ThreadLaunchInput,
   MessageId,
   OrchestrationV2DispatchCommandError,
+  OrchestrationV2GetShellSnapshotError,
+  type OrchestrationV2DelegatedFrom,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
@@ -228,6 +230,10 @@ export interface FakeThread {
   readonly childDetails?: Readonly<Record<string, ChildSummaryDetail>>;
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
+  /** Marks this as delegated from a thread of a linked environment. */
+  readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
+  /** Makes this a provider-native subagent, which shows the subagent bar instead of a composer. */
+  readonly providerSubagent?: true;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
   readonly id: ThreadId;
@@ -284,12 +290,13 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     lineage: {
       rootThreadId: thread.sideChatOf ?? thread.id,
       parentThreadId: thread.sideChatOf ?? null,
-      relationshipToParent: null,
+      relationshipToParent: thread.providerSubagent === true ? "subagent" : null,
       ...(thread.sideChatOf ? { sideChat: true } : {}),
     },
     forkedFrom: null,
     createdBy: "user",
-    creationSource: "web",
+    creationSource: thread.providerSubagent === true ? "provider" : "web",
+    ...(thread.delegatedFrom === undefined ? {} : { delegatedFrom: thread.delegatedFrom }),
     ...(thread.commander === true ? { commander: true } : {}),
     latestRunId: latest?.id ?? null,
     activeRunId: null,
@@ -337,7 +344,8 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       lineage: shell.lineage,
       forkedFrom: null,
       createdBy: "user",
-      creationSource: "web",
+      creationSource: shell.creationSource,
+      ...(shell.delegatedFrom === undefined ? {} : { delegatedFrom: shell.delegatedFrom }),
       createdAt: AT,
       updatedAt: AT,
       archivedAt: null,
@@ -383,6 +391,9 @@ let pendingDispatches: Array<{
   readonly reply: Deferred.Deferred<never, OrchestrationV2DispatchCommandError>;
 }> = [];
 let holdLaunch = false;
+let threadTitlesAnswer: ThreadTitlesAnswer = () => Effect.succeed({});
+let titleReads: ThreadId[][] = [];
+let pendingTitleReads: Array<Deferred.Deferred<Readonly<Record<string, string>>>> = [];
 let launched: OrchestrationV2ThreadLaunchInput[] = [];
 let pendingLaunches: Array<{
   readonly input: OrchestrationV2ThreadLaunchInput;
@@ -390,6 +401,11 @@ let pendingLaunches: Array<{
 }> = [];
 let sequence = 1;
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
+
+/** What the environment answers a thread-titles read with; absent threads are deleted ones. */
+type ThreadTitlesAnswer = (
+  threadIds: ReadonlyArray<ThreadId>,
+) => Effect.Effect<Readonly<Record<string, string>>, OrchestrationV2GetShellSnapshotError>;
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
   Stream.unwrap(
@@ -423,6 +439,13 @@ const handlers: Record<string, (input: never) => unknown> = {
       const reply = Deferred.makeUnsafe<never, OrchestrationV2ThreadLaunchError>();
       pendingLaunches.push({ input, reply });
       return Deferred.await(reply);
+    }),
+  [ORCHESTRATION_V2_WS_METHODS.getThreadTitles]: (input: {
+    readonly threadIds: ReadonlyArray<ThreadId>;
+  }) =>
+    Effect.suspend(() => {
+      titleReads.push([...input.threadIds]);
+      return threadTitlesAnswer(input.threadIds);
     }),
   [ORCHESTRATION_V2_WS_METHODS.subscribeCommandChildren]: (input: {
     readonly threadId: ThreadId;
@@ -569,6 +592,10 @@ export function installFakeEnvironment(
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
     readonly holdLaunch?: boolean;
+    /** Answers thread-titles reads; by default no thread exists. */
+    readonly threadTitles?: ThreadTitlesAnswer;
+    /** Leaves thread-titles reads unanswered until `answerPendingThreadTitles`. */
+    readonly holdThreadTitles?: boolean;
   },
 ): Disposable {
   threads = fixtures;
@@ -577,6 +604,17 @@ export function installFakeEnvironment(
   acceptCommands = options?.acceptCommands === true;
   holdCommand = options?.holdCommand ?? (() => false);
   holdLaunch = options?.holdLaunch === true;
+  titleReads = [];
+  pendingTitleReads = [];
+  const answerTitles = options?.threadTitles ?? (() => Effect.succeed({}));
+  threadTitlesAnswer =
+    options?.holdThreadTitles === true
+      ? () => {
+          const reply = Deferred.makeUnsafe<Readonly<Record<string, string>>>();
+          pendingTitleReads.push(reply);
+          return Deferred.await(reply);
+        }
+      : answerTitles;
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);
@@ -606,6 +644,9 @@ export function installFakeEnvironment(
       holdLaunch = false;
       launched = [];
       pendingLaunches = [];
+      threadTitlesAnswer = () => Effect.succeed({});
+      titleReads = [];
+      pendingTitleReads = [];
     },
   };
 }
@@ -640,6 +681,24 @@ export async function rejectPendingLaunch(message: string): Promise<void> {
       }),
     ),
   );
+}
+
+/** The server's failure for a thread read it cannot serve. */
+export const threadReadFailure = () =>
+  Effect.fail(new OrchestrationV2GetShellSnapshotError({ message: "Failed to load thread" }));
+
+/** Thread-titles reads the app sent, one entry of ids per read. */
+export function threadTitleReads(): ReadonlyArray<ReadonlyArray<ThreadId>> {
+  return titleReads;
+}
+
+/** Answers the oldest held thread-titles read. */
+export async function answerPendingThreadTitles(
+  titles: Readonly<Record<string, string>>,
+): Promise<void> {
+  const pending = pendingTitleReads.shift();
+  if (!pending) throw new Error("No pending thread-titles read");
+  await Effect.runPromise(Deferred.succeed(pending, titles));
 }
 
 /** Launch requests sent for new draft threads. */
