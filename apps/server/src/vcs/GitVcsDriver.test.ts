@@ -686,7 +686,7 @@ it.effect("checkpoint rollback keeps an object created before rename fallback co
               yield* fs.copyFile(String(from), sharedObject);
             }
             if (String(from).includes(".t3-cp-")) return yield* fs.link(from, to);
-            return yield* Effect.fail(
+            return Effect.fail(
               PlatformError.systemError({
                 _tag: "Unknown",
                 module: "FileSystem",
