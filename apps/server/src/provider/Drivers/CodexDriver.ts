@@ -1,5 +1,5 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
-import { CodexSettings, isSecretReference, ProviderDriverKind } from "@t3tools/contracts";
+import { CodexSettings, ProviderDriverKind } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import type * as Signature from "effect/crypto/Signature";
@@ -33,6 +33,7 @@ import {
   withCodexAppServerClient,
 } from "../CodexProvider.ts";
 import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
+import { relayKeySourceError } from "../codexRelay.ts";
 import { checkCodexRelay, fetchCodexRelayModels } from "../codexRelayCheck.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
@@ -180,11 +181,12 @@ export const CodexDriver: ProviderDriver<
       }
       // The registry reads a referenced secret only from a top-level setting, so a relay key held by
       // a secret provider would reach Codex as no key at all.
-      if (isSecretReference(config.relay.apiKey)) {
+      const detail = relayKeySourceError(config.relay);
+      if (detail !== undefined) {
         return yield* new ProviderDriverError({
           driver: DRIVER_KIND,
           instanceId,
-          detail: "The relay key cannot come from a secret provider yet; enter the key itself.",
+          detail,
         });
       }
     }

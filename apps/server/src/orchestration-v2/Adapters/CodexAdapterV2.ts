@@ -7771,15 +7771,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
                 ),
               );
-            // A guard that cannot say leaves the turn as it was: the plain thread is not blocked, and
-            // an action of a bot is still checked by the guard when it is asked about.
             const botGuard = adapterOptions.botActionGuard;
             const botGuarded =
               botGuard !== undefined &&
-              (yield* botGuard.ownership(turnInput.threadId).pipe(
-                Effect.map((ownership) => ownership.kind === "bot"),
-                Effect.orElseSucceed(() => false),
-              ));
+              (yield* BotActionGuard.ownershipForLaunch(
+                botGuard,
+                turnInput.threadId,
+                CODEX_PROVIDER,
+              )).kind === "bot";
             if (botGuard !== undefined && botGuarded)
               botGuardedNativeThreads.set(threadId, botGuard);
             else botGuardedNativeThreads.delete(threadId);

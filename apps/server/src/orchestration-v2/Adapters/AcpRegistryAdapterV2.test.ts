@@ -203,12 +203,13 @@ describe("ACP Registry bot launch", () => {
     }),
   );
 
-  it.effect("starts a thread when ownership cannot be read", () =>
+  it.effect("refuses to start a thread when ownership cannot be read", () =>
     Effect.gen(function* () {
       const { launched, result } = yield* openTurn("fixture-agent", "error");
-      assert.isTrue(launched);
+      assert.isFalse(launched);
+      assert.equal(result._tag, "Failure");
       if (result._tag === "Failure")
-        assert.notInclude(String(result.failure.cause), "no verified approval mode");
+        assert.include(String(result.failure.cause), "Could not determine bot thread ownership");
     }),
   );
 });

@@ -4422,7 +4422,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // Read under the thread lock: of two racing callers the second finds it already consumed.
       if (held.status !== "approved") return;
       const approvedAt = DateTime.toEpochMillis(held.resolvedAt ?? held.createdAt);
-      if (DateTime.toEpochMillis(now) - approvedAt > BOT_HELD_ACTION_PERMIT_MS) {
+      if (DateTime.toEpochMillis(now) - approvedAt >= BOT_HELD_ACTION_PERMIT_MS) {
         yield* emitHeld({ ...held, status: "expired", expiredAt: now, updatedAt: now });
         return;
       }
