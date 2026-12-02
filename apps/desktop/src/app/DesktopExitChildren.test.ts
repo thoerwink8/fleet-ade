@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Spawns a real process tree for /proc.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import type * as NodeStream from "node:stream";
 import { assert, describe, it } from "@effect/vitest";
 
 import { stopChildProcessesBeforeExit, stopZygotesBeforeExit } from "./DesktopExitChildren.ts";
@@ -81,22 +82,25 @@ describe.runIf(NodeFS.existsSync("/proc/self/task"))("stopChildProcessesBeforeEx
   });
 
   it("does not settle an exited child whose cmdline reads empty", async () => {
-    // The parent runs builtins only, so the zombie is never reaped and stays in its
-    // children list — the dead-but-listed shape settle can meet. A correct run takes a
-    // handful of reads (the exit may still be completing on the first check), while
-    // burning the whole settle budget would take 101.
+    // The parent runs builtins only, so the zombie is never reaped and stays listed.
+    // End-of-file on fd 3 (the child holds its last copy) means the child has exited.
+    // A correct run takes a read or two; burning the whole settle budget takes 101.
     const parent = NodeChildProcess.spawn(
       "sh",
-      ["-c", 'sh -c "exit 0" & z=$!; echo "$z"; exec sleep 60'],
-      { stdio: ["ignore", "pipe", "ignore"] },
+      ["-c", 'sh -c "exit 0" & z=$!; exec 3>&-; echo "$z"; exec sleep 60'],
+      { stdio: ["ignore", "pipe", "ignore", "pipe"] },
     );
     try {
+      const exited = new Promise<void>((resolve) => {
+        (parent.stdio[3] as NodeStream.Readable).once("end", resolve).resume();
+      });
       const zombiePid = await new Promise<number>((resolve) => {
-        parent.stdout.on("data", (chunk: Buffer) => {
+        parent.stdout!.on("data", (chunk: Buffer) => {
           const pid = Number(chunk.toString().trim());
           if (pid > 0) resolve(pid);
         });
       });
+      await exited;
       let reads = 0;
       const readCmdline = (pid: number) => {
         if (pid !== zombiePid) return "unrelated";
