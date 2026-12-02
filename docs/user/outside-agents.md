@@ -133,14 +133,30 @@ window IDs and their permission status. With one allowed window, run:
 t3 ui list
 t3 ui run sidebar.toggle
 t3 ui run open-settings --section general
+t3 ui run rightPanel.toggle
+t3 ui run terminal.toggle
+t3 ui run commandPalette.toggle
+t3 ui run thread.open --thread <thread-id>
 t3 ui state
 ```
 
-To save a desktop window as a PNG, run `t3 ui screenshot --out <file>`. The
-`canCapture` field in `t3 ui clients` identifies desktop windows that support
-capture. Images keep their aspect ratio and fit within 1600 × 1600 pixels.
+The window must stay open and allowed for a command to run. `rightPanel.toggle`
+and `terminal.toggle` show or hide those panels; opening the terminal starts a
+shell, exactly as its keyboard shortcut does. `commandPalette.toggle` opens or
+closes the command palette. `thread.open` jumps to a thread the window already
+knows about; pass `--environment` when the window is connected to more
+than one environment. A thread the window does not know is left
+unopened. `t3 ui list` shows what the window currently accepts.
 
-With several allowed windows, pass `--client <id>` to select one.
+To save a desktop window as a PNG, run `t3 ui screenshot --out <file>`. Only the
+desktop app can do this; a web window cannot be captured. The `canCapture` field
+in `t3 ui clients` shows which windows can. Images keep their aspect ratio and
+fit within 1600 × 1600 pixels.
+
+With several allowed windows, pass `--client <id>` to choose one.
+
+While a window allows control, it shows a notice that the command line can control
+it. Use its button, or the same command-palette command, to turn control off.
 
 ## Scripts on the computer
 

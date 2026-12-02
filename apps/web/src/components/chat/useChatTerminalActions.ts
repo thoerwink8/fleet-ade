@@ -46,6 +46,7 @@ import {
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { readEnvironmentScope } from "../../state/session";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
+import { dispatchMenuAction } from "../../shortcuts/dispatcher";
 const SCRIPT_TERMINAL_COLS = 120;
 const SCRIPT_TERMINAL_ROWS = 30;
 
@@ -134,15 +135,16 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     focusActiveDrawerTerminal(activeThreadRef);
   };
   const setTerminalOpenStable = useStableCallback(setTerminalOpen);
-  const toggleTerminalVisibility = () => {
-    if (!activeThreadRef) return;
+  /** Whether it changed anything; the command line reports "unavailable" otherwise. */
+  const toggleTerminalVisibility = (): boolean => {
+    if (!activeThreadRef) return false;
     const nextOpen = !terminalUiState.terminalOpen;
     if (
       nextOpen &&
       !readEnvironmentScope(environmentId, AuthTerminalReadScope) &&
       !hasTerminalWriteAccess()
     )
-      return;
+      return false;
     if (nextOpen && hasTerminalWriteAccess() && terminalUiState.terminalIds.length === 0) {
       // Server-created setup terminals exist before this client's drawer mounts.
       // Reuse them before allocating a shell from the still-empty UI state.
@@ -152,15 +154,16 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
       if (existingTerminalId !== undefined) {
         storeEnsureTerminal(activeThreadRef, existingTerminalId, { open: true, active: true });
         focusActiveDrawerTerminal(activeThreadRef);
-        return;
+        return true;
       }
       void terminalActions.launchTerminal({
         place: (terminalId) => storeEnsureTerminal(activeThreadRef, terminalId, { open: true }),
       })?.result;
       focusActiveDrawerTerminal(activeThreadRef);
-      return;
+      return true;
     }
     setTerminalOpen(nextOpen);
+    return true;
   };
   const toggleTerminalVisibilityStable = useStableCallback(toggleTerminalVisibility);
   const splitTerminal = (direction: "horizontal" | "vertical" = "horizontal") => {
@@ -392,7 +395,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         !hasTerminalWriteAccess()
       )
         return false;
-      toggleTerminalVisibility();
+      void dispatchMenuAction("terminal.toggle", "shortcut");
     },
     "terminal.split": ({ terminalFocusOwner }) => {
       if (!hasTerminalWriteAccess()) return false;

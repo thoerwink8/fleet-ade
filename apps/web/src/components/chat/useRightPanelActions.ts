@@ -16,6 +16,7 @@ import { focusActivePanelTerminal, focusTerminal } from "../../lib/terminalFocus
 import type { threadPullRequestPanelTarget } from "../pullRequest/pullRequestDetail.logic";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
+import { dispatchMenuAction } from "../../shortcuts/dispatcher";
 interface RightPanelActionsInput {
   readonly activeThreadRef: ScopedThreadRef | null;
   readonly activeProject: EnvironmentProject | null;
@@ -116,14 +117,16 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     }
   };
   const activateRightPanelSurfaceStable = useStableCallback(activateRightPanelSurface);
-  const toggleRightPanel = () => {
-    if (!activeThreadRef) return;
+  /** Whether it changed anything; the command line reports "unavailable" otherwise. */
+  const toggleRightPanel = (): boolean => {
+    if (!activeThreadRef) return false;
     if (rightPanelOpen) {
       closePreviewPanelStable();
-      return;
+      return true;
     }
     useRightPanelStore.getState().toggleVisibility(activeThreadRef);
     focusActivePanelTerminal(activeThreadRef);
+    return true;
   };
   const toggleRightPanelStable = useStableCallback(toggleRightPanel);
   const toggleThreadPanel = () => {
@@ -210,7 +213,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const onOpenTurnDiffStable = useStableCallback(onOpenTurnDiff);
 
   const shortcuts = {
-    "rightPanel.toggle": () => toggleRightPanel(),
+    "rightPanel.toggle": () => void dispatchMenuAction("rightPanel.toggle", "shortcut"),
     "rightPanel.toggleMaximized": ({ event }) => {
       if (!event.repeat) toggleRightPanelMaximized();
     },

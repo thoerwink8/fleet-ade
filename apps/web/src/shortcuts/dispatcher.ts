@@ -1,4 +1,8 @@
-import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import type {
+  KeybindingCommand,
+  ResolvedKeybindingsConfig,
+  UiSettingsSection,
+} from "@t3tools/contracts";
 
 import { resolveShortcutCommand, type ShortcutMatchContext } from "../keybindings";
 import { isEditableFocused } from "../lib/editableFocus";
@@ -136,9 +140,17 @@ export function registerCommands(
   return pushScope(scopes, { commands, options });
 }
 
-type UiSection = typeof import("@t3tools/contracts").UiSettingsSection.Type;
+type UiSection = typeof UiSettingsSection.Type;
 type ActionSource = "menu" | "palette" | "shortcut" | "cli";
-type MenuActionHandler = (source: ActionSource, section?: UiSection) => void | Promise<void>;
+interface MenuActionParams {
+  readonly thread?: string;
+  readonly environment?: string;
+}
+type MenuActionHandler = (
+  source: ActionSource,
+  section?: UiSection,
+  params?: MenuActionParams,
+) => void | boolean | Promise<void | boolean>;
 const menuActionHandlers = new Map<string, MenuActionHandler[]>();
 let menuActionInstalled = false;
 
@@ -150,9 +162,10 @@ export function dispatchMenuAction(
   action: string,
   source: ActionSource = "menu",
   section?: UiSection,
-): void | Promise<void> {
+  params?: MenuActionParams,
+): void | boolean | Promise<void | boolean> {
   const handlers = menuActionHandlers.get(action);
-  return handlers?.at(-1)?.(source, section);
+  return handlers?.at(-1)?.(source, section, params);
 }
 
 function ensureMenuActionListener() {
@@ -171,6 +184,8 @@ export function registerMenuAction(action: string, handler: MenuActionHandler): 
   menuActionHandlers.set(action, handlers);
   return () => {
     const index = handlers.lastIndexOf(handler);
-    if (index !== -1) handlers.splice(index, 1);
+    if (index === -1) return;
+    handlers.splice(index, 1);
+    if (handlers.length === 0) menuActionHandlers.delete(action);
   };
 }
