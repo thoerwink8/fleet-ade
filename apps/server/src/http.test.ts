@@ -109,7 +109,11 @@ it.effect("checks UI read and operate grants before selecting a window", () =>
       Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true })),
       (web) => Effect.promise(web.dispose),
     );
-    const call = Effect.fn(function* (kind: string, scopes: ReadonlyArray<AuthEnvironmentScope>) {
+    const call = Effect.fn(function* (
+      kind: string,
+      scopes: ReadonlyArray<AuthEnvironmentScope>,
+      rest: Record<string, unknown> = { command: "sidebar.toggle" },
+    ) {
       const session = yield* Layer.build(
         Layer.mock(EnvironmentAuth.EnvironmentAuth)({
           authenticateHttpRequest: () =>
@@ -125,7 +129,7 @@ it.effect("checks UI read and operate grants before selecting a window", () =>
         web.handler(
           new Request("https://server.example/api/ui", {
             method: "POST",
-            body: JSON.stringify({ operation: { kind, command: "sidebar.toggle" } }),
+            body: JSON.stringify({ operation: { kind, ...rest } }),
           }),
           session,
         ),
@@ -139,6 +143,19 @@ it.effect("checks UI read and operate grants before selecting a window", () =>
     expect((yield* call("screenshot", ["ui:capture"])).status).toBe(409);
     expect((yield* call("run", ["ui:read"])).status).toBe(403);
     expect((yield* call("run", ["ui:operate"])).status).toBe(409);
+    // A command is only accepted with its own arguments, and only from the fixed list.
+    for (const command of ["rightPanel.toggle", "terminal.toggle", "commandPalette.toggle"]) {
+      expect((yield* call("run", ["ui:operate"], { command })).status).toBe(409);
+    }
+    const open = { command: "thread.open", thread: "thread-1" };
+    expect((yield* call("run", ["ui:operate"], open)).status).toBe(409);
+    expect((yield* call("run", ["ui:operate"], { command: "thread.open" })).status).toBe(400);
+    expect(
+      (yield* call("run", ["ui:operate"], { command: "thread.open", thread: "" })).status,
+    ).toBe(400);
+    expect(
+      (yield* call("run", ["ui:operate"], { command: "thread.delete", thread: "t" })).status,
+    ).toBe(400);
   }),
 );
 

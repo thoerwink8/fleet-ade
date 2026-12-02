@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
@@ -20,18 +21,26 @@ import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as CodexInstallation from "./CodexInstallation.ts";
 
-// POSIX-only harness: fake codex is a shell script, native launchers need cc, and the injected darwin platform picks a tar that cannot read Windows paths.
-const skipOnWindows = HostProcess.Platform.defaultValue() === "win32";
+const isWindows = HostProcess.Platform.defaultValue() === "win32";
+// Windows hosts exercise the real win32 paths; other hosts keep the darwin fixture.
+const testPlatform = isWindows ? "win32" : "darwin";
+// The native launcher fixtures are C sources that call execv.
+const canBuildNativeLaunchers = !isWindows;
 
 const archive = Buffer.from(
   "H4sIAAAAAAAC/+3W0W6DIBQGYB/FcD0sKNSkD7J7aom6tmAQtzXL3n3QZM3qdWVt+n8XoCckJp78wLY3q8bu9Ge2HBbUUp7nYD4H8s9zrNdSsCxnWQLT6JULn8ye09K9h/u2/c0/jSM9xqGzo0+bf3Gdf15WQiD/Kdy61/CA+z8dlO9Wrv2387+c5Z9VZY38p7BY0+Gh8t/sVauLt9Ga9Pnnop7ln1e4/6fxRQ7qZCf/qt3YW0M2OX/JyfvljbCCy3XBSaiGH9VqH4tKuaZbC6qG4aDpTrmP3sQV2nh3Gmxvzqsud0vyjaABAAAAAAAAAAAAAAAk8gOq19rvACgAAA==",
   "base64",
 );
+const windowsArchive = Buffer.from(
+  "H4sIAJlTEGsAA+2XXWvDIBSG+1PE6yXTfBjYD9m9TSXJtmpQ+xHG/vu0pWUVRjaaRMbOc6FRDnrMyxtP1p18XM0MIaSqKuR7R9ifB7TMSUFKynKKTuFshcq5E/PsjOXapXLvOuHh/ghrp3+tNuKY+DbZ+qZVxqbiKKbaY1z/4lZ/WrjHFbpbk5/wz/X3WsfOAYjH1f9TGj5g3P8s8D9lJAP/L4HTn+shdhZALM53f89tO18Z+Ov6j9KMZVD/LcEX/XUz0x0wrn8W6J/lFYHv/xLoJnYGQEwu/q9feSPSF6Pk9Hv4Ao+x7/1Py7D+yxhl4P8leMdvfFA7+yy06ZTET4g+ILy/jjBJnTwpxW7WvahGWD/Jua5bViR9nRw6uVEHk2zNvvZBQlo99KqTp8Cb3wv8Efu0AAAAwIVP2Lu52QAYAAA=",
+  "base64",
+);
+const fixtureArchive = isWindows ? windowsArchive : archive;
 const asset = {
   version: "0.156.1",
-  target: "aarch64-apple-darwin",
+  target: isWindows ? "aarch64-pc-windows-msvc" : "aarch64-apple-darwin",
   url: "https://github.com/openai/codex/releases/download/test/package.tar.gz",
-  archiveBytes: archive.length,
+  archiveBytes: fixtureArchive.length,
 };
 const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   input: {
@@ -41,7 +50,6 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
     downloadStatus?: number;
     baseDir?: string;
     local?: { version: string; appServerFails?: boolean; versionFails?: boolean };
-    platform?: NodeJS.Platform;
     spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
     runtimeRenameFailures?: number;
     /** Served by URL instead of the pinned package. */
@@ -49,22 +57,28 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const baseDir =
     input.baseDir ?? (yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-install-test-" }));
-  const localDirectory = `${baseDir}/local`;
-  const localBinaryPath = `${localDirectory}/codex${input.platform === "win32" ? ".exe" : ""}`;
+  const localDirectory = path.join(baseDir, "local");
+  const localBinaryPath = path.join(localDirectory, isWindows ? "codex.CMD" : "codex");
   const probeLog = `${baseDir}/local-probes.txt`;
   if (input.local) {
     yield* fs.makeDirectory(localDirectory, { recursive: true });
     yield* fs.writeFileString(
       localBinaryPath,
-      `#!/bin/sh\nprintf '%s\\n' "$*" >> '${probeLog}'\ncase "$1" in\n--version) ${input.local.versionFails ? "exit 1" : `printf '%s\\n' 'codex-cli ${input.local.version}'`};;\napp-server) exit ${input.local.appServerFails ? "1" : "0"};;\nesac\n`,
+      isWindows
+        ? `@echo off\r\necho %*>>"${probeLog}"\r\nif "%~1"=="--version" ${input.local.versionFails ? "exit /b 1" : `echo codex-cli ${input.local.version}`}\r\nif "%~1"=="app-server" exit /b ${input.local.appServerFails ? "1" : "0"}\r\n`
+        : `#!/bin/sh\nprintf '%s\\n' "$*" >> '${probeLog}'\ncase "$1" in\n--version) ${input.local.versionFails ? "exit 1" : `printf '%s\\n' 'codex-cli ${input.local.version}'`};;\napp-server) exit ${input.local.appServerFails ? "1" : "0"};;\nesac\n`,
       { mode: 0o755 },
     );
+    if (isWindows) {
+      yield* fs.writeFileString(`${localDirectory}/codex-code-mode-host.exe`, "host");
+    }
   }
   let downloads = 0;
   const digest = yield* Digest.Digest;
-  const sha256 = Hex.encode(yield* digest.digest(Digest.sha256, archive).pipe(Effect.orDie));
+  const sha256 = Hex.encode(yield* digest.digest(Digest.sha256, fixtureArchive).pipe(Effect.orDie));
   let runtimeRenameFailures = input.runtimeRenameFailures ?? 0;
   const failedRenames = yield* Queue.unbounded<void>();
   const lockingFs: FileSystem.FileSystem = {
@@ -91,17 +105,21 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   const spawner = input.spawner ?? (yield* ChildProcessSpawner.ChildProcessSpawner);
   const installation = yield* CodexInstallation.makeCodexInstallation({
     baseDir,
-    releaseAsset: { ...asset, sha256 },
+    releaseAsset: {
+      ...asset,
+      sha256,
+    },
     validate: () => Effect.void,
     ...input.options,
   }).pipe(
     Effect.provideService(ModelManifest.ModelManifest, {
       current: input.manifestCurrent ?? Effect.succeed(ModelManifest.BUNDLED_MODEL_MANIFEST),
     }),
-    Effect.provideService(HostProcess.Platform, input.platform ?? "darwin"),
+    Effect.provideService(HostProcess.Platform, testPlatform),
     Effect.provideService(HostProcess.Architecture, "arm64"),
     Effect.provideService(HostProcess.Environment, {
       PATH: input.local ? localDirectory : "",
+      PATHEXT: ".CMD;.EXE",
       SystemRoot: "C:\\Windows",
     }),
     Effect.provideService(FileSystem.FileSystem, lockingFs),
@@ -120,7 +138,7 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
             ),
             "stream",
             {
-              value: input.body ?? Stream.succeed(archive),
+              value: input.body ?? Stream.succeed(fixtureArchive),
             },
           );
         }),
@@ -130,9 +148,18 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   return {
     installation,
     fs,
+    path,
     baseDir,
     localBinaryPath,
-    probeLog,
+    // cmd passes arguments to a .cmd shim quoted.
+    probes: fs.readFileString(probeLog).pipe(
+      Effect.map((log) =>
+        log
+          .replaceAll('"', "")
+          .split(/\r?\n/u)
+          .filter((line) => line !== ""),
+      ),
+    ),
     failedRenames,
     downloads: () => downloads,
   };
@@ -144,7 +171,7 @@ const terminalState = (installation: CodexInstallation.CodexInstallation["Servic
     Effect.map(Option.getOrThrow),
   );
 
-describe.skipIf(skipOnWindows)("CodexInstallation", () => {
+describe("CodexInstallation", () => {
   it.effect.each(["0.156.0", "0.156.1", "0.156.2", "0.157.0"])(
     "reuses installed Codex %s without downloading or taking ownership of it",
     (version) =>
@@ -166,10 +193,7 @@ describe.skipIf(skipOnWindows)("CodexInstallation", () => {
         yield* h.installation.acquire().pipe(Effect.scoped);
         expect(h.downloads()).toBe(0);
         expect(yield* h.fs.exists(h.installation.managedDirectory)).toBe(false);
-        expect((yield* h.fs.readFileString(h.probeLog)).trim().split("\n")).toEqual([
-          "--version",
-          "app-server --help",
-        ]);
+        expect(yield* h.probes).toEqual(["--version", "app-server --help"]);
         yield* h.installation.remove();
         expect(yield* h.fs.exists(h.localBinaryPath)).toBe(true);
         expect((yield* h.installation.state).source).toBe("local");
@@ -254,10 +278,7 @@ describe.skipIf(skipOnWindows)("CodexInstallation", () => {
       expect((yield* terminalState(h.installation)).phase).toBe("succeeded");
       expect((yield* h.installation.resolve()).source).toBe("managed");
       expect(h.downloads()).toBe(1);
-      expect((yield* h.fs.readFileString(h.probeLog)).trim().split("\n")).toEqual([
-        "--version",
-        "app-server --help",
-      ]);
+      expect(yield* h.probes).toEqual(["--version", "app-server --help"]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
@@ -275,15 +296,17 @@ describe.skipIf(skipOnWindows)("CodexInstallation", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.effect.each([
-    { kind: "script", name: "volta-shim" },
-    { kind: "native", name: "volta-shim" },
-    { kind: "native", name: "mise" },
-    { kind: "native", name: "aqua-proxy" },
-  ])("preserves the invoked name of $kind $name launcher symlinks", ({ kind, name }) =>
+  it.effect.each(
+    [
+      { kind: "script", name: "volta-shim" },
+      { kind: "native", name: "volta-shim" },
+      { kind: "native", name: "mise" },
+      { kind: "native", name: "aqua-proxy" },
+    ].filter(({ kind }) => kind === "script" || canBuildNativeLaunchers),
+  )("preserves the invoked name of $kind $name launcher symlinks", ({ kind, name }) =>
     Effect.gen(function* () {
       const h = yield* makeHarness({ local: { version: "0.156.1" } });
-      const launcher = `${h.baseDir}/${name}`;
+      const launcher = `${h.baseDir}/${name}${isWindows ? ".cmd" : ""}`;
       if (kind === "native") {
         const payload = `${h.baseDir}/codex.js`;
         yield* h.fs.rename(h.localBinaryPath, payload);
@@ -302,7 +325,14 @@ int main(int argc, char **argv) {
       } else {
         yield* h.fs.writeFileString(
           launcher,
-          '#!/bin/sh\ncase "$0" in */codex) ;; *) exit 1;; esac\ncase "$1" in --version) printf "codex-cli 0.156.1\\n";; app-server) exit 0;; esac\n',
+          isWindows
+            ? [
+                "@echo off",
+                'if /i not "%~n0"=="codex" exit /b 1',
+                'if "%~1"=="--version" echo codex-cli 0.156.1',
+                "",
+              ].join("\r\n")
+            : '#!/bin/sh\ncase "$0" in */codex) ;; *) exit 1;; esac\ncase "$1" in --version) printf "codex-cli 0.156.1\\n";; app-server) exit 0;; esac\n',
           { mode: 0o755 },
         );
         yield* h.fs.remove(h.localBinaryPath);
@@ -318,18 +348,22 @@ int main(int argc, char **argv) {
     "installs the complete verified package in tools/codex/version and survives a restart",
     () =>
       Effect.gen(function* () {
-        const { installation, fs, baseDir } = yield* makeHarness();
+        const { installation, fs, baseDir, path } = yield* makeHarness();
         yield* installation.start;
         expect((yield* terminalState(installation)).phase).toBe("succeeded");
         const executable = yield* installation.resolve();
-        expect(executable.executablePath).toBe(`${baseDir}/tools/codex/0.156.1/bin/codex`);
+        expect(executable.executablePath).toBe(
+          path.join(baseDir, "tools", "codex", "0.156.1", "bin", isWindows ? "codex.exe" : "codex"),
+        );
         expect(
           yield* fs.readFileString(
-            `${executable.managedVersionDirectory}/bin/codex-code-mode-host`,
+            `${executable.managedVersionDirectory}/bin/codex-code-mode-host${isWindows ? ".exe" : ""}`,
           ),
         ).toBe("host");
         expect(
-          yield* fs.readFileString(`${executable.managedVersionDirectory}/codex-path/rg`),
+          yield* fs.readFileString(
+            `${executable.managedVersionDirectory}/codex-path/rg${isWindows ? ".exe" : ""}`,
+          ),
         ).toBe("rg");
         const restarted = yield* makeHarness({ baseDir });
         expect((yield* restarted.installation.resolve()).version).toBe("0.156.1");
@@ -420,7 +454,7 @@ int main(int argc, char **argv) {
             ? { downloadStatus: 404 }
             : {
                 body: Stream.concat(
-                  Stream.succeed(archive.subarray(0, 10)),
+                  Stream.succeed(fixtureArchive.subarray(0, 10)),
                   Stream.fail(
                     new HttpClientError.HttpClientError({
                       reason: new HttpClientError.DecodeError({
@@ -471,7 +505,10 @@ int main(int argc, char **argv) {
       const started = yield* Deferred.make<void>();
       const stall = Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never));
       const h = yield* makeHarness({
-        body: Stream.concat(Stream.succeed(archive.subarray(0, 10)), Stream.fromEffect(stall)),
+        body: Stream.concat(
+          Stream.succeed(fixtureArchive.subarray(0, 10)),
+          Stream.fromEffect(stall),
+        ),
       });
       yield* h.installation.start;
       yield* Deferred.await(started);
@@ -539,19 +576,25 @@ int main(int argc, char **argv) {
   );
 
   const upstreamVersion = "0.163.0";
-  const upstreamArchive = Buffer.from(
-    "H4sIAAAAAAACA+3WzY7CIBQF4D5Kw1oqtNQmPoh7rKStP9BQdMaYefcBE43T9RQ1nm8B7Q1Jk94cYN3peW026juZDvOqsrzO3nj2yofnUK9KwZKUJREcByet/2TymabuPby29S3/NIz0EIbWDC5u/sXf/PO8EAL5j+G/ew1vuP/TXrp2bpunnf/5KP+syCvkP4bJmg5vlf96JxuVbQej4+efi2qUf17g/h/Hhezl2RzdStmhM5osUz5Lyen+RljGF0XGiK/6H9UoF4pS2rpdCCr7fq/oRtqvTocVSjt77k2nr6vud0vyg6ABAAAAAAAAAAAAAABE8gvVbjvaACgAAA==",
-    "base64",
-  );
+  const upstreamArchive = isWindows
+    ? Buffer.from(
+        "H4sIAJlTEGsAA+2XXWvDIBSG+1PE6yXTfBjYD9m9TSXJtmpQ+xHG/vu0pWUVRjaaRMbOc6FRDnrMyxtP1p18XM0MIaSqKuR7R9ifB7TMSUFKynKKTuFshcq5E/PsjOXapXLvOuHh/ghrp3+tNuKY+DbZ+qZVxqbiKKbaY1z/4lZ/WrjHFbpbk5/wz/X3WsfOAYjH1f9TGj5g3P8s8D9lJAP/L4HTn+shdhZALM53f89tO18Z+Ov6j9KMZVD/LcEX/XUz0x0wrn8W6J/lFYHv/xLoJnYGQEwu/q9feSPSF6Pk9Hv4Ao+x7/1Py7D+yxhl4P8leMdvfFA7+yy06ZTET4g+ILy/jjBJnSYpwW7WvahGWD/Jua5bViR9nRw6uVEHk2zNvvZBQlo99KqTp8Cb3wv8Efu0AAAAwIVPS3JYgwAYAAA=",
+        "base64",
+      )
+    : Buffer.from(
+        "H4sIAAAAAAACA+3WzY7CIBQF4D5Kw1oqtNQmPoh7rKStP9BQdMaYefcBE43T9RQ1nm8B7Q1Jk94cYN3peW026juZDvOqsrzO3nj2yofnUK9KwZKUJREcByet/2TymabuPby29S3/NIz0EIbWDC5u/sXf/PO8EAL5j+G/ew1vuP/TXrp2bpunnf/5KP+syCvkP4bJmg5vlf96JxuVbQej4+efi2qUf17g/h/Hhezl2RzdStmhM5osUz5Lyen+RljGF0XGiK/6H9UoF4pS2rpdCCr7fq/oRtqvTocVSjt77k2nr6vud0vyg6ABAAAAAAAAAAAAAABE8gvVbjvaACgAAA==",
+        "base64",
+      );
+  const otherTarget = isWindows ? "x86_64-pc-windows-msvc" : "x86_64-apple-darwin";
   const upstreamReleaseUrl = `https://github.com/openai/codex/releases/download/rust-v${upstreamVersion}`;
   const upstreamResponses = (checksum: string) => ({
     "https://registry.npmjs.org/@openai/codex/latest": () =>
       Response.json({ version: upstreamVersion }),
     [`${upstreamReleaseUrl}/codex-package_SHA256SUMS`]: () =>
       new Response(
-        `${"0".repeat(64)}  codex-package-x86_64-apple-darwin.tar.gz\n${checksum}  codex-package-aarch64-apple-darwin.tar.gz\n`,
+        `${"0".repeat(64)}  codex-package-${otherTarget}.tar.gz\n${checksum}  codex-package-${asset.target}.tar.gz\n`,
       ),
-    [`${upstreamReleaseUrl}/codex-package-aarch64-apple-darwin.tar.gz`]: () =>
+    [`${upstreamReleaseUrl}/codex-package-${asset.target}.tar.gz`]: () =>
       new Response(upstreamArchive),
   });
 
@@ -720,21 +763,24 @@ int main(int argc, char **argv) {
           },
         ],
       };
-      // The temp file's chmod is the last atomic-write step before the rename
-      // syncs and publishes, so flipping there replays a withdrawal that lands
-      // mid-download.
+      const withdrawMidWrite = (file: string) =>
+        withdrawn && file.includes("t3-write-")
+          ? Effect.sync(() => {
+              manifest = withdrawnManifest;
+            })
+          : Effect.void;
+      // Flip after the temp file is created and before the publish veto runs. The
+      // chmod is the last write step on POSIX; the atomic write skips it on win32.
       const flippingFs: FileSystem.FileSystem = {
         ...fs,
         chmod: (file, mode) =>
-          fs.chmod(file, mode).pipe(
-            Effect.tap(() =>
-              withdrawn && file.includes("t3-write-")
-                ? Effect.sync(() => {
-                    manifest = withdrawnManifest;
-                  })
-                : Effect.void,
-            ),
-          ),
+          fs
+            .chmod(file, mode)
+            .pipe(Effect.tap(() => (isWindows ? Effect.void : withdrawMidWrite(file)))),
+        open: (file, options) =>
+          fs
+            .open(file, options)
+            .pipe(Effect.tap(() => (isWindows ? withdrawMidWrite(file) : Effect.void))),
       };
       const h = yield* makeHarness({
         responses: upstreamResponses(checksum),
