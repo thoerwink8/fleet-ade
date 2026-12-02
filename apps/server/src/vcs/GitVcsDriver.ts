@@ -12,6 +12,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Path from "effect/Path";
 import { ChildProcessSpawner } from "effect/process";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import {
   GitCommandError,
@@ -1502,9 +1503,20 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                             }
                             const temporary = `${to}.t3-cp-${indexId}`;
                             yield* Effect.gen(function* () {
-                              yield* fileSystem.copy(from, temporary);
+                              // Flush through the handle that wrote the bytes: Windows rejects
+                              // fsync on a read-only handle. Git objects are read-only, so the
+                              // mode only applies after creation.
                               yield* Effect.scoped(
-                                Effect.flatMap(fileSystem.open(temporary), (file) => file.sync),
+                                Effect.gen(function* () {
+                                  const file = yield* fileSystem.open(temporary, {
+                                    flag: "wx",
+                                    mode: 0o444,
+                                  });
+                                  yield* Stream.runForEach(fileSystem.stream(from), (chunk) =>
+                                    file.writeAll(chunk),
+                                  );
+                                  yield* file.sync;
+                                }),
                               );
                               yield* fileSystem.link(temporary, to).pipe(
                                 Effect.catchIf(

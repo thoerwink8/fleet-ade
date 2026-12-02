@@ -676,27 +676,34 @@ it.effect("checkpoint rollback keeps an object created before rename fallback co
       "raced-rename.txt",
     ])).stdout.trim();
     const sharedObject = path.join(cwd, ".git/objects", objectId.slice(0, 2), objectId.slice(2));
+    const publishConcurrently = (from: string, to: string) =>
+      String(to) === sharedObject
+        ? Effect.gen(function* () {
+            if (yield* fs.exists(sharedObject)) return;
+            yield* fs.makeDirectory(path.dirname(sharedObject), { recursive: true });
+            // Writable, so the racing object can be replaced where read-only files cannot be.
+            yield* fs.writeFile(sharedObject, yield* fs.readFile(String(from)), { mode: 0o644 });
+          })
+        : Effect.void;
     const captureDriver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
       Effect.provideService(FileSystem.FileSystem, {
         ...fs,
+        // Another git writer publishes the same object right before this capture places it.
         link: (from, to) =>
-          Effect.gen(function* () {
-            if (String(to) === sharedObject && !(yield* fs.exists(sharedObject))) {
-              yield* fs.makeDirectory(path.dirname(sharedObject), { recursive: true });
-              yield* fs.copyFile(String(from), sharedObject);
-            }
-            if (String(from).includes(".t3-cp-")) return yield* fs.link(from, to);
-            return Effect.fail(
-              PlatformError.systemError({
-                _tag: "Unknown",
-                module: "FileSystem",
-                method: "link",
-                pathOrDescriptor: "raced",
-                syscall: "EXDEV",
-                cause: new Error("EXDEV"),
-              }),
-            );
-          }),
+          String(from).includes(".t3-cp-")
+            ? publishConcurrently(from, to).pipe(Effect.andThen(fs.link(from, to)))
+            : Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "FileSystem",
+                  method: "link",
+                  pathOrDescriptor: "raced",
+                  syscall: "EXDEV",
+                  cause: new Error("EXDEV"),
+                }),
+              ),
+        rename: (from, to) =>
+          publishConcurrently(from, to).pipe(Effect.andThen(fs.rename(from, to))),
       }),
     );
     const error = yield* Effect.flip(
