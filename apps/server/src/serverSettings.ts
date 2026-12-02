@@ -66,6 +66,8 @@ import {
 } from "./sourceControl/sourceControlHostSecrets.ts";
 
 import {
+  instanceRelay,
+  relayCredentialAddressError,
   mapSettingsSecrets,
   mapSettingsSecretValues,
   withoutRemovedSecretProviderReferences,
@@ -1222,9 +1224,23 @@ const make = Effect.gen(function* () {
             cause: parseFailure.value,
           });
         }
+        const proposed = yield* update(current);
+        for (const [id, instance] of Object.entries(proposed.providerInstances)) {
+          const detail = relayCredentialAddressError(
+            instanceRelay(instance),
+            instanceRelay(current.providerInstances[ProviderInstanceId.make(id)]),
+          );
+          if (detail !== undefined)
+            return yield* new ServerSettingsError({
+              settingsPath,
+              operation: "normalize",
+              providerInstanceId: id,
+              detail,
+            });
+        }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
-        const updated = withEchoedSecretReferences(current, yield* update(current));
+        const updated = withEchoedSecretReferences(current, proposed);
         const persisted = yield* persistSettingsSecrets(
           current,
           withoutRemovedSecretProviderReferences(current, yield* normalizeServerSettings(updated)),
