@@ -12,6 +12,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Path from "effect/Path";
 import { ChildProcessSpawner } from "effect/process";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import {
   GitCommandError,
@@ -1434,10 +1435,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           });
         }
 
-        // Rollback candidates: renames that moved out of the private store plus objects
-        // still in it (their shared copies are this capture's), minus the pre-publish
+        // Rollback candidates: objects still in the private store (their shared copies
+        // are this capture's), minus the pre-publish
         // snapshot of the shared store and anything reachable from refs.
-        const movedObjects: Array<string> = [];
         const createdDirectories: Array<string> = [];
         const preExistingObjects = new Set<string>();
         // Git writers have exited; bound publication by fanout directory.
@@ -1485,20 +1485,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   );
                   // Cross-volume stores reject both hardlinks and renames with EXDEV;
                   // copy into a same-directory temporary, flush it, then rename locally.
-                  const copyAcrossVolumes = Effect.fnUntraced(function* (from: string, to: string) {
-                    const temporary = `${to}.t3-cp-${indexId}`;
-                    yield* Effect.gen(function* () {
-                      yield* fileSystem.copy(from, temporary);
-                      yield* Effect.scoped(
-                        Effect.flatMap(fileSystem.open(temporary), (file) => file.sync),
-                      );
-                      yield* fileSystem.rename(temporary, to);
-                    }).pipe(
-                      Effect.ensuring(
-                        fileSystem.remove(temporary, { force: true }).pipe(Effect.ignore),
-                      ),
-                    );
-                  });
                   // Per-object spans would swamp the capture span for large workspaces.
                   const linkObject = Effect.fnUntraced(function* (name: string) {
                     const from = path.join(source, name);
@@ -1514,22 +1500,45 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                               preExistingObjects.add(relativeName(name));
                               return;
                             }
-                            // Git also falls back to rename without hardlinks; identical object names are interchangeable.
-                            // Renames move the object out of the private store, so they are tracked for rollback.
-                            yield* fileSystem.rename(from, to).pipe(
-                              Effect.andThen(
-                                Effect.sync(() => movedObjects.push(relativeName(name))),
-                              ),
-                              Effect.catchIf(
-                                (cause) => cause.reason._tag === "Unknown",
-                                () =>
-                                  Effect.gen(function* () {
-                                    if (yield* fileSystem.exists(to)) {
-                                      preExistingObjects.add(relativeName(name));
-                                      return;
-                                    }
-                                    yield* copyAcrossVolumes(from, to);
-                                  }),
+                            // Without hardlinks every object is copied and flushed, where a plain
+                            // rename out of the private store would be free: a copy placed by
+                            // link() cannot overwrite an object a concurrent writer created.
+                            const temporary = `${to}.t3-cp-${indexId}`;
+                            const sourceStat = yield* fileSystem.stat(from);
+                            yield* Effect.gen(function* () {
+                              // Flush through the handle that wrote the bytes: Windows rejects
+                              // fsync on a read-only handle. Keep the source mode bits (group
+                              // access under core.sharedRepository) minus write: it applies after
+                              // creation, so the handle stays writable.
+                              yield* Effect.scoped(
+                                Effect.gen(function* () {
+                                  const file = yield* fileSystem.open(temporary, {
+                                    flag: "wx",
+                                    mode: sourceStat.mode & 0o7777 & ~0o222,
+                                  });
+                                  yield* Stream.runForEach(fileSystem.stream(from), (chunk) =>
+                                    file.writeAll(chunk),
+                                  );
+                                  yield* file.sync;
+                                }),
+                              );
+                              yield* fileSystem.link(temporary, to).pipe(
+                                Effect.catchIf(
+                                  (cause) =>
+                                    cause.reason._tag === "PermissionDenied" ||
+                                    cause.reason._tag === "Unknown",
+                                  // A writer may land this object between the failed link and the
+                                  // rename, and rename overwrites it silently: it is never ours to
+                                  // roll back, even though the private copy stays a candidate.
+                                  () =>
+                                    Effect.sync(() =>
+                                      preExistingObjects.add(relativeName(name)),
+                                    ).pipe(Effect.andThen(fileSystem.rename(temporary, to))),
+                                ),
+                              );
+                            }).pipe(
+                              Effect.ensuring(
+                                fileSystem.remove(temporary, { force: true }).pipe(Effect.ignore),
                               ),
                             );
                           }),
@@ -1594,9 +1603,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               Effect.ignore,
             );
           // Candidates: objects still in the private store (a link that created its
-          // copy before failing leaves the source here) plus renames that moved out,
-          // minus anything the pre-publication snapshot saw in the shared store.
-          const candidates = new Set<string>(movedObjects);
+          // copy before failing leaves the source here), minus anything the pre-publication snapshot saw in the shared store.
+          const candidates = new Set<string>();
           const privateScan = yield* fileSystem.readDirectory(privateObjects).pipe(Effect.option);
           if (Option.isSome(privateScan))
             for (const directory of privateScan.value) {
