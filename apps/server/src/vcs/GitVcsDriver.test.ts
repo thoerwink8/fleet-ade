@@ -681,7 +681,7 @@ it.effect("checkpoint rollback keeps an object created before rename fallback co
         ...fs,
         link: (from, to) =>
           Effect.gen(function* () {
-            if (String(to) === sharedObject && String(from).includes(".t3-cp-")) {
+            if (String(to) === sharedObject && !(yield* fs.exists(sharedObject))) {
               yield* fs.makeDirectory(path.dirname(sharedObject), { recursive: true });
               yield* fs.copyFile(path.join(cwd, "raced-rename.txt"), sharedObject);
             }
