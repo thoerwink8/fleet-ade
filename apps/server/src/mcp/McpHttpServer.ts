@@ -41,7 +41,6 @@ import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import * as FleetClaims from "../ledger/FleetClaims.ts";
-import * as FleetRedispatch from "../ledger/FleetRedispatch.ts";
 import * as FleetClaimsHandlers from "./toolkits/fleetClaims/handlers.ts";
 import { FleetClaimsToolkit } from "./toolkits/fleetClaims/tools.ts";
 import * as FleetCoordinatorHandlers from "./toolkits/fleetCoordinator/handlers.ts";
@@ -604,12 +603,9 @@ export const layerFleetSummaryToolkit = toolkitRegistration(
 );
 const fleetTasksVisibility = McpServer.visibility(
   Effect.gen(function* () {
-    const config = yield* Effect.serviceOption(FleetRedispatch.FleetRedispatchConfigService);
-    const enabled = Option.isSome(config) && config.value.enabled;
     const claims = yield* FleetClaims.FleetClaims;
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* () {
-      if (!enabled) return false;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       // A linked client's scope.environmentId is still this machine; the peer is client.linked.
       if (Option.isNone(scope) || scope.value.client?.linked === true) return false;

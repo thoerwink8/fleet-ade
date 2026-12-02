@@ -131,8 +131,6 @@ const coordinator = Effect.gen(function* () {
   const context = yield* FleetRedispatch.layerForTest(
     "file:loop-coordinator?mode=memory&cache=shared",
     "coordinator",
-    undefined,
-    { enabled: true },
   ).pipe(Layer.build);
   const sql = Context.get(context, SqlClient.SqlClient);
   const claims = Context.get(context, FleetClaims.FleetClaims);

@@ -22,7 +22,6 @@ import * as CoordinatorTerm from "../../../ledger/coordinatorTerm.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import * as FleetClaims from "../../../ledger/FleetClaims.ts";
 import * as FleetTasks from "../../../ledger/FleetTasks.ts";
-import * as FleetRedispatch from "../../../ledger/FleetRedispatch.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -158,16 +157,12 @@ const controlDouble = () => {
   };
 };
 
-const serverLayerWithControl = (
-  enabled: boolean,
-  control: FleetTaskControl.FleetTaskControl["Service"],
-) =>
+const serverLayerWithControl = (control: FleetTaskControl.FleetTaskControl["Service"]) =>
   McpHttpServer.layerFleetTasksToolkit.pipe(
     Layer.provide(BotActionGuard.layerAllowAll),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(FleetClaims.layerForTest()),
     Layer.provide(Layer.succeed(FleetTaskControl.FleetTaskControl, control)),
-    Layer.provide(Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled })),
     Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
@@ -220,7 +215,6 @@ const serverLayerWithoutContextMiddleware = (
     Layer.provideMerge(layerScopeLossMcpServer),
     Layer.provideMerge(FleetClaims.layerForTest()),
     Layer.provide(Layer.succeed(FleetTaskControl.FleetTaskControl, control)),
-    Layer.provide(Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true })),
     Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
@@ -233,7 +227,6 @@ const serverLayerRealControl = McpHttpServer.layerFleetTasksToolkit.pipe(
   Layer.provide(BotActionGuard.layerAllowAll),
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provideMerge(FleetTaskControl.layerForTest()),
-  Layer.provide(Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true })),
   Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
   Layer.provide(
     Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
@@ -268,11 +261,6 @@ const input = {
   message: "do the thing",
 };
 
-const registrationLayer = McpHttpServer.layerFleetTasksToolkit.pipe(
-  Layer.provide(BotActionGuard.layerAllowAll),
-  Layer.provideMerge(FleetTaskControl.layerForTest()),
-);
-
 const listTools = (httpClient: HttpClient.HttpClient, token: string) =>
   Effect.gen(function* () {
     const headers = {
@@ -303,66 +291,18 @@ const listTools = (httpClient: HttpClient.HttpClient, token: string) =>
     return body.result.tools.map((tool) => tool.name);
   });
 
-it.effect("开关关着：三个工具都不出现，别的工具不受影响", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const serverLayer = McpHttpServer.layerMcpTransport(
-        McpHttpServer.layerFleetClaimsToolkit.pipe(
-          Layer.provideMerge(registrationLayer),
-          Layer.provide(PeerChallengeRegistry.layer),
-        ),
-      ).pipe(
-        Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(
-          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            resolve: (token) =>
-              Effect.succeed(token === "coordinatorToken" ? coordinatorSession : undefined),
-          }),
-        ),
-        Layer.provide(
-          Layer.mock(McpHttpServer.McpClientAuthenticator)({
-            authenticate: (request) =>
-              Effect.succeed(
-                request.headers.authorization === "Bearer linkedToken"
-                  ? linkedSession("machine-b")
-                  : undefined,
-              ),
-          }),
-        ),
-        Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
-        Layer.provide(
-          Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: false }),
-        ),
-        Layer.provide(
-          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
-            getEnvironmentId: Effect.succeed(environmentId),
-          }),
-        ),
-      );
-      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
-        Layer.build,
-      );
-      const httpClient = yield* HttpClient.HttpClient;
-      const names = yield* listTools(httpClient, "coordinatorToken");
-      expect(names).not.toContain("fleet_task_create");
-      expect(names).not.toContain("fleet_task_stop");
-      expect(names).not.toContain("fleet_task_redispatch");
-      // The gate hides its own toolkit only: over a link, unrelated fleet tools stay listed.
-      const linkedNames = yield* listTools(httpClient, "linkedToken");
-      expect(linkedNames).toContain("fleet_claim");
-      expect(linkedNames).not.toContain("fleet_task_stop");
-      expect(linkedNames).not.toContain("fleet_task_redispatch");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("开关开着：协调者本机会话看得到，关联过来的会话和协调者在别处时的本机会话看不到", () =>
+it.effect("协调者本机会话看得到，关联过来的会话和协调者在别处时的本机会话看不到", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const registrationsContext = yield* Layer.build(FleetTaskControl.layerForTest());
       const terms = Context.get(registrationsContext, CoordinatorTerm.CoordinatorTerm);
       const serverLayer = McpHttpServer.layerMcpTransport(
-        McpHttpServer.layerFleetTasksToolkit.pipe(Layer.provide(BotActionGuard.layerAllowAll)),
+        McpHttpServer.layerFleetClaimsToolkit.pipe(
+          Layer.provideMerge(
+            McpHttpServer.layerFleetTasksToolkit.pipe(Layer.provide(BotActionGuard.layerAllowAll)),
+          ),
+          Layer.provide(PeerChallengeRegistry.layer),
+        ),
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(
@@ -393,9 +333,6 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
           ),
         ),
         Layer.provide(
-          Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true }),
-        ),
-        Layer.provide(
           Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
             getEnvironmentId: Effect.succeed(environmentId),
           }),
@@ -411,9 +348,11 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
       expect(yield* listTools(httpClient, "coordinatorToken")).toContain("fleet_task_create");
       expect(yield* listTools(httpClient, "coordinatorToken")).toContain("fleet_task_stop");
       expect(yield* listTools(httpClient, "coordinatorToken")).toContain("fleet_task_redispatch");
-      expect(yield* listTools(httpClient, "linkedToken")).not.toContain("fleet_task_create");
-      expect(yield* listTools(httpClient, "linkedToken")).not.toContain("fleet_task_stop");
-      expect(yield* listTools(httpClient, "linkedToken")).not.toContain("fleet_task_redispatch");
+      const linkedTools = yield* listTools(httpClient, "linkedToken");
+      expect(linkedTools).toContain("fleet_claim");
+      expect(linkedTools).not.toContain("fleet_task_create");
+      expect(linkedTools).not.toContain("fleet_task_stop");
+      expect(linkedTools).not.toContain("fleet_task_redispatch");
       // The coordinator moves to another machine: the same local session loses the tool.
       yield* terms.observe(CoordinatorTerm.FLEET_TERM_KEY, 2, "machine-b");
       expect(yield* listTools(httpClient, "coordinatorToken")).not.toContain("fleet_task_create");
@@ -425,7 +364,7 @@ it.effect("开关开着：协调者本机会话看得到，关联过来的会话
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("没有 McpInvocationContext：三个工具都不可见，协调者和开关都满足也一样", () =>
+it.effect("没有 McpInvocationContext：三个工具都不可见，即使本机是协调者", () =>
   Effect.gen(function* () {
     const double = controlDouble();
     yield* Effect.gen(function* () {
@@ -454,7 +393,7 @@ it.effect("没有 McpInvocationContext：三个工具都不可见，协调者和
       }
       expect(double.calls.stop).toHaveLength(0);
       expect(double.calls.redispatch).toHaveLength(0);
-      // The same machine, config and term with a scope: the gate is open.
+      // The same machine and term with a scope: the gate is open.
       const visible = yield* call(coordinatorSession, "fleet_task_stop", controlInput);
       expect(visible.isError).toBe(false);
     }).pipe(Effect.provide(serverLayerWithoutContextMiddleware(double.control)));
@@ -511,7 +450,7 @@ it.effect("fleet_task_stop：服务方法被调用恰好一次，入参逐字段
   Effect.gen(function* () {
     const double = controlDouble();
     const stopped = yield* call(coordinatorSession, "fleet_task_stop", controlInput).pipe(
-      Effect.provide(serverLayerWithControl(true, double.control)),
+      Effect.provide(serverLayerWithControl(double.control)),
     );
     expect(double.calls.stop).toHaveLength(1);
     expect(double.calls.stop[0]).toEqual(controlInput);
@@ -537,7 +476,7 @@ it.effect("fleet_task_redispatch：服务方法被调用恰好一次，入参逐
       coordinatorSession,
       "fleet_task_redispatch",
       controlInput,
-    ).pipe(Effect.provide(serverLayerWithControl(true, double.control)));
+    ).pipe(Effect.provide(serverLayerWithControl(double.control)));
     expect(double.calls.redispatch).toHaveLength(1);
     expect(double.calls.redispatch[0]).toEqual(controlInput);
     expect(double.calls.stop).toHaveLength(0);
@@ -570,7 +509,7 @@ it.effect("每一种 refused 走真实编码解码原样映射，服务错误照
       refused("no-machine"),
       refused("parent-ended"),
     );
-    const layer = serverLayerWithControl(true, double.control);
+    const layer = serverLayerWithControl(double.control);
     const expectRefusal = (
       name: "fleet_task_stop" | "fleet_task_redispatch",
       reason: FleetTaskControlRefusal,
@@ -593,7 +532,7 @@ it.effect("每一种 refused 走真实编码解码原样映射，服务错误照
       new FleetClaimsError({ reason: "storage", message: "the fleet ledger is unavailable" }),
     );
     const failed = yield* call(coordinatorSession, "fleet_task_stop", controlInput).pipe(
-      Effect.provide(serverLayerWithControl(true, double.control)),
+      Effect.provide(serverLayerWithControl(double.control)),
     );
     expect(failed.isError).toBe(true);
     expect(JSON.parse(failed.text)).toEqual({
@@ -612,7 +551,7 @@ it.effect("每一种 refused 走真实编码解码原样映射，服务错误照
       coordinatorSession,
       "fleet_task_redispatch",
       controlInput,
-    ).pipe(Effect.provide(serverLayerWithControl(true, double.control)));
+    ).pipe(Effect.provide(serverLayerWithControl(double.control)));
     expect(redispatchFailed.isError).toBe(true);
     expect(JSON.parse(redispatchFailed.text)).toEqual({
       _tag: "OrchestratorMcpFailure",
@@ -658,7 +597,6 @@ const serverLayerSplitDatabases = McpHttpServer.layerFleetTasksToolkit.pipe(
   Layer.provide(BotActionGuard.layerAllowAll),
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(seededLedgerServices),
-  Layer.provide(Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true })),
   Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
   Layer.provide(
     Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {

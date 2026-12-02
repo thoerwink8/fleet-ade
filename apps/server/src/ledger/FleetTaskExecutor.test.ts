@@ -32,7 +32,6 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 
 import * as FleetSummaryReporter from "./FleetSummaryReporter.ts";
 import * as FleetTaskExecutor from "./FleetTaskExecutor.ts";
-import * as FleetRedispatch from "./FleetRedispatch.ts";
 import * as FleetTaskPickups from "./FleetTaskPickups.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -1649,7 +1648,7 @@ it.effect(
     }).pipe(Effect.provide(crashHarnessLayer)),
 );
 
-it.effect("the pickup worker polls with the redispatch switch off", () =>
+it.effect("the pickup worker polls for pickups", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const polls = yield* Ref.make(0);
@@ -1660,14 +1659,8 @@ it.effect("the pickup worker polls with the redispatch switch off", () =>
               poll: () => Ref.update(polls, (n) => n + 1).pipe(Effect.asVoid),
             }),
           ),
-          Layer.provide(
-            Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: false }),
-          ),
         ),
       );
-      // The switch gates only the automatic redispatch tick and the create tool's
-      // visibility; heartbeat receipts still write pickups, so the executor must
-      // keep picking them up with the switch off.
       yield* TestClock.adjust("11 seconds");
       expect(yield* Ref.get(polls)).toBe(1);
     }),

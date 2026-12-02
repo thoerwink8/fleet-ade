@@ -96,7 +96,6 @@ const buildWiring = Effect.gen(function* () {
         getEnvironmentId: Effect.succeed(EnvironmentId.make("coordinator")),
       }),
     ),
-    Layer.provide(Layer.succeed(FleetRedispatch.FleetRedispatchConfigService, { enabled: true })),
   );
   // keepEnvironments reads peer links from the main database at construction
   // time; the table must exist before the layer builds. An empty table is the

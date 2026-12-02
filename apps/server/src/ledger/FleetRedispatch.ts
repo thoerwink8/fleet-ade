@@ -20,16 +20,6 @@ import * as FleetTasks from "./FleetTasks.ts";
 import * as NodeReads from "./nodeReads.ts";
 import * as LedgerDb from "./LedgerDb.ts";
 
-export interface FleetRedispatchConfig {
-  readonly enabled: boolean;
-}
-
-/** Off until the executor side exists: enabled without it, reassigned leases spin attempt numbers while nobody works. */
-export class FleetRedispatchConfigService extends Context.Service<
-  FleetRedispatchConfigService,
-  FleetRedispatchConfig
->()("t3/ledger/FleetRedispatch/FleetRedispatchConfigService") {}
-
 export interface RedispatchAssignment {
   readonly repo: string;
   readonly issue: number;
@@ -69,7 +59,6 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
   const summary = yield* FleetSummary.FleetSummary;
   const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const fleetId = yield* environment.getEnvironmentId;
-  const config = yield* FleetRedispatchConfigService;
   yield* NodeReads.migrate;
 
   const storageError = (cause: unknown) =>
@@ -92,7 +81,7 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
     // A machine that no longer decides must not keep its stale awaiting set:
     // its own sweep reads that memory and would keep marking rows forever.
     // Term 0 means nobody holds the fleet, so this machine is not deciding either.
-    if (snapshot.term === 0 || snapshot.coordinatorId !== fleetId || !config.enabled) {
+    if (snapshot.term === 0 || snapshot.coordinatorId !== fleetId) {
       // Not deciding is not being the coordinator either; nothing reads this
       // flag for authority, but a lying one invites the wrong conclusion.
       yield* summary.setAwaitingMachine([]).pipe(Effect.mapError(asFleetClaimsError));
@@ -125,9 +114,7 @@ const make = Effect.fn("FleetRedispatch.make")(function* (activeLeaseCap: number
     const assigned: Array<RedispatchAssignment> = [];
     const awaitingMachine: Array<FleetClaimKey> = [];
 
-    // The cap mark is this loop's memory like the awaiting set: it decides
-    // which rows the sweep may still mark, so it lives and dies with the feature
-    // flag and the term, never with a bare SQL shape.
+    // Only the current coordinator term can mark a row as capped during the sweep.
     const redispatchCapped: Array<FleetClaimKey> = [];
     for (const row of rows) {
       if (
@@ -234,13 +221,11 @@ export const layerForTest = (
   filename = ":memory:",
   fleetId = "coordinator",
   activeLeaseCap = FleetTasks.MACHINE_ACTIVE_LEASE_CAP,
-  config: FleetRedispatchConfig = { enabled: true },
 ) =>
   Layer.effect(FleetRedispatch, make(activeLeaseCap)).pipe(
     // The summary shares the claims connection: announced changes and claim
     // writes commit in one transaction, like production's single ledger client.
     Layer.provideMerge(FleetClaims.layerForTest(filename, fleetId)),
-    Layer.provide(Layer.succeed(FleetRedispatchConfigService, config)),
     Layer.provide(
       Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
         getEnvironmentId: Effect.succeed(EnvironmentId.make(fleetId)),

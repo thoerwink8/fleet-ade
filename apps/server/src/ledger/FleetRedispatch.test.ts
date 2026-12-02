@@ -32,18 +32,12 @@ interface Harness {
 // The services share one file ledger over a single connection, as production's
 // memoized ledger client does: claim writes and summary changes commit in one
 // transaction.
-const buildHarness = (
-  filename: string,
-  activeLeaseCap?: number,
-  redispatchConfig: FleetRedispatch.FleetRedispatchConfig = { enabled: true },
-  observeTerm = true,
-) =>
+const buildHarness = (filename: string, activeLeaseCap?: number, observeTerm = true) =>
   Effect.gen(function* () {
     const redispatchContext = yield* FleetRedispatch.layerForTest(
       filename,
       "coordinator",
       activeLeaseCap,
-      redispatchConfig,
     ).pipe(Layer.build);
     // Claims and summary must be the service's own instances: summary state like
     // the awaiting-machine set lives in-memory in exactly one of them.
@@ -68,7 +62,6 @@ const buildHarness = (
 const withLedger = <A, E, R>(
   body: (harness: Harness) => Effect.Effect<A, E, R>,
   activeLeaseCap?: number,
-  redispatchConfig?: FleetRedispatch.FleetRedispatchConfig,
   observeTerm?: boolean,
 ) =>
   Effect.scoped(
@@ -79,7 +72,6 @@ const withLedger = <A, E, R>(
       const harness = yield* buildHarness(
         path.join(directory, "ledger.sqlite"),
         activeLeaseCap,
-        redispatchConfig,
         observeTerm,
       );
       return yield* body(harness);
@@ -990,7 +982,7 @@ it.effect("同一 tick 重跑：顺序重放不产生第二个 attempt，两个�
   ),
 );
 
-it.effect("任期 0：开关开着也不决策，过期的子任务一行不动，awaiting 和 capped 集合清空", () =>
+it.effect("任期 0：不决策，过期的子任务一行不动，awaiting 和 capped 集合清空", () =>
   withLedger(
     ({ claims, redispatch, summary, sql }) =>
       Effect.gen(function* () {
@@ -1033,7 +1025,6 @@ it.effect("任期 0：开关开着也不决策，过期的子任务一行不动�
         // plain staleness of a silent machine with an expired lease.
         assert.strictEqual(cleared[0]?.stale_reason, "environment offline");
       }),
-    undefined,
     undefined,
     false,
   ),
@@ -1215,34 +1206,6 @@ it.effect("在途老数据：#450 前形状的行没有父链、不参与重派�
       assert.strictEqual(root.holder, "machine-a");
       assert.strictEqual(root.status, "working");
     }),
-  ),
-);
-
-it.effect("开关关着：不写任何租约、不写心跳，行为和合入前完全一样", () =>
-  withLedger(
-    ({ claims, redispatch, sql }) =>
-      Effect.gen(function* () {
-        yield* seedFamily(claims, ["child-a"]);
-        yield* TestClock.adjust("91 seconds");
-        yield* presence(claims, "machine-b", 2);
-        const result = yield* redispatch.tick;
-        assert.strictEqual(result.coordinator, false);
-        assert.deepEqual(result.assigned, []);
-        assert.deepEqual(result.awaitingMachine, []);
-
-        // The expired lease is untouched: same attempt, same dead holder.
-        const row = yield* snapshotOf(sql, "child-a");
-        assert.strictEqual(row.attempt, 1);
-        assert.strictEqual(row.holder, "machine-a");
-
-        // Not even the coordinator's own presence row is written.
-        const heartbeats = yield* sql<{ readonly environment_id: string }>`
-          SELECT environment_id FROM fleet_environment_heartbeats
-        `;
-        assert.deepEqual(heartbeats.map((entry) => entry.environment_id).toSorted(), ["machine-b"]);
-      }),
-    undefined,
-    { enabled: false },
   ),
 );
 
@@ -1498,45 +1461,7 @@ it.effect("看板：lease lost 的行进等机器、派出去后落回 lease los
   ),
 );
 
-it.effect("开关关着：到顶的子任务在 sweep 后不标任何陈旧，和合入前一样", () =>
-  withLedger(
-    ({ claims, redispatch, summary, sql }) =>
-      Effect.gen(function* () {
-        yield* seedFamily(claims, ["child-a"]);
-        yield* claims.reportStatus(caller("machine-a"), statusInput("child-a", "failed", 1));
-        yield* summary.report("machine-a", {
-          type: "upsert-task",
-          repo: "example/one",
-          issue: 7,
-          taskId: "child-a",
-          threadId: "thread-child-a",
-          title: "child a",
-          sessionRun: "failed",
-          reason: "working",
-          needsYou: false,
-          lastProgress: "",
-        });
-        // Burn the attempt budget directly: attempt 3, failed, lease dead.
-        yield* sql`UPDATE node_claims SET attempt = 3, fencing = '3',
-          lease_until = '1970-01-01T00:00:00.000Z'
-          WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'`;
-
-        yield* redispatch.tick;
-        yield* summary.sweepStale;
-        const rows = yield* sql<{ readonly stale: number; readonly stale_reason: string | null }>`
-          SELECT stale, stale_reason FROM fleet_summary_rows
-          WHERE repo = 'example/one' AND issue = 7 AND task_id = 'child-a'
-        `;
-        // 开关关着，cap 集合为空，这行就是个普通的失败终态行：什么都不标。
-        assert.strictEqual(rows[0]?.stale, 0);
-        assert.strictEqual(rows[0]?.stale_reason, null);
-      }),
-    undefined,
-    { enabled: false },
-  ),
-);
-
-it.effect("开关开着：到顶的子任务由 tick 写进 cap 集合，sweep 标出重试到头", () =>
+it.effect("到顶的子任务由 tick 写进 cap 集合，sweep 标出重试到头", () =>
   withLedger(({ claims, redispatch, summary, sql }) =>
     Effect.gen(function* () {
       yield* seedFamily(claims, ["child-a"]);
