@@ -1485,20 +1485,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   );
                   // Cross-volume stores reject both hardlinks and renames with EXDEV;
                   // copy into a same-directory temporary, flush it, then rename locally.
-                  const copyAcrossVolumes = Effect.fnUntraced(function* (from: string, to: string) {
-                    const temporary = `${to}.t3-cp-${indexId}`;
-                    yield* Effect.gen(function* () {
-                      yield* fileSystem.copy(from, temporary);
-                      yield* Effect.scoped(
-                        Effect.flatMap(fileSystem.open(temporary), (file) => file.sync),
-                      );
-                      yield* fileSystem.rename(temporary, to);
-                    }).pipe(
-                      Effect.ensuring(
-                        fileSystem.remove(temporary, { force: true }).pipe(Effect.ignore),
-                      ),
-                    );
-                  });
                   // Per-object spans would swamp the capture span for large workspaces.
                   const linkObject = Effect.fnUntraced(function* (name: string) {
                     const from = path.join(source, name);
@@ -1528,7 +1514,26 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                                       preExistingObjects.add(relativeName(name));
                                       return;
                                     }
-                                    yield* copyAcrossVolumes(from, to);
+                                    // A rename would replace a destination created by a
+                                    // concurrent writer. Create the destination exclusively
+                                    // and write the object into that file instead.
+                                    yield* Effect.gen(function* () {
+                                      const file = yield* fileSystem.open(to, { flag: "wx" });
+                                      yield* Effect.scoped(
+                                        Effect.gen(function* () {
+                                          yield* file.writeAll(yield* fileSystem.readFile(from));
+                                          yield* file.sync;
+                                        }),
+                                      );
+                                    }).pipe(
+                                      Effect.catchIf(
+                                        (cause) => cause.reason._tag === "AlreadyExists",
+                                        () =>
+                                          Effect.sync(() =>
+                                            preExistingObjects.add(relativeName(name)),
+                                          ),
+                                      ),
+                                    );
                                   }),
                               ),
                             );

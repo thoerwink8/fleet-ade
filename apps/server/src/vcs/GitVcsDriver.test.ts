@@ -660,6 +660,58 @@ it.effect("checkpoint publication falls back to rename where hardlinks are unava
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("checkpoint rollback keeps an object created before rename fallback copy", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-publish-rename-race-" });
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    yield* git(["update-ref", "refs/t3/checkpoints/blocked", "HEAD"]);
+    const blockedRef = CheckpointRef.make("refs/t3/checkpoints/blocked/child");
+    yield* fs.writeFileString(path.join(cwd, "raced-rename.txt"), "rename race\n");
+    const objectId = (yield* git([
+      "hash-object",
+      "--no-filters",
+      "raced-rename.txt",
+    ])).stdout.trim();
+    const sharedObject = path.join(cwd, ".git/objects", objectId.slice(0, 2), objectId.slice(2));
+    const captureDriver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        link: () =>
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "Unknown",
+              module: "FileSystem",
+              method: "link",
+              pathOrDescriptor: "raced",
+              syscall: "EXDEV",
+              cause: new Error("EXDEV"),
+            }),
+          ),
+        open: (filePath, options) =>
+          Effect.gen(function* () {
+            if (
+              String(filePath) === sharedObject &&
+              options?.flag === "wx" &&
+              !(yield* fs.exists(sharedObject))
+            ) {
+              yield* fs.makeDirectory(path.dirname(sharedObject), { recursive: true });
+              yield* fs.copyFile(path.join(cwd, "raced-rename.txt"), sharedObject);
+            }
+            return yield* fs.open(filePath, options);
+          }),
+      }),
+    );
+    const error = yield* Effect.flip(
+      captureDriver.checkpoints.captureCheckpoint({ cwd, checkpointRef: blockedRef }),
+    );
+    assert.strictEqual(error._tag, "VcsProcessExitError");
+    assert.strictEqual((yield* git(["cat-file", "blob", objectId])).stdout, "rename race\n");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("checkpoint publication copies across volumes when rename reports EXDEV", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
