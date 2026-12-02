@@ -352,7 +352,7 @@ it.effect(
       // Another approval, left unused past 24 hours, no longer lets the action through.
       const newest = afterRace[1]!;
       yield* resolve(threadId, newest.id, "approve", "approve-permit-late");
-      yield* TestClock.adjust("25 hours");
+      yield* TestClock.adjust("24 hours");
       const late = yield* guard.check({ threadId, action: FORCE_PUSH });
       assert.equal(late.decision, "hold");
       const afterLapse = yield* heldRows(botId);

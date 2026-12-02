@@ -1,9 +1,10 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { ProviderDriverKind, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { ProviderAdapterProtocolError } from "./ProviderAdapter.ts";
 import type { BotAction } from "./botActionPolicy.ts";
 
 export interface BotActionGuardInput {
@@ -76,6 +77,26 @@ const GUARD_NOT_INSTALLED = "No bot guard has been installed in this process.";
 /** True when the link failed because the server has not installed the guard yet, not because a check broke. */
 export const isGuardNotInstalled = (error: BotActionGuardError): boolean =>
   error.cause === GUARD_NOT_INSTALLED;
+
+export const ownershipForLaunch = Effect.fn("BotActionGuard.ownershipForLaunch")(function* (
+  guard: Pick<BotActionGuardShape, "ownership">,
+  threadId: ThreadId,
+  driver: ProviderDriverKind,
+) {
+  return yield* guard.ownership(threadId).pipe(
+    Effect.catch((cause) =>
+      isGuardNotInstalled(cause)
+        ? Effect.succeed({ kind: "plain" } as const)
+        : Effect.fail(
+            new ProviderAdapterProtocolError({
+              driver,
+              detail: "Could not determine bot thread ownership",
+              cause,
+            }),
+          ),
+    ),
+  );
+});
 
 type BotActionGuardLinkShape = {
   readonly install: (guard: BotActionGuardShape) => Effect.Effect<void>;
