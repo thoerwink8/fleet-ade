@@ -4,6 +4,9 @@ import * as NodeFS from "node:fs";
 // Matches the backend's quit budget: SIGTERM, 5 s grace, SIGKILL, 1 s wait.
 const TERMINATE_GRACE_MS = 5_000;
 const KILL_WAIT_MS = 1_000;
+// A freshly forked child has no memory mappings until exec installs them, so its cmdline
+// reads empty. Only this window is settled for; everything else classifies on first read.
+const EXEC_SETTLE_MS = 100;
 
 const readProc = (path: string): string | undefined => {
   try {
@@ -29,19 +32,25 @@ const childPids = (pid: number): ReadonlyArray<number> => {
   );
 };
 
-// A zygote rewrites its argv into one space-separated title.
-const isZygote = (pid: number): boolean =>
-  (readProc(`/proc/${pid}/cmdline`) ?? "")
-    .replaceAll("\0", " ")
-    .split(" ")
-    .includes("--type=zygote");
-
 // A zombie has already released its memory mappings.
 const isRunning = (pid: number): boolean => {
   const stat = readProc(`/proc/${pid}/stat`);
   if (stat === undefined) return false;
   const state = stat.charAt(stat.lastIndexOf(")") + 2);
   return state !== "Z" && state !== "X";
+};
+
+// A zygote rewrites its argv into one space-separated title. During exec a process briefly has
+// no memory mappings, so its cmdline reads empty; a live child in that window is mid-exec and
+// is given a bounded moment to finish before being classified.
+const isZygote = (pid: number): boolean => {
+  const tick = new Int32Array(new SharedArrayBuffer(4));
+  let value = readProc(`/proc/${pid}/cmdline`) ?? "";
+  for (let waited = 0; value === "" && isRunning(pid) && waited < EXEC_SETTLE_MS; waited += 1) {
+    Atomics.wait(tick, 0, 0, 1);
+    value = readProc(`/proc/${pid}/cmdline`) ?? "";
+  }
+  return value.replaceAll("\0", " ").split(" ").includes("--type=zygote");
 };
 
 const signal = (pids: ReadonlyArray<number>, name: NodeJS.Signals) => {
