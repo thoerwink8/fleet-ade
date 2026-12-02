@@ -41,7 +41,9 @@ const matchesRepository = (
   name: string | undefined,
   expectedOwner: string,
   expectedName: string,
-): boolean => owner === expectedOwner && name === expectedName;
+): boolean =>
+  owner?.toLowerCase() === expectedOwner.toLowerCase() &&
+  name?.toLowerCase() === expectedName.toLowerCase();
 
 export const projectForRepository = Effect.fn("DispatchSession.projectForRepository")(function* (
   projects: ProjectService.ProjectService["Service"],
