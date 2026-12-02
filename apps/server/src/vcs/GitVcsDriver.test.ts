@@ -660,7 +660,7 @@ it.effect("checkpoint publication falls back to rename where hardlinks are unava
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
-it.effect("checkpoint rollback keeps an object created before rename fallback copy", () =>
+const rollbackKeepsRacedObject = (temporaryLinkWorks: boolean) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -690,7 +690,7 @@ it.effect("checkpoint rollback keeps an object created before rename fallback co
         ...fs,
         // Another git writer publishes the same object right before this capture places it.
         link: (from, to) =>
-          String(from).includes(".t3-cp-")
+          String(from).includes(".t3-cp-") && temporaryLinkWorks
             ? publishConcurrently(from, to).pipe(Effect.andThen(fs.link(from, to)))
             : Effect.fail(
                 PlatformError.systemError({
@@ -711,7 +711,16 @@ it.effect("checkpoint rollback keeps an object created before rename fallback co
     );
     assert.notStrictEqual(error._tag, "Success");
     assert.strictEqual((yield* git(["cat-file", "blob", objectId])).stdout, "rename race\n");
-  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract));
+
+// Hardlinks work for the temporary: the writer lands before link(temporary, to) and gets EEXIST.
+it.effect("checkpoint rollback keeps an object created before the temporary link", () =>
+  rollbackKeepsRacedObject(true),
+);
+
+// No hardlinks at all: the writer lands between the failed link and the rename fallback.
+it.effect("checkpoint rollback keeps an object created before the rename fallback", () =>
+  rollbackKeepsRacedObject(false),
 );
 
 it.effect("checkpoint publication copies across volumes when rename reports EXDEV", () =>

@@ -1435,10 +1435,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           });
         }
 
-        // Rollback candidates: renames that moved out of the private store plus objects
-        // still in it (their shared copies are this capture's), minus the pre-publish
+        // Rollback candidates: objects still in the private store (their shared copies
+        // are this capture's), minus the pre-publish
         // snapshot of the shared store and anything reachable from refs.
-        const movedObjects: Array<string> = [];
         const createdDirectories: Array<string> = [];
         const preExistingObjects = new Set<string>();
         // Git writers have exited; bound publication by fanout directory.
@@ -1501,16 +1500,21 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                               preExistingObjects.add(relativeName(name));
                               return;
                             }
+                            // Without hardlinks every object is copied and flushed, where a plain
+                            // rename out of the private store would be free: a copy placed by
+                            // link() cannot overwrite an object a concurrent writer created.
                             const temporary = `${to}.t3-cp-${indexId}`;
+                            const sourceStat = yield* fileSystem.stat(from);
                             yield* Effect.gen(function* () {
                               // Flush through the handle that wrote the bytes: Windows rejects
-                              // fsync on a read-only handle. Git objects are read-only, so the
-                              // mode only applies after creation.
+                              // fsync on a read-only handle. Keep the source mode bits (group
+                              // access under core.sharedRepository) minus write: it applies after
+                              // creation, so the handle stays writable.
                               yield* Effect.scoped(
                                 Effect.gen(function* () {
                                   const file = yield* fileSystem.open(temporary, {
                                     flag: "wx",
-                                    mode: 0o444,
+                                    mode: sourceStat.mode & 0o7777 & ~0o222,
                                   });
                                   yield* Stream.runForEach(fileSystem.stream(from), (chunk) =>
                                     file.writeAll(chunk),
@@ -1520,15 +1524,16 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                               );
                               yield* fileSystem.link(temporary, to).pipe(
                                 Effect.catchIf(
-                                  (cause) => cause.reason._tag === "AlreadyExists",
-                                  () =>
-                                    Effect.sync(() => preExistingObjects.add(relativeName(name))),
-                                ),
-                                Effect.catchIf(
                                   (cause) =>
                                     cause.reason._tag === "PermissionDenied" ||
                                     cause.reason._tag === "Unknown",
-                                  () => fileSystem.rename(temporary, to),
+                                  // A writer may land this object between the failed link and the
+                                  // rename, and rename overwrites it silently: it is never ours to
+                                  // roll back, even though the private copy stays a candidate.
+                                  () =>
+                                    Effect.sync(() =>
+                                      preExistingObjects.add(relativeName(name)),
+                                    ).pipe(Effect.andThen(fileSystem.rename(temporary, to))),
                                 ),
                               );
                             }).pipe(
@@ -1598,9 +1603,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               Effect.ignore,
             );
           // Candidates: objects still in the private store (a link that created its
-          // copy before failing leaves the source here) plus renames that moved out,
-          // minus anything the pre-publication snapshot saw in the shared store.
-          const candidates = new Set<string>(movedObjects);
+          // copy before failing leaves the source here), minus anything the pre-publication snapshot saw in the shared store.
+          const candidates = new Set<string>();
           const privateScan = yield* fileSystem.readDirectory(privateObjects).pipe(Effect.option);
           if (Option.isSome(privateScan))
             for (const directory of privateScan.value) {
