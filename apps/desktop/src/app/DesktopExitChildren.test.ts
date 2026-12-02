@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Spawns a real process tree for /proc.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import type * as NodeStream from "node:stream";
 import { assert, describe, it } from "@effect/vitest";
 
 import { stopChildProcessesBeforeExit, stopZygotesBeforeExit } from "./DesktopExitChildren.ts";
@@ -91,12 +92,12 @@ describe.runIf(NodeFS.existsSync("/proc/self/task"))("stopChildProcessesBeforeEx
     );
     try {
       const zombiePid = await new Promise<number>((resolve) => {
-        parent.stdout.on("data", (chunk: Buffer) => {
+        parent.stdout!.on("data", (chunk: Buffer) => {
           const pid = Number(chunk.toString().trim());
           if (pid > 0) resolve(pid);
         });
       });
-      const fd3 = parent.stdio[3]!;
+      const fd3 = parent.stdio[3]! as NodeStream.Readable;
       fd3.resume();
       await new Promise((resolve) => fd3.once("end", resolve));
 
