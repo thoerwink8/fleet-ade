@@ -76,7 +76,13 @@ function cacheKey(filePath: string, platform: NodeJS.Platform): string {
 }
 
 /** Records every path under `root` with lstat only: reading file bytes would touch last access. */
-function snapshot(root: string, platform: NodeJS.Platform, cache: Map<string, PathStamp>): void {
+/** A stamp that remembers how the path was spelled, since cache keys may be lowercased. */
+interface Entry extends PathStamp {
+  readonly path: string;
+}
+
+function snapshot(root: string, platform: NodeJS.Platform): Map<string, Entry> {
+  const cache = new Map<string, Entry>();
   const stack = [root];
   while (stack.length > 0) {
     const current = stack.pop()!;
@@ -86,7 +92,11 @@ function snapshot(root: string, platform: NodeJS.Platform, cache: Map<string, Pa
     } catch {
       continue;
     }
-    cache.set(cacheKey(current, platform), { mtimeMs: stat.mtimeMs, size: stat.size });
+    cache.set(cacheKey(current, platform), {
+      path: current,
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+    });
     if (!stat.isDirectory()) continue;
     try {
       for (const name of NodeFS.readdirSync(current)) stack.push(NodePath.join(current, name));
@@ -94,6 +104,19 @@ function snapshot(root: string, platform: NodeJS.Platform, cache: Map<string, Pa
       // Unreadable directory: its events fall back to "created" and restart, as before.
     }
   }
+  return cache;
+}
+
+/** First path whose stamp differs between two snapshots of the same root, if any. */
+function firstDifference(
+  before: ReadonlyMap<string, Entry>,
+  after: ReadonlyMap<string, Entry>,
+): string | undefined {
+  for (const [key, entry] of after) {
+    if (classifyChange(before.get(key), entry) !== "access-only") return entry.path;
+  }
+  for (const [key, entry] of before) if (!after.has(key)) return entry.path;
+  return undefined;
 }
 
 function writeLine(text: string): void {
@@ -115,7 +138,7 @@ function superviseNative(serverRoot: string, entry: string): void {
 }
 
 function superviseFiltered(serverRoot: string, entry: string, platform: NodeJS.Platform): void {
-  const cache = new Map<string, PathStamp>();
+  const caches = new Map<string, Map<string, Entry>>();
   let child: NodeChildProcess.ChildProcess | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let trigger = "";
@@ -176,9 +199,15 @@ function superviseFiltered(serverRoot: string, entry: string, platform: NodeJS.P
   };
 
   const onEvent = (root: string, directory: boolean, filename: string | null): void => {
-    // Without a name nothing can be compared; `node --watch` restarts here, so do the same.
+    const cache = caches.get(root)!;
+    // No name means the OS dropped events (a burst of reads can overflow its buffer): compare the
+    // whole root with its snapshot instead of guessing.
     if (directory && (filename === null || filename.length === 0)) {
-      schedule(root);
+      const fresh = snapshot(root, platform);
+      const changed = firstDifference(cache, fresh);
+      caches.set(root, fresh);
+      if (changed === undefined) writeLine(`Ignored access-only change in '${root}'`);
+      else schedule(changed);
       return;
     }
     const path = directory ? NodePath.resolve(root, filename!) : root;
@@ -186,7 +215,7 @@ function superviseFiltered(serverRoot: string, entry: string, platform: NodeJS.P
     const after = stampOf(path);
     const verdict = classifyChange(cache.get(key), after);
     if (after === undefined) cache.delete(key);
-    else cache.set(key, after);
+    else cache.set(key, { ...after, path });
     if (verdict === "access-only") {
       writeLine(`Ignored access-only change in '${path}'`);
       return;
@@ -204,7 +233,7 @@ function superviseFiltered(serverRoot: string, entry: string, platform: NodeJS.P
     });
     return watcher;
   });
-  for (const { path } of watchRoots(serverRoot)) snapshot(path, platform, cache);
+  for (const { path } of watchRoots(serverRoot)) caches.set(path, snapshot(path, platform));
 
   const shutdown = (signal: NodeJS.Signals): void => {
     shuttingDown = true;

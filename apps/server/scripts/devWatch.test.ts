@@ -80,8 +80,10 @@ async function withDevWatch(
     readonly seen: ReadonlyArray<string>;
     waitFor(prefix: string): Promise<string>;
   }) => Promise<void>,
+  prepare: (fixture: Fixture) => void = () => {},
 ): Promise<void> {
   const fixture = makeFixture();
+  prepare(fixture);
   const supervisor = NodeChildProcess.spawn(
     process.execPath,
     [
@@ -179,6 +181,31 @@ describe("dev watch", () => {
         `Change detected in '${fixture.path("src", "b.txt")}'`,
       ]);
     });
+  });
+
+  it("does not restart when a burst of access-only changes overflows the OS event buffer", async () => {
+    // Enough files that Windows drops the names and reports a bare "something changed".
+    const burst = (fixture: Fixture) =>
+      Array.from({ length: 600 }, (_, index) => fixture.path("src", `burst-${index}.txt`));
+    await withDevWatch(
+      ["--mode", "filtered"],
+      async ({ fixture, seen, waitFor }) => {
+        await waitFor("child-start 1");
+        for (const name of burst(fixture)) touchAccessOnly(name);
+        NodeFS.writeFileSync(fixture.path("src", "a.txt"), "two!");
+        await waitFor("child-start 2");
+        expect(seen.filter((line) => line.startsWith("Restarting"))).toHaveLength(1);
+        expect(seen.filter((line) => line.startsWith("Change detected"))).toEqual([
+          `Change detected in '${fixture.path("src", "a.txt")}'`,
+        ]);
+      },
+      (fixture) => {
+        for (const name of burst(fixture)) {
+          NodeFS.writeFileSync(name, "x");
+          NodeFS.utimesSync(name, FIXED, FIXED);
+        }
+      },
+    );
   });
 
   it.each([
