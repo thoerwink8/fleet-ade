@@ -20,7 +20,7 @@ describe("WindowControlIndicator", () => {
     expect(rect.height).toBe(28);
     expect(rect.left).toBeGreaterThanOrEqual(0);
     expect(rect.right).toBeLessThanOrEqual(width);
-    expect(rect.bottom).toBeLessThanOrEqual(800);
+    expect(rect.top).toBeGreaterThanOrEqual(48);
 
     await button.click();
     expect(windowControlConsent.allowed).toBe(false);

@@ -13,7 +13,7 @@ export function WindowControlIndicator() {
   if (indicator === null) return null;
   return (
     <div
-      className="pointer-events-none fixed inset-x-0 bottom-2 z-50 flex justify-center px-4"
+      className="pointer-events-none fixed inset-x-0 top-[calc(var(--workspace-topbar-height)+0.5rem)] z-50 flex justify-center px-4"
       data-testid="window-control-indicator"
     >
       <Alert variant="warning" className="pointer-events-auto max-w-full">
