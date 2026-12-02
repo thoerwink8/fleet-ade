@@ -1862,8 +1862,14 @@ export const layerWsRpc = (
       });
 
       const handlers = ServerWsRpcGroup.of({
-        [WS_METHODS.windowControlSubscribe]: ({ allowed }) =>
-          windowControl.subscribe(windowId, allowed).pipe(Stream.mapError((e) => e.reason)),
+        [WS_METHODS.windowControlScreenshot]: ({ client }) =>
+          windowControl
+            .request(currentSessionId, client, { kind: "screenshot" })
+            .pipe(Effect.mapError((e) => e.reason)),
+        [WS_METHODS.windowControlSubscribe]: ({ allowed, canCapture }) =>
+          windowControl
+            .subscribe(windowId, allowed, canCapture)
+            .pipe(Stream.mapError((e) => e.reason)),
         [WS_METHODS.windowControlConsent]: ({ allowed }) =>
           windowControl.consent(windowId, allowed).pipe(Effect.mapError((e) => e.reason)),
         [WS_METHODS.windowControlRespond]: ({ id, result }) =>

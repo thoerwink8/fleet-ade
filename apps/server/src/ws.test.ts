@@ -1001,6 +1001,11 @@ it.live("binds window control replies to the WebSocket that received the request
     });
     const a = yield* connect();
     const b = yield* connect();
+    const denied = yield* Effect.flip(a[WS_METHODS.windowControlScreenshot]({}));
+    assert.strictEqual(
+      typeof denied === "object" && "requiredPermission" in denied && denied.requiredPermission,
+      "ui:capture",
+    );
     const events = yield* a[WS_METHODS.windowControlSubscribe]({ allowed: true }).pipe(
       Stream.toQueue({ capacity: "unbounded" }),
     );

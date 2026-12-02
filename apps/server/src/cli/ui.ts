@@ -1,3 +1,7 @@
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { FetchHttpClient, HttpBody, HttpClient } from "effect/http";
 import { uiControlScopes, UiCommandId, UiSettingsSection } from "@t3tools/contracts";
 import { Console, Duration, Effect, Layer, Option, References, Schema } from "effect";
@@ -14,8 +18,8 @@ class UiCliError extends Schema.TaggedError<UiCliError>()("UiCliError", { detail
 }
 const flags = { ...projectLocationFlags, client: Flag.String("client").pipe(Flag.optional) };
 const invoke = Effect.fn("cli.ui")(function* (
-  options: { baseDir: Option.Option<string>; client: Option.Option<string> },
-  kind: "clients" | "list" | "state" | "run",
+  options: { baseDir: Option.Option<string>; client: Option.Option<string>; out?: string },
+  kind: keyof typeof uiControlScopes,
   command?: string,
   section?: string,
 ) {
@@ -45,9 +49,27 @@ const invoke = Effect.fn("cli.ui")(function* (
         body,
       })
       .pipe(Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }));
-    const output = yield* response.text;
-    if (response.status !== 200) return yield* new UiCliError({ detail: output });
-    yield* Console.log(output);
+    if (response.status !== 200) return yield* new UiCliError({ detail: yield* response.text });
+    if (options.out !== undefined) {
+      const path = yield* Path.Path;
+      const output = path.resolve(options.out);
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const fs = yield* FileSystem.FileSystem;
+      const inWorktree = yield* spawner
+        .string(
+          ChildProcess.make(
+            "git",
+            ["-C", path.dirname(output), "rev-parse", "--is-inside-work-tree"],
+            { stderr: "ignore" },
+          ),
+        )
+        .pipe(Effect.orElseSucceed(() => ""));
+      if (inWorktree.trim() === "true")
+        yield* Console.warn("Screenshot destination is inside a Git worktree.");
+      yield* fs.writeFile(output, new Uint8Array(yield* response.arrayBuffer));
+    } else {
+      yield* Console.log(yield* response.text);
+    }
   }).pipe(
     Effect.scoped,
     Effect.provide(
@@ -63,6 +85,9 @@ const invoke = Effect.fn("cli.ui")(function* (
 });
 export const uiCommand = Command.make("ui").pipe(
   Command.withSubcommands([
+    Command.make("screenshot", { ...flags, out: Flag.String("out") }, (options) =>
+      invoke(options, "screenshot"),
+    ),
     Command.make("clients", flags, (options) => invoke(options, "clients")),
     Command.make("list", flags, (options) => invoke(options, "list")),
     Command.make("state", flags, (options) => invoke(options, "state")),

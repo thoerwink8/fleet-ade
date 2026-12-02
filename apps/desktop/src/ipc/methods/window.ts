@@ -392,6 +392,26 @@ export const pasteAsText = DesktopIpc.makeIpcMethod({
   }),
 });
 
+export const capturePage = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.CAPTURE_PAGE_CHANNEL,
+  payload: Schema.Undefined,
+  result: Schema.NullOr(Schema.String),
+  handler: Effect.fn("desktop.ipc.window.capturePage")(function* (_input, event) {
+    const main = yield* (yield* ElectronWindow.ElectronWindow).main;
+    if (Option.isNone(main) || main.value.webContents.id !== event?.sender.id) return null;
+    const contents = main.value.webContents;
+    return yield* Effect.promise(async () => {
+      const image = await contents.capturePage();
+      const { width, height } = image.getSize();
+      const png =
+        Math.max(width, height) > 1600
+          ? image.resize(width >= height ? { width: 1600 } : { height: 1600 })
+          : image;
+      return png.toPNG({ scaleFactor: 1 }).toString("base64");
+    });
+  }),
+});
+
 export const revealWindow = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.REVEAL_WINDOW_CHANNEL,
   payload: Schema.Undefined,

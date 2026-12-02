@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
+  AuthUiCaptureScope,
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
@@ -15,6 +16,7 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [WS_METHODS.windowControlScreenshot]: AuthUiCaptureScope,
   [WS_METHODS.windowControlSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.windowControlConsent]: AuthOrchestrationReadScope,
   [WS_METHODS.windowControlRespond]: AuthOrchestrationReadScope,

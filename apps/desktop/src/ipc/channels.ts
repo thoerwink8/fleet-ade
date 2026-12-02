@@ -4,6 +4,7 @@ export const PICK_PROJECT_FAVICON_CHANNEL = "desktop:pick-project-favicon";
 export const SET_THEME_CHANNEL = "desktop:set-theme";
 export const CONTEXT_MENU_CHANNEL = "desktop:context-menu";
 export const OPEN_EXTERNAL_CHANNEL = "desktop:open-external";
+export const CAPTURE_PAGE_CHANNEL = "desktop:capture-page";
 export const READ_MEDIA_CHANNEL = "desktop:read-media";
 export const PROBE_REMOTE_EDITORS_CHANNEL = "desktop:probe-remote-editors";
 export const MENU_ACTION_CHANNEL = "desktop:menu-action";

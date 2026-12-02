@@ -136,6 +136,10 @@ t3 ui run open-settings --section general
 t3 ui state
 ```
 
+To save a desktop window as a PNG, run `t3 ui screenshot --out <file>`. The
+`canCapture` field in `t3 ui clients` identifies desktop windows that support
+capture. Images keep their aspect ratio and fit within 1600 × 1600 pixels.
+
 With several allowed windows, pass `--client <id>` to select one.
 
 ## Scripts on the computer

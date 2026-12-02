@@ -15,10 +15,20 @@ it.effect("routes only to one allowed window and accepts only its reply", () =>
     });
     expect((yield* denied()).candidates).toEqual([]);
     const first = yield* service.register("first", false);
-    expect(yield* service.clients).toEqual([{ id: "first", allowed: false }]);
+    expect(yield* service.clients).toEqual([{ id: "first", allowed: false, canCapture: false }]);
     expect((yield* denied("first")).reason).toBe("select an allowed window");
     yield* service.consent("first", true);
-    yield* service.register("other", true);
+    const unsupported = yield* Effect.flip(service.request("cli", "first", { kind: "screenshot" }));
+    expect(unsupported.reason).toBe("unsupported");
+    const desktop = yield* service.register("other", true, true);
+    expect(yield* service.clients).toContainEqual({ id: "other", allowed: true, canCapture: true });
+    const capture = yield* Effect.forkChild(
+      service.request("cli", "other", { kind: "screenshot" }),
+    );
+    const screenshot = yield* Queue.take(desktop);
+    const result = { kind: "screenshot" as const, png: "iVBORw0KGgo=" };
+    yield* service.respond("other", screenshot.id, result);
+    expect(yield* Fiber.join(capture)).toEqual(result);
     expect((yield* denied()).candidates).toEqual(["first", "other"]);
     const fiber = yield* Effect.forkChild(run("first"));
     const request = yield* Queue.take(first);

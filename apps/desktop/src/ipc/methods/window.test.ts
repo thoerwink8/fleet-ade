@@ -8,12 +8,17 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { vi } from "vite-plus/test";
 import type * as Electron from "electron";
+import type { DesktopBridge } from "@t3tools/contracts";
 
-const { focusedWebContents, ownerWindow } = vi.hoisted(() => ({
+const { focusedWebContents, ownerWindow, expose, invoke } = vi.hoisted(() => ({
+  expose: vi.fn<(_name: string, bridge: DesktopBridge) => void>(),
+  invoke: vi.fn<(channel: string) => Promise<unknown>>(),
   focusedWebContents: vi.fn(),
   ownerWindow: vi.fn(),
 }));
 vi.mock("electron", () => ({
+  contextBridge: { exposeInMainWorld: expose },
+  ipcRenderer: { invoke, sendSync: () => undefined },
   webContents: { getFocusedWebContents: focusedWebContents },
   BrowserWindow: { fromWebContents: ownerWindow },
 }));
@@ -25,6 +30,7 @@ import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import {
+  capturePage,
   getLocalEnvironmentBootstraps,
   pickProjectFavicon,
   probeRemoteEditors,
@@ -177,6 +183,56 @@ describe("getLocalEnvironmentBootstraps", () => {
       assert.deepEqual(result, []);
     }).pipe(Effect.provide(bootstrapsLayer([stoppedInstance])));
   });
+});
+
+describe("capturePage", () => {
+  it("invokes the main process capture channel from the preload bridge", async () => {
+    vi.stubGlobal("document", { fullscreenElement: null, addEventListener: vi.fn() });
+    vi.stubGlobal("window", { addEventListener: vi.fn() });
+    try {
+      await import("../../preload.ts");
+      const bridge = expose.mock.calls.find(([name]) => name === "desktopBridge")?.[1];
+      invoke.mockImplementation(async (channel) =>
+        channel === capturePage.channel ? "encoded PNG" : null,
+      );
+      assert.strictEqual(await bridge?.capturePage?.(), "encoded PNG");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it.effect("captures only the sending window and fits the PNG to the long edge", () =>
+    Effect.gen(function* () {
+      for (const [width, height, expected] of [
+        [3200, 1800, { width: 1600 }],
+        [900, 2400, { height: 1600 }],
+        [1600, 900, undefined],
+      ] as const) {
+        const original = Buffer.from("original");
+        const resized = Buffer.from("resized");
+        const resize = vi.fn(() => ({ toPNG: () => resized }));
+        const capture = vi.fn(async () => ({
+          getSize: () => ({ width, height }),
+          resize,
+          toPNG: () => original,
+        }));
+        const main = {
+          webContents: { id: 1, capturePage: capture },
+        } as unknown as Electron.BrowserWindow;
+        const read = (id: number) =>
+          capturePage
+            .handler(undefined, { sender: { id } })
+            .pipe(
+              Effect.provide(
+                Layer.mock(ElectronWindow.ElectronWindow)({ main: Effect.succeedSome(main) }),
+              ),
+            );
+        assert.strictEqual(yield* read(2), null);
+        assert.strictEqual(capture.mock.calls.length, 0);
+        assert.strictEqual(yield* read(1), (expected ? resized : original).toString("base64"));
+        assert.deepEqual(resize.mock.calls, expected ? [[expected]] : []);
+      }
+    }),
+  );
 });
 
 describe("readMedia", () => {

@@ -11,6 +11,7 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { windowControlConsent } from "../shortcuts/windowControlConsent";
 import { dispatchMenuAction, hasMenuAction } from "../shortcuts/dispatcher";
+import { captureWindow } from "./captureWindow";
 import { appAtomRegistry } from "./atomRegistry";
 
 const consentChanges = Stream.callback<boolean>((queue) =>
@@ -36,6 +37,7 @@ export function watchWindowControl(
           environmentId,
           windowControlSubscription(
             () => windowControlConsent.allowed,
+            typeof window.desktopBridge?.capturePage === "function",
             consentChanges,
             Effect.fn("WindowControl.handle")(function* (request) {
               if (
@@ -46,6 +48,15 @@ export function watchWindowControl(
               const operation = request.operation;
               let result: typeof WindowControlResult.Type;
               switch (operation.kind) {
+                case "screenshot": {
+                  result = yield* Effect.promise(() => captureWindow(window.desktopBridge));
+                  if (
+                    !windowControlConsent.allowed ||
+                    request.deadline <= (yield* Clock.currentTimeMillis)
+                  )
+                    return;
+                  break;
+                }
                 case "list":
                   result = {
                     kind: "list",
