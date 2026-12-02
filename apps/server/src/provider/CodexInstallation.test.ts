@@ -64,14 +64,14 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   const baseDir =
     input.baseDir ?? (yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-install-test-" }));
   const localDirectory = `${baseDir}/local`;
-  const localBinaryPath = `${localDirectory}/codex${platform === "win32" ? ".cmd" : ""}`;
+  const localBinaryPath = `${localDirectory}${platform === "win32" ? "\\codex.cmd" : "/codex"}`;
   const probeLog = `${baseDir}/local-probes.txt`;
   if (input.local) {
     yield* fs.makeDirectory(localDirectory, { recursive: true });
     yield* fs.writeFileString(
       localBinaryPath,
       platform === "win32"
-        ? `@echo off\necho %*>>"${probeLog}"\nif "%1"=="--version" ${input.local.versionFails ? "exit /b 1" : `echo codex-cli ${input.local.version}`}\nif "%1"=="app-server" exit /b ${input.local.appServerFails ? "1" : "0"}\n`
+        ? `@echo off\r\necho %*>>"${probeLog}"\r\nif "%1"=="--version" ${input.local.versionFails ? "exit /b 1" : `echo codex-cli ${input.local.version}`}\r\nif "%1"=="app-server" exit /b ${input.local.appServerFails ? "1" : "0"}\r\n`
         : `#!/bin/sh\nprintf '%s\\n' "$*" >> '${probeLog}'\ncase "$1" in\n--version) ${input.local.versionFails ? "exit 1" : `printf '%s\\n' 'codex-cli ${input.local.version}'`};;\napp-server) exit ${input.local.appServerFails ? "1" : "0"};;\nesac\n`,
       { mode: 0o755 },
     );
