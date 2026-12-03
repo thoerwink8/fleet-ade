@@ -113,6 +113,16 @@ export const CodexRelayCheckResult = Schema.Union([
 ]);
 export type CodexRelayCheckResult = typeof CodexRelayCheckResult.Type;
 
+export const CodexConfigProvider = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  baseUrl: Schema.optional(TrimmedNonEmptyString),
+  wireApi: Schema.optional(TrimmedNonEmptyString),
+  headerNames: Schema.Array(TrimmedNonEmptyString),
+  envKey: Schema.optional(TrimmedNonEmptyString),
+  hasExperimentalBearerToken: Schema.Boolean,
+});
+export type CodexConfigProvider = typeof CodexConfigProvider.Type;
+
 export const TestCodexRelayInput = Schema.Struct({
   /**
    * The saved instance whose stored credentials stand in for any redacted key or sensitive header

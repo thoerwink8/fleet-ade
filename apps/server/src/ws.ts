@@ -175,6 +175,7 @@ import {
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as CodexRelayTester from "./provider/CodexRelayTester.ts";
+import * as CodexConfigImport from "./provider/CodexConfigImport.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
@@ -1485,6 +1486,7 @@ export const layerWsRpc = (
       const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
       const secretCheck = yield* SecretCheck.SecretCheck;
       const codexRelayTester = yield* CodexRelayTester.CodexRelayTester;
+      const codexConfigImport = yield* CodexConfigImport.CodexConfigImport;
       const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
       const textGenerators = yield* TextGenerators.TextGenerators;
       const sourceControlRepositories =
@@ -2622,6 +2624,9 @@ export const layerWsRpc = (
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
         [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
         [WS_METHODS.serverTestCodexRelay]: (input) => codexRelayTester.test(input),
+        [WS_METHODS.serverListCodexConfigProviders]: () => codexConfigImport.list(),
+        [WS_METHODS.serverListCodexConfigProviders]: () => codexConfigImport.list(),
+        [WS_METHODS.serverListCodexConfigProviders]: () => codexConfigImport.list(),
         [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
           TraceDiagnostics.readTraceDiagnostics({
             traceFilePath: config.serverTracePath,
