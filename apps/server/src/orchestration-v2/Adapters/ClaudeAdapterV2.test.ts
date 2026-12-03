@@ -11595,7 +11595,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   const failedRelayTurn = (
     name: string,
     send: {
-      readonly retry?: { readonly status: number | null; readonly error: string };
+      readonly retry?: {
+        readonly status: number | null;
+        readonly error: string;
+        readonly noFirstByte?: true;
+      };
       readonly result?: {
         readonly status?: number;
         readonly text: string;
@@ -11627,6 +11631,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             retry_delay_ms: 600,
             error_status: send.retry.status,
             error: send.retry.error,
+            ...(send.retry.noFirstByte === undefined
+              ? {}
+              : { no_response: { waited_ms: 60_000, retry_wait_ms: 600 } }),
             uuid: "00000000-0000-4000-8000-000000000301",
             session_id: WAKE_NATIVE_SESSION,
           }),
@@ -11765,6 +11772,17 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         result: { text: "Request timed out" },
       },
       reason: "timeout",
+      failureClass: "provider_error",
+      direct: "gave up after repeated API errors",
+    },
+    {
+      name: "no first byte",
+      send: {
+        retry: { status: null, error: "unknown", noFirstByte: true },
+        result: { text: "Request timed out" },
+      },
+      reason: "timeout",
+      retryReason: "timeout",
       failureClass: "provider_error",
       direct: "gave up after repeated API errors",
     },
