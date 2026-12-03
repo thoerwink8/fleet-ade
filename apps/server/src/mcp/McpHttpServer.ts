@@ -606,7 +606,7 @@ export const layerHtmlToolkit = Layer.mergeAll(
 ).pipe(Layer.provide(HtmlRender.layer));
 
 /** Outside layerTools, like the fleet toolkits: niche tools stay out of every agent's context budget. */
-const layerUiToolkit = Layer.mergeAll(
+export const layerUiToolkit = Layer.mergeAll(
   toolkitRegistration(UiToolkit, UiHandlers.layer),
   imageToolRegistration(registerUiScreenshot(), UiHandlers.layerScreenshot),
 );

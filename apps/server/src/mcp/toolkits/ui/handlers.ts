@@ -27,11 +27,11 @@ const controlFailure =
         const candidates = error.candidates ?? [];
         return failure(
           "invalid_request",
-          candidates.length === 0
-            ? `No window allows control. ${allowHint}`
-            : client === undefined
-              ? `Several windows allow control; pass client, one of: ${candidates.join(", ")}.`
-              : `Window ${client} is not connected or does not allow control. ${allowHint}`,
+          client !== undefined
+            ? `Window ${client} is not connected or does not allow control. ${allowHint}`
+            : candidates.length === 0
+              ? `No window allows control. ${allowHint}`
+              : `Several windows allow control; pass client, one of: ${candidates.join(", ")}.`,
         );
       }
       case "unsupported":

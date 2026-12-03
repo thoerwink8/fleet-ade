@@ -25,6 +25,8 @@ import {
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -41,6 +43,7 @@ import {
   OrchestratorProviderSelectionBusyError,
 } from "../../orchestration-v2/Orchestrator.ts";
 
+import * as ClientControl from "../../ClientControl.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -85,6 +88,11 @@ const decodeMcpAttachmentInput = Schema.decodeUnknownEffect(McpAttachmentInput);
 const decodeThreadReadResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
 const decodeThreadSearchResult = Schema.decodeUnknownEffect(
   ThreadToolkit.tools.t3_thread_search.successSchema,
+);
+
+const layerUiToolkit = McpHttpServer.layerUiToolkit.pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provideMerge(ClientControl.layer),
 );
 
 const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
@@ -1263,4 +1271,102 @@ it.effect(
       ),
     );
   },
+);
+
+const windowA = "00000000-0000-4000-8000-00000000000a";
+const windowB = "00000000-0000-4000-8000-00000000000b";
+const windowC = "00000000-0000-4000-8000-00000000000c";
+const pngOnePixel =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+it.effect("t3_ui tools check the caller's UI grant, then route through ClientControl", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const control = yield* ClientControl.ClientControl;
+    const call = (name: string, args: Record<string, unknown>, caller = scope) =>
+      server
+        .callTool({ name, arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, caller),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const text = (result: McpSchema.CallToolResult) => {
+      const first = result.content[0];
+      return result.isError === true && first?.type === "text" ? first.text : "";
+    };
+    const clientCaller = (access: "read-only" | "auto", linked?: boolean) => ({
+      ...scope,
+      thread: undefined,
+      client: { sessionId: "ui-client", label: "agent", access, linked },
+    });
+    const answer = Effect.fn(function* <E>(
+      queue: Queue.Dequeue<{ readonly id: string; readonly operation: unknown }>,
+      window: string,
+      fiber: Fiber.Fiber<McpSchema.CallToolResult, E>,
+      result: Parameters<ClientControl.ClientControlShape["respond"]>[2],
+    ) {
+      const request = yield* Queue.take(queue);
+      yield* control.respond(window, request.id, result);
+      return { request, result: yield* Fiber.join(fiber) };
+    });
+
+    // No window at all, and a window that registered but was never allowed (hidden, embedded).
+    expect(text(yield* call("t3_ui_state", {}))).toContain("No window allows control");
+    yield* control.register(windowB, false);
+    expect(text(yield* call("t3_ui_state", { client: windowB }))).toContain(
+      "does not allow control",
+    );
+
+    // Grants come from the caller: read-only looks but does not operate, a linked peer does neither.
+    expect(
+      text(yield* call("t3_ui_run", { command: "sidebar.toggle" }, clientCaller("read-only"))),
+    ).toContain("does not hold ui:operate");
+    expect(text(yield* call("t3_ui_state", {}, clientCaller("read-only")))).toContain(
+      "No window allows control",
+    );
+    expect(text(yield* call("t3_ui_state", {}, clientCaller("auto", true)))).toContain(
+      "does not hold ui:read",
+    );
+    expect(
+      text(yield* call("t3_ui_run", { command: "sidebar.toggle" }, clientCaller("auto"))),
+    ).toContain("No window allows control");
+
+    const desktop = yield* control.register(windowA, true, true);
+    const run = yield* Effect.forkChild(
+      call("t3_ui_run", { command: "open-settings", section: "general" }),
+    );
+    const ran = yield* answer(desktop, windowA, run, { kind: "run" });
+    expect(ran.request.operation).toEqual({
+      kind: "run",
+      command: "open-settings",
+      section: "general",
+    });
+    expect(ran.result.structuredContent).toEqual({ ran: true });
+
+    // An argument that does not belong to the command is refused, not dropped.
+    expect(
+      text(yield* call("t3_ui_run", { command: "sidebar.toggle", section: "general" })),
+    ).toContain("Invalid command arguments");
+    expect(yield* Queue.size(desktop)).toBe(0);
+
+    const capture = yield* Effect.forkChild(call("t3_ui_screenshot", {}));
+    const shot = yield* answer(desktop, windowA, capture, { kind: "screenshot", png: pngOnePixel });
+    expect(shot.result.isError).toBe(false);
+    expect(shot.result.structuredContent).toMatchObject({
+      screenshot: { mimeType: "image/png", width: 1, height: 1 },
+    });
+    expect(shot.result.content.at(-1)?.type).toBe("image");
+
+    yield* control.register(windowC, true);
+    expect(text(yield* call("t3_ui_state", {}))).toContain("Several windows allow control");
+    // A window that did not register as capable answers unsupported.
+    expect(text(yield* call("t3_ui_screenshot", { client: windowC }))).toContain(
+      "only the desktop app can",
+    );
+
+    const slow = yield* Effect.forkChild(call("t3_ui_state", { client: windowA }));
+    yield* Queue.take(desktop);
+    yield* TestClock.adjust("5 seconds");
+    expect(text(yield* Fiber.join(slow))).toContain("did not answer within 5 seconds");
+  }).pipe(Effect.provide(layerUiToolkit)),
 );

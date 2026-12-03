@@ -6,7 +6,7 @@ import * as ClientControl from "../../../ClientControl.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const Client = Schema.optional(
-  Schema.String.check(Schema.isUUID()).annotate({
+  Schema.String.annotate({
     description: "Window id from t3_ui_clients. Omit when exactly one window allows control.",
   }),
 );
@@ -21,7 +21,8 @@ const ClientsTool = Tool.make("t3_ui_clients", {
   ...shared,
   description:
     "List the user's T3 Code windows. Only a window the user allowed (command palette: Allow command-line control of this window) accepts the other t3_ui_* tools; if none is allowed, ask the user to allow one.",
-  parameters: Schema.Struct({}),
+  // An empty Struct advertises as `not null`, which MCP clients reject; a record with no values is an object.
+  parameters: Schema.Record(Schema.String, Schema.Never),
   success: Schema.Struct({
     clients: Schema.Array(
       Schema.Struct({ id: Schema.String, allowed: Schema.Boolean, canCapture: Schema.Boolean }),

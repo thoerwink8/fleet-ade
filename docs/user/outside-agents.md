@@ -158,6 +158,12 @@ With several allowed windows, pass `--client <id>` to choose one.
 While a window allows control, it shows a notice that the command line can control
 it. Use its button, or the same command-palette command, to turn control off.
 
+Agents reach the same window through the `t3_ui_clients`, `t3_ui_list`,
+`t3_ui_state`, `t3_ui_run` and `t3_ui_screenshot` MCP tools. They follow the same
+rules: only a window you allowed answers, and its notice stays visible. A client
+you approved as read-only can look but not run commands. Agents on a linked
+computer cannot use these tools.
+
 ## Scripts on the computer
 
 On the computer that runs the background service, `t3 thread` uses the same tools
