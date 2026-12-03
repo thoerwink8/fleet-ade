@@ -367,6 +367,10 @@
       "types": "./src/usageLimits.ts",
       "import": "./src/usageLimits.ts"
     },
+    "./workspaceSnapshotDigest": {
+      "types": "./src/workspaceSnapshotDigest.ts",
+      "import": "./src/workspaceSnapshotDigest.ts"
+    },
     "./desktopAppControl": {
       "types": "./src/desktopAppControl.ts",
       "import": "./src/desktopAppControl.ts"

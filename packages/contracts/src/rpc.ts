@@ -636,6 +636,12 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
      * and skills with their `catalogDigest`. Sent by a client whose held lists are not current.
      */
     machineCatalog: Schema.optional(Schema.Boolean),
+    /**
+     * Digest of the cwd snapshot the client still holds. A match replies with
+     * `workspaceSnapshotUnchanged` instead of `workspaceSnapshots`. Omitted when the client has
+     * no snapshot body, including older clients, which then receive the full snapshot.
+     */
+    workspaceSnapshotDigest: Schema.optional(TrimmedNonEmptyString),
   }),
   success: ServerProviderUpdatedPayload,
   error: Schema.Union([EnvironmentAuthorizationError, ProviderSetupError]),
