@@ -632,6 +632,6 @@ describe("sidebar thread row density", () => {
       minuteClock.set("2026-03-10T12:02");
     });
     expect(rowBodyRenders.count).toBe(rowRenders);
-    expect(clockScreen.container.querySelector(".tm")?.textContent).toBe("1 分钟前");
+    expect(clockScreen.container.querySelector(".tm")?.textContent).toBe("1 分钟");
   });
 });

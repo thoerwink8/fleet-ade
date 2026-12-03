@@ -232,15 +232,19 @@ export function msUntilRelativeTimeChange(
   return Math.min(nextChangeMs - nowMs, DAY_MS);
 }
 
-export function formatRelativeElapsed(elapsedMs: number): RelativeTimeParts {
-  const seconds = Math.floor(elapsedMs / 1000);
-  if (seconds < 60) return { value: "刚刚", suffix: null };
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return { value: `${minutes} 分钟前`, suffix: null };
+/** Null within the first minute. */
+function relativeElapsedSpan(elapsedMs: number): string | null {
+  const minutes = Math.floor(elapsedMs / MINUTE_MS);
+  if (minutes < 1) return null;
+  if (minutes < 60) return `${minutes} 分钟`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return { value: `${hours} 小时前`, suffix: null };
-  const days = Math.floor(hours / 24);
-  return { value: `${days} 天前`, suffix: null };
+  if (hours < 24) return `${hours} 小时`;
+  return `${Math.floor(hours / 24)} 天`;
+}
+
+export function formatRelativeElapsed(elapsedMs: number): RelativeTimeParts {
+  const span = relativeElapsedSpan(elapsedMs);
+  return { value: span === null ? "刚刚" : `${span}前`, suffix: null };
 }
 
 export function formatRelativeTime(
@@ -255,6 +259,13 @@ export function formatRelativeTimeLabel(isoDate: string, nowMs: number = Date.no
   const relative = formatRelativeTime(isoDate, nowMs);
   if (!relative) return "";
   return relative.suffix ? `${relative.value} ${relative.suffix}` : relative.value;
+}
+
+/** The relative label for a list column: every entry there is in the past, so 前 is left out. */
+export function formatRelativeTimeColumnLabel(isoDate: string, nowMs: number = Date.now()) {
+  const elapsedMs = relativeTimeElapsedMs(isoDate, nowMs);
+  if (elapsedMs === null) return "";
+  return relativeElapsedSpan(elapsedMs) ?? "刚刚";
 }
 
 export function formatElapsedDurationLabel(isoDate: string, nowMs: number = Date.now()): string {

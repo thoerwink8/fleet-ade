@@ -9,7 +9,7 @@ import type {
 } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeColumnLabel } from "../../timestampFormat";
 import { cn } from "~/lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
@@ -21,7 +21,7 @@ export function SidebarRelativeTimeLabel(props: { timestamp: string | null }) {
   const nowMinute = useNowMinute();
   return props.timestamp === null
     ? null
-    : formatRelativeTimeLabel(props.timestamp, Date.parse(`${nowMinute}:00.000Z`));
+    : formatRelativeTimeColumnLabel(props.timestamp, Date.parse(`${nowMinute}:00.000Z`));
 }
 
 /**
