@@ -49,6 +49,7 @@ import {
   resolveSidebarThreadState,
   resolveThreadAttention,
   shouldShowSidebarEmptyState,
+  sidebarMarkerId,
   sidebarProjectScopeLabel,
   threadAttentionDetail,
 } from "./Sidebar.logic";
@@ -1236,6 +1237,31 @@ describe("Working shelf (beta)", () => {
         activeOrder: ["a1", "a2", "p1"],
       });
       expect(resolveSidebarDropVerb("active", "working")).toBeNull();
+    });
+
+    it("drops below the rows waiting on the user, which belong to neither order", () => {
+      const waiting: readonly SidebarListItem[] = [
+        marker("attention-header"),
+        row("n1", "attention"),
+        marker("attention-more"),
+        ...items,
+      ];
+      const pinnedFirst = { section: "pinned", pinnedOrder: ["a2", "p1"], activeOrder: ["a1"] };
+      expect(resolveSidebarDropTarget(waiting, "a2", "p1")).toEqual(pinnedFirst);
+      expect(resolveSidebarDropTarget(waiting, "a2", sidebarMarkerId("pinned-header"))).toEqual(
+        pinnedFirst,
+      );
+      expect(resolveSidebarDropTarget(waiting, "p1", "a2")).toEqual({
+        section: "active",
+        pinnedOrder: [],
+        activeOrder: ["a1", "a2", "p1"],
+      });
+      expect(resolveSidebarDropTarget(waiting, "n1", sidebarMarkerId("pinned-header"))).toEqual({
+        section: "pinned",
+        pinnedOrder: ["n1", "p1"],
+        activeOrder: ["a1", "a2"],
+      });
+      expect(resolveSidebarDropTarget(waiting, "a1", "n1")).toBeNull();
     });
 
     it.each([

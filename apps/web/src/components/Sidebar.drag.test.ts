@@ -32,6 +32,7 @@ function layout(
   over: string,
   scale = 1,
   cardHeight = 82,
+  gap = 1,
 ) {
   let top = 100;
   const rects = items.map((item) => {
@@ -42,7 +43,7 @@ function layout(
           ? 0
           : (item.marker.endsWith("placeholder") ? 0 : 32) * scale;
     const rect = { top, height, bottom: top + height, left: 0, right: 260, width: 260 };
-    top += height + 1;
+    top += height + gap;
     return rect;
   });
   const activeIndex = items.findIndex((item) => sidebarListItemId(item) === active);
@@ -60,9 +61,10 @@ function preview(
   active: string,
   over: string,
   scale = 1,
+  gap = 1,
 ) {
   const strategy = createSidebarSortingStrategy(input);
-  const args = layout(input.items, active, over, scale);
+  const args = layout(input.items, active, over, scale, 82, gap);
   return new Map(
     input.items.map((item, index) => [sidebarListItemId(item), strategy({ ...args, index })]),
   );
@@ -354,7 +356,15 @@ describe("sidebar drag projection", () => {
   );
 
   it("opens label space below each pinned boundary while dragging", () => {
+    // The rows waiting on the user sit above the pins and keep their place.
+    const waiting = [
+      marker("attention-header"),
+      thread("n1", "attention"),
+      thread("n2", "attention"),
+      marker("attention-more"),
+    ];
     const items = [
+      ...waiting,
       pinnedHeader,
       thread("p", "pinned"),
       divider,
@@ -368,6 +378,7 @@ describe("sidebar drag projection", () => {
       "a2",
       "a1",
     );
+    for (const item of waiting) expect(result.get(sidebarListItemId(item))).toEqual(stationary);
     expect(result.get(sidebarMarkerId("pinned-header"))).toEqual(stationary);
     expect(result.get("p")?.y).toBe(16);
     expect(result.get(sidebarMarkerId("pinned-divider"))?.y).toBe(16);
@@ -375,6 +386,25 @@ describe("sidebar drag projection", () => {
     expect(result.get("a1")?.y).toBe(32 + 83);
     expect(result.get(sidebarMarkerId("settled-header"))?.y).toBe(32);
     expect(result.get("s")?.y).toBe(32);
+  });
+
+  it("moves only the rows a drop displaces in a list with no space between rows", () => {
+    const items = [
+      pinnedHeader,
+      thread("p", "pinned"),
+      divider,
+      thread("a1", "active"),
+      thread("a2", "active"),
+      thread("a3", "active"),
+      settledHeader,
+      thread("s", "settled"),
+    ];
+    const result = preview({ items, settledOrder: [], settledExpanded: true }, "a3", "a2", 1, 0);
+    expect(result.get("a2")?.y).toBe(82);
+    for (const id of ["p", sidebarMarkerId("pinned-divider"), "a1", "a3", "s"]) {
+      expect(result.get(id)).toEqual(stationary);
+    }
+    expect(result.get(sidebarMarkerId("settled-header"))).toEqual(stationary);
   });
 
   it.each(["s1", "missing-target"])(
