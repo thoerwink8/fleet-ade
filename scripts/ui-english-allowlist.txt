@@ -282,9 +282,11 @@ https://machine.tailnet.ts.net
 # 占位符示例地址
 https://box.example.ts.net
 # 占位符示例地址
+https://relay.example.com
+# 占位符示例地址
 https://relay.example.com/v1
 # 设置搜索关键词，匹配搜索不是展示文案
-relay openai compatible base url
+relay openai anthropic compatible base url
 # 请求头名称是协议里的固定英文名，原样给用户看
 请求头名称只能含字母、数字、“-”和“_”，不能是 authorization、host、content-length、content-type，名称不分大小写且不能重复。
 # 占位符示例主机名

@@ -24,7 +24,7 @@ import { DEFAULT_NETWORK_SETTINGS, NetworkSettings } from "./network.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
-import { CodexRelay } from "./codexRelay.ts";
+import { ClaudeRelay, CodexRelay } from "./codexRelay.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 import { EnvironmentMachineKind, ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import {
@@ -526,6 +526,10 @@ export const ClaudeSettings = makeProviderSettingsSchema(
     ),
     customModels: Schema.Array(CustomModelSetting).pipe(
       Schema.withDecodingDefault(Effect.succeed([])),
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+    // Hidden from the generated form: ClaudeRelayFields edits it.
+    relay: Schema.optionalKey(ClaudeRelay).pipe(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
     launchArgs: Schema.String.pipe(

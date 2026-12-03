@@ -92,13 +92,16 @@ export const relayCredentialAddressError = (relay: unknown, saved: unknown): str
   return "Enter the key and sensitive header values again for this relay address.";
 };
 
+// Both drivers keep a `relay` object in their config, and its credentials are stored the same way.
+const RELAY_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
+
 export const instanceRelay = (instance: ProviderInstanceConfig | undefined) =>
-  instance?.driver === "codex" && isPlainRecord(instance.config)
+  instance !== undefined && RELAY_DRIVERS.has(instance.driver) && isPlainRecord(instance.config)
     ? instance.config.relay
     : undefined;
 
 /**
- * A Codex relay keeps its key and each sensitive header value inside the `relay` object, so the
+ * A relay keeps its key and each sensitive header value inside the `relay` object, so the
  * top-level secret fields never see them. A header is named by its lowercased name: reordering
  * the list keeps its secret, and renaming it is a new credential.
  */
@@ -109,7 +112,7 @@ function mapRelaySecrets(
   mapLeaf: SecretLeafMapper,
 ): Record<string, unknown> {
   const relay = config.relay;
-  if (driver !== "codex" || !isPlainRecord(relay)) return config;
+  if (!RELAY_DRIVERS.has(driver) || !isPlainRecord(relay)) return config;
   const next = { ...relay };
   if ("apiKey" in next) next.apiKey = mapLeaf(next.apiKey, slotName("relay.apiKey"));
   if (Array.isArray(next.headers)) {

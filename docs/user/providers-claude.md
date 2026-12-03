@@ -118,6 +118,36 @@ that use an API key or a `claude setup-token` token don't get it, even with
 `--chrome`, and neither do third-party providers such as Amazon Bedrock. Claude Code
 doesn't support it in WSL.
 
+## Use Claude through a compatible endpoint
+
+Use this when you have an address that speaks the Anthropic Messages API, such as
+a provider's relay, but no Claude login. Claude Code then sends its requests there
+and nothing is counted against a Claude plan. Fleet ADE passes the address and key
+straight through; it does not translate between protocols, so an endpoint that only
+speaks the OpenAI API will not work.
+
+In **Settings → Agents**, add a Claude agent and choose **Through a compatible
+endpoint**. Enter the address, usually without a trailing `/v1`, and the key, which is required. Use
+**Test** before you save. For a remote computer, select it first and set the
+endpoint up there: each computer keeps its own.
+
+The key is sent as a bearer token (`ANTHROPIC_AUTH_TOKEN`). An endpoint that reads
+only an `x-api-key` header is not supported by this form; use the agent's
+**Environment variables** with `ANTHROPIC_API_KEY` instead.
+
+The key stays on the computer that runs Fleet ADE for that agent. It is not shown
+again after saving and is not sent to your browser. The agent ignores any Claude login, API key, or
+cloud-provider setting from your environment, so they cannot
+send its traffic elsewhere.
+
+The model picker still lists Claude's built-in models. Add the model names your
+endpoint serves under the agent's **Models**, and map the Claude aliases with
+`ANTHROPIC_DEFAULT_*_MODEL` in **Environment variables** if you want them to
+resolve to those names. **Test** does not check that a model exists. A thread
+started through one endpoint cannot be resumed through another: after you add, change, or
+remove the endpoint on an existing Claude agent, its older threads open a new session
+with a handover on their next message.
+
 ## OpenRouter
 
 Create a Claude agent with its own config directory, such as

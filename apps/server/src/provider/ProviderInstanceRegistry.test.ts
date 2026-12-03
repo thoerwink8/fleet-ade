@@ -890,6 +890,32 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         expect(ghost.unavailableReason).toMatch(/ghostDriver/);
       }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect("does not start a Claude instance whose relay key is held by a secret provider", () =>
+    Effect.gen(function* () {
+      const claudeId = ProviderInstanceId.make("claude_relay_reference");
+      const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+        drivers: [ClaudeDriver],
+        configMap: {
+          [claudeId]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: false,
+            config: makeClaudeConfig({
+              relay: {
+                baseUrl: "https://relay.example.com",
+                apiKey: { provider: SecretProviderId.make("vault"), reference: "relay-key" },
+              },
+            }),
+          },
+        },
+      });
+
+      expect(yield* registry.getInstance(claudeId)).toBeUndefined();
+      const [unavailable] = yield* registry.listUnavailable;
+      expect(unavailable?.instanceId).toBe(claudeId);
+      expect(unavailable?.unavailableReason).toContain("secret provider");
+    }).pipe(Effect.provide(layerTest)),
+  );
 });
 
 const DisabledByDefaultConfig = Schema.Struct({

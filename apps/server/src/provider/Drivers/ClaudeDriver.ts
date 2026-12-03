@@ -62,6 +62,7 @@ import {
 } from "./ClaudeHome.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeClaudeAuth } from "../ClaudeAuth.ts";
+import { relayKeySourceError } from "../codexRelay.ts";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
@@ -105,6 +106,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     enabled,
     config,
   }) {
+    // The registry reads a referenced secret only from a top-level setting, so a relay key held by
+    // a secret provider would reach Claude as no key at all.
+    const relayKeyError =
+      config.relay === undefined ? undefined : relayKeySourceError(config.relay);
+    if (relayKeyError !== undefined) {
+      return yield* new ProviderDriverError({
+        driver: DRIVER_KIND,
+        instanceId,
+        detail: relayKeyError,
+      });
+    }
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;

@@ -100,6 +100,45 @@ describe("relayFromDraft", () => {
     );
     expect(result).toMatchObject({ ok: false, field: "header" });
   });
+
+  it("gives Claude Code an address and a key only, whatever rows the form still holds", () => {
+    const result = relayFromDraft(
+      draft({
+        baseUrl: "https://relay.example.com/",
+        apiKey: "sk-typed",
+        headers: [{ id: "a", name: "X-Team", value: "blue", sensitive: false }],
+      }),
+      "anthropic",
+    );
+    expect(result).toEqual({
+      ok: true,
+      relay: { baseUrl: "https://relay.example.com", apiKey: "sk-typed" },
+    });
+    expect(relayFromDraft(draft({ baseUrl: "", apiKey: "sk-typed" }), "anthropic")).toMatchObject({
+      ok: false,
+      field: "address",
+    });
+  });
+
+  it.each([undefined, "", "   "])(
+    "does not let a Claude relay be saved or tested with the key %j",
+    (apiKey) => {
+      expect(
+        relayFromDraft(draft({ baseUrl: "https://relay.example.com", apiKey }), "anthropic"),
+      ).toMatchObject({ ok: false, field: "apiKey" });
+      // Codex's local proxies may need none.
+      expect(relayFromDraft(draft({ apiKey }))).toMatchObject({ ok: true });
+    },
+  );
+
+  it("keeps a saved Claude key's placeholder", () => {
+    expect(
+      relayFromDraft(
+        draft({ baseUrl: "https://relay.example.com", apiKey: SETTINGS_SECRET_PLACEHOLDER }),
+        "anthropic",
+      ),
+    ).toMatchObject({ ok: true });
+  });
 });
 
 describe("relayDraftFromConfig", () => {
@@ -164,6 +203,14 @@ describe("describeRelayCheck", () => {
     expect(shown.tone).toBe(tone);
     expect(shown.title).toBe(title);
     expect(shown.detail.length).toBeGreaterThan(0);
+  });
+});
+
+describe("describeRelayCheck for Claude Code's endpoint", () => {
+  it("names /v1/messages, not /responses, when the address has no such path", () => {
+    const result = { status: "unreachable", reason: "not_found" } as const;
+    expect(describeRelayCheck(result, "anthropic").detail).toContain("/v1/messages");
+    expect(describeRelayCheck(result).detail).toContain("/responses");
   });
 });
 

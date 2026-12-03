@@ -378,6 +378,24 @@ describe("custom model settings", () => {
   });
 });
 
+describe("Claude relay settings", () => {
+  const decodeClaude = Schema.decodeUnknownSync(ClaudeSettings);
+
+  it("takes an address and a key", () => {
+    expect(
+      decodeClaude({ relay: { baseUrl: "https://relay.example.com/", apiKey: "key" } }).relay,
+    ).toEqual({ baseUrl: "https://relay.example.com", apiKey: "key" });
+  });
+
+  it.each([
+    ["no key", { baseUrl: "https://relay.example.com" }],
+    ["an empty key", { baseUrl: "https://relay.example.com", apiKey: "" }],
+    ["a blank key", { baseUrl: "https://relay.example.com", apiKey: "   " }],
+  ])("rejects a relay with %s, which would fall back to an official login", (_name, relay) => {
+    expect(() => decodeClaude({ relay })).toThrow();
+  });
+});
+
 describe("Codex relay settings", () => {
   const relay = (overrides: Record<string, unknown> = {}) => ({
     baseUrl: "https://relay.example.com/v1",

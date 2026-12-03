@@ -16,6 +16,7 @@ import {
 
 import * as Logger from "effect/Logger";
 import {
+  checkClaudeRelay,
   checkCodexRelay,
   fetchCodexRelayModels,
   MAX_CODEX_RELAY_MODELS,
@@ -85,6 +86,28 @@ it.effect("posts an empty JSON request to the responses endpoint with the key an
     assert.isUndefined(seen?.headers["x-empty"]);
     assert.strictEqual(seen?.headers["content-type"], "application/json");
   }),
+);
+
+it.effect(
+  "posts an empty request to /v1/messages as Claude Code would: bearer token, API version, no x-api-key",
+  () =>
+    Effect.gen(function* () {
+      let seen: HttpClientRequest.HttpClientRequest | undefined;
+      const client = respondWith((request) => {
+        seen = request;
+        return new Response("{}", { status: 400 });
+      });
+      const result = yield* checkClaudeRelay({
+        baseUrl: "https://relay.example.com",
+        apiKey: "relay-key-value",
+      }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+      assert.deepStrictEqual(result, { status: "available", reason: "request_rejected" });
+      assert.strictEqual(seen?.method, "POST");
+      assert.strictEqual(seen?.url, "https://relay.example.com/v1/messages");
+      assert.strictEqual(seen?.headers.authorization, "Bearer relay-key-value");
+      assert.strictEqual(seen?.headers["anthropic-version"], "2023-06-01");
+      assert.isUndefined(seen?.headers["x-api-key"]);
+    }),
 );
 
 it.effect("sends no trace headers to the relay", () =>
