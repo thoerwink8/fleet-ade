@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { AlertTriangleIcon, CheckIcon, PlusIcon, XIcon } from "lucide-react";
-import { useState } from "react";
+import { useState, type ClipboardEvent } from "react";
 
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -9,7 +9,9 @@ import { Button } from "../ui/button";
 import { DraftInput, DraftTextarea } from "../ui/draft-input";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
+import { RELAY_PRESETS } from "./codexRelayPresets";
 import {
+  applyRelayPaste,
   describeRelayCheck,
   makeRelayHeaderRow,
   relayFromDraft,
@@ -223,8 +225,37 @@ export function CodexRelayFields({
       ...draft,
       headers: draft.headers.map((row) => (row.id === id ? next : row)),
     });
+  const fillFromPaste = (event: ClipboardEvent<HTMLElement>) => {
+    if (readOnly) return;
+    const next = applyRelayPaste(draft, event.clipboardData.getData("text"));
+    if (next === null) return;
+    event.preventDefault();
+    onChange(next);
+    // The focused input keeps its own draft until it blurs, so leave it to show the filled value.
+    if (event.target instanceof HTMLElement) event.target.blur();
+  };
   return (
     <>
+      {instanceId === undefined && !readOnly ? (
+        <SettingsRow
+          title="常用地址"
+          description="点一下填入接口地址，密钥仍要自己填。也可以把“地址 + 密钥”整段粘进下面任一框，会自动拆开。"
+        >
+          <div className="mt-3 flex min-w-0 flex-wrap gap-1.5 pb-2">
+            {RELAY_PRESETS.map((preset) => (
+              <Button
+                key={preset.id}
+                type="button"
+                size="xs"
+                variant="secondary"
+                onClick={() => onChange({ ...draft, baseUrl: preset.baseUrl })}
+              >
+                {preset.label}
+              </Button>
+            ))}
+          </div>
+        </SettingsRow>
+      ) : null}
       <SettingsRow
         title={<label htmlFor={`${idPrefix}-base-url`}>接口地址</label>}
         description={
@@ -251,6 +282,7 @@ export function CodexRelayFields({
             disabled={readOnly}
             aria-invalid={formError?.field === "address" ? true : undefined}
             onCommit={(baseUrl) => onChange({ ...draft, baseUrl })}
+            onPaste={fillFromPaste}
             spellCheck={false}
           />
         }
@@ -259,19 +291,21 @@ export function CodexRelayFields({
         title="密钥"
         description="可留空，本机代理通常不需要。保存在这台电脑上，不会再显示。"
         control={
-          <SecretSettingsControl
-            field={API_KEY_FIELD}
-            value={{ apiKey: draft.apiKey }}
-            inputId={`${idPrefix}-api-key`}
-            descriptionId={undefined}
-            environmentId={environmentId}
-            onChange={(next) =>
-              onChange({
-                ...draft,
-                apiKey: (next?.apiKey ?? undefined) as RelayFormDraft["apiKey"],
-              })
-            }
-          />
+          <div className="contents" onPaste={fillFromPaste}>
+            <SecretSettingsControl
+              field={API_KEY_FIELD}
+              value={{ apiKey: draft.apiKey }}
+              inputId={`${idPrefix}-api-key`}
+              descriptionId={undefined}
+              environmentId={environmentId}
+              onChange={(next) =>
+                onChange({
+                  ...draft,
+                  apiKey: (next?.apiKey ?? undefined) as RelayFormDraft["apiKey"],
+                })
+              }
+            />
+          </div>
         }
       />
       <SettingsRow
