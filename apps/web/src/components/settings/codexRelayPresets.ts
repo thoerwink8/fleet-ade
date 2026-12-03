@@ -22,9 +22,15 @@ export const RELAY_PRESETS: ReadonlyArray<RelayPreset> = [
   },
   {
     id: "kimi",
-    label: "Kimi（Moonshot）",
+    label: "Kimi 国际站",
     baseUrl: "https://api.moonshot.ai/v1",
     source: "https://platform.kimi.ai/docs/guide/codex-kimi.md",
+  },
+  {
+    id: "kimi-cn",
+    label: "Kimi 国内站",
+    baseUrl: "https://api.moonshot.cn/v1",
+    source: "https://platform.moonshot.cn/docs/guide/codex-kimi",
   },
   {
     id: "glm",
