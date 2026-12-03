@@ -1,3 +1,4 @@
+import { ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   formatSidebarRowCounts,
@@ -5,7 +6,29 @@ import {
   isEmptySidebarThread,
   resolveDuplicateEmptyThreadTitleSuffixes,
   resolveSidebarRowPreviewText,
+  sidebarThreadErrorSummary,
 } from "./SidebarThreadRow.logic";
+
+describe("sidebarThreadErrorSummary", () => {
+  it("tells a compatible endpoint failure as its own, not by its class", () => {
+    const instanceId = ProviderInstanceId.make("relay_work");
+    expect(
+      sidebarThreadErrorSummary({
+        lastErrorClass: "auth_error",
+        lastErrorRelay: { reason: "key_rejected", instanceId },
+      }),
+    ).toEqual({ label: "兼容接口出错", limited: false });
+    expect(
+      sidebarThreadErrorSummary({
+        lastErrorClass: "provider_error",
+        lastErrorRelay: { reason: "rate_limited", instanceId },
+      }),
+    ).toEqual({ label: "兼容接口在限流", limited: true });
+    expect(
+      sidebarThreadErrorSummary({ lastErrorClass: "auth_error", lastErrorRelay: null }),
+    ).toEqual({ label: "需要重新登录", limited: false });
+  });
+});
 
 describe("resolveSidebarRowPreviewText", () => {
   it("returns null when preview is absent or whitespace-only", () => {
