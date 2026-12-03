@@ -55,7 +55,10 @@ by hand under the agent's **Models**. It does not list Codex's own OpenAI models
 since the endpoint may not serve them. If the endpoint does not report a model
 list, only the models you added by hand appear. On a saved agent, **Test** asks the endpoint for its
 list again, so run it after the endpoint gains a model. Your ChatGPT or Codex
-login agents are unaffected.
+login agents are unaffected. If the address omits `/v1`, Fleet ADE also tries
+`/v1/models` when loading the model list.
+
+Filtered non-conversational models can still be added by typing them under **Models**.
 
 ## Allow more time for agent checks
 

@@ -238,6 +238,163 @@ it.effect("asks for GET {base}/models with the key and headers the responses req
   }),
 );
 
+it.effect("falls back to /v1/models when the base URL omitted /v1", () =>
+  Effect.gen(function* () {
+    const paths: Array<string> = [];
+    const models = yield* listModels(
+      respondWith((request) => {
+        paths.push(new URL(request.url).pathname);
+        return paths.length === 1
+          ? new Response("not found", { status: 404 })
+          : new Response(modelsBody("gpt-live"));
+      }),
+      relayOf({ baseUrl: "https://relay.example.com" }),
+    );
+    assert.deepStrictEqual(paths, ["/models", "/v1/models"]);
+    assert.deepStrictEqual(models, ["gpt-live"]);
+  }),
+);
+
+it.effect("does not append /v1 twice", () =>
+  Effect.gen(function* () {
+    const paths: Array<string> = [];
+    const models = yield* listModels(
+      respondWith((request) => {
+        paths.push(new URL(request.url).pathname);
+        return new Response("nope", { status: 404 });
+      }),
+      relayOf({ baseUrl: "https://relay.example.com/v1" }),
+    );
+    assert.deepStrictEqual(paths, ["/v1/models"]);
+    assert.deepStrictEqual(models, []);
+  }),
+);
+
+it.effect("falls back after a transport failure", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const models = yield* listModels(
+      HttpClient.make((request) => {
+        calls += 1;
+        if (calls === 1)
+          return Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({ request }),
+            }),
+          );
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(request, new Response(modelsBody("gpt-live"))),
+        );
+      }),
+      relayOf({ baseUrl: "https://relay.example.com" }),
+    );
+    assert.deepStrictEqual(models, ["gpt-live"]);
+  }),
+);
+
+it.effect("applies catalog limits to the fallback response", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const ids = Array.from({ length: MAX_CODEX_RELAY_MODELS + 1 }, (_, index) => `m-${index}`);
+    const models = yield* listModels(
+      respondWith(() => {
+        calls += 1;
+        return calls === 1
+          ? new Response("nope", { status: 404 })
+          : new Response(modelsBody(...ids));
+      }),
+      relayOf({ baseUrl: "https://relay.example.com" }),
+    );
+    assert.strictEqual(models.length, MAX_CODEX_RELAY_MODELS);
+  }),
+);
+
+it.effect("gives no models for a fallback reply past the size limit", () =>
+  Effect.gen(function* () {
+    const encoder = new TextEncoder();
+    const sizes = [
+      () =>
+        new Response(modelsBody("gpt-a"), {
+          headers: { "content-length": String(50 * 1024 * 1024) },
+        }),
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start: (controller) => {
+              controller.enqueue(encoder.encode(modelsBody("gpt-a")));
+              for (let index = 0; index < 32; index += 1) {
+                controller.enqueue(encoder.encode(" ".repeat(64 * 1024)));
+              }
+              controller.close();
+            },
+          }),
+        ),
+    ];
+    for (const oversized of sizes) {
+      let calls = 0;
+      const models = yield* listModels(
+        respondWith(() => {
+          calls += 1;
+          return calls === 1 ? new Response("nope", { status: 404 }) : oversized();
+        }),
+        relayOf({ baseUrl: "https://relay.example.com" }),
+      );
+      assert.deepStrictEqual(models, []);
+    }
+  }),
+);
+
+it.effect("shares one deadline between the first request and the fallback", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const slow = HttpClient.make((request) => {
+      calls += 1;
+      const answer =
+        calls === 1 ? new Response("nope", { status: 404 }) : new Response(modelsBody("gpt-live"));
+      return Effect.sleep("10 seconds").pipe(
+        Effect.as(HttpClientResponse.fromWeb(request, answer)),
+      );
+    });
+    const fiber = yield* listModels(slow, relayOf({ baseUrl: "https://relay.example.com" })).pipe(
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust("14 seconds");
+    assert.isUndefined(fiber.pollUnsafe());
+    yield* TestClock.adjust("1 second");
+    assert.deepStrictEqual(yield* Fiber.join(fiber), []);
+  }),
+);
+
+it.effect("filters non-conversational model ids", () =>
+  Effect.gen(function* () {
+    const models = yield* listModels(
+      respondWith(
+        () =>
+          new Response(
+            modelsBody(
+              "gpt-chat",
+              "deepseek-chat",
+              "llama-3.2-11b-vision",
+              "gemini-2.5-flash",
+              "llava-image-chat",
+              "text-embedding-3-small",
+              "whisper-1",
+              "gpt-image-1",
+              "dall-e-3",
+            ),
+          ),
+      ),
+    );
+    assert.deepStrictEqual(models, [
+      "gpt-chat",
+      "deepseek-chat",
+      "llama-3.2-11b-vision",
+      "gemini-2.5-flash",
+      "llava-image-chat",
+    ]);
+  }),
+);
+
 it.effect("sends no credentials the relay was not given, and no trace headers", () =>
   Effect.gen(function* () {
     let seen: HttpClientRequest.HttpClientRequest | undefined;
