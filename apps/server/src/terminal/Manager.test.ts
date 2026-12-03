@@ -989,6 +989,30 @@ it.layer(
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("resets steady polling when the subprocess identity changes", () =>
+    Effect.gen(function* () {
+      const shell = { pid: 9000, ppid: 1, name: "zsh" };
+      let table = [shell, { pid: 200, ppid: 9000, name: "node" }];
+      let queries = 0;
+      const { manager } = yield* createManager(5, {
+        subprocessPollIntervalMs: 1_000,
+        processKillGraceMs: 0,
+        processTable: Effect.sync(() => {
+          queries += 1;
+          return table;
+        }),
+      }).pipe(Effect.provide(layerWithHostPlatform("linux")));
+      yield* manager.open(openInput());
+      yield* TestClock.adjust("10 seconds");
+      table = [shell, { pid: 201, ppid: 9000, name: "node" }];
+      yield* TestClock.adjust("1 second");
+      const afterChange = queries;
+      yield* TestClock.adjust("1 second");
+      expect(queries).toBe(afterChange + 1);
+      yield* manager.close({ threadId: "thread-1" });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("wakes a quiet terminal's poll within a second of terminal input", () =>
     Effect.gen(function* () {
       const shell = { pid: 9000, ppid: 1, name: "zsh" };
@@ -1107,8 +1131,9 @@ it.layer(
 
       yield* manager.open(openInput());
       // Opening the terminal re-arms the poll loop, so the first query no longer waits a tick.
-      yield* Deferred.await(started);
-      yield* TestClock.adjust("5 seconds");
+      yield* TestClock.adjust(Duration.millis(1));
+      expect(queries).toHaveLength(1);
+      yield* TestClock.adjust(Duration.millis(4_999));
       yield* TestClock.adjust(Duration.millis(19_999));
 
       expect(queries).toHaveLength(1);
