@@ -26,7 +26,7 @@ import { SERVICE_LAUNCHER_CONTEXT_ENV } from "./cloud/serviceProtocol.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerRuntimeState from "./serverRuntimeState.ts";
-import { processIdentity } from "./legacyServerOwner.ts";
+import { processIdentity, rememberAnswers } from "./legacyServerOwner.ts";
 
 const startBesideBootService = Effect.fn("test.startBesideBootService")(function* (input: {
   readonly platform: "darwin" | "linux";
@@ -991,40 +991,75 @@ describe("readLiveServerRuntimeState", () => {
       }).pipe(Effect.provide(layerIdentity)),
   );
 
-  it.effect("a record published while the probe has no answer verifies unknown in-process", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-livestate-pubfail-" });
-      const statePath = path.join(root, "server-runtime.json");
-      const state = yield* ServerRuntimeState.makePersistedServerRuntimeState({
-        config: { host: undefined, devUrl: undefined },
-        port: 3773,
+  it.effect(
+    "a record published while the probe has no answer verifies unknown until the writer's probe answers",
+    () => {
+      const bound = Promise.withResolvers<void>();
+      const logger = Logger.make(({ message }) => {
+        if (String(message).includes("now carries its process identity")) bound.resolve();
       });
-      const owner = yield* ServerOwnership.acquireServerOwnership(statePath);
-      // The probe is down at publish time, so the record carries no identity at all.
-      yield* owner
-        .publish({ ...state, pid: process.pid })
-        .pipe(
-          Effect.provideService(ServerRuntimeState.ProcessIdentityProbe, () =>
-            Promise.resolve(undefined),
-          ),
-        );
-      const published = JSON.parse(yield* fs.readFileString(statePath));
-      assert.isUndefined(published.processIdentity);
-
-      // A healthy probe must not rescue it: without a stored identity nothing can bind the
-      // process generation, not even for this process's own registered ownerId.
-      assert.equal(
-        yield* ServerRuntimeState.verifyRecordedServerProcessLiveness(published, statePath),
-        "unknown",
+      let answer: string | undefined;
+      const writerProbe = Effect.provideService(ServerRuntimeState.ProcessIdentityProbe, () =>
+        Promise.resolve(answer),
       );
-      assert.isTrue(Option.isNone(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)));
-    }).pipe(Effect.provide(layerIdentity)),
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-livestate-pubfail-" });
+        const statePath = path.join(root, "server-runtime.json");
+        const state = yield* ServerRuntimeState.makePersistedServerRuntimeState({
+          config: { host: undefined, devUrl: undefined },
+          port: 3773,
+        });
+        const owner = yield* ServerOwnership.acquireServerOwnership(statePath);
+        // The probe is down at publish time, so the record carries no identity at all.
+        yield* owner.publish({ ...state, pid: process.pid }).pipe(writerProbe);
+        const published = JSON.parse(yield* fs.readFileString(statePath));
+        assert.isUndefined(published.processIdentity);
+
+        // A healthy probe must not rescue it: without a stored identity nothing can bind the
+        // process generation, not even for this process's own registered ownerId.
+        assert.equal(
+          yield* ServerRuntimeState.verifyRecordedServerProcessLiveness(published, statePath),
+          "unknown",
+        );
+        assert.isTrue(
+          Option.isNone(yield* ServerRuntimeState.readLiveServerRuntimeState(statePath)),
+        );
+
+        // A probe that only timed out under startup load answers later. The writer asks again
+        // and binds the record, or no CLI command could find this server for its whole life.
+        answer = "the generation the late probe reports";
+        yield* TestClock.adjust("2 seconds");
+        yield* Effect.promise(() => bound.promise);
+        const rebound = JSON.parse(yield* fs.readFileString(statePath));
+        assert.equal(rebound.processIdentity, answer);
+        assert.equal(
+          yield* writerProbe(
+            ServerRuntimeState.verifyRecordedServerProcessLiveness(rebound, statePath),
+          ),
+          "live",
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.merge(layerIdentity, Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      );
+    },
   );
 });
 
 describe("processIdentity probe precision", () => {
+  it("asks again after a probe gives no answer, then keeps the answer", async () => {
+    const answers = [undefined, "tick-7"];
+    let asked = 0;
+    const remembered = rememberAnswers((_key: string) => Promise.resolve(answers[asked++]));
+    assert.isUndefined(await remembered("self"));
+    assert.equal(await remembered("self"), "tick-7");
+    assert.equal(await remembered("self"), "tick-7");
+    assert.equal(asked, 2);
+  });
+
   it.effect("Linux identities are the kernel start tick and distinct across two processes", () =>
     Effect.gen(function* () {
       // oxlint-disable-next-line t3code/no-global-process-runtime -- This case is meaningful only on a real Linux host; the injectable platform must not fake it.
