@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Runtime from "effect/Runtime";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import {
@@ -155,6 +156,9 @@ const olderBootServiceHome = Effect.fn("olderBootServiceHome")(
 
 const ownershipLockPath = (stateDir: string) => NodePath.join(stateDir, "server-owner.sqlite");
 
+// The Windows identity probe starts PowerShell, which outlasts its timeout under startup load.
+const IDENTITY_RETRY = { times: 5, schedule: Schedule.exponential("2 seconds") } as const;
+
 /**
  * The lock is an exclusive transaction on `server-owner.sqlite`, which never
  * holds data and must never be unlinked: the OS releases it when the process
@@ -271,24 +275,46 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
     );
   }).pipe(Effect.forkScoped);
 
+  const scope = yield* Effect.scope;
+
   return {
     publish: Effect.fn("serverOwnership.publish")(function* (state: PersistedServerRuntimeState) {
       // The record proves its writer by the probe's exact answer for this PID. When the probe
-      // cannot answer, the record is still published without one: nothing on this host could
-      // verify an identity anyway, and verification falls back to unknown.
+      // gives no answer the record is still published without one, and a verifier whose own
+      // probe answers reads it as unknown.
       const probeIdentity = yield* ProcessIdentityProbe;
       // The probe interrogates the real host kernel; use the real platform, not the injectable
       // HostProcess.Platform, so writer and verifier always agree (they both probe the host).
       // oxlint-disable-next-line t3code/no-global-process-runtime -- Process probing must match the host, not an emulated platform.
-      const identity = yield* Effect.promise(() => probeIdentity(process.pid, process.platform));
-      yield* persistServerRuntimeState({
-        path: statePath,
-        state: {
-          ...state,
-          ownerId,
-          ...(identity === undefined ? {} : { processIdentity: identity }),
-        },
-      });
+      const probe = Effect.promise(() => probeIdentity(process.pid, process.platform));
+      const persist = (identity: string | undefined) =>
+        persistServerRuntimeState({
+          path: statePath,
+          state: {
+            ...state,
+            ownerId,
+            ...(identity === undefined ? {} : { processIdentity: identity }),
+          },
+        });
+      const identity = yield* probe;
+      yield* persist(identity);
+      if (identity !== undefined) return;
+
+      // A probe that only timed out under startup load answers later. Without asking again the
+      // record stays unknown for this server's whole life and no CLI command can find it.
+      yield* Effect.gen(function* () {
+        const late = yield* probe.pipe(
+          Effect.filterOrFail(
+            (answer) => answer !== undefined,
+            () => "no answer",
+          ),
+          Effect.retry(IDENTITY_RETRY),
+          Effect.option,
+        );
+        if (Option.isNone(late)) return;
+        yield* persist(late.value);
+        yield* Effect.logInfo("The server runtime record now carries its process identity.");
+      }).pipe(Effect.ignore({ log: true }), Effect.forkIn(scope));
     }),
   };
 });
