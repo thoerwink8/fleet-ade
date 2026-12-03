@@ -1,7 +1,7 @@
 import { settingsSecretLiteral, type CodexRelay } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 /** Why a relay check came out as it did; a category only, never anything the other side sent. */
 export type CodexRelayCheck =
@@ -23,6 +23,8 @@ export const MAX_CODEX_RELAY_MODELS = 500;
 /** A model list is a few kilobytes; a reply past this is not one, and is discarded unread. */
 const MAX_RELAY_MODELS_BYTES = 1024 * 1024;
 const MAX_RELAY_MODEL_ID_LENGTH = 200;
+const NON_CONVERSATIONAL_MODEL =
+  /(?:^|[-_./:])(embedding|embeddings|tts|whisper|moderation|image|images)(?:$|[-_./:])/i;
 
 /** The key and extra headers every request to the relay carries, whichever endpoint it is for. */
 const relayRequestHeaders = (relay: CodexRelay): Record<string, string> => {
@@ -87,22 +89,27 @@ export const checkCodexRelay = Effect.fn("CodexRelay.check")(
 );
 
 /** The model ids of an OpenAI-format `/models` reply, or none when it is not one. */
-function parseCodexRelayModels(text: string): ReadonlyArray<string> {
+function parseCodexRelayModels(text: string): ReadonlyArray<string> | undefined {
   let body: unknown;
   try {
     body = JSON.parse(text);
   } catch {
-    return [];
+    return undefined;
   }
   const data = typeof body === "object" && body !== null ? (body as { data?: unknown }).data : null;
-  if (!Array.isArray(data)) return [];
+  if (!Array.isArray(data)) return undefined;
   const ids = new Set<string>();
   for (const entry of data) {
     if (ids.size >= MAX_CODEX_RELAY_MODELS) break;
     const id = typeof entry === "object" && entry !== null ? (entry as { id?: unknown }).id : null;
     if (typeof id !== "string") continue;
     const trimmed = id.trim();
-    if (trimmed === "" || trimmed.length > MAX_RELAY_MODEL_ID_LENGTH) continue;
+    if (
+      trimmed === "" ||
+      trimmed.length > MAX_RELAY_MODEL_ID_LENGTH ||
+      NON_CONVERSATIONAL_MODEL.test(trimmed)
+    )
+      continue;
     ids.add(trimmed);
   }
   return [...ids];
@@ -116,34 +123,48 @@ function parseCodexRelayModels(text: string): ReadonlyArray<string> {
 export const fetchCodexRelayModels = Effect.fn("CodexRelay.fetchModels")(
   function* (relay: CodexRelay) {
     const http = yield* HttpClient.HttpClient;
-    const request = HttpClientRequest.get(`${relay.baseUrl}/models`).pipe(
-      HttpClientRequest.setHeaders({ accept: "application/json", ...relayRequestHeaders(relay) }),
-    );
-    const response = yield* http
-      .execute(request)
-      .pipe(
-        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+    // The parser runs inside the single fetch span for each response.
+    const readModels = Effect.fnUntraced(function* (
+      response: HttpClientResponse.HttpClientResponse,
+    ) {
+      if (response.status < 200 || response.status >= 300) return undefined;
+      const declared = Number(response.headers["content-length"]);
+      if (Number.isFinite(declared) && declared > MAX_RELAY_MODELS_BYTES) return [];
+      let received = 0;
+      let tooLarge = false;
+      const chunks = yield* response.stream.pipe(
+        Stream.takeWhile((chunk) => {
+          received += chunk.byteLength;
+          tooLarge = received > MAX_RELAY_MODELS_BYTES;
+          return !tooLarge;
+        }),
+        Stream.runCollect,
       );
-    if (response.status < 200 || response.status >= 300) return [];
-    const declared = Number(response.headers["content-length"]);
-    if (Number.isFinite(declared) && declared > MAX_RELAY_MODELS_BYTES) return [];
-    let received = 0;
-    let tooLarge = false;
-    const chunks = yield* response.stream.pipe(
-      Stream.takeWhile((chunk) => {
-        received += chunk.byteLength;
-        tooLarge = received > MAX_RELAY_MODELS_BYTES;
-        return !tooLarge;
-      }),
-      Stream.runCollect,
-    );
-    if (tooLarge) return [];
-    const decoder = new TextDecoder();
-    let text = "";
-    for (const chunk of chunks) text += decoder.decode(chunk, { stream: true });
-    text += decoder.decode();
-    return parseCodexRelayModels(text);
+      if (tooLarge) return [];
+      const decoder = new TextDecoder();
+      let text = "";
+      for (const chunk of chunks) text += decoder.decode(chunk, { stream: true });
+      text += decoder.decode();
+      return parseCodexRelayModels(text);
+    });
+    const fetch = (path: string) =>
+      http
+        .execute(
+          HttpClientRequest.get(path).pipe(
+            HttpClientRequest.setHeaders({
+              accept: "application/json",
+              ...relayRequestHeaders(relay),
+            }),
+          ),
+        )
+        .pipe(
+          Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+          Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+        );
+    const primary = yield* fetch(`${relay.baseUrl}/models`).pipe(Effect.flatMap(readModels));
+    if (primary !== undefined) return primary;
+    const fallback = yield* fetch(`${relay.baseUrl}/v1/models`).pipe(Effect.flatMap(readModels));
+    return fallback ?? [];
   },
   (effect) =>
     effect.pipe(

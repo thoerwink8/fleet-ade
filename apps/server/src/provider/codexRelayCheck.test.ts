@@ -238,6 +238,35 @@ it.effect("asks for GET {base}/models with the key and headers the responses req
   }),
 );
 
+it.effect("falls back to /v1/models when the base URL omitted /v1", () =>
+  Effect.gen(function* () {
+    const paths: Array<string> = [];
+    const models = yield* listModels(
+      respondWith((request) => {
+        paths.push(new URL(request.url).pathname);
+        return paths.length === 1
+          ? new Response("not found", { status: 404 })
+          : new Response(modelsBody("gpt-live"));
+      }),
+      relayOf({ baseUrl: "https://relay.example.com" }),
+    );
+    assert.deepStrictEqual(paths, ["/models", "/v1/models"]);
+    assert.deepStrictEqual(models, ["gpt-live"]);
+  }),
+);
+
+it.effect("filters non-conversational model ids", () =>
+  Effect.gen(function* () {
+    const models = yield* listModels(
+      respondWith(
+        () =>
+          new Response(modelsBody("gpt-chat", "text-embedding-3-small", "whisper-1", "image-gen")),
+      ),
+    );
+    assert.deepStrictEqual(models, ["gpt-chat"]);
+  }),
+);
+
 it.effect("sends no credentials the relay was not given, and no trace headers", () =>
   Effect.gen(function* () {
     let seen: HttpClientRequest.HttpClientRequest | undefined;
