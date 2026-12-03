@@ -1693,6 +1693,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:test-codex-relay",
       tag: WS_METHODS.serverTestCodexRelay,
     }),
+    listCodexConfigProviders: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:list-codex-config-providers",
+      tag: WS_METHODS.serverListCodexConfigProviders,
+    }),
+    importCodexConfigProvider: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:import-codex-config-provider",
+      tag: WS_METHODS.serverImportCodexConfigProvider,
+    }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",
       tag: WS_METHODS.serverListTextGeneratorModels,

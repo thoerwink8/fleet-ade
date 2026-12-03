@@ -173,6 +173,8 @@ describe("command permissions", () => {
     { method: WS_METHODS.serverRunStorageCleanup, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
     { method: WS_METHODS.serverTestCodexRelay, scope: AuthProvidersManageScope },
+    { method: WS_METHODS.serverListCodexConfigProviders, scope: AuthProvidersManageScope },
+    { method: WS_METHODS.serverImportCodexConfigProvider, scope: AuthProvidersManageScope },
   ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;

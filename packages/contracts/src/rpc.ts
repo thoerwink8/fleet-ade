@@ -6,7 +6,15 @@ import {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
-import { CodexRelayCheckResult, CodexRelayTestError, TestCodexRelayInput } from "./codexRelay.ts";
+import {
+  CodexConfigImportError,
+  CodexConfigProvider,
+  ImportedCodexConfigProvider,
+  ImportCodexConfigProviderInput,
+  CodexRelayCheckResult,
+  CodexRelayTestError,
+  TestCodexRelayInput,
+} from "./codexRelay.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   McpAppCallToolInput,
@@ -472,6 +480,8 @@ export const WS_METHODS = {
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
   serverTestCodexRelay: "server.testCodexRelay",
+  serverListCodexConfigProviders: "server.listCodexConfigProviders",
+  serverImportCodexConfigProvider: "server.importCodexConfigProvider",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -820,6 +830,16 @@ const WsServerTestCodexRelayRpc = Rpc.make(WS_METHODS.serverTestCodexRelay, {
   payload: TestCodexRelayInput,
   success: CodexRelayCheckResult,
   error: Schema.Union([CodexRelayTestError, EnvironmentAuthorizationError]),
+});
+const WsServerListCodexConfigProvidersRpc = Rpc.make(WS_METHODS.serverListCodexConfigProviders, {
+  payload: Schema.Struct({}),
+  success: Schema.Array(CodexConfigProvider),
+  error: Schema.Union([CodexConfigImportError, EnvironmentAuthorizationError]),
+});
+const WsServerImportCodexConfigProviderRpc = Rpc.make(WS_METHODS.serverImportCodexConfigProvider, {
+  payload: ImportCodexConfigProviderInput,
+  success: ImportedCodexConfigProvider,
+  error: Schema.Union([CodexConfigImportError, EnvironmentAuthorizationError]),
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
@@ -1985,6 +2005,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerDiscoverSourceControlRpc,
   WsServerCheckSecretSourceRpc,
   WsServerTestCodexRelayRpc,
+  WsServerListCodexConfigProvidersRpc,
+  WsServerImportCodexConfigProviderRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,

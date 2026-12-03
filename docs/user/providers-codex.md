@@ -46,6 +46,16 @@ needs one; a gateway on this computer often does not. Use **Test** before you
 save. For a remote computer, select it first and set the endpoint up there: each
 computer keeps its own.
 
+If the computer already has a Codex `config.toml` with a `[model_providers.*]`
+entry (in `CODEX_HOME`, or `.codex` in your home folder), use **Import from this
+computer's Codex config** on the same step instead. Pick an entry and choose
+**Import and add**: the agent is created right away, with the key from
+`experimental_bearer_token` saved on that computer. A key that only names an
+environment variable (`env_key`) is not used yet; enter the key in the agent's
+settings. Header values read from environment variables are not copied, and
+entries whose `wire_api` is not `responses` cannot be imported. The Codex file
+itself is never changed.
+
 The key and any sensitive header values stay on the computer that runs Fleet ADE
 for that agent. They are not shown again after saving and are not sent to your
 browser.
