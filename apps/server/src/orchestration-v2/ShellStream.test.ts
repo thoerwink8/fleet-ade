@@ -23,12 +23,16 @@ import {
   dedupeShellEnrichment,
   omitIdleSubagentShells,
   omitOlderSettledShells,
+  coalesceShellApplicationEvents,
+  type ShellApplicationEvent,
   shellStreamItemFromEnrichmentRefresh,
+  shellStreamItemFromThreadShell,
   shellStreamItemsFromInitialSnapshot,
   shouldPublishShellApplicationEvent,
   skipUnchangedThreadShells,
   toShellApplicationEvent,
   withHeldActionShellRefreshes,
+  withNestedSessionParentRefreshes,
 } from "./ShellStream.ts";
 
 const emptyShellSnapshot = {
@@ -724,13 +728,15 @@ describe("held action shell refreshes", () => {
       const expanded = yield* withHeldActionShellRefreshes(events, current({ "bot:a": "new" }));
       expect(
         expanded.map((stored) =>
-          "aggregateKind" in stored ? null : [stored.sequence, stored.event.threadId],
+          "aggregateKind" in stored
+            ? null
+            : [stored.sequence, stored.event.threadId, stored.refresh],
         ),
       ).toEqual([
-        [7, "old"],
-        [7, "new"],
-        [8, "new"],
-        [9, "other"],
+        [7, "new", true],
+        [7, "old", undefined],
+        [8, "new", undefined],
+        [9, "other", undefined],
       ]);
     }),
   );
@@ -742,4 +748,101 @@ describe("held action shell refreshes", () => {
       expect(expanded).toEqual(events);
     }),
   );
+});
+
+describe("nested session parent refreshes", () => {
+  const lineage = (extra: object = {}) => ({
+    parentThreadId: "parent",
+    relationshipToParent: "subagent",
+    rootThreadId: "parent",
+    ...extra,
+  });
+  const task = { creationSource: "mcp", lineage: lineage() };
+  const threadEvent = (sequence: number, threadId: string, type: string, payload: object) =>
+    toShellApplicationEvent({
+      sequence,
+      event: { threadId, type, payload },
+    } as unknown as ApplicationStoredEvent);
+
+  it("refreshes the parent when a session it nests is created, put away or brought back", () => {
+    const expanded = withNestedSessionParentRefreshes([
+      threadEvent(1, "task", "thread.created", task),
+      threadEvent(2, "task", "thread.archived", task),
+      threadEvent(3, "task", "thread.unarchived", task),
+      threadEvent(4, "task", "thread.deleted", task),
+      threadEvent(5, "task", "thread.restored", task),
+      threadEvent(6, "task", "thread.metadata-updated", task),
+      threadEvent(7, "native", "thread.created", { ...task, creationSource: "provider" }),
+      threadEvent(8, "side", "thread.created", { ...task, lineage: lineage({ sideChat: true }) }),
+      threadEvent(9, "fork", "thread.created", {
+        ...task,
+        lineage: lineage({ relationshipToParent: "fork" }),
+      }),
+    ]);
+    const flat = (events: ReadonlyArray<ShellApplicationEvent>) =>
+      events.map((stored) =>
+        "aggregateKind" in stored
+          ? null
+          : `${stored.sequence} ${stored.event.threadId}${stored.refresh ? " refresh" : ""}`,
+      );
+    expect(flat(expanded)).toEqual([
+      "1 parent refresh",
+      "1 task",
+      "2 parent refresh",
+      "2 task",
+      "3 parent refresh",
+      "3 task",
+      "4 parent refresh",
+      "4 task",
+      "5 parent refresh",
+      "5 task",
+      "6 task",
+      "7 native",
+      "8 side",
+      "9 fork",
+    ]);
+    // One item per thread, the refresh ahead of its event's own item.
+    const [firstRefresh, first, secondRefresh, second] = expanded;
+    expect(
+      flat(coalesceShellApplicationEvents([first!, firstRefresh!, second!, secondRefresh!])),
+    ).toEqual(["2 parent refresh", "2 task"]);
+    // A thread's own event, before or after, stands in for its refresh.
+    const archived = withNestedSessionParentRefreshes([
+      threadEvent(5, "task", "thread.archived", task),
+    ]);
+    for (const own of [4, 6]) {
+      const parent = threadEvent(own, "parent", "thread.metadata-updated", {});
+      expect(
+        flat(
+          coalesceShellApplicationEvents(own < 5 ? [parent, ...archived] : [...archived, parent]),
+        ),
+      ).toEqual(own < 5 ? ["4 parent", "5 task"] : ["5 task", "6 parent"]);
+    }
+  });
+
+  it("sends a refresh only for a thread that is still listed", () => {
+    const [refresh] = withNestedSessionParentRefreshes([
+      threadEvent(5, "task", "thread.archived", task),
+    ]);
+    if (refresh === undefined || "aggregateKind" in refresh) throw new Error("no refresh");
+    const shell = {
+      id: "parent",
+      archivedAt: null,
+      deletedAt: null,
+    } as unknown as OrchestrationV2ThreadShell;
+    expect(shellStreamItemFromThreadShell({ stored: refresh, shell })).toEqual({
+      kind: "thread.updated",
+      sequence: 5,
+      location: "active",
+      thread: shell,
+      refresh: true,
+    });
+    expect(shellStreamItemFromThreadShell({ stored: refresh, shell: null })).toBeNull();
+    expect(
+      shellStreamItemFromThreadShell({
+        stored: refresh,
+        shell: { ...shell, archivedAt: DateTime.makeUnsafe(0) },
+      }),
+    ).toBeNull();
+  });
 });

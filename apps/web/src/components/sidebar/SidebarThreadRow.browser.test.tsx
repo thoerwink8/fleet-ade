@@ -257,6 +257,9 @@ describe("sidebar nested sessions", () => {
         assistantMessageId: null,
       },
     });
+    // Its sessions are idle, so the shell left them out and only the server's count names them.
+    const unloaded = thread("unloaded", "没打开过的会话");
+    const unloadedSource = { ...unloaded.source, nestedSessionCount: 3 };
     shells.reset([parent, older, newer]);
     using _nested = seedNestedSessions({
       [`${environmentId}:parent`]: [
@@ -272,9 +275,15 @@ describe("sidebar nested sessions", () => {
       <Host>
         <ul>
           <SortableThreadRow {...parentProps()} />
+          <SortableThreadRow
+            {...rowProps("unloaded", "没打开过的会话", { source: unloadedSource })}
+          />
         </ul>
       </Host>,
     );
+    await expect
+      .element(page.getByRole("button", { name: "展开 3 个子会话" }))
+      .toHaveAttribute("aria-expanded", "false");
     const parentRow = () =>
       screen.container.querySelector<HTMLElement>('[data-sidebar-row="local:parent"]')!;
     const nestedRows = () => [
@@ -303,7 +312,7 @@ describe("sidebar nested sessions", () => {
       20,
     );
     // Sweeps and drags walk these items, and a nested session is neither swept nor dragged.
-    expect(screen.container.querySelectorAll("li[data-thread-item]")).toHaveLength(1);
+    expect(screen.container.querySelectorAll("li[data-thread-item]")).toHaveLength(2);
 
     await userEvent.click(rows[1]!);
     expect(onThreadActivate).toHaveBeenCalledExactlyOnceWith({ environmentId, threadId: older.id });

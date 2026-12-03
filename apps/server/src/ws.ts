@@ -137,6 +137,7 @@ import {
   skipUnchangedThreadShells,
   toShellApplicationEvent,
   withHeldActionShellRefreshes,
+  withNestedSessionParentRefreshes,
   type ShellApplicationEvent,
 } from "./orchestration-v2/ShellStream.ts";
 import { ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION } from "./orchestration-v2/ProjectionStore.ts";
@@ -1052,6 +1053,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     readonly requestCompletionMarker?: boolean;
     readonly omitIdleSubagents?: boolean;
     readonly omitOlderSettled?: boolean;
+    readonly shellRefreshes?: true;
   }) {
     const sql = yield* SqlClient.SqlClient;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -1143,7 +1145,12 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const projectShellItems = Effect.fn("ws.orchestrationV2.projectShellItems")(function* (
       stored: ReadonlyArray<ShellApplicationEvent>,
     ) {
-      const events = yield* withHeldActionShellRefreshes(stored, botCurrentThreadId);
+      const events =
+        input.shellRefreshes === true
+          ? withNestedSessionParentRefreshes(
+              yield* withHeldActionShellRefreshes(stored, botCurrentThreadId),
+            )
+          : stored;
       const coalesced = coalesceShellApplicationEvents(events);
       const threadIds = coalesced.flatMap((stored) =>
         "aggregateKind" in stored ? [] : [stored.event.threadId],
@@ -1163,7 +1170,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
                 (shell) => [shell.id, shell] as const,
               ),
             );
-      return yield* Effect.forEach(
+      const items = yield* Effect.forEach(
         coalesced,
         (stored) =>
           Effect.gen(function* () {
@@ -1179,6 +1186,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           }),
         { concurrency: 8 },
       );
+      return items.filter((item) => item !== null);
     });
 
     const toShellStream = <E, R>(stream: Stream.Stream<ShellApplicationEvent, E, R>) =>

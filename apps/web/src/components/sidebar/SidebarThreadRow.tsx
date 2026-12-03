@@ -100,7 +100,7 @@ import {
   ThreadSearchPullRequestNumber,
 } from "../ThreadStatusIndicators";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
-import { useNestedSessionRefs, useThreadShell } from "../../state/entities";
+import { useNestedSessionRefs, useThreadFamilyRows, useThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
@@ -748,20 +748,27 @@ function ThreadRenameInput(props: {
 }
 
 function useNestedSessions(
+  thread: Pick<SidebarThreadSummary, "lineage" | "source"> | null,
   threadRef: ScopedThreadRef,
   threadKey: string,
   activePath: readonly string[] | undefined,
 ) {
   const refs = useNestedSessionRefs(threadRef);
+  // The shell leaves idle sessions out; the server's count says they are there before they load.
+  const count = Math.max(refs.length, thread?.source.nestedSessionCount ?? 0);
   const stored = useUiStateStore((state) => state.threadNestExpandedByKey[threadKey] === true);
-  const expanded = stored && refs.length > 0;
+  const expanded = stored && count > 0;
+  useThreadFamilyRows(
+    threadRef.environmentId,
+    expanded ? (thread?.lineage.rootThreadId ?? null) : null,
+  );
   const next = activePath?.[0];
   // The open thread's row is the deepest one showing on its path, so a collapsed row stands in.
   const activeKey =
     expanded && next !== undefined && refs.some((ref) => scopedThreadKey(ref) === next)
       ? next
       : null;
-  return { refs, expanded, activeKey };
+  return { refs, count, expanded, activeKey };
 }
 
 function NestedSessionsToggle(props: { threadKey: string; count: number; expanded: boolean }) {
@@ -861,7 +868,7 @@ const SidebarNestedThreadRow = memo(function SidebarNestedThreadRow(
   const { threadRef, activePath, onThreadActivate, onFileDropThreads } = props;
   const threadKey = scopedThreadKey(threadRef);
   const thread = useThreadShell(threadRef);
-  const nest = useNestedSessions(threadRef, threadKey, activePath);
+  const nest = useNestedSessions(thread, threadRef, threadKey, activePath);
   const isActive = activePath !== undefined && nest.activeKey === null;
   const hasUnsentDraft = useThreadHasUnsentDraft(threadRef) && activePath?.length !== 0;
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -955,11 +962,11 @@ const SidebarNestedThreadRow = memo(function SidebarNestedThreadRow(
         </div>
       }
       endPrefix={
-        nest.refs.length > 0 ? (
+        nest.count > 0 ? (
           <span className="pr">
             <NestedSessionsToggle
               threadKey={threadKey}
-              count={nest.refs.length}
+              count={nest.count}
               expanded={nest.expanded}
             />
           </span>
@@ -1015,7 +1022,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
-  const nest = useNestedSessions(threadRef, threadKey, props.activePath);
+  const nest = useNestedSessions(thread, threadRef, threadKey, props.activePath);
   const isActive = props.isActive && nest.activeKey === null;
   const { leaseLiveStatus, rowRef: leaseRowRef } = useSidebarRowSubscriptionLease(isActive);
   const { revealRef } = props;
@@ -1369,13 +1376,13 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       endClassName={jumpHintLabel ? JUMP_HINT_SLOT_CLASS_NAME : undefined}
       endOverride={sortable?.isDragging || props.sweepAction !== null ? dragDestination : null}
       endPrefix={
-        prBadge || nest.refs.length > 0 ? (
+        prBadge || nest.count > 0 ? (
           <span className="pr ade-touch-row ade-touch-row--gap-2 gap-2">
             {prBadge}
-            {nest.refs.length > 0 ? (
+            {nest.count > 0 ? (
               <NestedSessionsToggle
                 threadKey={threadKey}
-                count={nest.refs.length}
+                count={nest.count}
                 expanded={nest.expanded}
               />
             ) : null}

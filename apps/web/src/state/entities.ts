@@ -1,5 +1,6 @@
 import type * as DateTime from "effect/DateTime";
 import { useAtomValue } from "@effect/atom-react";
+import { useEffect } from "react";
 import type {
   EnvironmentProject,
   EnvironmentThread,
@@ -39,7 +40,7 @@ import {
   allEnvironmentProjectSnapshotsReadyAtom,
   allEnvironmentShellsBootstrappedAtom,
 } from "./shell";
-import { environmentThreadDetails, environmentThreadShells } from "./threads";
+import { environmentThreadDetails, environmentThreadShells, threadFamilies } from "./threads";
 import { waitForAtomValue } from "./waitForAtomValue";
 
 const EMPTY_THREAD_REFS: ReadonlyArray<ScopedThreadRef> = Object.freeze([]);
@@ -172,6 +173,15 @@ export function useQuietThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
 /** The delegated tasks a list row nests under this thread, newest first. */
 export function useNestedSessionRefs(ref: ScopedThreadRef): ReadonlyArray<ScopedThreadRef> {
   return useAtomValue(environmentThreadShells.nestedSessionRefsAtom(ref));
+}
+
+/** Keeps a thread's family in the shell rows while mounted, for the threads a shell leaves out. */
+export function useThreadFamilyRows(environmentId: EnvironmentId, threadId: ThreadId | null) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the family in the thread family registry while its rows are listed
+  useEffect(() => {
+    if (threadId === null) return;
+    return threadFamilies.mount(appAtomRegistry, environmentId, threadId);
+  }, [environmentId, threadId]);
 }
 
 export function useChildThreadInputs(ref: ScopedThreadRef | null) {

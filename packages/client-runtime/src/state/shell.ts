@@ -321,6 +321,8 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         let sequence = next.snapshot.value.snapshotSequence;
         let removedAt: Map<ThreadId, number> | undefined;
         for (const delta of deltas) {
+          // A refresh never moves the cursor, so it must not hide the removal on its sequence.
+          if (delta.kind === "thread.updated" && delta.refresh === true) continue;
           if (delta.sequence <= sequence) continue;
           switch (delta.kind) {
             case "thread.removed":
@@ -681,12 +683,13 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         }
 
         const current = yield* SubscriptionRef.get(state);
-        const omission = {
+        const options = {
           ...(omitIdleSubagents ? { omitIdleSubagents: true as const } : {}),
           ...(omitOlderSettled ? { omitOlderSettled: true as const } : {}),
+          shellRefreshes: true as const,
         };
         if (Option.isNone(current.snapshot) || !(resumingHeldRows || loaded?.kind === "snapshot")) {
-          return { ...omission, requestCompletionMarker: true as const };
+          return { ...options, requestCompletionMarker: true as const };
         }
         return {
           afterSequence: current.snapshot.value.snapshotSequence,
@@ -697,7 +700,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           ...(loaded?.kind === "snapshot" && loaded.projectIdentities !== undefined
             ? { knownProjectIdentities: loaded.projectIdentities }
             : {}),
-          ...omission,
+          ...options,
           requestCompletionMarker: true as const,
         };
       }),
