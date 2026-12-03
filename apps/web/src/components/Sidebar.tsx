@@ -199,6 +199,9 @@ import {
   useThreadJumpHintsVisible,
   type MultiSelectThreadMenuId,
   type SidebarSection,
+  resolveSidebarActivePath,
+  resolveSidebarNestedLayoutKey,
+  resolveSidebarRouteNestExpansion,
   resolveSidebarRowThreadId,
 } from "./Sidebar.logic";
 import {
@@ -1186,6 +1189,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ),
           ),
         );
+  const routeActivePath =
+    routeThreadRef === null
+      ? undefined
+      : resolveSidebarActivePath(routeThreadRef.threadId, routeThreadRef.environmentId, threads);
+  // Led by the open thread, so moving between two sessions under one row expands it again.
+  const routeNestExpansion =
+    routeThreadKey === null || routeRowThreadKey === null || routeActivePath === undefined
+      ? ""
+      : [
+          routeThreadKey,
+          ...resolveSidebarRouteNestExpansion(routeRowThreadKey, routeActivePath, threads),
+        ].join("\n");
+  const setThreadNestExpanded = useUiStateStore((store) => store.setThreadNestExpanded);
+  // A thread opened from a link or the palette can sit under collapsed rows. Like any toggle
+  // the expansion is persisted, so the user can collapse the row again while the thread is open.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes the rows a route change expands to the persisted sidebar state
+  useLayoutEffect(() => {
+    for (const key of routeNestExpansion.split("\n").slice(1)) setThreadNestExpanded(key, true);
+  }, [routeNestExpansion, setThreadNestExpanded]);
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
 
   // History, the palette and links can open a thread the scope hides or the list
@@ -1995,9 +2017,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     dragState === null && sidebarListItems.length + visibleDraftSessionCount > 0;
   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
-  const shelfExpansionKey = [workingShelfExpanded, snoozedShelfExpanded, settledShelfExpanded].join(
-    ":",
-  );
+  const threadNestExpandedByKey = useUiStateStore((store) => store.threadNestExpandedByKey);
+  // Nested sessions open in place like a shelf, and move the rows below without a list change.
+  const shelfExpansionKey = [
+    workingShelfExpanded,
+    snoozedShelfExpanded,
+    settledShelfExpanded,
+    resolveSidebarNestedLayoutKey(threads, threadNestExpandedByKey),
+  ].join(":");
   const previousShelfExpansionKeyRef = useRef(shelfExpansionKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records moved rows and updates list motion after each layout-affecting commit
   useLayoutEffect(() => {
@@ -3337,6 +3364,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               routeRowThreadKey === threadKey ? revealActiveRow : undefined
                             }
                             isRouteThread={routeThreadKey === threadKey}
+                            activePath={
+                              routeRowThreadKey === threadKey ? routeActivePath : undefined
+                            }
                             openPullRequestsInRightPanel={routeThreadRef !== null}
                             jumpLabel={
                               showJumpHints ? (jumpLabelByKey.get(threadKey) ?? null) : null

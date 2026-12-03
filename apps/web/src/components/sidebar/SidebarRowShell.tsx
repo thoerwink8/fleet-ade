@@ -98,6 +98,7 @@ export function SidebarRowShell({
   meta,
   actions,
   endSuffix,
+  nested,
 }: {
   liRef?: Ref<HTMLLIElement> | undefined;
   liClassName?: string | undefined;
@@ -129,6 +130,8 @@ export function SidebarRowShell({
   meta?: ReactNode | undefined;
   actions?: ReactNode | undefined;
   endSuffix?: ReactNode | undefined;
+  /** Rows listed under this one. They sit in its list item, so the pair moves as one. */
+  nested?: ReactNode | undefined;
 }) {
   return (
     <li
@@ -197,6 +200,7 @@ export function SidebarRowShell({
           {detailsOpen ? details : null}
         </TooltipPopup>
       </Tooltip>
+      {nested}
     </li>
   );
 }

@@ -8,9 +8,11 @@ import type {
 } from "@t3tools/contracts";
 import {
   isListedThreadLineage,
+  isNestedSessionThread,
   isProviderNativeSubagentThread,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
 
@@ -32,6 +34,10 @@ const EMPTY_SCOPED_THREAD_REFS: ReadonlyArray<ScopedThreadRef> = Object.freeze([
 const EMPTY_THREAD_INDEX: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> = new Map();
 const EMPTY_SUBAGENT_REQUESTS: ReadonlyMap<ThreadId, never> = new Map<ThreadId, never>();
 const EMPTY_SIDE_CHATS_BY_PARENT: ReadonlyMap<
+  ThreadId,
+  ReadonlyArray<OrchestrationV2ThreadShell>
+> = new Map();
+const EMPTY_NESTED_SESSIONS_BY_PARENT: ReadonlyMap<
   ThreadId,
   ReadonlyArray<OrchestrationV2ThreadShell>
 > = new Map();
@@ -281,6 +287,25 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-side-chats-by-parent:${environmentId}`)),
   );
 
+  // Delegated tasks by parent, for the list rows that nest them. Without any it stays the
+  // same empty map, so those rows do no work.
+  const environmentNestedSessionsByParentAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      let byParent: Map<ThreadId, OrchestrationV2ThreadShell[]> | undefined;
+      for (const thread of get(environmentThreadsAtom(environmentId))) {
+        const parentId = thread.lineage.parentThreadId;
+        if (parentId === null || thread.archivedAt !== null || !isNestedSessionThread(thread)) {
+          continue;
+        }
+        byParent ??= new Map();
+        const siblings = byParent.get(parentId);
+        if (siblings) siblings.push(thread);
+        else byParent.set(parentId, [thread]);
+      }
+      return byParent ?? EMPTY_NESTED_SESSIONS_BY_PARENT;
+    }).pipe(Atom.withLabel(`environment-nested-sessions-by-parent:${environmentId}`)),
+  );
+
   // What an environment's own subagents ask. Kept apart from the tasks other
   // environments run for it, so two environments delegating to each other
   // never read each other's totals.
@@ -511,6 +536,37 @@ export function createEnvironmentThreadShellAtoms(input: {
       previous = next;
       return next;
     }).pipe(Atom.withLabel(`environment-child-thread-inputs:${key}`));
+  });
+
+  // A parent's delegated tasks, newest first like the lists they sit in; creation order holds
+  // still while they work. A row reads only which they are, so other shell updates keep the array.
+  const nestedSessionRefsAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    let previous = EMPTY_SCOPED_THREAD_REFS;
+    return Atom.make((get): ReadonlyArray<ScopedThreadRef> => {
+      const sessions = get(environmentNestedSessionsByParentAtom(ref.environmentId)).get(
+        ref.threadId,
+      );
+      if (sessions === undefined) {
+        previous = EMPTY_SCOPED_THREAD_REFS;
+        return previous;
+      }
+      const next = [...sessions]
+        .sort(
+          (left, right) =>
+            DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt) ||
+            left.id.localeCompare(right.id),
+        )
+        .map((thread) => ({ environmentId: ref.environmentId, threadId: thread.id }));
+      if (
+        previous.length === next.length &&
+        previous.every((child, index) => child.threadId === next[index]?.threadId)
+      ) {
+        return previous;
+      }
+      previous = next;
+      return next;
+    }).pipe(Atom.withLabel(`environment-nested-session-refs:${key}`));
   });
 
   // A parent's side chats. Rows read only ids, titles and whether one needs the user, so
@@ -749,5 +805,6 @@ export function createEnvironmentThreadShellAtoms(input: {
     quietThreadShellAtom: (ref: ScopedThreadRef) => quietThreadShellAtomFamily(threadKey(ref)),
     childThreadInputsAtom: (ref: ScopedThreadRef) => childThreadInputsAtomFamily(threadKey(ref)),
     sideChatsAtom: (ref: ScopedThreadRef) => sideChatsAtomFamily(threadKey(ref)),
+    nestedSessionRefsAtom: (ref: ScopedThreadRef) => nestedSessionRefsAtomFamily(threadKey(ref)),
   };
 }

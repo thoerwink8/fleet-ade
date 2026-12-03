@@ -169,6 +169,11 @@ export function useQuietThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(environmentThreadShells.quietThreadShellsAtom);
 }
 
+/** The delegated tasks a list row nests under this thread, newest first. */
+export function useNestedSessionRefs(ref: ScopedThreadRef): ReadonlyArray<ScopedThreadRef> {
+  return useAtomValue(environmentThreadShells.nestedSessionRefsAtom(ref));
+}
+
 export function useChildThreadInputs(ref: ScopedThreadRef | null) {
   return useAtomValue(
     ref === null ? EMPTY_THREAD_SHELLS_ATOM : environmentThreadShells.childThreadInputsAtom(ref),

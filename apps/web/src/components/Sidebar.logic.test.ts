@@ -12,6 +12,9 @@ import {
   getFallbackThreadIdAfterDelete,
   attentionDismissVisitedAt,
   hasUnseenCompletion,
+  resolveSidebarActivePath,
+  resolveSidebarNestedLayoutKey,
+  resolveSidebarRouteNestExpansion,
   resolveSidebarRowThreadId,
   orderItemsByPreferredIds,
   pinOrderKeyBetween,
@@ -220,6 +223,75 @@ describe("sidebar thread lineage helpers", () => {
     const loopA = subagentOf("thread-loop-a", ThreadId.make("thread-loop-b"));
     const loopB = subagentOf("thread-loop-b", loopA.id);
     expect(resolveSidebarRowThreadId(loopA.id, environmentId, [loopA, loopB])).toBe(loopA.id);
+
+    const key = (thread: { id: ThreadId }) =>
+      scopedThreadKey(scopeThreadRef(environmentId, thread.id));
+    expect(resolveSidebarActivePath(root.id, environmentId, threads)).toEqual([]);
+    expect(resolveSidebarActivePath(grandchild.id, environmentId, threads)).toEqual([
+      key(child),
+      key(grandchild),
+    ]);
+    expect(resolveSidebarActivePath(forkChild.id, environmentId, threads)).toEqual([
+      key(forkChild),
+    ]);
+    expect(resolveSidebarActivePath(orphan.id, environmentId, threads)).toEqual([]);
+    expect(resolveSidebarActivePath(loopA.id, environmentId, [loopA, loopB])).toEqual([]);
+  });
+
+  it("expands and measures only the rows that nest sessions of their own", () => {
+    const environmentId = EnvironmentId.make("environment-nest");
+    const key = (thread: { id: ThreadId }) =>
+      scopedThreadKey(scopeThreadRef(environmentId, thread.id));
+    const under = (
+      id: string,
+      parentId: ThreadId,
+      overrides: { provider?: boolean; archivedAt?: string } = {},
+    ) => {
+      const thread = makeThreadFixture({
+        id: ThreadId.make(id),
+        environmentId,
+        archivedAt: overrides.archivedAt ?? null,
+        lineage: {
+          rootThreadId: parentId,
+          parentThreadId: parentId,
+          relationshipToParent: "subagent",
+        },
+      });
+      return overrides.provider === true
+        ? { ...thread, source: { ...thread.source, creationSource: "provider" as const } }
+        : thread;
+    };
+    const root = makeThreadFixture({ id: ThreadId.make("thread-root"), environmentId });
+    const task = under("thread-task", root.id);
+    const taskOfTask = under("thread-task-of-task", task.id);
+    const providerSubagent = under("thread-provider", root.id, { provider: true });
+    const taskOfProvider = under("thread-task-of-provider", providerSubagent.id);
+    const archivedTask = under("thread-archived", root.id, {
+      archivedAt: "2026-03-09T10:00:00.000Z",
+    });
+    const threads = [root, task, taskOfTask, providerSubagent, taskOfProvider, archivedTask];
+
+    expect(
+      resolveSidebarRouteNestExpansion(key(root), [key(task), key(taskOfTask)], threads),
+    ).toEqual([key(root), key(task)]);
+    // A provider's own subagent has no row, so its parent stands in and nothing expands.
+    expect(
+      resolveSidebarRouteNestExpansion(
+        key(root),
+        [key(providerSubagent), key(taskOfProvider)],
+        threads,
+      ),
+    ).toEqual([]);
+    expect(resolveSidebarRouteNestExpansion(key(root), [], threads)).toEqual([]);
+
+    expect(resolveSidebarNestedLayoutKey(threads, {})).toBe("");
+    expect(resolveSidebarNestedLayoutKey(threads, { [key(root)]: true })).toBe(`${key(root)}:1`);
+    expect(
+      resolveSidebarNestedLayoutKey([...threads, under("thread-task-2", root.id)], {
+        [key(root)]: true,
+        [key(task)]: true,
+      }),
+    ).toBe([`${key(root)}:2`, `${key(task)}:1`].toSorted().join("|"));
   });
 });
 
@@ -2411,6 +2483,19 @@ describe("resolveSidebarThreadState status × section consistency", () => {
     expect(rowPresentation.heldLabel).toBe(resolved.heldLabel);
     expect(rowPresentation.attentionDetail).toBe(resolved.attentionDetail);
     expect(rowPresentation.isUnread).toBe(resolved.isUnread);
+
+    // Under its parent the same thread reports to that parent, so it never asks to be read.
+    const nested = resolveSidebarRowPresentation({
+      section: "active",
+      thread: row.thread,
+      attention: null,
+      lastVisitedAt: row.thread.lastVisitedAt ?? undefined,
+      isRoute: false,
+      isWoke: false,
+      nested: true,
+    });
+    expect(nested.isUnread).toBe(false);
+    expect(nested.rowMark?.label).not.toBe("有新结果");
   });
 });
 

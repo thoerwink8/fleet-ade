@@ -755,6 +755,20 @@ export function isProviderNativeSubagentThread(
   return thread.lineage.relationshipToParent === "subagent" && thread.creationSource === "provider";
 }
 
+/**
+ * A delegated task is a session of its own, so thread lists nest it under its parent. A
+ * provider's own subagents and side chats stay inside the parent's conversation.
+ */
+export function isNestedSessionThread(
+  thread: Pick<OrchestrationV2AppThread, "lineage" | "creationSource">,
+): boolean {
+  return (
+    thread.lineage.relationshipToParent === "subagent" &&
+    thread.lineage.sideChat !== true &&
+    thread.creationSource !== "provider"
+  );
+}
+
 export const IDLE_COMPACTION_TEXT = "/compact";
 
 interface CompactionMessageFields {

@@ -36,6 +36,7 @@ import {
   AlarmClockOffIcon,
   ArrowRightLeftIcon,
   CheckIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   ClockIcon,
@@ -99,7 +100,7 @@ import {
   ThreadSearchPullRequestNumber,
 } from "../ThreadStatusIndicators";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
-import { useThreadShell } from "../../state/entities";
+import { useNestedSessionRefs, useThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
@@ -666,6 +667,8 @@ type SidebarThreadRowProps = {
   // Unlike isActive, never true for the ancestor standing in for an open
   // subagent: drafts and PR clicks care about which composer is on screen.
   isRouteThread: boolean;
+  // The thread keys below this row down to the open thread. Set on the active row only.
+  activePath?: readonly string[] | undefined;
   openPullRequestsInRightPanel: boolean;
   jumpLabel: string | null;
   currentEnvironmentId: string | null;
@@ -744,6 +747,247 @@ function ThreadRenameInput(props: {
   );
 }
 
+function useNestedSessions(
+  threadRef: ScopedThreadRef,
+  threadKey: string,
+  activePath: readonly string[] | undefined,
+) {
+  const refs = useNestedSessionRefs(threadRef);
+  const stored = useUiStateStore((state) => state.threadNestExpandedByKey[threadKey] === true);
+  const expanded = stored && refs.length > 0;
+  const next = activePath?.[0];
+  // The open thread's row is the deepest one showing on its path, so a collapsed row stands in.
+  const activeKey =
+    expanded && next !== undefined && refs.some((ref) => scopedThreadKey(ref) === next)
+      ? next
+      : null;
+  return { refs, expanded, activeKey };
+}
+
+function NestedSessionsToggle(props: { threadKey: string; count: number; expanded: boolean }) {
+  const label = `${props.expanded ? "收起" : "展开"} ${props.count} 个子会话`;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-expanded={props.expanded}
+            aria-label={label}
+            className="fa-icon-btn ade-trow-nest-toggle ade-touch-target"
+            onClick={(event) => {
+              event.stopPropagation();
+              useUiStateStore.getState().setThreadNestExpanded(props.threadKey, !props.expanded);
+            }}
+            onDoubleClick={(event) => event.stopPropagation()}
+          />
+        }
+      >
+        <ChevronRightIcon aria-hidden className={cn("size-3", props.expanded && "rotate-90")} />
+        {props.count}
+      </TooltipTrigger>
+      <TooltipPopup side="top">{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+type NestedSessionContext = Pick<
+  SidebarThreadRowProps,
+  | "environmentLabel"
+  | "environmentMachine"
+  | "scratchMachineLabel"
+  | "project"
+  | "projectDisplayName"
+  | "providerEntryByInstanceId"
+  | "onThreadActivate"
+  | "onFileDropThreads"
+>;
+
+function NestedSessionRows(
+  props: NestedSessionContext & {
+    parentKey: string;
+    refs: ReadonlyArray<ScopedThreadRef>;
+    activeKey: string | null;
+    activePath: readonly string[] | undefined;
+  },
+): ReactNode {
+  const { parentKey, refs, activeKey, activePath, ...context } = props;
+  return (
+    // The parent's list item is the drag handle; a press on a nested row is not a drag of it.
+    <ul
+      role="presentation"
+      className="ade-trow-nest"
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      {refs.map((ref) => {
+        const key = scopedThreadKey(ref);
+        return (
+          <SidebarNestedThreadRow
+            key={key}
+            {...context}
+            threadRef={ref}
+            parentKey={parentKey}
+            activePath={key === activeKey ? activePath?.slice(1) : undefined}
+          />
+        );
+      })}
+    </ul>
+  );
+}
+
+// Stable, so React calls it only as a nested row becomes the open thread's row.
+const revealNestedRow = (row: HTMLElement | null) => {
+  if (row !== null && !row.matches(":hover")) row.scrollIntoView({ block: "nearest" });
+};
+
+// A nested row sits inside its parent's list item, which would handle the same event again.
+function unbubbled<E>(handler: (event: E) => void) {
+  return (event: E & { stopPropagation: () => void }) => {
+    event.stopPropagation();
+    handler(event);
+  };
+}
+
+/** A session listed under its parent's row: it opens, shows its state, and nests its own. */
+const SidebarNestedThreadRow = memo(function SidebarNestedThreadRow(
+  props: NestedSessionContext & {
+    threadRef: ScopedThreadRef;
+    parentKey: string;
+    // The thread keys below this row down to the open thread; undefined when it is elsewhere.
+    activePath: readonly string[] | undefined;
+  },
+) {
+  const { threadRef, activePath, onThreadActivate, onFileDropThreads } = props;
+  const threadKey = scopedThreadKey(threadRef);
+  const thread = useThreadShell(threadRef);
+  const nest = useNestedSessions(threadRef, threadKey, activePath);
+  const isActive = activePath !== undefined && nest.activeKey === null;
+  const hasUnsentDraft = useThreadHasUnsentDraft(threadRef) && activePath?.length !== 0;
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [isFileDragOver, setIsFileDragOver] = useState(false);
+  if (thread === null) return null;
+
+  const presentation = resolveSidebarRowPresentation({
+    section: "active",
+    thread,
+    attention: null,
+    lastVisitedAt: undefined,
+    isRoute: isActive,
+    isWoke: false,
+    nested: true,
+  });
+  const { rowMark } = presentation;
+  const displayTitle = formatSidebarRowDisplayTitle(thread.title, null);
+  const accessibility = resolveSidebarRowAccessibility({
+    title: displayTitle,
+    statusLabel: presentation.statusLabel,
+    projectDisplayName: null,
+    isActive,
+  });
+  const project = props.project?.id === thread.projectId ? props.project : null;
+  const fileDropHandlers = onFileDropThreads
+    ? makeWorkspaceFileDropHandlers({
+        setDragActive: (active) => setFileDragActive(setIsFileDragOver, active),
+        addFiles: (files) => {
+          onFileDropThreads(threadRef, files);
+        },
+        addFolders: () => {},
+      })
+    : null;
+  return (
+    <SidebarRowShell
+      liProps={
+        fileDropHandlers
+          ? {
+              onDragEnter: unbubbled(fileDropHandlers.onDragEnter),
+              onDragOver: unbubbled(fileDropHandlers.onDragOver),
+              onDragLeave: unbubbled(fileDropHandlers.onDragLeave),
+              onDrop: unbubbled(fileDropHandlers.onDrop),
+            }
+          : undefined
+      }
+      rowRef={isActive ? revealNestedRow : undefined}
+      rowKey={threadKey}
+      navigationParent={props.parentKey}
+      testId="sidebar-row-nested"
+      ariaLabel={accessibility.label}
+      ariaCurrent={accessibility.current}
+      selected={isActive}
+      rowClassName={isFileDragOver ? "ade-trow--file" : undefined}
+      onClick={() => onThreadActivate(threadRef)}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        onThreadActivate(threadRef);
+      }}
+      detailsOpen={detailsOpen}
+      onDetailsOpenChange={setDetailsOpen}
+      detailsLabel="会话详情"
+      details={
+        <SidebarThreadDetails
+          thread={thread}
+          displayTitle={displayTitle}
+          project={project}
+          projectDisplayName={project === null ? null : props.projectDisplayName}
+          environmentLabel={props.environmentLabel}
+          environmentMachine={props.environmentMachine}
+          providerEntryByInstanceId={props.providerEntryByInstanceId}
+          workspaceRoot={project?.workspaceRoot ?? null}
+          status={presentation.status}
+          hoverDot={presentation.hoverDot}
+          attentionReason={null}
+          pinned={false}
+          hasUnsentDraft={hasUnsentDraft}
+          scratchMachineLabel={project === null ? null : props.scratchMachineLabel}
+          onThreadActivate={onThreadActivate}
+        />
+      }
+      lead={
+        rowMark ? (
+          <span className={cn("fa-dot", rowMark.dot)} role="img" aria-label={rowMark.label} />
+        ) : null
+      }
+      body={
+        <div className="t" dir={textDirection(displayTitle)} aria-hidden>
+          {displayTitle}
+        </div>
+      }
+      endPrefix={
+        nest.refs.length > 0 ? (
+          <span className="pr">
+            <NestedSessionsToggle
+              threadKey={threadKey}
+              count={nest.refs.length}
+              expanded={nest.expanded}
+            />
+          </span>
+        ) : null
+      }
+      meta={<SidebarRelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />}
+      nested={
+        nest.expanded ? (
+          <NestedSessionRows
+            parentKey={threadKey}
+            refs={nest.refs}
+            activeKey={nest.activeKey}
+            activePath={activePath}
+            environmentLabel={props.environmentLabel}
+            environmentMachine={props.environmentMachine}
+            scratchMachineLabel={props.scratchMachineLabel}
+            project={props.project}
+            projectDisplayName={props.projectDisplayName}
+            providerEntryByInstanceId={props.providerEntryByInstanceId}
+            onThreadActivate={onThreadActivate}
+            onFileDropThreads={onFileDropThreads}
+          />
+        ) : null
+      }
+    />
+  );
+});
+
 const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowProps) {
   const {
     isRenaming,
@@ -771,7 +1015,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
-  const { leaseLiveStatus, rowRef: leaseRowRef } = useSidebarRowSubscriptionLease(props.isActive);
+  const nest = useNestedSessions(threadRef, threadKey, props.activePath);
+  const isActive = props.isActive && nest.activeKey === null;
+  const { leaseLiveStatus, rowRef: leaseRowRef } = useSidebarRowSubscriptionLease(isActive);
   const { revealRef } = props;
   const rowRef = (row: HTMLElement | null) => {
     const stopReveal = row === null ? undefined : revealRef?.(row, threadKey);
@@ -821,7 +1067,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     thread,
     attention: props.attention ?? null,
     lastVisitedAt,
-    isRoute: props.isActive,
+    isRoute: isActive,
     isWoke,
   });
   const { status, isUnread, rowMark, hoverDot } = presentation;
@@ -994,12 +1240,12 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     ) : null;
 
   const isCommander = thread.commander === true;
-  const selected = props.isActive || isSelected || props.sweepAction !== null;
+  const selected = isActive || isSelected || props.sweepAction !== null;
   const accessibility = resolveSidebarRowAccessibility({
     title: displayTitle,
     statusLabel: presentation.statusLabel,
     projectDisplayName: props.projectDisplayName,
-    isActive: props.isActive,
+    isActive,
     isCommander,
   });
   const showPin =
@@ -1122,7 +1368,20 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       }
       endClassName={jumpHintLabel ? JUMP_HINT_SLOT_CLASS_NAME : undefined}
       endOverride={sortable?.isDragging || props.sweepAction !== null ? dragDestination : null}
-      endPrefix={prBadge ? <span className="pr">{prBadge}</span> : null}
+      endPrefix={
+        prBadge || nest.refs.length > 0 ? (
+          <span className="pr ade-touch-row ade-touch-row--gap-2 gap-2">
+            {prBadge}
+            {nest.refs.length > 0 ? (
+              <NestedSessionsToggle
+                threadKey={threadKey}
+                count={nest.refs.length}
+                expanded={nest.expanded}
+              />
+            ) : null}
+          </span>
+        ) : null
+      }
       meta={
         variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
           <>
@@ -1207,6 +1466,24 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         </>
       }
       endSuffix={jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
+      nested={
+        nest.expanded ? (
+          <NestedSessionRows
+            parentKey={threadKey}
+            refs={nest.refs}
+            activeKey={nest.activeKey}
+            activePath={props.activePath}
+            environmentLabel={props.environmentLabel}
+            environmentMachine={props.environmentMachine}
+            scratchMachineLabel={props.scratchMachineLabel}
+            project={props.project}
+            projectDisplayName={props.projectDisplayName}
+            providerEntryByInstanceId={props.providerEntryByInstanceId}
+            onThreadActivate={onThreadActivate}
+            onFileDropThreads={onFileDropThreads}
+          />
+        ) : null
+      }
     />
   );
 });

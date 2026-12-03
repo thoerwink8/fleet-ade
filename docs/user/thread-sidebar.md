@@ -247,6 +247,8 @@ snooze limit stops by default. Providers without a reset time offer manual
 retry and the normal snooze choices.
 
 Use **Agents** to follow work delegated to subagents.
+A thread that delegated tasks shows how many in the sidebar. Select the count to list
+them under the thread, then select one to open it.
 Stop on a thread also stops the subagents it delegated to.
 Before archiving the parent, wait for its delegated tasks to finish or cancel them.
 
