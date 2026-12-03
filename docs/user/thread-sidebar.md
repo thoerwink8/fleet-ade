@@ -258,6 +258,11 @@ and stopping the thread above leaves them running. When one waits for an approva
 or an answer, the thread above shows it. Archiving the thread above moves them
 back into the list.
 
+An agent can ask to hear back from a thread it starts. When work it sent there
+finishes or fails, its thread gets a notice with the result and a button that
+opens the thread, and the agent picks it up. Work you send to that thread
+yourself, or stop, doesn't report back.
+
 Subagent threads started by the agent can't take messages; message the parent
 thread instead. When such a subagent needs an approval or an answer, the parent
 thread asks for it.

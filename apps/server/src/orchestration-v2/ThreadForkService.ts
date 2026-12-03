@@ -118,6 +118,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       const {
         delegatedFrom: _delegatedFrom,
         creatorThreadId: _creatorThreadId,
+        reportsToCreator: _reportsToCreator,
         rotatedTo: _rotatedTo,
         ...inherited
       } = input.sourceProjection.thread;

@@ -3113,6 +3113,7 @@ const make = Effect.gen(function* () {
                     ? {}
                     : { linkOrigin: parent.thread.linkOrigin }),
                   creatorThreadId: scope.thread.threadId,
+                  ...(request.reportBack === true ? { reportsToCreator: true } : {}),
                 })
                 .pipe(
                   Effect.mapError((error) =>

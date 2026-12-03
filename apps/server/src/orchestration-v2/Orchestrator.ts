@@ -92,6 +92,7 @@ import { resolveDispatchAssignment, resolveProjectSettings } from "@t3tools/shar
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
+import { gatheredThreadReports } from "./threadReport.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import {
   backgroundWorkHoldsCompletion,
@@ -2558,6 +2559,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection = yield* readCommandProjection(threadId);
         storedQueuedRun = projection.runs.find((run) => run.id === runId);
       }
+      // Reports waiting behind this one are told in it, so their creator runs once for all.
+      const gathered =
+        storedQueuedRun === undefined
+          ? undefined
+          : gatheredThreadReports(projection, storedQueuedRun);
+      if (storedQueuedRun !== undefined && gathered !== undefined) {
+        const now = yield* DateTime.now;
+        yield* writeSystemEvents([
+          ...gathered.absorbed.flatMap((run) => queuedRunCancellationEvents(projection, run, now)),
+          {
+            type: "message.updated",
+            threadId,
+            runId: storedQueuedRun.id,
+            ...(storedQueuedRun.rootNodeId === null ? {} : { nodeId: storedQueuedRun.rootNodeId }),
+            providerInstanceId: storedQueuedRun.providerInstanceId,
+            occurredAt: now,
+            payload: { ...gathered.message, updatedAt: now },
+          },
+        ]);
+        const runId = storedQueuedRun.id;
+        projection = yield* readCommandProjection(threadId);
+        storedQueuedRun = projection.runs.find((run) => run.id === runId);
+      }
       if (storedQueuedRun === undefined) {
         return;
       }
@@ -3889,7 +3913,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { delegatedFrom: command.delegatedFrom }),
       ...(command.creatorThreadId === undefined
         ? {}
-        : { creatorThreadId: command.creatorThreadId }),
+        : {
+            creatorThreadId: command.creatorThreadId,
+            ...(command.reportsToCreator === true ? { reportsToCreator: true } : {}),
+          }),
       lineage: {
         parentThreadId: null,
         relationshipToParent: null,
