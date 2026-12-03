@@ -127,7 +127,7 @@ straight through; it does not translate between protocols, so an endpoint that o
 speaks the OpenAI API will not work.
 
 In **Settings → Agents**, add a Claude agent and choose **Through a compatible
-endpoint**. Enter the address, usually without a trailing `/v1`, and the key. Use
+endpoint**. Enter the address, usually without a trailing `/v1`, and the key, which is required. Use
 **Test** before you save. For a remote computer, select it first and set the
 endpoint up there: each computer keeps its own.
 
@@ -144,7 +144,9 @@ The model picker still lists Claude's built-in models. Add the model names your
 endpoint serves under the agent's **Models**, and map the Claude aliases with
 `ANTHROPIC_DEFAULT_*_MODEL` in **Environment variables** if you want them to
 resolve to those names. **Test** does not check that a model exists. A thread
-started through one endpoint cannot be resumed through another.
+started through one endpoint cannot be resumed through another: after you add, change, or
+remove the endpoint on an existing Claude agent, its older threads open a new session
+with a handover on their next message.
 
 ## OpenRouter
 

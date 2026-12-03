@@ -24,7 +24,7 @@ export interface RelayFormDraft {
 }
 
 export interface RelayFormError {
-  readonly field: "address" | "header";
+  readonly field: "address" | "header" | "apiKey";
   readonly error: string;
 }
 
@@ -101,6 +101,8 @@ export function relayFromDraft(
   }
   // Claude Code takes an address and a key only; the headers list is not part of its form.
   if (protocol === "anthropic") {
+    // Without a key Claude Code would use whatever official login the computer has.
+    if (apiKey === undefined) return { ok: false, field: "apiKey", error: "请输入密钥。" };
     const decodedClaude = decodeClaudeRelay({
       baseUrl,
       ...(apiKey === undefined ? {} : { apiKey }),

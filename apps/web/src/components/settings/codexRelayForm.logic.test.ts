@@ -114,10 +114,30 @@ describe("relayFromDraft", () => {
       ok: true,
       relay: { baseUrl: "https://relay.example.com", apiKey: "sk-typed" },
     });
-    expect(relayFromDraft(draft({ baseUrl: "" }), "anthropic")).toMatchObject({
+    expect(relayFromDraft(draft({ baseUrl: "", apiKey: "sk-typed" }), "anthropic")).toMatchObject({
       ok: false,
       field: "address",
     });
+  });
+
+  it.each([undefined, "", "   "])(
+    "does not let a Claude relay be saved or tested with the key %j",
+    (apiKey) => {
+      expect(
+        relayFromDraft(draft({ baseUrl: "https://relay.example.com", apiKey }), "anthropic"),
+      ).toMatchObject({ ok: false, field: "apiKey" });
+      // Codex's local proxies may need none.
+      expect(relayFromDraft(draft({ apiKey }))).toMatchObject({ ok: true });
+    },
+  );
+
+  it("keeps a saved Claude key's placeholder", () => {
+    expect(
+      relayFromDraft(
+        draft({ baseUrl: "https://relay.example.com", apiKey: SETTINGS_SECRET_PLACEHOLDER }),
+        "anthropic",
+      ),
+    ).toMatchObject({ ok: true });
   });
 });
 

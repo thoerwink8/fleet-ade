@@ -49,12 +49,12 @@ export const make = Effect.gen(function* () {
     // A client holds only the placeholder for a saved key; with nothing saved behind it, the
     // placeholder must never be sent as a literal.
     const apiKey = input.relay.apiKey === SECRET_REDACTED ? saved?.apiKey : input.relay.apiKey;
-    if (apiKey === undefined && input.relay.apiKey === SECRET_REDACTED) {
+    if (apiKey === undefined) {
       return yield* new CodexRelayTestError({
         detail: "There is no saved key to test with. Enter it again.",
       });
     }
-    const relay = { baseUrl: input.relay.baseUrl, ...(apiKey === undefined ? {} : { apiKey }) };
+    const relay = { baseUrl: input.relay.baseUrl, apiKey };
     const detail = relayKeySourceError(relay);
     if (detail !== undefined) return yield* new CodexRelayTestError({ detail });
     return yield* checkClaudeRelay(relay).pipe(Effect.provideService(HttpClient.HttpClient, http));

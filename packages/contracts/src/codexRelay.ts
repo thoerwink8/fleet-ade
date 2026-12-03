@@ -184,12 +184,16 @@ export class CodexRelayTestError extends Schema.TaggedError<CodexRelayTestError>
 
 /**
  * What Claude Code takes from a relay: an address and one bearer token, both only in the child's
- * environment. It has no extra headers: a header value would have to ride in `ANTHROPIC_CUSTOM_HEADERS`,
+ * environment. The token is required: Claude Code would otherwise fall back to an official login. It has no extra headers: a header value would have to ride in `ANTHROPIC_CUSTOM_HEADERS`,
  * a variable Claude Code's subprocess scrub does not recognize as a credential.
  */
 export const ClaudeRelay = Schema.Struct({
   baseUrl: CodexRelay.fields.baseUrl,
-  apiKey: CodexRelay.fields.apiKey,
+  apiKey: SettingsSecretValue.check(
+    Schema.makeFilter((value) => typeof value !== "string" || value !== "", {
+      expected: "a non-empty key",
+    }),
+  ),
 });
 export type ClaudeRelay = typeof ClaudeRelay.Type;
 

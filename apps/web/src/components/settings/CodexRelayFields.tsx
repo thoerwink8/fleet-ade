@@ -309,7 +309,18 @@ export function CodexRelayFields({
       />
       <SettingsRow
         title="密钥"
-        description="可留空，本机代理通常不需要。保存在这台电脑上，不会再显示。"
+        description={
+          protocol === "anthropic"
+            ? "必填。保存在这台电脑上，不会再显示。"
+            : "可留空，本机代理通常不需要。保存在这台电脑上，不会再显示。"
+        }
+        status={
+          formError?.field === "apiKey" ? (
+            <span role="alert" className="text-destructive">
+              {formError.error}
+            </span>
+          ) : undefined
+        }
         control={
           <div className="contents" onPaste={fillFromPaste}>
             <SecretSettingsControl

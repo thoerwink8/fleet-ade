@@ -113,7 +113,7 @@ it.effect("refuses a placeholder when the saved instance has no key", () =>
         })
         .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
     );
-    expect(failure.detail).toContain("no saved key");
+    expect(failure.detail).toContain("Enter the key");
     expect(upstream).not.toHaveBeenCalled();
   }).pipe(Effect.provide(layer)),
 );
