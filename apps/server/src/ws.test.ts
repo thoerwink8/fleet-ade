@@ -143,6 +143,10 @@ import * as CodexConfigImport from "./provider/CodexConfigImport.ts";
 import * as ServerConfigModule from "./config.ts";
 import * as Keybindings from "./keybindings.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
+import {
+  WORKSPACE_SNAPSHOT_FORMAT_VERSION,
+  workspaceSnapshotDigest,
+} from "@t3tools/shared/workspaceSnapshotDigest";
 import * as ServerSettings from "./serverSettings.ts";
 
 import * as EventStore from "./orchestration-v2/EventStore.ts";
@@ -1713,6 +1717,344 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     assert.lengthOf(loaded.providers[0]?.workspaceSnapshots ?? [], 1);
     yield* server.write(0, { _tag: "Interrupt", requestId: lightRequest, interruptors: [] });
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
+const jsonRpcResultBytes = (id: string, value: unknown) =>
+  new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id, result: value })).byteLength;
+
+const medianEncodedBytes = (id: string, value: unknown) => {
+  const samples = [0, 1, 2].map(() => jsonRpcResultBytes(id, value));
+  samples.sort((left, right) => left - right);
+  return samples[1] ?? 0;
+};
+
+const openSnapshotRefresh = (readProviders: () => ReadonlyArray<ServerProvider>) =>
+  Effect.gen(function* () {
+    const responses = yield* Queue.unbounded<unknown>();
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({
+        resolveAvailableEditors: () => Effect.succeed([]),
+        resolveFileManagerRevealKind: () => Effect.undefined,
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.sync(readProviders),
+        refresh: () => Effect.sync(readProviders),
+        refreshWorkspaceSnapshot: () => Effect.sync(readProviders),
+      }),
+      Layer.mock(ProjectService.ProjectService)({
+        workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
+      }),
+      Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        listInstances: Effect.succeed([]),
+        getInstance: () => Effect.succeed({ instanceId } as never),
+      }),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({
+        current: Effect.succeed([]),
+        streamChanges: Stream.make([]),
+        refresh: Effect.void,
+      }),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
+        resolveTargets: () => Effect.succeed([]),
+      }),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({
+        resolve: () => Effect.succeed([]),
+        resolveAvailable: () => Effect.succeed([]),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        scratchRoot: Effect.succeedNone,
+        namedProjectsRoot: process.cwd(),
+      }),
+      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getDescriptor: Effect.succeed({
+          environmentId: EnvironmentId.make("snapshot-digest"),
+          label: "Snapshot digest",
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: "0.0.0",
+          capabilities: { repositoryIdentity: false },
+        }),
+      }),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+        getDescriptor: () =>
+          Effect.succeed({
+            policy: "loopback-browser",
+            bootstrapMethods: [],
+            sessionMethods: ["browser-session-cookie"],
+            sessionCookieName: "snapshot-digest",
+          }),
+      }),
+    );
+    const server = yield* RpcServer.makeNoSerialization(
+      RpcGroup.make(WsServerRefreshProvidersRpc),
+      {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Exit" && response.exit._tag === "Success"
+            ? Queue.offer(responses, response.exit.value)
+            : Effect.void,
+      },
+    ).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("snapshot-digest"),
+            subject: "snapshot-digest",
+            method: "browser-session-cookie",
+            scopes: [],
+          },
+          { secretReferences: true },
+        ).pipe(Layer.provide(services), Layer.provide(Layer.fresh(layerConfigSources))),
+      ),
+    );
+    const request = (name: string, payload: { readonly [key: string]: unknown }) =>
+      Effect.gen(function* () {
+        const id = RpcMessage.RequestId(name);
+        yield* server.write(0, {
+          _tag: "Request",
+          id,
+          tag: WS_METHODS.serverRefreshProviders,
+          payload,
+          headers: Headers.empty,
+        });
+        const value = (yield* Queue.take(responses)) as {
+          readonly providers: ReadonlyArray<ServerProvider>;
+        };
+        return { id: String(id), value };
+      });
+    return { instanceId, request };
+  });
+
+const claudeSnapshotProvider = (
+  snapshots: NonNullable<ServerProvider["workspaceSnapshots"]>,
+): ServerProvider => ({
+  instanceId: ProviderInstanceId.make("claudeAgent"),
+  driver: ProviderDriverKind.make("claudeAgent"),
+  enabled: true,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-10-25T00:00:00.000Z",
+  models: [],
+  slashCommands: [{ name: "machine-command", description: "A machine command" }],
+  skills: [
+    {
+      name: "machine-skill",
+      description: "Machine skill",
+      path: "/home/user/.claude/skills/machine-skill/SKILL.md",
+      enabled: true,
+      scope: "user",
+    },
+  ],
+  workspaceSnapshots: snapshots,
+});
+
+const projectSkill = (name: string, description: string) => ({
+  name,
+  description,
+  path: `/repo/.claude/skills/${name}/SKILL.md`,
+  enabled: true,
+  scope: "project",
+});
+
+it.effect("an unchanged cwd refresh leaves the workspace snapshot off the wire", () =>
+  Effect.gen(function* () {
+    const description = "d".repeat(400);
+    let checkedAt = "2026-10-25T00:00:00.000Z";
+    const snapshot = () => ({
+      cwd: "/repo",
+      checkedAt,
+      slashCommands: Array.from({ length: 25 }, (_, index) => ({
+        name: `command-${index}`,
+        description: "c".repeat(200),
+      })),
+      skills: Array.from({ length: 80 }, (_, index) => projectSkill(`skill-${index}`, description)),
+    });
+    const { instanceId, request } = yield* openSnapshotRefresh(() => [
+      claudeSnapshotProvider([snapshot()]),
+    ]);
+    const payload = { instanceId, cwd: "/repo", workspaceSnapshotsOnDemand: true };
+    const full = yield* request("snapshot-full", payload);
+    const fullBytes = medianEncodedBytes(full.id, full.value);
+    const digest = workspaceSnapshotDigest(full.value.providers[0]?.workspaceSnapshots ?? []);
+    checkedAt = "2026-10-25T00:09:00.000Z";
+    const unchanged = yield* request("snapshot-unchanged", {
+      ...payload,
+      workspaceSnapshotDigest: digest,
+    });
+    const unchangedBytes = medianEncodedBytes(unchanged.id, unchanged.value);
+    const reply = unchanged.value.providers[0];
+    assert.isAbove(fullBytes, 35_000);
+    assert.isBelow(unchangedBytes, 2_048);
+    assert.equal(reply?.workspaceSnapshotUnchanged, true);
+    assert.equal(reply?.workspaceSnapshotDigest, digest);
+    assert.equal(reply?.workspaceSnapshotCheckedAt, "2026-10-25T00:09:00.000Z");
+    assert.isUndefined(reply?.workspaceSnapshots);
+    assert.isFalse(JSON.stringify(unchanged.value).includes(description));
+  }),
+);
+
+it.effect("a new skill file comes back in full on the next cwd refresh", () =>
+  Effect.gen(function* () {
+    const cwd = "/repo";
+    let skills = [projectSkill("finalize", "Ship the change")];
+    const snapshot = () => ({
+      cwd,
+      checkedAt: "2026-10-25T00:00:00.000Z",
+      slashCommands: [{ name: "compact" }],
+      skills,
+    });
+    const { instanceId, request } = yield* openSnapshotRefresh(() => [
+      claudeSnapshotProvider([snapshot()]),
+    ]);
+    const payload = { instanceId, cwd, workspaceSnapshotsOnDemand: true };
+    const first = yield* request("skill-before", payload);
+    const digest = workspaceSnapshotDigest(first.value.providers[0]?.workspaceSnapshots ?? []);
+    skills = [...skills, projectSkill("ship", "The new skill")];
+    const next = yield* request("skill-after", { ...payload, workspaceSnapshotDigest: digest });
+    assert.isUndefined(next.value.providers[0]?.workspaceSnapshotUnchanged);
+    assert.deepEqual(
+      next.value.providers[0]?.workspaceSnapshots?.[0]?.skills.map((skill) => skill.name),
+      ["finalize", "ship"],
+    );
+  }),
+);
+
+it.effect("a refresh without a snapshot digest is the full cwd reply", () =>
+  Effect.gen(function* () {
+    const kept = {
+      cwd: "/b",
+      checkedAt: "2026-10-25T00:00:00.000Z",
+      slashCommands: [{ name: "project" }],
+      skills: [projectSkill("finalize", "Ship the change")],
+    };
+    const provider = claudeSnapshotProvider([{ ...kept, cwd: "/a" }, kept]);
+    const { instanceId, request } = yield* openSnapshotRefresh(() => [provider]);
+    const { value } = yield* request("legacy-refresh", {
+      instanceId,
+      cwd: "/b",
+      workspaceSnapshotsOnDemand: true,
+    });
+    assert.deepEqual(value, {
+      providers: [
+        {
+          ...provider,
+          models: [],
+          slashCommands: [],
+          skills: [],
+          workspaceSnapshots: [kept],
+        },
+      ],
+    });
+  }),
+);
+
+it.effect("each client's snapshot digest is compared on its own request", () =>
+  Effect.gen(function* () {
+    const cwd = "/repo";
+    let description = "Ship the change";
+    const snapshot = () => ({
+      cwd,
+      checkedAt: "2026-10-25T00:00:00.000Z",
+      slashCommands: [{ name: "compact" }],
+      skills: [projectSkill("finalize", description)],
+    });
+    const readProviders = () => [claudeSnapshotProvider([snapshot()])];
+    const payload = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      cwd,
+      workspaceSnapshotsOnDemand: true,
+    };
+    const current = workspaceSnapshotDigest([snapshot()]);
+    const stale = workspaceSnapshotDigest([
+      { ...snapshot(), skills: [projectSkill("finalize", "older contents")] },
+    ]);
+    const first = yield* openSnapshotRefresh(readProviders);
+    const matched = yield* first.request("client-current", {
+      ...payload,
+      workspaceSnapshotDigest: current,
+    });
+    assert.equal(matched.value.providers[0]?.workspaceSnapshotUnchanged, true);
+    assert.isUndefined(matched.value.providers[0]?.workspaceSnapshots);
+    const other = yield* first.request("client-stale", {
+      ...payload,
+      workspaceSnapshotDigest: stale,
+    });
+    assert.isUndefined(other.value.providers[0]?.workspaceSnapshotUnchanged);
+    assert.equal(
+      other.value.providers[0]?.workspaceSnapshots?.[0]?.skills[0]?.description,
+      description,
+    );
+
+    const restarted = yield* openSnapshotRefresh(readProviders);
+    const afterRestart = yield* restarted.request("client-after-restart", {
+      ...payload,
+      workspaceSnapshotDigest: current,
+    });
+    assert.equal(afterRestart.value.providers[0]?.workspaceSnapshotUnchanged, true);
+
+    description = "Ship a different change";
+    const edited = yield* openSnapshotRefresh(readProviders);
+    const afterEdit = yield* edited.request("client-after-edit", {
+      ...payload,
+      workspaceSnapshotDigest: current,
+    });
+    assert.isUndefined(afterEdit.value.providers[0]?.workspaceSnapshotUnchanged);
+    assert.equal(
+      afterEdit.value.providers[0]?.workspaceSnapshots?.[0]?.skills[0]?.description,
+      description,
+    );
+  }),
+);
+
+it.effect("an old snapshot digest gets the full snapshot when the format or files changed", () =>
+  Effect.gen(function* () {
+    const cwd = "/repo";
+    let skills = [projectSkill("finalize", "Ship the change")];
+    const snapshot = () => ({
+      cwd,
+      checkedAt: "2026-10-25T00:00:00.000Z",
+      slashCommands: [{ name: "compact" }],
+      skills,
+    });
+    const { instanceId, request } = yield* openSnapshotRefresh(() => [
+      claudeSnapshotProvider([snapshot()]),
+    ]);
+    const payload = { instanceId, cwd, workspaceSnapshotsOnDemand: true };
+    const held = snapshot();
+    const outdatedFormat = yield* request("format-version", {
+      ...payload,
+      workspaceSnapshotDigest: workspaceSnapshotDigest(
+        [held],
+        WORKSPACE_SNAPSHOT_FORMAT_VERSION + 1,
+      ),
+    });
+    assert.deepEqual(outdatedFormat.value.providers[0]?.workspaceSnapshots, [snapshot()]);
+    assert.isUndefined(outdatedFormat.value.providers[0]?.workspaceSnapshotUnchanged);
+
+    const originalDigest = workspaceSnapshotDigest([held]);
+    skills = [projectSkill("finalize", "Ship a different change")];
+    const edited = yield* request("edited-skill", {
+      ...payload,
+      workspaceSnapshotDigest: originalDigest,
+    });
+    assert.equal(
+      edited.value.providers[0]?.workspaceSnapshots?.[0]?.skills[0]?.description,
+      "Ship a different change",
+    );
+    assert.isUndefined(edited.value.providers[0]?.workspaceSnapshotUnchanged);
+
+    const editedDigest = workspaceSnapshotDigest([snapshot()]);
+    skills = [];
+    const removed = yield* request("removed-skill", {
+      ...payload,
+      workspaceSnapshotDigest: editedDigest,
+    });
+    assert.deepEqual(removed.value.providers[0]?.workspaceSnapshots?.[0]?.skills, []);
+    assert.isUndefined(removed.value.providers[0]?.workspaceSnapshotUnchanged);
+  }),
 );
 
 it.effect("a missing thread worktree gets its project's skills in the cwd snapshot", () =>
