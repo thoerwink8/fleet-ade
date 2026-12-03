@@ -734,6 +734,7 @@ export function notificationChildThreadId(
       return source.childThreadId;
     case "command":
     case "monitor":
+    case "thread_report":
     case "background_task":
     case "system":
       return undefined;
@@ -741,4 +742,11 @@ export function notificationChildThreadId(
       source satisfies never;
       return undefined;
   }
+}
+
+/** The threads a notice reports on, when it is the report a thread asked its started threads for. */
+export function notificationReportingThreadIds(
+  source: OrchestrationV2NotificationSource,
+): ReadonlyArray<ThreadId> {
+  return source.kind === "thread_report" ? source.threadIds : [];
 }

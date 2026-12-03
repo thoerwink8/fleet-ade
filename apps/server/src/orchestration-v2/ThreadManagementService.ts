@@ -91,6 +91,7 @@ export function withCreationProvenance(
         linkOrigin: _linkOrigin,
         delegatedFrom: _delegatedFrom,
         creatorThreadId: _creatorThreadId,
+        reportsToCreator: _reportsToCreator,
         ...rest
       } = command;
       return { ...rest, ...provenance };
