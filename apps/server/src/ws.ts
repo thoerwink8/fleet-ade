@@ -2625,8 +2625,6 @@ export const layerWsRpc = (
         [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
         [WS_METHODS.serverTestCodexRelay]: (input) => codexRelayTester.test(input),
         [WS_METHODS.serverListCodexConfigProviders]: () => codexConfigImport.list(),
-        [WS_METHODS.serverListCodexConfigProviders]: () => codexConfigImport.list(),
-        [WS_METHODS.serverListCodexConfigProviders]: () => codexConfigImport.list(),
         [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
           TraceDiagnostics.readTraceDiagnostics({
             traceFilePath: config.serverTracePath,
