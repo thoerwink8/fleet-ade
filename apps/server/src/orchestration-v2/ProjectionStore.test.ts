@@ -9036,6 +9036,60 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("carries a compatible endpoint's failure into the SQL and memory shells", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate("relay-shell");
+      const original = (yield* store.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      const relay = { reason: "key_rejected" as const, instanceId: providerInstanceId };
+      yield* store.apply({
+        id: EventId.make("event:relay-shell:error"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make("relay-shell:error"),
+          threadId,
+          runId: original.id,
+          nodeId: original.rootNodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "failed" as const,
+          title: "Provider error",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "error" as const,
+          failure: {
+            class: "auth_error" as const,
+            message: "The compatible endpoint rejected the API key (HTTP 401).",
+            code: "httpConnectionFailed",
+            retryable: false,
+            relay,
+          },
+        },
+      });
+      yield* store.apply({
+        id: EventId.make("event:relay-shell:run"),
+        type: "run.updated",
+        threadId,
+        occurredAt: now,
+        payload: { ...original, status: "failed" },
+      });
+      const projection = yield* store.getThreadProjection(threadId);
+      const memoryShell = ProjectionStore.threadShellFromProjection(projection);
+      const sqlShell = (yield* store.getShellSnapshot()).threads.find(
+        (row) => row.id === threadId,
+      )!;
+      assert.deepEqual(memoryShell.lastErrorRelay, relay);
+      assert.deepEqual(sqlShell.lastErrorRelay, relay);
+    }),
+  );
+
   it.effect("does not freshly arm limit recovery for a subagent of a put-away parent", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;

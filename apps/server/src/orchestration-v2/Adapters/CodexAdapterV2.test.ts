@@ -21,6 +21,7 @@ import {
   type ModelSelection,
   NodeId,
   type OrchestrationV2AppThread,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2RuntimeRequest,
@@ -6056,6 +6057,115 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   );
 
   it.effect(
+    "tells a compatible endpoint that never answers by its reason, while retrying and when the retry stalls",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "codex-relay-retry-stall";
+        const nativeThreadId = `native-${scenario}-thread`;
+        const nativeTurnId = `native-${scenario}-turn`;
+        const transcript = makeCodexReplayTranscript({
+          scenario,
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Continue." }),
+            {
+              type: "emit_inbound",
+              label: "error/retry",
+              frame: {
+                method: "error",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  willRetry: true,
+                  error: {
+                    message: "Reconnecting... waiting for network",
+                    additionalDetails:
+                      "Connection failed: error sending request for url (https://relay.example.com/v1/responses)",
+                    codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+                  },
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              label: "turn/interrupt",
+              frame: {
+                id: 4,
+                method: "turn/interrupt",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId },
+              },
+            },
+            { type: "emit_inbound", label: "turn/interrupt", frame: { id: 4, result: {} } },
+            {
+              type: "emit_inbound",
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "interrupted" }),
+                },
+              },
+            },
+          ],
+        });
+        const retryItems: Array<unknown> = [];
+        const retryShown = yield* Deferred.make<void>();
+        const interruptSent = yield* Deferred.make<void>();
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          (event) => {
+            if (event.type !== "turn_item.updated" || event.turnItem.type !== "error")
+              return Effect.void;
+            retryItems.push(event.turnItem.failure);
+            return Deferred.succeed(retryShown, undefined);
+          },
+          (method) =>
+            method === "turn/interrupt" ? Deferred.succeed(interruptSent, undefined) : Effect.void,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          relaySettings,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            text: "Continue.",
+            attemptId: RunAttemptId.make(`attempt-${scenario}`),
+          }),
+        );
+        yield* Deferred.await(retryShown);
+        yield* TestClock.adjust("10 minutes");
+        yield* harness.firstTerminal;
+        yield* Deferred.await(interruptSent);
+        const terminal = harness.terminalEvents()[0];
+        assert.equal(terminal?.status, "failed");
+        if (terminal?.status !== "failed") return;
+        const relay = {
+          reason: "connection",
+          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        };
+        assert.deepEqual(terminal.failure.relay, relay);
+        const retrying = retryItems[0] as OrchestrationV2ProviderFailure;
+        assert.deepEqual(retrying.relay, relay);
+        assert.notInclude(JSON.stringify([retrying, terminal.failure]), "relay.example.com");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
     "fails immediately without retrying when a retry notification reports an auth error",
     () =>
       Effect.gen(function* () {
@@ -8863,6 +8973,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     name: string,
     error: { readonly message: string; readonly codexErrorInfo: unknown },
     settings: CodexAdapterV2.CodexAdapterV2Options["settings"],
+    notified = true,
   ) =>
     Effect.gen(function* () {
       const nativeThreadId = `native-relay-failure-${name}`;
@@ -8871,19 +8982,23 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         scenario: `codex-relay-failure-${name}`,
         entries: [
           ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Continue." }),
-          {
-            type: "emit_inbound",
-            label: "error",
-            frame: {
-              method: "error",
-              params: {
-                threadId: nativeThreadId,
-                turnId: nativeTurnId,
-                willRetry: false,
-                error: { ...error, additionalDetails: null },
-              },
-            },
-          },
+          ...(notified
+            ? [
+                {
+                  type: "emit_inbound" as const,
+                  label: "error",
+                  frame: {
+                    method: "error",
+                    params: {
+                      threadId: nativeThreadId,
+                      turnId: nativeTurnId,
+                      willRetry: false,
+                      error: { ...error, additionalDetails: null },
+                    },
+                  },
+                },
+              ]
+            : []),
           {
             type: "emit_inbound",
             label: "turn/completed",
@@ -8989,6 +9104,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.gen(function* () {
         const error = { message, codexErrorInfo: info };
         const viaRelay = yield* failedTurnWith(name, error, relaySettings);
+        // Without the error notice, only the turn's own completion carries it.
+        const alone = yield* failedTurnWith(`${name}-alone`, error, relaySettings, false);
+        assert.deepEqual(alone.relay, viaRelay.relay);
+        assert.notInclude(JSON.stringify(alone), "SECRET-UPSTREAM-TEXT");
         assert.deepEqual(viaRelay.relay, {
           reason,
           instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
