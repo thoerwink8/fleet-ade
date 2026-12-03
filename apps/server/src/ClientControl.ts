@@ -1,4 +1,6 @@
 import {
+  AuthEnvironmentScope,
+  uiControlScopes,
   WindowControlOperation,
   WindowControlRequest,
   WindowControlResult,
@@ -10,6 +12,11 @@ export class ControlError extends Schema.TaggedError<ControlError>()("ControlErr
   reason: Schema.String,
   candidates: Schema.optionalKey(Schema.Array(Schema.String)),
 }) {}
+
+export class ControlScopeError extends Schema.TaggedError<ControlScopeError>()(
+  "ControlScopeError",
+  { scope: AuthEnvironmentScope },
+) {}
 
 type Operation = typeof WindowControlOperation.Type;
 type Result = typeof WindowControlResult.Type;
@@ -52,15 +59,16 @@ export function make() {
     );
     return queue;
   });
-  return {
+  const clients = Effect.sync(() =>
+    Array.from(windows, ([id, { allowed, canCapture }]) => ({
+      id,
+      allowed,
+      canCapture: canCapture === true,
+    })),
+  );
+  const service = {
     register,
-    clients: Effect.sync(() =>
-      Array.from(windows, ([id, { allowed, canCapture }]) => ({
-        id,
-        allowed,
-        canCapture: canCapture === true,
-      })),
-    ),
+    clients,
     subscribe: (id: string, allowed: boolean, canCapture?: boolean) =>
       Stream.unwrap(
         register(id, allowed, canCapture).pipe(
@@ -154,9 +162,44 @@ export function make() {
       );
     }),
   };
+  return {
+    ...service,
+    /** The one entry for outside callers: checks the caller's grant for the operation, then runs it. */
+    control: Effect.fn("ClientControl.control")(function* (
+      caller: { readonly id: string; readonly scopes: ReadonlyArray<AuthEnvironmentScope> },
+      input: {
+        readonly client?: string | undefined;
+        readonly operation: Operation | { readonly kind: "clients" };
+      },
+    ) {
+      const { operation } = input;
+      const scope = uiControlScopes[operation.kind];
+      if (!caller.scopes.includes(scope)) {
+        yield* Effect.logInfo("Window control request", {
+          caller: caller.id,
+          client: input.client,
+          ...(operation.kind === "screenshot"
+            ? { bytes: 0 }
+            : { command: operation.kind === "run" ? operation.command : operation.kind }),
+          result: "insufficient_scope",
+        });
+        return yield* new ControlScopeError({ scope });
+      }
+      if (operation.kind === "clients") {
+        yield* Effect.logInfo("Window control request", {
+          caller: caller.id,
+          command: "clients",
+          result: "Success",
+        });
+        return { kind: "clients" as const, clients: yield* clients };
+      }
+      return yield* service.request(caller.id, input.client, operation);
+    }),
+  };
 }
 
-export class ClientControl extends Context.Service<ClientControl, ReturnType<typeof make>>()(
+export type ClientControlShape = ReturnType<typeof make>;
+export class ClientControl extends Context.Service<ClientControl, ClientControlShape>()(
   "t3/ClientControl",
 ) {}
 export const layer = Layer.sync(ClientControl, make);

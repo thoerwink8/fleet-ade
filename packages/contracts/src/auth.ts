@@ -302,6 +302,21 @@ export const mcpClientScopes = (access: AuthMcpClientAccess): ReadonlyArray<Auth
         ]
       : [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
 
+/** Every UI permission, which an agent running inside a thread holds for the user's app window. */
+export const AGENT_UI_SCOPES = [
+  AuthUiReadScope,
+  AuthUiCaptureScope,
+  AuthUiOperateScope,
+] as const satisfies ReadonlyArray<AuthEnvironmentScope>;
+
+/**
+ * The UI permissions an MCP client holds at `access`. Derived on each call, not stored in the
+ * session or the pairing code, so `mcpClientScopes` and every issued credential stay as they were.
+ * A read-only client can look at the window but not operate it.
+ */
+export const mcpUiScopes = (access: AuthMcpClientAccess): ReadonlyArray<AuthEnvironmentScope> =>
+  access === "read-only" ? [AuthUiReadScope, AuthUiCaptureScope] : AGENT_UI_SCOPES;
+
 /** The random part of a one-time pairing code: this many characters from this alphabet. */
 export const PAIRING_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 export const PAIRING_CODE_LENGTH = 12;

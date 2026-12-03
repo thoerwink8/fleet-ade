@@ -1,7 +1,10 @@
 import {
+  AGENT_UI_SCOPES,
+  type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   EnvironmentId,
   mcpClientScopes,
+  mcpUiScopes,
   type OrchestrationV2LinkOrigin,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -197,6 +200,38 @@ export const writes = <P, A, E, R>(
         Effect.flatMap(() => handle(params)),
       ),
     () => orchestratingCaller,
+  );
+
+export interface WindowCaller {
+  readonly id: string;
+  readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
+}
+
+const windowCaller = (scope: McpInvocationContext.McpInvocationScope): WindowCaller =>
+  scope.client !== undefined
+    ? {
+        id: scope.client.sessionId,
+        scopes: scope.client.linked === true ? [] : mcpUiScopes(scope.client.access),
+      }
+    : scope.thread !== undefined
+      ? { id: `thread:${scope.thread.threadId}`, scopes: AGENT_UI_SCOPES }
+      : { id: "unknown", scopes: [] };
+
+/**
+ * Looks at or drives the app window the user allowed. What the caller may do comes from who it is
+ * and nothing it passes: an agent in a thread holds every UI permission, a client holds what its
+ * access level derives, and a linked environment holds none. Whether a window answers is
+ * `ClientControl`'s to say, so the handler only hands `caller` to it.
+ */
+export const controlsWindow = <P, A, E, R>(
+  handle: (params: P, caller: WindowCaller) => Effect.Effect<A, E, R>,
+) =>
+  declare(
+    (params: P) =>
+      McpInvocationContext.McpInvocationContext.pipe(
+        Effect.flatMap((scope) => handle(params, windowCaller(scope))),
+      ),
+    undefined,
   );
 
 /** Changes coordinator state for an authenticated linked environment, never for a thread caller. */
