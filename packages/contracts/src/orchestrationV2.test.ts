@@ -561,21 +561,38 @@ describe("thread open stats", () => {
     expect(decodeFailure({ ...failure, class: "auth_error" }).class).toBe("auth_error");
   });
 
-  it("carries a compatible endpoint's failure reason and instance over the wire", () => {
-    const failure = {
-      class: "auth_error",
-      message: "The compatible endpoint rejected the API key (HTTP 401).",
-      code: "httpConnectionFailed",
-      retryable: false,
-      relay: { reason: "key_rejected", instanceId: "relay_work" },
-    } as const;
-    const wire = encodeFailureJson(decodeFailure(failure));
-    expect(JSON.parse(wire)).toEqual(failure);
-    expect(decodeFailureJson(wire)).toEqual(failure);
-    expect(() =>
-      decodeFailure({ ...failure, relay: { reason: "not_a_reason", instanceId: "relay_work" } }),
-    ).toThrow();
-  });
+  it.each([
+    {
+      name: "Codex",
+      failure: {
+        class: "auth_error",
+        message: "The compatible endpoint rejected the API key (HTTP 401).",
+        code: "httpConnectionFailed",
+        retryable: false,
+        relay: { reason: "key_rejected", instanceId: "relay_work" },
+      },
+    },
+    {
+      name: "Claude",
+      failure: {
+        class: "usage_limit",
+        message: "The compatible endpoint is rate limiting requests (HTTP 429).",
+        code: "api_error_429",
+        retryable: true,
+        relay: { reason: "rate_limited", instanceId: "claude_relay_work" },
+      },
+    },
+  ] as const)(
+    "carries a $name compatible endpoint's failure reason and instance over the wire",
+    ({ failure }) => {
+      const wire = encodeFailureJson(decodeFailure(failure));
+      expect(JSON.parse(wire)).toEqual(failure);
+      expect(decodeFailureJson(wire)).toEqual(failure);
+      expect(() =>
+        decodeFailure({ ...failure, relay: { reason: "not_a_reason", instanceId: "relay_work" } }),
+      ).toThrow();
+    },
+  );
 });
 
 describe("background work kinds from older or newer servers", () => {

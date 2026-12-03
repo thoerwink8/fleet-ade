@@ -63,6 +63,10 @@ const classifyStatus = (status: number): CodexRelayCheck => {
   return { status: "unreachable", reason: "unexpected_status" };
 };
 
+/** A send that got no HTTP answer: it ran out of time, or never reached the relay. */
+export const classifyRelayTransportFailure = (message: string | null): "timeout" | "connection" =>
+  /timed?[\s_-]?out/i.test(message ?? "") ? "timeout" : "connection";
+
 /**
  * Codex reports a failed request to the relay as an error carrying the status the relay answered
  * with, or only a code when it never got one. Reading both the way the check does keeps the two
@@ -86,7 +90,7 @@ export function classifyRelaySendFailure(input: {
     input.code === "responseStreamConnectionFailed" ||
     input.code === "responseStreamDisconnected"
   ) {
-    return /timed?[\s_-]?out/i.test(input.message ?? "") ? "timeout" : "connection";
+    return classifyRelayTransportFailure(input.message);
   }
   return null;
 }

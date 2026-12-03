@@ -269,7 +269,11 @@ describe("classifyProviderError", () => {
   it.each([
     ["key_rejected", "兼容接口拒绝了密钥（401），请检查密钥。", "error"],
     ["forbidden", "兼容接口拒绝了这次访问（403），请检查密钥和请求头。", "error"],
-    ["not_found", "兼容接口没有这个地址（404），请检查地址，通常需要以 /v1 结尾。", "error"],
+    [
+      "not_found",
+      "兼容接口返回了 404，请检查地址和模型名称（OpenAI 兼容接口的地址通常以 /v1 结尾，Anthropic 兼容接口的通常不带 /v1）。",
+      "error",
+    ],
     ["rate_limited", "兼容接口在限流（429），稍后再试。", "warning"],
     ["timeout", "兼容接口一直没有回应，请检查地址和网络。", "error"],
     ["connection", "连不上兼容接口，请检查地址和网络。", "error"],
@@ -297,4 +301,27 @@ describe("classifyProviderError", () => {
       });
     },
   );
+
+  it("sends a Claude compatible endpoint's 401 to the instance, not to the official login", () => {
+    const input = {
+      agentName: "Claude",
+      rawError:
+        "Claude 无法完成认证。订阅登录请在此环境的机器上运行 `claude auth login`，然后新建会话；API key 认证请检查此实例配置的凭证。",
+      errorClass: "auth_error",
+      errorCode: "api_error_401",
+    } as const;
+    const instanceId = ProviderInstanceId.make("claude_relay_work");
+    const viaRelay = classifyProviderError({
+      ...input,
+      relay: { reason: "key_rejected", instanceId },
+    });
+    expect(viaRelay.category).toBe("relay");
+    expect(viaRelay.message).not.toContain("登录");
+    expect(viaRelay.action).toEqual({
+      kind: "open_instance_settings",
+      label: "去设置检查",
+      instanceId,
+    });
+    expect(classifyProviderError(input).action?.kind).toBe("sign_in");
+  });
 });

@@ -1,4 +1,10 @@
-import { settingsSecretLiteral, type ClaudeRelay } from "@t3tools/contracts";
+import {
+  settingsSecretLiteral,
+  type ClaudeRelay,
+  type CodexRelayFailureReason,
+} from "@t3tools/contracts";
+
+import { classifyRelaySendFailure, classifyRelayTransportFailure } from "./codexRelayCheck.ts";
 
 /** Claude Code sends this variable as `Authorization: Bearer`; `ANTHROPIC_API_KEY` would be `x-api-key`. */
 const CLAUDE_RELAY_TOKEN_ENV = "ANTHROPIC_AUTH_TOKEN";
@@ -33,3 +39,22 @@ export function applyClaudeRelay(
 /** Appended to the home-based continuation key: a thread started through one relay is not resumable through another. */
 export const claudeRelayContinuationSuffix = (relay: ClaudeRelay | undefined): string =>
   relay === undefined ? "" : `:relay:${relay.baseUrl}`;
+
+/**
+ * Why a Claude call through a relay failed, read the way the endpoint check reads a status. The CLI
+ * reports a status when the relay answered; without one it either ran out of time (the text says so)
+ * or never connected. An authentication failure with no status is a missing key, not the official login.
+ */
+export function classifyClaudeRelaySendFailure(input: {
+  readonly status: number | null;
+  readonly authFailure: boolean;
+  readonly text: string | null;
+}): CodexRelayFailureReason {
+  if (input.status !== null) {
+    return (
+      classifyRelaySendFailure({ status: input.status, code: null, message: null }) ??
+      "unexpected_status"
+    );
+  }
+  return input.authFailure ? "key_rejected" : classifyRelayTransportFailure(input.text);
+}
