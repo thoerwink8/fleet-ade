@@ -225,6 +225,18 @@ describe("splitRelayPaste", () => {
     });
   });
 
+  it("does not fall back to a loose token when two named keys disagree", () => {
+    expect(
+      splitRelayPaste(
+        `${url}\nOPENAI_API_KEY=${key}\nBACKUP_API_KEY=sk-other-9876543210\nloose-token-abcdef`,
+      ),
+    ).toEqual({ baseUrl: url });
+  });
+
+  it("drops a bare Bearer prefix", () => {
+    expect(splitRelayPaste(`${url}\nBearer ${key}`)).toEqual({ baseUrl: url, apiKey: key });
+  });
+
   it("finds nothing in text that is neither", () => {
     expect(splitRelayPaste("")).toEqual({});
     expect(splitRelayPaste("请把地址和密钥发给我")).toEqual({});
