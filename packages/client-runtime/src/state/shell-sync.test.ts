@@ -249,6 +249,14 @@ describe("environment shell synchronization", () => {
       );
       yield* Queue.offerAll(events, [
         { kind: "future.event", sequence: 99 } as never,
+        // A refresh shares the sequence of the removal it comes ahead of, and must not hide it.
+        {
+          kind: "thread.updated",
+          sequence: 52,
+          location: "active",
+          thread: { ...v2ThreadShell, id: ThreadId.make("thread-2"), nestedSessionCount: 1 },
+          refresh: true,
+        },
         {
           kind: "thread.removed",
           sequence: 52,
@@ -265,6 +273,9 @@ describe("environment shell synchronization", () => {
       const removedState = Option.getOrThrow(yield* Fiber.join(removedObserved));
       expect(removedState.generation).toBe(states.at(-1)!.generation);
       expect([...removedState.removedAt]).toEqual([[ThreadId.make("thread-0"), 52]]);
+      const removedRows = Option.getOrThrow(removedState.snapshot).threads;
+      expect(removedRows.some((thread) => thread.id === "thread-0")).toBe(false);
+      expect(removedRows.find((thread) => thread.id === "thread-2")?.nestedSessionCount).toBe(1);
 
       // An authoritative snapshot resets even a higher live cursor in the same batch.
       const resetRow = { ...v2ThreadShell, id: ThreadId.make("reset-row") };

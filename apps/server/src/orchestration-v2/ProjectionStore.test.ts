@@ -3431,6 +3431,128 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("SQL shells count the unarchived delegated tasks a list nests under a thread", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const id = (name: string) => ThreadId.make(`thread:nested:${name}`);
+    const payloadOf = (input: {
+      readonly name: string;
+      readonly parent?: string;
+      readonly kind?: "native" | "side-chat";
+    }) =>
+      ({
+        createdBy: "user",
+        creationSource:
+          input.parent === undefined ? "web" : input.kind === "native" ? "provider" : "mcp",
+        id: id(input.name),
+        projectId: ProjectId.make("project:nested"),
+        title: input.name,
+        providerInstanceId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: {
+          parentThreadId: input.parent === undefined ? null : id(input.parent),
+          relationshipToParent: input.parent === undefined ? null : "subagent",
+          rootThreadId: id("root"),
+          ...(input.kind === "side-chat" ? { sideChat: true } : {}),
+        },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      }) as const;
+    const lifecycle = (
+      type: "thread.created" | "thread.archived" | "thread.unarchived" | "thread.deleted",
+      input: Parameters<typeof payloadOf>[0],
+    ) =>
+      store.apply({
+        id: EventId.make(`event:nested:${input.name}:${type}`),
+        type,
+        threadId: id(input.name),
+        occurredAt: now,
+        payload: {
+          ...payloadOf(input),
+          archivedAt: type === "thread.archived" ? now : null,
+          deletedAt: type === "thread.deleted" ? now : null,
+        },
+      });
+    // A delegation is a task on the parent naming the child; a follow-up adds another task.
+    const delegate = (parent: string, child: string, task = child) =>
+      store.apply({
+        id: EventId.make(`event:nested:task:${task}`),
+        type: "subagent.updated",
+        threadId: id(parent),
+        runId: RunId.make(`run:nested:${parent}`),
+        nodeId: NodeId.make(`node:nested:${task}`),
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: NodeId.make(`node:nested:${task}`),
+          threadId: id(parent),
+          runId: RunId.make(`run:nested:${parent}`),
+          parentNodeId: NodeId.make(`node:nested:${parent}`),
+          origin: "app_owned",
+          createdBy: "agent",
+          driver,
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId: id(child),
+          nativeTaskRef: null,
+          prompt: "Do the work",
+          title: child,
+          model: null,
+          status: "completed",
+          result: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      });
+    const tasks = [
+      { name: "kept", parent: "root" },
+      { name: "archived", parent: "root" },
+      { name: "deleted", parent: "root" },
+      { name: "native", parent: "root", kind: "native" },
+      { name: "side-chat", parent: "root", kind: "side-chat" },
+      { name: "grandchild", parent: "kept" },
+    ] as const;
+    yield* lifecycle("thread.created", { name: "root" });
+    for (const task of tasks) {
+      yield* lifecycle("thread.created", task);
+      yield* delegate(task.parent, task.name);
+    }
+    yield* delegate("root", "kept", "kept-follow-up");
+    yield* lifecycle("thread.archived", tasks[1]);
+    yield* lifecycle("thread.deleted", tasks[2]);
+
+    const counts = Effect.gen(function* () {
+      const snapshot = yield* store.getShellSnapshot({ location: "active", familyOf: id("root") });
+      const single = yield* Effect.forEach(["root", "kept", "grandchild"], (name) =>
+        store.getThreadShell(id(name)).pipe(Effect.map((shell) => shell?.nestedSessionCount)),
+      );
+      return {
+        snapshot: ["root", "kept", "grandchild"].map(
+          (name) => snapshot.threads.find((thread) => thread.id === id(name))?.nestedSessionCount,
+        ),
+        single,
+      };
+    });
+    assert.deepEqual(yield* counts, { snapshot: [1, 1, undefined], single: [1, 1, undefined] });
+    yield* lifecycle("thread.unarchived", tasks[1]);
+    assert.deepEqual(yield* counts, { snapshot: [2, 1, undefined], single: [2, 1, undefined] });
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("SQL list older settled threads below a cursor", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;

@@ -15,6 +15,7 @@ import type {
 import {
   isListedThreadLineage,
   isLiveSubagentShell,
+  isNestedSessionThread,
   isOlderSettledThreadShell,
   OrchestrationProjectShell as ProjectShellSchema,
   OrchestrationV2ThreadShell as ThreadShellSchema,
@@ -156,7 +157,8 @@ export const bufferShellLiveStream = <E, R>(
         case "project.removed":
           return `project:${item.projectId}`;
         case "thread.updated":
-          return `thread:${item.location}:${item.thread.id}`;
+          // Kept apart, so a refresh never replaces the item that moves the cursor.
+          return `thread${item.refresh === true ? "-refresh" : ""}:${item.location}:${item.thread.id}`;
         case "thread.removed":
           return `thread:${item.location}:${item.threadId}`;
       }
@@ -300,10 +302,10 @@ function omitOlderSettledShellsWith(
 }
 
 /**
- * Idle subagent children have no sidebar row, so clients that opt in read them from their thread
- * family instead. A child stays while it is live or the parent of another child, so the request
- * and working walks over shell rows never meet a gap in a nested chain. It also stays as the
- * parent of a task in a linked environment, whose clients nest that task under it.
+ * Clients that opt in read idle subagent children from their thread family; a parent's
+ * `nestedSessionCount` counts the ones a list nests. A child stays while it is live or the parent
+ * of another child, so the request and working walks over shell rows never meet a gap in a nested
+ * chain. It also stays as the parent of a task in a linked environment, whose clients nest it.
  */
 export function omitIdleSubagentShells(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
@@ -534,7 +536,19 @@ export type ShellApplicationEvent =
       readonly event: Pick<OrchestrationV2StoredEvent["event"], "threadId">;
       /** Set on a held action's event: its card sits on the shell of the bot's current thread. */
       readonly heldActionBotId?: BotId;
+      /** Set when the event changes how many nested sessions this other thread's shell counts. */
+      readonly nestedSessionParentId?: ThreadId;
+      /** A shell read again for an event on another thread; see the stream item's `refresh`. */
+      readonly refresh?: true;
     };
+
+type ShellThreadEvent = Extract<ShellApplicationEvent, { readonly event: unknown }>;
+
+const shellRefreshFor = (stored: ShellThreadEvent, threadId: ThreadId): ShellThreadEvent => ({
+  sequence: stored.sequence,
+  event: { threadId },
+  refresh: true,
+});
 
 /** Focused subagents receive these updates through their thread subscription. */
 export function shouldPublishShellApplicationEvent(
@@ -565,28 +579,58 @@ export function shouldPublishShellApplicationEvent(
   );
 }
 
+function nestedSessionParentId(event: OrchestrationV2StoredEvent["event"]): ThreadId | null {
+  switch (event.type) {
+    case "thread.created":
+    case "thread.archived":
+    case "thread.unarchived":
+    case "thread.deleted":
+    case "thread.restored":
+      return isNestedSessionThread(event.payload) ? event.payload.lineage.parentThreadId : null;
+    default:
+      return null;
+  }
+}
+
 /** Shell updates refetch an aggregate; drop transcript bodies before retaining an event. */
 export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellApplicationEvent {
-  return "aggregateKind" in stored
-    ? {
-        aggregateKind: stored.aggregateKind,
-        aggregateId: stored.aggregateId,
-        type: stored.type,
-        sequence: stored.sequence,
-      }
-    : {
-        sequence: stored.sequence,
-        event: { threadId: stored.event.threadId },
-        ...(stored.event.type === "bot.action-held"
-          ? { heldActionBotId: stored.event.payload.botId }
-          : {}),
-      };
+  if ("aggregateKind" in stored) {
+    return {
+      aggregateKind: stored.aggregateKind,
+      aggregateId: stored.aggregateId,
+      type: stored.type,
+      sequence: stored.sequence,
+    };
+  }
+  const parentId = nestedSessionParentId(stored.event);
+  return {
+    sequence: stored.sequence,
+    event: { threadId: stored.event.threadId },
+    ...(stored.event.type === "bot.action-held"
+      ? { heldActionBotId: stored.event.payload.botId }
+      : {}),
+    ...(parentId === null ? {} : { nestedSessionParentId: parentId }),
+  };
+}
+
+/**
+ * A nested session's lifecycle events sit on its own thread, but its parent's shell counts it, so
+ * the parent's shell is refreshed ahead of them.
+ */
+export function withNestedSessionParentRefreshes(
+  events: ReadonlyArray<ShellApplicationEvent>,
+): ReadonlyArray<ShellApplicationEvent> {
+  return events.flatMap((stored): ReadonlyArray<ShellApplicationEvent> =>
+    "aggregateKind" in stored || stored.nestedSessionParentId === undefined
+      ? [stored]
+      : [shellRefreshFor(stored, stored.nestedSessionParentId), stored],
+  );
 }
 
 /**
  * A held action's events sit on the thread it came from, but its card is on the shell of the
  * thread the bot works on now. After a rotation those differ, so the current thread's shell is
- * refreshed on the same sequence.
+ * refreshed ahead of them.
  */
 export const withHeldActionShellRefreshes = Effect.fnUntraced(function* <
   A extends ShellApplicationEvent,
@@ -594,12 +638,13 @@ export const withHeldActionShellRefreshes = Effect.fnUntraced(function* <
 >(events: ReadonlyArray<A>, currentThreadOf: (botId: BotId) => Effect.Effect<ThreadId | null, E>) {
   const expanded: Array<ShellApplicationEvent> = [];
   for (const stored of events) {
-    expanded.push(stored);
-    if ("aggregateKind" in stored || stored.heldActionBotId === undefined) continue;
-    const current = yield* currentThreadOf(stored.heldActionBotId);
-    if (current !== null && current !== stored.event.threadId) {
-      expanded.push({ sequence: stored.sequence, event: { threadId: current } });
+    if (!("aggregateKind" in stored) && stored.heldActionBotId !== undefined) {
+      const current = yield* currentThreadOf(stored.heldActionBotId);
+      if (current !== null && current !== stored.event.threadId) {
+        expanded.push(shellRefreshFor(stored, current));
+      }
     }
+    expanded.push(stored);
   }
   return expanded;
 });
@@ -607,16 +652,23 @@ export const withHeldActionShellRefreshes = Effect.fnUntraced(function* <
 export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
   events: ReadonlyArray<A>,
 ): ReadonlyArray<A> {
+  const isRefresh = (stored: A) => !("aggregateKind" in stored) && stored.refresh === true;
   const latestByAggregate = new Map<string, A>();
   for (const stored of events) {
     const key =
       "aggregateKind" in stored
         ? `project:${stored.aggregateId}`
         : `thread:${stored.event.threadId}`;
+    const held = latestByAggregate.get(key);
+    // A thread's own event reads the same shell and moves the cursor, so its refresh adds nothing.
+    if (isRefresh(stored) && held !== undefined && !isRefresh(held)) continue;
     latestByAggregate.set(key, stored);
   }
+  // A refresh goes ahead of its event's own item: a client cut off between the two is behind
+  // that event, so a resume sends both again.
   return Array.from(latestByAggregate.values()).sort(
-    (left, right) => left.sequence - right.sequence,
+    (left, right) =>
+      left.sequence - right.sequence || Number(isRefresh(right)) - Number(isRefresh(left)),
   );
 }
 
@@ -820,13 +872,25 @@ export function skipUnchangedThreadShells<A extends OrchestrationV2ShellStreamIt
   });
 }
 
+/** Null for a refresh of a thread that is no longer listed: its own events removed its row. */
 export function shellStreamItemFromThreadShell(input: {
-  readonly stored: Extract<ShellApplicationEvent, { readonly event: unknown }>;
+  readonly stored: ShellThreadEvent;
   readonly shell: OrchestrationV2ThreadShell | null;
 }): Extract<
   OrchestrationV2ShellStreamItem,
   { readonly kind: "thread.updated" | "thread.removed" }
-> {
+> | null {
+  if (input.stored.refresh === true) {
+    return input.shell === null || input.shell.archivedAt !== null || input.shell.deletedAt !== null
+      ? null
+      : {
+          kind: "thread.updated",
+          sequence: input.stored.sequence,
+          location: "active",
+          thread: input.shell,
+          refresh: true,
+        };
+  }
   if (input.shell !== null) {
     if (input.shell.archivedAt !== null) {
       return {

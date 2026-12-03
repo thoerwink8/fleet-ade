@@ -20,6 +20,7 @@ import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/sh
 import {
   isBlockingApproval,
   isListedThreadLineage,
+  isNestedSessionThread,
   isUserInputRequest,
   type ContextMenuItem,
   type EnvironmentId,
@@ -827,6 +828,28 @@ export function isSidebarHiddenThread(thread: Pick<SidebarThreadSummary, "lineag
   return !isListedThreadLineage(thread.lineage);
 }
 
+const EMPTY_SIDEBAR_ACTIVE_PATH: readonly string[] = [];
+
+// Walks up to the nearest thread the sidebar lists, keeping the hidden threads passed on the
+// way, the one nearest the listed thread first.
+function resolveSidebarRowChain(
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+  threads: readonly Pick<SidebarThreadSummary, "id" | "environmentId" | "lineage">[],
+): { readonly rowThreadId: ThreadId; readonly below: readonly ThreadId[] } {
+  const broken = { rowThreadId: threadId, below: [] };
+  const findThread = (id: ThreadId) =>
+    threads.find((thread) => thread.id === id && thread.environmentId === environmentId);
+  const below: ThreadId[] = [];
+  let thread = findThread(threadId);
+  while (thread !== undefined && isSidebarHiddenThread(thread)) {
+    if (thread.lineage.parentThreadId === null || below.includes(thread.id)) return broken;
+    below.unshift(thread.id);
+    thread = findThread(thread.lineage.parentThreadId);
+  }
+  return thread === undefined ? broken : { rowThreadId: thread.id, below };
+}
+
 // Subagent and side-chat threads have no sidebar row, so an open one is represented by
 // its nearest listed ancestor. A broken chain (missing parent, cycle,
 // other environment) resolves to the thread itself, which then matches no row.
@@ -835,16 +858,72 @@ export function resolveSidebarRowThreadId(
   environmentId: EnvironmentId,
   threads: readonly Pick<SidebarThreadSummary, "id" | "environmentId" | "lineage">[],
 ): ThreadId {
-  const findThread = (id: ThreadId) =>
-    threads.find((thread) => thread.id === id && thread.environmentId === environmentId);
-  const visited = new Set<ThreadId>();
-  let thread = findThread(threadId);
-  while (thread !== undefined && isSidebarHiddenThread(thread)) {
-    if (thread.lineage.parentThreadId === null || visited.has(thread.id)) return threadId;
-    visited.add(thread.id);
-    thread = findThread(thread.lineage.parentThreadId);
+  return resolveSidebarRowChain(threadId, environmentId, threads).rowThreadId;
+}
+
+/**
+ * The thread keys from just below the open thread's listed row down to the open thread. A row
+ * hands it on to the nested session it names, and the last row able to stands in as the open one.
+ */
+export function resolveSidebarActivePath(
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+  threads: readonly Pick<SidebarThreadSummary, "id" | "environmentId" | "lineage">[],
+): readonly string[] {
+  const { below } = resolveSidebarRowChain(threadId, environmentId, threads);
+  return below.length === 0
+    ? EMPTY_SIDEBAR_ACTIVE_PATH
+    : below.map((id) => scopedThreadKey(scopeThreadRef(environmentId, id)));
+}
+
+type SidebarNestCandidate = Pick<SidebarThreadSummary, "id" | "environmentId" | "archivedAt"> & {
+  readonly source: Parameters<typeof isNestedSessionThread>[0];
+};
+
+/** The rows a route must expand for the open thread's own row to show under its parents. */
+export function resolveSidebarRouteNestExpansion(
+  routeRowThreadKey: string,
+  activePath: readonly string[],
+  threads: readonly SidebarNestCandidate[],
+): string[] {
+  const expand: string[] = [];
+  let parentKey = routeRowThreadKey;
+  for (const key of activePath) {
+    const thread = threads.find(
+      (candidate) => scopedThreadKey(scopeThreadRef(candidate.environmentId, candidate.id)) === key,
+    );
+    // A provider's own subagent has no row, so nothing below it can show either.
+    if (thread === undefined || !isNestedSessionThread(thread.source)) break;
+    expand.push(parentKey);
+    parentKey = key;
   }
-  return thread?.id ?? threadId;
+  return expand;
+}
+
+/**
+ * Changes whenever an expanded row shows a different number of nested sessions: that moves
+ * every row below it while the list's own items stay the same.
+ */
+export function resolveSidebarNestedLayoutKey(
+  threads: readonly SidebarNestCandidate[],
+  expandedByKey: Readonly<Record<string, boolean>>,
+): string {
+  if (Object.keys(expandedByKey).length === 0) return "";
+  const counts = new Map<string, number>();
+  for (const thread of threads) {
+    const parentId = thread.source.lineage.parentThreadId;
+    if (parentId === null || thread.archivedAt !== null || !isNestedSessionThread(thread.source)) {
+      continue;
+    }
+    const parentKey = scopedThreadKey(scopeThreadRef(thread.environmentId, parentId));
+    if (expandedByKey[parentKey] === true) {
+      counts.set(parentKey, (counts.get(parentKey) ?? 0) + 1);
+    }
+  }
+  return [...counts]
+    .map(([key, count]) => `${key}:${count}`)
+    .toSorted()
+    .join("|");
 }
 
 /**
@@ -1398,6 +1477,8 @@ export function resolveSidebarRowPresentation(input: {
   readonly lastVisitedAt: string | null | undefined;
   readonly isRoute: boolean;
   readonly isWoke: boolean;
+  /** A nested session reports to its parent, so its results are never the user's to read. */
+  readonly nested?: boolean;
 }): SidebarRowPresentation {
   const { section, thread, attention, lastVisitedAt, isRoute, isWoke } = input;
   const rawStatus = resolveSidebarThreadStatus({
@@ -1419,6 +1500,7 @@ export function resolveSidebarRowPresentation(input: {
 
   const isUnread =
     !isRoute &&
+    input.nested !== true &&
     section !== "settled" &&
     section !== "snoozed" &&
     section !== "working" &&

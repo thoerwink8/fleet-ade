@@ -1,6 +1,13 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { Profiler, useSyncExternalStore, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -10,6 +17,7 @@ import { act, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { makeThreadFixture } from "../../test-fixtures";
 import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
+import { useUiStateStore } from "../../uiStateStore";
 import { SidebarDraftBlock } from "./SidebarDraftBlock";
 import { SortableThreadRow } from "./SidebarThreadRow";
 import { TooltipProvider } from "../ui/tooltip";
@@ -68,6 +76,19 @@ const shells = vi.hoisted(() => {
   };
 });
 
+const nestedSessions = vi.hoisted(() => {
+  const none: ReadonlyArray<ScopedThreadRef> = [];
+  let byParentKey = new Map<string, ReadonlyArray<ScopedThreadRef>>();
+  return {
+    read(ref: ScopedThreadRef) {
+      return byParentKey.get(`${ref.environmentId}:${ref.threadId}`) ?? none;
+    },
+    reset(entries: Record<string, ReadonlyArray<ScopedThreadRef>>) {
+      byParentKey = new Map(Object.entries(entries));
+    },
+  };
+});
+
 vi.mock("../../state/entities", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/entities")>()),
   useThreadShell: (ref: { environmentId: string; threadId: string } | null) =>
@@ -76,6 +97,7 @@ vi.mock("../../state/entities", async (importOriginal) => ({
       () => shells.read(ref),
       () => shells.read(ref),
     ),
+  useNestedSessionRefs: (ref: ScopedThreadRef) => nestedSessions.read(ref),
 }));
 
 // useOpenPrLink runs once per row render and nowhere else, so its calls count row renders.
@@ -206,6 +228,131 @@ function seedDraftRows(
     },
   };
 }
+
+function seedNestedSessions(entries: Record<string, ReadonlyArray<ScopedThreadRef>>) {
+  nestedSessions.reset(entries);
+  useUiStateStore.setState({ threadNestExpandedByKey: {} });
+  return {
+    [Symbol.dispose]() {
+      nestedSessions.reset({});
+      useUiStateStore.setState({ threadNestExpandedByKey: {} });
+    },
+  };
+}
+
+describe("sidebar nested sessions", () => {
+  it("lists nested sessions under their parent and gives the open one the selection", async () => {
+    const parent = thread("parent", "指挥会话");
+    const older = thread("task-older", "先派的任务");
+    // On a row of its own this finished, never-opened thread would carry the new-result dot.
+    const newer = thread("task-newer", "后派的任务", {
+      lastVisitedAt: "2026-03-01T00:00:00.000Z",
+      runtime: null,
+      latestRun: {
+        runId: RunId.make("run-newer"),
+        status: "completed",
+        requestedAt: null,
+        startedAt: null,
+        completedAt: "2026-03-02T00:00:00.000Z",
+        assistantMessageId: null,
+      },
+    });
+    // Its sessions are idle, so the shell left them out and only the server's count names them.
+    const unloaded = thread("unloaded", "没打开过的会话");
+    const unloadedSource = { ...unloaded.source, nestedSessionCount: 3 };
+    shells.reset([parent, older, newer]);
+    using _nested = seedNestedSessions({
+      [`${environmentId}:parent`]: [
+        { environmentId, threadId: newer.id },
+        { environmentId, threadId: older.id },
+      ],
+    });
+    const onThreadActivate = vi.fn();
+    const onThreadClick = vi.fn();
+    const parentProps = (overrides: Record<string, unknown> = {}) =>
+      rowProps("parent", "指挥会话", {}, { onThreadActivate, onThreadClick, ...overrides });
+    await using screen = await render(
+      <Host>
+        <ul>
+          <SortableThreadRow {...parentProps()} />
+          <SortableThreadRow
+            {...rowProps("unloaded", "没打开过的会话", { source: unloadedSource })}
+          />
+        </ul>
+      </Host>,
+    );
+    await expect
+      .element(page.getByRole("button", { name: "展开 3 个子会话" }))
+      .toHaveAttribute("aria-expanded", "false");
+    const parentRow = () =>
+      screen.container.querySelector<HTMLElement>('[data-sidebar-row="local:parent"]')!;
+    const nestedRows = () => [
+      ...screen.container.querySelectorAll<HTMLElement>('[data-testid="sidebar-row-nested"]'),
+    ];
+
+    // Hover swaps the time for the wider actions, and the count is pressed, so it stays put.
+    const unloadedRow = screen.container.querySelector<HTMLElement>(
+      '[data-sidebar-row="local:unloaded"]',
+    )!;
+    const countLeft = () =>
+      unloadedRow.querySelector(".ade-trow-nest-toggle")!.getBoundingClientRect().left;
+    const restingLeft = countLeft();
+    await userEvent.hover(unloadedRow);
+    expect(unloadedRow.matches(":hover")).toBe(true);
+    expect(countLeft()).toBe(restingLeft);
+    await userEvent.unhover(unloadedRow);
+
+    const expand = page.getByRole("button", { name: "展开 2 个子会话" });
+    await expect.element(expand).toHaveAttribute("aria-expanded", "false");
+    expect(nestedRows()).toHaveLength(0);
+
+    await expand.click();
+    await expect
+      .element(page.getByRole("button", { name: "收起 2 个子会话" }))
+      .toHaveAttribute("aria-expanded", "true");
+    expect(onThreadClick).not.toHaveBeenCalled();
+    const rows = nestedRows();
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["后派的任务", "先派的任务"]);
+    for (const row of rows) {
+      expect(row.getBoundingClientRect().height).toBe(32);
+      expect(row.getAttribute("data-sidebar-parent")).toBe("local:parent");
+      expect(row.closest("li[data-thread-item]")).toBe(parentRow().closest("li"));
+      expect(row.querySelector(".fa-dot")).toBeNull();
+    }
+    // One status gutter in: the 8px dot column and the gap after it.
+    expect(rows[0]!.getBoundingClientRect().left - parentRow().getBoundingClientRect().left).toBe(
+      20,
+    );
+    // Sweeps and drags walk these items, and a nested session is neither swept nor dragged.
+    expect(screen.container.querySelectorAll("li[data-thread-item]")).toHaveLength(2);
+
+    await userEvent.click(rows[1]!);
+    expect(onThreadActivate).toHaveBeenCalledExactlyOnceWith({ environmentId, threadId: older.id });
+    expect(onThreadClick).not.toHaveBeenCalled();
+
+    await screen.rerender(
+      <Host>
+        <ul>
+          <SortableThreadRow
+            {...parentProps({ isActive: true, activePath: ["local:task-older"] })}
+          />
+        </ul>
+      </Host>,
+    );
+    await expect
+      .element(page.getByRole("button", { name: "先派的任务" }))
+      .toHaveAttribute("aria-current", "page");
+    expect(parentRow().getAttribute("aria-current")).toBeNull();
+    expect(parentRow().getAttribute("aria-selected")).toBeNull();
+
+    // Collapsed, the parent is the nearest row left to stand in for the open session.
+    await page.getByRole("button", { name: "收起 2 个子会话" }).click();
+    await vi.waitFor(() => {
+      expect(parentRow().getAttribute("aria-current")).toBe("page");
+    });
+    expect(nestedRows()).toHaveLength(0);
+  });
+});
 
 describe("sidebar thread row density", () => {
   it("paints every row as one 32px line at 390 and 1280", async () => {

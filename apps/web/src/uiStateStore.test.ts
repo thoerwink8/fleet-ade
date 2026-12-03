@@ -12,6 +12,7 @@ import {
   reorderProjects,
   resolveProjectExpanded,
   setProjectExpanded,
+  setThreadNestExpanded,
   type UiState,
 } from "./uiStateStore";
 
@@ -22,6 +23,7 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     sidebarProjectScopeKeys: [],
     threadLastVisitedAtById: {},
     threadChangedFilesExpandedById: {},
+    threadNestExpandedByKey: {},
     defaultAdvertisedEndpointKey: null,
     pullRequestMergeMethod: "merge",
     ...overrides,
@@ -81,6 +83,18 @@ describe("uiStateStore pure functions", () => {
     expect(setProjectExpanded(next, keys, false)).toBe(next);
   });
 
+  it("keeps only the rows whose nested sessions are shown", () => {
+    const initialState = makeUiState();
+    const expanded = setThreadNestExpanded(initialState, "environment:thread-1", true);
+
+    expect(expanded.threadNestExpandedByKey).toEqual({ "environment:thread-1": true });
+    expect(setThreadNestExpanded(expanded, "environment:thread-1", true)).toBe(expanded);
+    expect(setThreadNestExpanded(initialState, "environment:thread-1", false)).toBe(initialState);
+    expect(
+      setThreadNestExpanded(expanded, "environment:thread-1", false).threadNestExpandedByKey,
+    ).toEqual({});
+  });
+
   it("moves grouped project members together", () => {
     const keyALocal = "env-local:proj-a";
     const keyARemote = "env-remote:proj-a";
@@ -114,6 +128,10 @@ describe("parsePersistedState", () => {
           "turn-2": true,
         },
       },
+      threadNestExpandedByKey: {
+        "environment:thread-1": true,
+        invalid: "yes" as unknown as boolean,
+      },
     });
 
     expect(parsed).toEqual({
@@ -132,6 +150,9 @@ describe("parsePersistedState", () => {
           "turn-1": false,
           "turn-2": true,
         },
+      },
+      threadNestExpandedByKey: {
+        "environment:thread-1": true,
       },
     });
   });
@@ -219,6 +240,9 @@ describe("uiStateStore persistence", () => {
           "turn-2": true,
         },
       },
+      threadNestExpandedByKey: {
+        "environment:thread-1": true,
+      },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
     });
 
@@ -244,6 +268,9 @@ describe("uiStateStore persistence", () => {
           "turn-1": false,
           "turn-2": true,
         },
+      },
+      threadNestExpandedByKey: {
+        "environment:thread-1": true,
       },
       pullRequestMergeMethod: "merge",
     });

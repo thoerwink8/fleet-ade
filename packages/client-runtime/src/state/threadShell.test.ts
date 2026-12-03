@@ -112,6 +112,57 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
+  it("nests delegated tasks under their parent, newest first, and nothing else", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const root = v2ThreadShell;
+    const under = (id: string, minutesLater: number, overrides: Partial<typeof root> = {}) => ({
+      ...root,
+      id: ThreadId.make(id),
+      creationSource: "mcp" as const,
+      createdAt: DateTime.add(v2Now, { minutes: minutesLater }),
+      lineage: {
+        ...root.lineage,
+        parentThreadId: root.id,
+        relationshipToParent: "subagent" as const,
+      },
+      ...overrides,
+    });
+    const older = under("task-older", 1);
+    const newer = under("task-newer", 2);
+    const providerSubagent = under("provider-subagent", 3, { creationSource: "provider" });
+    const sideChat = under("side-chat", 4, {
+      lineage: { ...older.lineage, sideChat: true },
+    });
+    const archived = under("task-archived", 5, { archivedAt: v2Now });
+    const fork = under("fork", 6, {
+      lineage: { ...older.lineage, relationshipToParent: "fork" },
+    });
+    const snapshot = {
+      ...v2ShellSnapshot,
+      threads: [root, older, newer, providerSubagent, sideChat, archived, fork],
+    };
+    registry.set(snapshotAtom(environmentId), snapshot);
+    const nested = threads.nestedSessionRefsAtom({ environmentId, threadId: root.id });
+    const dispose = registry.mount(nested);
+    const before = registry.get(nested);
+    expect(before.map((ref) => ref.threadId)).toEqual([newer.id, older.id]);
+
+    registry.set(snapshotAtom(environmentId), {
+      ...snapshot,
+      threads: snapshot.threads.map((thread) =>
+        thread.id === newer.id ? { ...thread, title: "正在跑" } : thread,
+      ),
+    });
+    expect(registry.get(nested)).toBe(before);
+
+    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [root, older] });
+    expect(registry.get(nested).map((ref) => ref.threadId)).toEqual([older.id]);
+    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [root] });
+    expect(registry.get(nested)).toEqual([]);
+    dispose();
+    registry.dispose();
+  });
+
   it("keeps a live subagent question inside the parent without flagging its thread", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const root = v2ThreadShell;

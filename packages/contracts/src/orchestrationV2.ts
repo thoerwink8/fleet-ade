@@ -755,6 +755,20 @@ export function isProviderNativeSubagentThread(
   return thread.lineage.relationshipToParent === "subagent" && thread.creationSource === "provider";
 }
 
+/**
+ * A delegated task is a session of its own, so thread lists nest it under its parent. A
+ * provider's own subagents and side chats stay inside the parent's conversation.
+ */
+export function isNestedSessionThread(
+  thread: Pick<OrchestrationV2AppThread, "lineage" | "creationSource">,
+): boolean {
+  return (
+    thread.lineage.relationshipToParent === "subagent" &&
+    thread.lineage.sideChat !== true &&
+    thread.creationSource !== "provider"
+  );
+}
+
 export const IDLE_COMPACTION_TEXT = "/compact";
 
 interface CompactionMessageFields {
@@ -2580,6 +2594,11 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
    * thread the bot works on now. Absent when there are none, and off a bot's current thread.
    */
   heldActions: Schema.optional(Schema.Array(OrchestrationV2BotHeldAction)),
+  /**
+   * How many unarchived threads `isNestedSessionThread` lists under this one. Absent when there
+   * are none, and from servers that do not count them.
+   */
+  nestedSessionCount: Schema.optional(NonNegativeInt),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -2725,6 +2744,12 @@ export const OrchestrationV2ShellStreamItem = Schema.Union([
     sequence: NonNegativeInt,
     location: Schema.Literals(["active", "archive"]),
     thread: OrchestrationV2ThreadShell,
+    /**
+     * Set on a shell read again for an event on another thread, for subscribers that ask for
+     * `shellRefreshes`. It comes before that event's own item on the same sequence, applies at
+     * that cursor too, and never moves the cursor.
+     */
+    refresh: Schema.optionalKey(Schema.Literal(true)),
   }),
   Schema.Struct({
     kind: Schema.Literal("thread.removed"),
@@ -4510,6 +4535,11 @@ export const OrchestrationV2SubscribeShellInput = Schema.Struct({
    * `getOlderSettledThreads`. Send only to servers that advertise `shellOlderSettled`.
    */
   omitOlderSettled: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Also sends `refresh` items. A client that takes one item per sequence must not ask: it would
+   * skip the event's own item.
+   */
+  shellRefreshes: Schema.optionalKey(Schema.Literal(true)),
 });
 export type OrchestrationV2SubscribeShellInput = typeof OrchestrationV2SubscribeShellInput.Type;
 

@@ -119,6 +119,16 @@ older matches. A missing shell row therefore does not prove a thread is gone:
 code that deletes data or a worktree on absence must check the family or the
 server first.
 
+A shell counts the delegated tasks a list nests under its thread
+(`nestedSessionCount`), so a row can offer them before their family loads;
+expanding the row mounts the family. Archiving, deleting, or restoring a child
+changes that count through an event on the child alone. The server then reads the
+parent's shell again and sends it as a `refresh` item ahead of the child's own
+item. A client takes one item per sequence and resumes from that cursor, so a
+refresh shares its event's sequence, applies at that cursor too, and never moves
+it; only subscribers that ask for `shellRefreshes` are sent one. A held action
+reaches the shell of its bot's current thread the same way.
+
 The Settled count is local Settled rows, minus local rows below the cut, plus the
 server's counts
 ([older settled threads](../../packages/client-runtime/src/state/olderSettledThreads.ts)).

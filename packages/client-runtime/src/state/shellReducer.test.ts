@@ -420,6 +420,35 @@ describe("applyShellStreamEvents", () => {
     expect(applyShellStreamEvents(seed, [])).toBe(seed);
   });
 
+  it("takes a refresh at the cursor, and its event's own item after it", () => {
+    const refresh = (sequence: number, thread: typeof v2ThreadShell): ShellStreamEvent => ({
+      kind: "thread.updated",
+      sequence,
+      location: "active",
+      thread,
+      refresh: true,
+    });
+    const seed = { ...v2ShellSnapshot, threads: [a, b], snapshotSequence: 4 };
+    const counted = { ...a, nestedSessionCount: 2 };
+    const renamed = { ...b, title: "已归档的子会话的兄弟" };
+
+    for (const apply of [
+      (events: ReadonlyArray<ShellStreamEvent>) => applyShellStreamEvents(seed, events),
+      (events: ReadonlyArray<ShellStreamEvent>) => events.reduce(applyShellStreamEvent, seed),
+    ]) {
+      // The parent's refresh comes ahead of the child's own item on the same sequence.
+      const next = apply([refresh(5, counted), update(5, renamed)]);
+      expect(next.threads).toEqual([counted, renamed]);
+      expect(next.snapshotSequence).toBe(5);
+      // After that item, or alone, it changes the row and leaves the cursor where it was.
+      const alone = apply([refresh(4, counted), refresh(6, renamed)]);
+      expect(alone.threads).toEqual([counted, renamed]);
+      expect(alone.snapshotSequence).toBe(4);
+      // Older than the rows held, or the same shell: nothing changes.
+      expect(apply([refresh(3, counted), refresh(4, { ...a })])).toBe(seed);
+    }
+  });
+
   it("does not advance the cursor for an unknown future event", () => {
     const events = [
       { kind: "future.event", sequence: 99 } as never,

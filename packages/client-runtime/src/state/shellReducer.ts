@@ -129,11 +129,20 @@ export function mergeShellSnapshotProjects(
   return { ...next, projects: unchanged ? previous.projects : projects };
 }
 
+/** A shell read after its event, so it is at least as new as the rows at that cursor. */
+function isShellRefresh(event: ShellStreamEvent): boolean {
+  return event.kind === "thread.updated" && event.refresh === true;
+}
+
+function isStaleShellEvent(event: ShellStreamEvent, cursor: number): boolean {
+  return isShellRefresh(event) ? event.sequence < cursor : event.sequence <= cursor;
+}
+
 export function applyShellStreamEvent(
   snapshot: OrchestrationV2ShellSnapshot,
   event: ShellStreamEvent,
 ): OrchestrationV2ShellSnapshot {
-  if (event.sequence <= snapshot.snapshotSequence) return snapshot;
+  if (isStaleShellEvent(event, snapshot.snapshotSequence)) return snapshot;
 
   switch (event.kind) {
     case "project.updated": {
@@ -160,8 +169,12 @@ export function applyShellStreamEvent(
         event.location === "active"
           ? snapshot.threads.find((thread) => thread.id === event.thread.id)
           : undefined;
+      // A refresh is not its event's own item, so the cursor stays for that one.
+      const snapshotSequence = event.refresh === true ? snapshot.snapshotSequence : event.sequence;
       if (existing !== undefined && sameThreadShell(existing, event.thread)) {
-        return { ...snapshot, snapshotSequence: event.sequence };
+        return snapshotSequence === snapshot.snapshotSequence
+          ? snapshot
+          : { ...snapshot, snapshotSequence };
       }
       const withoutThread = (threads: OrchestrationV2ShellSnapshot["threads"]) =>
         threads.filter((thread) => thread.id !== event.thread.id);
@@ -175,7 +188,7 @@ export function applyShellStreamEvent(
         // still send archive-located deltas here; remove them from the normal
         // shell instead of growing its persisted cache again.
         archivedThreads: withoutThread(snapshot.archivedThreads),
-        snapshotSequence: event.sequence,
+        snapshotSequence,
       };
     }
     case "thread.removed":
@@ -231,7 +244,7 @@ export function applyShellStreamEvents(
   const archivedThreads = batchRows(snapshot.archivedThreads);
   let sequence = snapshot.snapshotSequence;
   for (const event of events) {
-    if (event.sequence <= sequence) continue;
+    if (isStaleShellEvent(event, sequence)) continue;
     switch (event.kind) {
       case "project.updated":
         projects.set(retainRepositoryIdentity(projects.get(event.project.id), event.project));
@@ -259,14 +272,21 @@ export function applyShellStreamEvents(
       default:
         continue;
     }
-    sequence = event.sequence;
+    if (!isShellRefresh(event)) sequence = event.sequence;
   }
-  if (sequence === snapshot.snapshotSequence) return snapshot;
-  return {
-    ...snapshot,
-    snapshotSequence: sequence,
+  const next = {
     projects: projects.finish(),
     threads: threads.finish(),
     archivedThreads: archivedThreads.finish(),
   };
+  // A refresh changes rows without moving the cursor.
+  if (
+    sequence === snapshot.snapshotSequence &&
+    next.projects === snapshot.projects &&
+    next.threads === snapshot.threads &&
+    next.archivedThreads === snapshot.archivedThreads
+  ) {
+    return snapshot;
+  }
+  return { ...snapshot, snapshotSequence: sequence, ...next };
 }
