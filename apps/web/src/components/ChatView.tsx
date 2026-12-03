@@ -3766,6 +3766,7 @@ export default function ChatView(props: ChatViewProps) {
                   onCancelWorktreeSetup={onCancelWorktreeSetupStable}
                   retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
                   onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
+                  onOpenProviderSetup={openProviderSetupStable}
                   {...(draftId
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
                     : {})}
@@ -3894,6 +3895,11 @@ export default function ChatView(props: ChatViewProps) {
                       threadErrorCode={
                         threadErrorIsServerRuntimeError
                           ? (serverRuntime?.lastErrorCode ?? null)
+                          : null
+                      }
+                      threadErrorRelay={
+                        threadErrorIsServerRuntimeError
+                          ? (serverRuntime?.lastErrorRelay ?? null)
                           : null
                       }
                       threadErrorIsAgentError={threadErrorIsServerRuntimeError}

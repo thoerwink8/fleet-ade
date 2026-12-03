@@ -1,5 +1,6 @@
 import type {
   OrchestrationV2ProviderFailureClass,
+  OrchestrationV2ProviderFailureRelay,
   ProviderInstanceId,
   ServerProvider,
 } from "@t3tools/contracts";
@@ -72,7 +73,10 @@ function isChatGptUsageLimitError(errorCode?: string | null): boolean {
 export function getThreadErrorBannerVariant(
   errorClass?: OrchestrationV2ProviderFailureClass | null,
   errorCode?: string | null,
+  relay?: OrchestrationV2ProviderFailureRelay | null,
 ): "warning" | "error" {
+  // An endpoint's failure is shown by its own reason; only a rate limit is a wait rather than a fault.
+  if (relay) return relay.reason === "rate_limited" ? "warning" : "error";
   return errorClass === "usage_limit" || isChatGptUsageLimitError(errorCode) ? "warning" : "error";
 }
 
@@ -81,6 +85,7 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
   onDismiss,
   errorClass,
   errorCode,
+  relay,
   classifyError = true,
   agentName,
   retryCount,
@@ -91,11 +96,13 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
   onSignIn,
   onInstallHelp,
   onSwitchAgent,
+  onOpenInstanceSettings,
   onRetry,
 }: {
   error: string | null;
   errorClass?: OrchestrationV2ProviderFailureClass | null;
   errorCode?: string | null;
+  relay?: OrchestrationV2ProviderFailureRelay | null;
   /** False for errors the app wrote itself (a rejected send): they show as written, not as an agent failure. */
   classifyError?: boolean;
   agentName?: string | null;
@@ -107,6 +114,7 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
   onSignIn?: () => void;
   onInstallHelp?: () => void;
   onSwitchAgent?: (instanceId: ProviderInstanceId) => void;
+  onOpenInstanceSettings?: (instanceId: ProviderInstanceId) => void;
   onRetry?: () => void;
   onDismiss?: () => void;
 }) {
@@ -137,6 +145,7 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
     rawError: error,
     errorClass: errorClass ?? null,
     errorCode: errorCode ?? null,
+    relay: relay ?? null,
     retryCount: retryCount ?? null,
     usageLimitResetAt: usageLimitResetAt ?? null,
     providerStatus: providerStatus ?? null,
@@ -158,6 +167,10 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
           : null;
       case "retry":
         return onRetry ? { label: action.label, onClick: onRetry } : null;
+      case "open_instance_settings":
+        return onOpenInstanceSettings
+          ? { label: action.label, onClick: () => onOpenInstanceSettings(action.instanceId) }
+          : null;
     }
   })();
 

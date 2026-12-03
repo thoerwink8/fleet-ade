@@ -265,4 +265,36 @@ describe("classifyProviderError", () => {
       expect(result.rawDetail).toBe(input.rawError ?? null);
     },
   );
+
+  it.each([
+    ["key_rejected", "兼容接口拒绝了密钥（401），请检查密钥。", "error"],
+    ["forbidden", "兼容接口拒绝了这次访问（403），请检查密钥和请求头。", "error"],
+    ["not_found", "兼容接口没有这个地址（404），请检查地址，通常需要以 /v1 结尾。", "error"],
+    ["rate_limited", "兼容接口在限流（429），稍后再试。", "warning"],
+    ["timeout", "兼容接口一直没有回应，请检查地址和网络。", "error"],
+    ["connection", "连不上兼容接口，请检查地址和网络。", "error"],
+  ] as const)(
+    "tells a compatible endpoint failure by its reason (%s) and links to the instance",
+    (reason, message, variant) => {
+      const instanceId = ProviderInstanceId.make("relay_work");
+      const result = classifyProviderError({
+        agentName: "Relay",
+        // What real Codex wrote: the endpoint's reply and the full address.
+        rawError:
+          "unexpected status 401 Unauthorized: SECRET-UPSTREAM-TEXT, url: https://r.example/v1/responses",
+        errorClass: "auth_error",
+        errorCode: "httpConnectionFailed",
+        relay: { reason, instanceId },
+      });
+      expect(result.category).toBe("relay");
+      expect(result.message).toBe(message);
+      expect(result.variant).toBe(variant);
+      expect(result.rawDetail).toBeNull();
+      expect(result.action).toEqual({
+        kind: "open_instance_settings",
+        label: "去设置检查",
+        instanceId,
+      });
+    },
+  );
 });

@@ -1,5 +1,6 @@
 import type {
   OrchestrationV2ProviderFailureClass,
+  OrchestrationV2ProviderFailureRelay,
   ProviderInstanceId,
   ServerProvider,
 } from "@t3tools/contracts";
@@ -10,12 +11,14 @@ import {
 } from "@t3tools/shared/usageLimits";
 
 import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { RELAY_FAILURE_TEXT } from "./relayFailureText";
 
 export type ClassifiedProviderErrorCategory =
   | "auth"
   | "not_installed"
   | "usage_limit"
   | "network_unavailable"
+  | "relay"
   | "other";
 
 export type ClassifiedProviderErrorAction =
@@ -26,7 +29,12 @@ export type ClassifiedProviderErrorAction =
       readonly label: string;
       readonly targetInstanceId: ProviderInstanceId;
     }
-  | { readonly kind: "retry"; readonly label: "再试一次" };
+  | { readonly kind: "retry"; readonly label: "再试一次" }
+  | {
+      readonly kind: "open_instance_settings";
+      readonly label: "去设置检查";
+      readonly instanceId: ProviderInstanceId;
+    };
 
 export interface AlternativeReadyAgent {
   readonly instanceId: ProviderInstanceId;
@@ -38,6 +46,8 @@ export interface ClassifyProviderErrorInput {
   readonly rawError?: string | null;
   readonly errorClass?: OrchestrationV2ProviderFailureClass | null;
   readonly errorCode?: string | null;
+  /** Set when the failed send went to a compatible endpoint: it names the reason and the instance to check. */
+  readonly relay?: OrchestrationV2ProviderFailureRelay | null;
   readonly retryCount?: number | null;
   readonly usageLimitResetAt?: string | null;
   readonly providerStatus?: Pick<ServerProvider, "driver" | "installed" | "auth" | "status"> | null;
@@ -61,7 +71,7 @@ interface ClassificationRuleContext {
 }
 
 interface ClassificationRule {
-  readonly category: Exclude<ClassifiedProviderErrorCategory, "other">;
+  readonly category: Exclude<ClassifiedProviderErrorCategory, "other" | "relay">;
   readonly matches: (ctx: ClassificationRuleContext) => boolean;
 }
 
@@ -186,6 +196,20 @@ function formatResetAtLabel(
 }
 
 export function classifyProviderError(input: ClassifyProviderErrorInput): ClassifiedProviderError {
+  if (input.relay) {
+    // The raw error holds the endpoint's own reply and its address, so none of it is shown.
+    return {
+      category: "relay",
+      variant: input.relay.reason === "rate_limited" ? "warning" : "error",
+      message: RELAY_FAILURE_TEXT[input.relay.reason],
+      rawDetail: null,
+      action: {
+        kind: "open_instance_settings",
+        label: "去设置检查",
+        instanceId: input.relay.instanceId,
+      },
+    };
+  }
   const trimmedRaw = input.rawError?.trim() ?? "";
   const rawDetail = trimmedRaw.length > 0 ? trimmedRaw : null;
   const ctx: ClassificationRuleContext = {

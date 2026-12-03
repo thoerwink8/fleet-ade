@@ -299,7 +299,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel } = props;
   const ctx = use(TimelineRowCtx);
   const { threadRef, onImageExpand, timestampFormat } = ctx;
-  const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
+  const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation, onOpenProviderSetup } =
+    ctx;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);
   const createdThread =
     workEntry.projectedItem?.item.type === "thread_created"
@@ -336,7 +337,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       : undefined;
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
   if (failureItem?.type === "error" && failureItem.status === "failed") {
-    const warning = failureItem.failure.class === "usage_limit";
+    const relay = failureItem.failure.relay ?? null;
+    // An endpoint's failure is told by its own reason; its 429 is a limit, but not a plan's usage limit.
+    const warning = relay
+      ? relay.reason === "rate_limited"
+      : failureItem.failure.class === "usage_limit";
     const isWorkspacePrep =
       failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE;
     const classified = classifyProviderError({
@@ -344,6 +349,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       rawError: failureItem.failure.message,
       errorClass: failureItem.failure.class,
       errorCode: failureItem.failure.code ?? null,
+      relay,
       retryCount: failureItem.retry?.attempt ?? null,
       usageLimitResetAt: failureItem.failure.resetAt ?? null,
       timestampFormat,
@@ -355,11 +361,17 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     const resetTime = resetAt
       ? `${formatUpcomingTimestamp(resetAt, timestampFormat, undefined, timeZone)} (${timeZone})`
       : null;
-    const label = warning
-      ? `已达到用量上限。${resetTime ? `请在 ${resetTime} 后重试。` : ""}`
-      : isWorkspacePrep
-        ? workEntry.label
-        : classified.message;
+    const label = relay
+      ? classified.message
+      : warning
+        ? `已达到用量上限。${resetTime ? `请在 ${resetTime} 后重试。` : ""}`
+        : isWorkspacePrep
+          ? workEntry.label
+          : classified.message;
+    const settingsAction =
+      classified.action?.kind === "open_instance_settings" && onOpenProviderSetup !== null
+        ? { label: classified.action.label, instanceId: classified.action.instanceId }
+        : null;
     const retryRunId =
       failureItem.runId !== null &&
       retryableWorkspacePreparationRunIds.has(failureItem.runId) &&
@@ -394,6 +406,18 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         {!warning && classified.rawDetail ? (
           <div className="ms-7 py-1">
             <ErrorDetailsDisclosure detail={classified.rawDetail} />
+          </div>
+        ) : null}
+        {settingsAction !== null && onOpenProviderSetup !== null ? (
+          <div className="ms-7 pb-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              onClick={() => onOpenProviderSetup(settingsAction.instanceId)}
+            >
+              {settingsAction.label}
+            </Button>
           </div>
         ) : null}
         {retryRunId !== null && onRetryWorkspacePreparation ? (

@@ -16,6 +16,7 @@ import {
   TurnItemId,
   ScheduledTaskId,
   ThreadId,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
@@ -1153,7 +1154,7 @@ describe("MessagesTimeline messages", () => {
   });
 });
 
-function usageLimitEntries(resetAt: string) {
+function failureEntries(failure: OrchestrationV2ProviderFailure) {
   const threadId = ThreadId.make("usage-limit-thread");
   const at = DateTime.makeUnsafe(CREATED_AT);
   return deriveTimelineEntriesFromVisibleTurnItems({
@@ -1179,19 +1180,45 @@ function usageLimitEntries(resetAt: string) {
           updatedAt: at,
           type: "error",
           status: "failed",
-          failure: {
-            class: "usage_limit",
-            message: "You've hit your usage limit.",
-            code: null,
-            retryable: true,
-            resetAt,
-          },
+          failure,
         },
       },
     ],
     optimisticMessages: [],
   });
 }
+
+function usageLimitEntries(resetAt: string) {
+  return failureEntries({
+    class: "usage_limit",
+    message: "You've hit your usage limit.",
+    code: null,
+    retryable: true,
+    resetAt,
+  });
+}
+
+describe("MessagesTimeline compatible endpoint failure", () => {
+  it("tells a rate limited send by its reason, not as a usage limit, and opens the instance settings", async () => {
+    const instanceId = ProviderInstanceId.make("relay_work");
+    const opened = vi.fn();
+    await using screen = await renderTimeline(
+      failureEntries({
+        class: "usage_limit",
+        message: "The compatible endpoint is rate limiting requests (HTTP 429).",
+        code: "responseTooManyFailedAttempts",
+        retryable: false,
+        relay: { reason: "rate_limited", instanceId },
+      }),
+      { onOpenProviderSetup: opened },
+    );
+    expect(screen.text()).toContain("兼容接口在限流（429），稍后再试。");
+    expect(screen.text()).not.toContain("已达到用量上限");
+    expect(screen.text()).not.toContain("The compatible endpoint");
+    await userEvent.click(screen.getByRole("button", { name: "去设置检查" }));
+    expect(opened).toHaveBeenCalledExactlyOnceWith(instanceId);
+  });
+});
 
 describe("MessagesTimeline usage limit notice", () => {
   it("labels the retry time with the viewer's timezone", async () => {

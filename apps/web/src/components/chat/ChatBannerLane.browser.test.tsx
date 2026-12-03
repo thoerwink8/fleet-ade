@@ -8,6 +8,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
+  type OrchestrationV2ProviderFailureRelay,
   type ServerProvider,
 } from "@t3tools/contracts";
 
@@ -100,11 +101,15 @@ function LaneHarness({
   error = null,
   engine = null,
   fleetEngineRetrying = false,
+  relay = null,
+  onOpenProviderSetup = () => undefined,
 }: {
   readonly providerStatus?: ServerProvider | null;
   readonly error?: string | null;
   readonly engine?: FleetEngineFailure | null;
   readonly fleetEngineRetrying?: boolean;
+  readonly relay?: OrchestrationV2ProviderFailureRelay | null;
+  readonly onOpenProviderSetup?: (instanceId?: ProviderInstanceId) => void;
 }) {
   const [threadError, setThreadError] = useState<string | null>(error);
   const [, setDismissTick] = useState(0);
@@ -121,11 +126,12 @@ function LaneHarness({
         onDismissFleetEngineFailure={() => undefined}
         providerStatus={providerStatus}
         providerStatusDismissalKey={getProviderStatusDismissalKey("env-banner", providerStatus)}
-        onOpenProviderSetup={() => undefined}
+        onOpenProviderSetup={onOpenProviderSetup}
         threadId={ThreadId.make("thread-banner")}
         threadError={threadError}
         threadErrorClass={null}
         threadErrorCode={null}
+        threadErrorRelay={relay}
         threadErrorBannerKey={threadError === null ? null : `thread-banner\u0000${threadError}`}
         setThreadError={(_threadId, next) => setThreadError(next)}
         setThreadErrorBannerDismissTick={setDismissTick}
@@ -372,6 +378,24 @@ describe("chat banner lane", () => {
       .element() as HTMLButtonElement;
     expect(retryingBtn.disabled).toBe(true);
     expect(Math.round(retryingBtn.getBoundingClientRect().height)).toBe(28);
+  });
+
+  it("tells a compatible endpoint failure by its reason and opens that instance's settings", async () => {
+    const instanceId = ProviderInstanceId.make("relay_work");
+    const opened = vi.fn();
+    await using screen = await render(
+      <LaneHarness
+        error="The compatible endpoint rejected the API key (HTTP 401)."
+        relay={{ reason: "key_rejected", instanceId }}
+        onOpenProviderSetup={opened}
+      />,
+    );
+    const strip = screen.getByRole("alert").element();
+    expect(strip.textContent).toContain("兼容接口拒绝了密钥（401），请检查密钥。");
+    expect(strip.textContent).not.toContain("The compatible endpoint");
+    expect(strip.textContent).not.toContain("需要重新登录");
+    await userEvent.click(screen.getByRole("button", { name: "去设置检查" }));
+    expect(opened).toHaveBeenCalledExactlyOnceWith(instanceId);
   });
 
   it("keeps the provider warning's alert role and its dismissal key", async () => {
