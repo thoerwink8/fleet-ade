@@ -360,6 +360,51 @@ describe("provider workspace snapshot refresh atom", () => {
     unmount();
   });
 
+  it("does not retry when a current snapshot's directory is unchanged", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-01-01T00:06:00.000Z") });
+    const { workspaceSnapshots: _snapshots, ...rest } = provider;
+    const unchanged = [
+      {
+        ...rest,
+        workspaceSnapshotUnchanged: true,
+        workspaceSnapshotDigest: "0123456789abcdef",
+        workspaceSnapshotCheckedAt: "2026-01-01T00:06:00.000Z",
+      },
+    ];
+    const { registry, atom, run, unmount } = setup(withSnapshot("2026-01-01T00:00:00.000Z"), [
+      () => unchanged,
+    ]);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    registry.refresh(atom);
+    expect(run).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it("retries when an unchanged reply still belongs to a pending snapshot", async () => {
+    // A deadline already marked passed at 2026-01-01T00:00:10 stays in the shared clock.
+    vi.useFakeTimers({ now: Date.parse("2026-03-03T00:00:00.000Z") });
+    const { workspaceSnapshots: _snapshots, ...rest } = provider;
+    const unchanged = [
+      {
+        ...rest,
+        workspaceSnapshotUnchanged: true,
+        workspaceSnapshotDigest: "0123456789abcdef",
+        workspaceSnapshotCheckedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+    const { run, unmount } = setup(withSnapshot("2026-01-01T00:00:00.000Z", true), [
+      () => unchanged,
+    ]);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
   it("stops reporting skills loading once a pending snapshot exhausts its retries", async () => {
     vi.useFakeTimers({ now: Date.parse("2026-01-01T00:00:00.000Z") });
     const { registry, atom, run, unmount } = setup(withSnapshot("2026-01-01T00:00:00.000Z", true));

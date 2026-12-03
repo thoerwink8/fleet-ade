@@ -270,6 +270,7 @@ import {
   sameUsageLimitCommandCoverage,
   withUsageLimitsCommands,
 } from "@t3tools/shared/usageLimits";
+import { workspaceSnapshotDigest } from "@t3tools/shared/workspaceSnapshotDigest";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
@@ -461,6 +462,39 @@ const machineCatalogDigest = (provider: Pick<ServerProvider, "slashCommands" | "
     .update(JSON.stringify([provider.slashCommands, provider.skills]))
     .digest("hex")
     .slice(0, 16);
+
+// Compared per request. `checkedAt` is a new stamp on every scan, so it stays out of the digest.
+function cwdProviderSnapshotReply(
+  provider: ServerProvider,
+  cwd: string,
+  catalogOnDemand: boolean,
+  machineCatalog: boolean,
+  heldDigest: string | undefined,
+): ServerProvider {
+  const snapshots = workspaceSnapshotOrCatalog(provider, cwd, catalogOnDemand);
+  const catalog = catalogOnDemand && machineCatalog ? machineCatalogNames(provider) : undefined;
+  const full = {
+    ...provider,
+    // Callers read only the cwd snapshot; the config stream carries the rest.
+    models: [],
+    slashCommands: catalog?.slashCommands ?? [],
+    skills: catalog?.skills ?? [],
+    ...(catalog === undefined ? {} : { catalogDigest: machineCatalogDigest(provider) }),
+    workspaceSnapshots: snapshots,
+  };
+  // No digest means an older client, or one without a snapshot body: the reply stays complete.
+  if (heldDigest === undefined) return full;
+  const digest = workspaceSnapshotDigest(snapshots);
+  if (heldDigest !== digest) return full;
+  const { workspaceSnapshots: _workspaceSnapshots, ...unchanged } = full;
+  const checkedAt = snapshots[0]?.checkedAt;
+  return {
+    ...unchanged,
+    workspaceSnapshotUnchanged: true,
+    workspaceSnapshotDigest: digest,
+    ...(checkedAt === undefined ? {} : { workspaceSnapshotCheckedAt: checkedAt }),
+  };
+}
 
 // Names, or the digest that stands for them, still change the config when the machine catalog
 // does, so the client refetches its cwd snapshot.
@@ -2470,23 +2504,15 @@ export const layerWsRpc = (
             return {
               providers: commandProviders
                 .filter((provider) => provider.instanceId === instanceId)
-                .map((provider) => {
-                  const catalog =
-                    catalogOnDemand && input.machineCatalog === true
-                      ? machineCatalogNames(provider)
-                      : undefined;
-                  return {
-                    ...provider,
-                    // Callers read only the cwd snapshot; the config stream carries the rest.
-                    models: [],
-                    slashCommands: catalog?.slashCommands ?? [],
-                    skills: catalog?.skills ?? [],
-                    ...(catalog === undefined
-                      ? {}
-                      : { catalogDigest: machineCatalogDigest(provider) }),
-                    workspaceSnapshots: workspaceSnapshotOrCatalog(provider, cwd, catalogOnDemand),
-                  };
-                }),
+                .map((provider) =>
+                  cwdProviderSnapshotReply(
+                    provider,
+                    cwd,
+                    catalogOnDemand,
+                    input.machineCatalog === true,
+                    input.workspaceSnapshotDigest,
+                  ),
+                ),
             };
           }),
         [WS_METHODS.mcpAppsCallTool]: (input) => mcpAppRequests.callTool(input),

@@ -5,6 +5,7 @@ import {
   type ServerConfigStreamEvent,
   type ServerLifecycleWelcomePayload,
   type ServerLifecycleStreamReadyEvent,
+  type ServerProvider,
   type ServerProviderWorkspaceSnapshot,
   type ServerSelfUpdateProgressEvent,
   type ServerSelfUpdateResult,
@@ -12,6 +13,7 @@ import {
   type UsageSummary,
   WS_METHODS,
 } from "@t3tools/contracts";
+import { workspaceSnapshotDigest } from "@t3tools/shared/workspaceSnapshotDigest";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
@@ -692,6 +694,65 @@ interface FetchedWorkspaceSnapshot {
   readonly instanceId: ProviderInstanceId;
   readonly snapshot: ServerProviderWorkspaceSnapshot;
   readonly basis: ReturnType<typeof snapshotBasis>;
+  /** Digest of `snapshot` as of the build that stored it. Not recomputed on later sends. */
+  readonly digest: string;
+}
+
+function hasWorkspaceSnapshotBody(
+  snapshot: ServerProviderWorkspaceSnapshot | undefined,
+): snapshot is ServerProviderWorkspaceSnapshot {
+  return (
+    snapshot !== undefined &&
+    Array.isArray(snapshot.slashCommands) &&
+    Array.isArray(snapshot.skills)
+  );
+}
+
+/**
+ * Digest to send for a cwd the client still holds a body for. A leftover digest whose body was
+ * cleared is omitted, so the next reply is the full snapshot. The first open has neither.
+ */
+export function workspaceSnapshotDigestForRefresh(
+  held:
+    | {
+        readonly snapshot?: ServerProviderWorkspaceSnapshot;
+        readonly digest?: string;
+      }
+    | undefined,
+): string | undefined {
+  if (held === undefined || held.digest === undefined || !hasWorkspaceSnapshotBody(held.snapshot)) {
+    return undefined;
+  }
+  return held.digest;
+}
+
+export function refreshProvidersRequest<Input extends object>(
+  input: Input,
+  held:
+    | {
+        readonly snapshot?: ServerProviderWorkspaceSnapshot;
+        readonly digest?: string;
+      }
+    | undefined,
+  options: {
+    readonly usageLimitsCommand?: boolean;
+    readonly providerCatalogsOnDemand?: boolean;
+    readonly omitRefreshedProviders?: boolean;
+    readonly machineCatalog?: boolean;
+  },
+) {
+  const digest = workspaceSnapshotDigestForRefresh(held);
+  return {
+    ...input,
+    workspaceSnapshotsOnDemand: true as const,
+    ...(options.usageLimitsCommand === true ? { usageLimitsCommand: true as const } : {}),
+    ...(options.providerCatalogsOnDemand === true
+      ? { providerCatalogsOnDemand: true as const }
+      : {}),
+    ...(options.omitRefreshedProviders === true ? { omitProviders: true as const } : {}),
+    ...(options.machineCatalog === true ? { machineCatalog: true as const } : {}),
+    ...(digest === undefined ? {} : { workspaceSnapshotDigest: digest }),
+  };
 }
 
 const MAX_FETCHED_WORKSPACE_SNAPSHOTS = 32;
@@ -727,16 +788,64 @@ export function withFetchedWorkspaceSnapshots(
   };
 }
 
+function retainUnchangedWorkspaceSnapshot(
+  current: ReadonlyArray<FetchedWorkspaceSnapshot>,
+  input: { readonly instanceId: ProviderInstanceId; readonly cwd: string; readonly fresh: boolean },
+  reply: ServerProvider,
+): ReadonlyArray<FetchedWorkspaceSnapshot> {
+  const stored = current.find(
+    (entry) => entry.instanceId === input.instanceId && entry.snapshot.cwd === input.cwd,
+  );
+  const checkedAt = reply.workspaceSnapshotCheckedAt ?? stored?.snapshot.checkedAt;
+  const digest = reply.workspaceSnapshotDigest ?? stored?.digest;
+  if (
+    !input.fresh &&
+    stored &&
+    hasWorkspaceSnapshotBody(stored.snapshot) &&
+    checkedAt === stored.snapshot.checkedAt &&
+    digest === stored.digest
+  ) {
+    return current;
+  }
+  // A fresh scan still drops every other provider's snapshot for this cwd.
+  const kept = current.filter(
+    (entry) =>
+      entry.snapshot.cwd !== input.cwd || (!input.fresh && entry.instanceId !== input.instanceId),
+  );
+  if (
+    !stored ||
+    !hasWorkspaceSnapshotBody(stored.snapshot) ||
+    checkedAt === undefined ||
+    digest === undefined
+  ) {
+    return kept.length === current.length ? current : kept;
+  }
+  return [
+    ...kept,
+    {
+      ...stored,
+      digest,
+      snapshot:
+        checkedAt === stored.snapshot.checkedAt
+          ? stored.snapshot
+          : { ...stored.snapshot, checkedAt },
+    },
+  ];
+}
+
 export function recordFetchedWorkspaceSnapshot(
   current: ReadonlyArray<FetchedWorkspaceSnapshot>,
   input: { readonly instanceId: ProviderInstanceId; readonly cwd: string; readonly fresh: boolean },
   providers: ServerConfig["providers"],
   configProvider: ServerProviderEntry | undefined,
 ): ReadonlyArray<FetchedWorkspaceSnapshot> {
+  const reply = providers.find((provider) => provider.instanceId === input.instanceId);
+  // Keeps this cwd's body. Another cwd's snapshot stays in `current`.
+  if (reply?.workspaceSnapshotUnchanged === true) {
+    return retainUnchangedWorkspaceSnapshot(current, input, reply);
+  }
   const basis = snapshotBasis(configProvider);
-  const snapshot = providers
-    .find((provider) => provider.instanceId === input.instanceId)
-    ?.workspaceSnapshots?.find((candidate) => candidate.cwd === input.cwd);
+  const snapshot = reply?.workspaceSnapshots?.find((candidate) => candidate.cwd === input.cwd);
   const stored = current.find(
     (entry) => entry.instanceId === input.instanceId && entry.snapshot.cwd === input.cwd,
   );
@@ -756,9 +865,10 @@ export function recordFetchedWorkspaceSnapshot(
       entry.snapshot.cwd !== input.cwd || (!input.fresh && entry.instanceId !== input.instanceId),
   );
   if (!snapshot) return kept.length === current.length ? current : kept;
-  return [...kept, { instanceId: input.instanceId, snapshot, basis }].slice(
-    -MAX_FETCHED_WORKSPACE_SNAPSHOTS,
-  );
+  return [
+    ...kept,
+    { instanceId: input.instanceId, snapshot, basis, digest: workspaceSnapshotDigest([snapshot]) },
+  ].slice(-MAX_FETCHED_WORKSPACE_SNAPSHOTS);
 }
 
 export function createServerEnvironmentAtoms<R, E>(
@@ -1461,18 +1571,24 @@ export function createServerEnvironmentAtoms<R, E>(
             : registry
                 .get(configValueAtom(environmentId))
                 ?.providers.find((candidate) => candidate.instanceId === instanceId);
-        return requestGuarded(WS_METHODS.serverRefreshProviders, {
-          ...input,
-          workspaceSnapshotsOnDemand: true,
-          ...(options.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
-          ...(options.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
-          ...(options.omitRefreshedProviders === true ? { omitProviders: true } : {}),
-          // The held lists are stale or missing, so the cwd snapshot brings the current ones.
-          ...(provider?.catalogDigest !== undefined &&
-          provider.loadedCatalogDigest !== provider.catalogDigest
-            ? { machineCatalog: true }
-            : {}),
-        });
+        const held =
+          instanceId === undefined || cwd === undefined
+            ? undefined
+            : registry
+                .get(fetchedWorkspaceSnapshotsAtom(environmentId))
+                ?.find((entry) => entry.instanceId === instanceId && entry.snapshot.cwd === cwd);
+        return requestGuarded(
+          WS_METHODS.serverRefreshProviders,
+          refreshProvidersRequest(input, held, {
+            usageLimitsCommand: options.usageLimitsCommand === true,
+            providerCatalogsOnDemand: options.providerCatalogsOnDemand === true,
+            omitRefreshedProviders: options.omitRefreshedProviders === true,
+            // The held lists are stale or missing, so the cwd snapshot brings the current ones.
+            machineCatalog:
+              provider?.catalogDigest !== undefined &&
+              provider.loadedCatalogDigest !== provider.catalogDigest,
+          }),
+        );
       },
       onSuccess: ({ environmentId, input }, registry, result) =>
         Effect.sync(() => {

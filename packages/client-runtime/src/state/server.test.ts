@@ -45,6 +45,7 @@ import {
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { RpcPermissionGuard } from "../rpc/client.ts";
+import { resolveProviderSkillsForCwd } from "../providerSkills.ts";
 import * as Persistence from "../platform/persistence.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
@@ -56,7 +57,9 @@ import {
   makeEnvironmentServerConfigState,
   isLegacyUpdateHandoffLoss,
   recordFetchedWorkspaceSnapshot,
+  refreshProvidersRequest,
   withFetchedWorkspaceSnapshots,
+  workspaceSnapshotDigestForRefresh,
   matchesServerUpdateReadyEvent,
   nudgeReconnectDuringUpdateRestart,
   resolveServerConfigValue,
@@ -1192,6 +1195,152 @@ describe("server state projection", () => {
 
     // A fresh scan drops the cwd's other provider snapshots, as the server does.
     expect(record(fetched, claude, true, [])).toEqual([]);
+  });
+
+  describe("cwd snapshot digests", () => {
+    const claude = ProviderInstanceId.make("claudeAgent");
+    const globalSkill = { name: "global", path: "/global/SKILL.md", enabled: true };
+    const skill = (name: string) => ({
+      name,
+      description: `${name} skill`,
+      path: `/repo/.claude/skills/${name}/SKILL.md`,
+      enabled: true,
+      scope: "project",
+    });
+    const snapshot = (
+      cwd: string,
+      names: ReadonlyArray<string>,
+      checkedAt = "2026-10-25T00:00:00.000Z",
+    ) => ({
+      cwd,
+      checkedAt,
+      slashCommands: [{ name: "compact" }],
+      skills: names.map(skill),
+    });
+    const configProvider = {
+      instanceId: claude,
+      enabled: true,
+      slashCommands: [],
+      skills: [globalSkill],
+    } as unknown as ServerConfig["providers"][number];
+    const replyProvider = (snapshots: ReadonlyArray<ReturnType<typeof snapshot>>) =>
+      ({
+        ...configProvider,
+        workspaceSnapshots: snapshots,
+      }) as unknown as ServerConfig["providers"][number];
+    const configFor = (fetched: Parameters<typeof withFetchedWorkspaceSnapshots>[1]) =>
+      withFetchedWorkspaceSnapshots(
+        {
+          ...CONFIG,
+          environment: { capabilities: { providerWorkspaceSnapshotsOnDemand: true } },
+          providers: [configProvider],
+        } as unknown as ServerConfig,
+        fetched,
+      );
+    const menu = (fetched: Parameters<typeof withFetchedWorkspaceSnapshots>[1], cwd: string) =>
+      resolveProviderSkillsForCwd(configFor(fetched).providers[0]!, cwd).map((entry) => entry.name);
+    const hold = (
+      current: Parameters<typeof recordFetchedWorkspaceSnapshot>[0],
+      cwd: string,
+      names: ReadonlyArray<string>,
+    ) =>
+      recordFetchedWorkspaceSnapshot(
+        current,
+        { instanceId: claude, cwd, fresh: false },
+        [replyProvider([snapshot(cwd, names)])],
+        configProvider,
+      );
+
+    it("keeps the open menu when the same directory is unchanged", () => {
+      const held = hold([], "/repo", ["finalize"]);
+      const digest = held[0]?.digest;
+      const kept = recordFetchedWorkspaceSnapshot(
+        held,
+        { instanceId: claude, cwd: "/repo", fresh: false },
+        [
+          {
+            ...configProvider,
+            workspaceSnapshotUnchanged: true,
+            workspaceSnapshotDigest: digest,
+            workspaceSnapshotCheckedAt: "2026-10-25T00:10:00.000Z",
+          } as ServerConfig["providers"][number],
+        ],
+        configProvider,
+      );
+      expect(menu(kept, "/repo")).toEqual(["finalize"]);
+      expect(menu(kept, "/repo")).not.toEqual(["global"]);
+      expect(kept[0]?.snapshot.checkedAt).toBe("2026-10-25T00:10:00.000Z");
+      expect(kept[0]?.digest).toBe(digest);
+      expect(kept).not.toBe(held);
+    });
+
+    it("shows a new skill in the menu after the directory snapshot changes", () => {
+      const held = hold([], "/repo", ["finalize"]);
+      const next = recordFetchedWorkspaceSnapshot(
+        held,
+        { instanceId: claude, cwd: "/repo", fresh: false },
+        [replyProvider([snapshot("/repo", ["finalize", "ship"])])],
+        configProvider,
+      );
+      expect(menu(next, "/repo")).toEqual(["finalize", "ship"]);
+    });
+
+    it("keeps the open directory's menu when an older directory replies late", () => {
+      const held = hold(hold([], "/a", ["from-a"]), "/b", ["from-b"]);
+      const lateFull = recordFetchedWorkspaceSnapshot(
+        held,
+        { instanceId: claude, cwd: "/a", fresh: false },
+        [replyProvider([snapshot("/a", ["late-a"])])],
+        configProvider,
+      );
+      expect(menu(lateFull, "/b")).toEqual(["from-b"]);
+      expect(menu(lateFull, "/a")).toEqual(["late-a"]);
+
+      const directoryA = lateFull.find((entry) => entry.snapshot.cwd === "/a");
+      const lateUnchanged = recordFetchedWorkspaceSnapshot(
+        lateFull,
+        { instanceId: claude, cwd: "/a", fresh: false },
+        [
+          {
+            ...configProvider,
+            workspaceSnapshotUnchanged: true,
+            workspaceSnapshotDigest: directoryA?.digest,
+            workspaceSnapshotCheckedAt: "2026-10-25T00:12:00.000Z",
+          } as ServerConfig["providers"][number],
+        ],
+        configProvider,
+      );
+      expect(menu(lateUnchanged, "/b")).toEqual(["from-b"]);
+      expect(menu(lateUnchanged, "/a")).toEqual(["late-a"]);
+    });
+
+    it("omits a leftover digest once the snapshot body is gone", () => {
+      const held = hold([], "/repo", ["finalize"]);
+      const stored = held[0];
+      if (stored === undefined) throw new Error("expected a held snapshot");
+      expect(stored.digest.length).toBeGreaterThan(0);
+      const firstOpen = refreshProvidersRequest(
+        { instanceId: claude, cwd: "/repo" },
+        undefined,
+        {},
+      );
+      expect(firstOpen).not.toHaveProperty("workspaceSnapshotDigest");
+      expect(firstOpen.workspaceSnapshotsOnDemand).toBe(true);
+
+      const reconnect = refreshProvidersRequest({ instanceId: claude, cwd: "/repo" }, stored, {});
+      expect(reconnect.workspaceSnapshotDigest).toBe(stored.digest);
+      expect(workspaceSnapshotDigestForRefresh(stored)).toBe(stored.digest);
+
+      const cleared = workspaceSnapshotDigestForRefresh({ digest: stored.digest });
+      expect(cleared).toBeUndefined();
+      const request = refreshProvidersRequest(
+        { instanceId: claude, cwd: "/repo" },
+        { digest: stored.digest },
+        { machineCatalog: true },
+      );
+      expect(request).not.toHaveProperty("workspaceSnapshotDigest");
+      expect(request.machineCatalog).toBe(true);
+    });
   });
 
   it.effect("starts from cached configuration and persists the live projection", () =>
