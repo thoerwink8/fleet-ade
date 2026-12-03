@@ -15,6 +15,7 @@ import {
   ProviderInstanceId,
   ProviderDriverKind,
   type EnvironmentId,
+  type ImportedCodexConfigProvider,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
 } from "@t3tools/contracts";
@@ -64,7 +65,9 @@ import { resolveOfficialAcpRegistryIconUrl } from "./AcpRegistryIcon";
 import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
 import { MultipleAccountsNote } from "./MultipleAccountsNote";
 import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
+import { CodexConfigImportSection } from "./CodexConfigImportSection";
 import { CodexRelayFields } from "./CodexRelayFields";
+import { describeCodexConfigImported } from "./codexConfigImport.logic";
 import {
   customModelsFromText,
   emptyRelayDraft,
@@ -492,6 +495,16 @@ export function AddProviderInstanceDialog({
     onOpenChange(false);
   };
 
+  const handleConfigImported = (result: ImportedCodexConfigProvider) => {
+    onCreated?.(result.instanceId, ProviderDriverKind.make("codex"));
+    toastManager.add({
+      type: "success",
+      title: "已导入智能体",
+      description: describeCodexConfigImported(result),
+    });
+    onOpenChange(false);
+  };
+
   if (addingChatGptAccount) {
     return (
       <AddManagedCodexAccountDialog
@@ -764,6 +777,14 @@ export function AddProviderInstanceDialog({
 
               {relayDraft !== null && driver === "codex" ? (
                 <SettingsGroup variant="plain" className={cn(wizardStep !== 2 && "hidden")}>
+                  <CodexConfigImportSection
+                    environmentId={environmentId}
+                    instanceId={instanceId}
+                    instanceIdError={instanceIdError}
+                    displayName={label.trim() || RELAY_DEFAULT_LABEL}
+                    disabled={isSaving}
+                    onImported={handleConfigImported}
+                  />
                   <CodexRelayFields
                     environmentId={environmentId}
                     idPrefix="add-provider-codex-relay"
