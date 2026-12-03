@@ -55,6 +55,7 @@
         "scripts/cli.ts",
         "scripts/update-test-shard-weights.ts",
         "scripts/verify-background-live.ts",
+        "scripts/measure-shell-stream.ts",
         "src/provider/testFixtures/*.mjs",
       ],
       // The generated operations export every selection's class.
