@@ -39,6 +39,7 @@ import {
   type OrchestrationV2TurnItem,
   type TerminalMetadataStreamEvent,
 } from "@t3tools/contracts";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import type {
   ConnectionAttemptError,
   ConnectionCatalogEntry,
@@ -634,6 +635,7 @@ export function installFakeEnvironment(
   };
   return {
     [Symbol.dispose]: () => {
+      appAtomRegistry.reset();
       globalThis.fetch = realFetch;
       threads = [];
       baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
