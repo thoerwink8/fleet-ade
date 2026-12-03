@@ -59,21 +59,34 @@ const linuxStartTick = (pid: number): Promise<string | undefined> =>
     () => undefined,
   );
 
+/** Keeps each key's first answer. A probe that gave none is asked again on the next call. */
+export const rememberAnswers = <Key, Answer>(
+  probe: (key: Key) => Promise<Answer | undefined>,
+): ((key: Key) => Promise<Answer | undefined>) => {
+  const asked = new Map<Key, Promise<Answer | undefined>>();
+  return (key) => {
+    const cached = asked.get(key);
+    if (cached !== undefined) return cached;
+    const answer = probe(key);
+    asked.set(key, answer);
+    void answer.then((value) => {
+      if (value === undefined && asked.get(key) === answer) asked.delete(key);
+    });
+    return answer;
+  };
+};
+
 // This process's start never changes while it lives, so its identity is captured once instead
 // of shelling out on every verification — a PowerShell spawn costs hundreds of milliseconds.
-const selfIdentity = new Map<NodeJS.Platform, Promise<string | undefined>>();
-const selfIdentityFor = (platform: NodeJS.Platform): Promise<string | undefined> => {
-  const cached = selfIdentity.get(platform);
-  if (cached !== undefined) return cached;
-  const probed =
-    platform === "linux"
-      ? linuxStartTick(process.pid)
-      : platform === "win32"
-        ? probeWallClockText(process.pid, platform)
-        : Promise.resolve(undefined);
-  selfIdentity.set(platform, probed);
-  return probed;
-};
+// A probe that timed out under load is not an answer; keeping it would leave this process
+// without an identity for its whole life.
+const selfIdentityFor = rememberAnswers((platform: NodeJS.Platform) =>
+  platform === "linux"
+    ? linuxStartTick(process.pid)
+    : platform === "win32"
+      ? probeWallClockText(process.pid, platform)
+      : Promise.resolve(undefined),
+);
 
 /**
  * The process generation behind a PID, or undefined when the probe cannot answer at generation
