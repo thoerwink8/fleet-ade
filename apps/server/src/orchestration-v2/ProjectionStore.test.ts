@@ -1306,9 +1306,11 @@ it.effect("record reads filter notification sources without dropping matching me
       `EXPLAIN QUERY PLAN ${ordinalLookup}`,
       [threadId, "[]"],
     )).map((row) => row.detail);
-    // User-only reads must stay on a type-bounded index instead of scanning every turn item.
+    // User-only reads must seek the message-ordinal index instead of scanning every turn item.
     assert.isTrue(
-      plan.some((detail) => /turn_items_(user_message|thread_type)_idx/.test(detail)),
+      plan.some((detail) =>
+        detail.includes("orchestration_v2_projection_turn_items_message_ordinal_idx"),
+      ),
       plan.join("\n"),
     );
     // With every user item loaded, the items give the order and the lookup does not run.
@@ -8998,7 +9000,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         ["settledOverride", "settled"],
       ]) {
         yield* sql`UPDATE orchestration_v2_projection_threads
-          SET payload_json = json_set(payload_json, ${`$.${field}`}, ${value})
+          SET payload_json = json_set(payload_json, ${`$.${field}`}, ${value}),
+            archived_at = ${field === "archivedAt" ? String(value) : null}
           WHERE thread_id = ${threadId}`;
         assert.isUndefined(
           (yield* store.getLimitRecoveryCandidates({ now, autoResume: true, snooze: false })).find(
@@ -9006,7 +9009,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           ),
         );
         yield* sql`UPDATE orchestration_v2_projection_threads
-          SET payload_json = ${originalRow!.payload_json} WHERE thread_id = ${threadId}`;
+          SET payload_json = ${originalRow!.payload_json}, archived_at = NULL
+          WHERE thread_id = ${threadId}`;
       }
       yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${DateTime.formatIso(now)} WHERE thread_id = ${threadId}`;
       assert.isUndefined(
