@@ -2709,6 +2709,8 @@ export default function ChatView(props: ChatViewProps) {
       ? usageLimitRecoveryBannerItem({
           runId: limitRecoveryRun.runId,
           errorCode: serverRuntime?.lastErrorCode ?? null,
+          relay: serverRuntime?.lastErrorRelay ?? null,
+          onOpenInstanceSettings: (instanceId) => openProviderSetupStable(instanceId),
           resetAt: serverRuntime?.usageLimitResetAt ?? null,
           stoppedAt: limitRecoveryRun.completedAt ?? activeThreadShell.updatedAt,
           settled: activeThreadShell.settledOverride === "settled",
@@ -3766,6 +3768,7 @@ export default function ChatView(props: ChatViewProps) {
                   onCancelWorktreeSetup={onCancelWorktreeSetupStable}
                   retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
                   onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
+                  onOpenProviderSetup={openProviderSetupStable}
                   {...(draftId
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
                     : {})}
@@ -3894,6 +3897,11 @@ export default function ChatView(props: ChatViewProps) {
                       threadErrorCode={
                         threadErrorIsServerRuntimeError
                           ? (serverRuntime?.lastErrorCode ?? null)
+                          : null
+                      }
+                      threadErrorRelay={
+                        threadErrorIsServerRuntimeError
+                          ? (serverRuntime?.lastErrorRelay ?? null)
                           : null
                       }
                       threadErrorIsAgentError={threadErrorIsServerRuntimeError}

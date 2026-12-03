@@ -1,6 +1,7 @@
 import type {
   EnvironmentId,
   OrchestrationV2ProviderFailureClass,
+  OrchestrationV2ProviderFailureRelay,
   ProviderInstanceId,
   ServerProvider,
   ThreadId,
@@ -56,6 +57,7 @@ export function ChatBannerLane(props: {
   threadError: string | null;
   threadErrorClass: OrchestrationV2ProviderFailureClass | null;
   threadErrorCode: string | null;
+  threadErrorRelay?: OrchestrationV2ProviderFailureRelay | null;
   threadErrorIsAgentError?: boolean;
   threadErrorAgentName?: string | null;
   threadErrorRetryCount?: number | null;
@@ -83,6 +85,7 @@ export function ChatBannerLane(props: {
     threadError,
     threadErrorClass,
     threadErrorCode,
+    threadErrorRelay,
     threadErrorIsAgentError,
     threadErrorAgentName,
     threadErrorRetryCount,
@@ -159,7 +162,8 @@ export function ChatBannerLane(props: {
     items.push({
       id: threadErrorBannerKey ?? "thread-error",
       severity:
-        getThreadErrorBannerVariant(threadErrorClass, threadErrorCode) === "warning"
+        getThreadErrorBannerVariant(threadErrorClass, threadErrorCode, threadErrorRelay) ===
+        "warning"
           ? "warning"
           : "error",
       node: (
@@ -167,6 +171,7 @@ export function ChatBannerLane(props: {
           error={threadError}
           errorClass={threadErrorClass}
           errorCode={threadErrorCode}
+          relay={threadErrorRelay ?? null}
           classifyError={threadErrorIsAgentError ?? true}
           agentName={threadErrorAgentName ?? null}
           retryCount={threadErrorRetryCount ?? null}
@@ -177,6 +182,7 @@ export function ChatBannerLane(props: {
           {...(onSignIn === undefined ? {} : { onSignIn })}
           {...(onInstallHelp === undefined ? {} : { onInstallHelp })}
           {...(onSwitchAgent === undefined ? {} : { onSwitchAgent })}
+          onOpenInstanceSettings={onOpenProviderSetup}
           {...(onRetryThreadError === undefined ? {} : { onRetry: onRetryThreadError })}
           onDismiss={() => {
             setThreadError(threadId, null);

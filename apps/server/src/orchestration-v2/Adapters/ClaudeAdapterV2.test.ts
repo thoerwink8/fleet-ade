@@ -136,6 +136,9 @@ beforeEach(() => {
 });
 
 const DEFAULT_CLAUDE_SETTINGS = Schema.decodeSync(ClaudeSettings)({});
+const RELAY_CLAUDE_SETTINGS = Schema.decodeSync(ClaudeSettings)({
+  relay: { baseUrl: "https://relay.example.com", apiKey: "relay-key-value" },
+});
 const AUTO_COMPACT_CLAUDE_SETTINGS = Schema.decodeSync(ClaudeSettings)({
   autoCompactWindow: "300000",
 });
@@ -3395,13 +3398,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       | "server_error"
       | undefined;
     readonly text?: string;
+    readonly model?: string;
     readonly parentToolUseId?: string | null;
     readonly apiErrorParams?: unknown;
   }) =>
     claudeSdkFrame({
       type: "assistant",
       message: {
-        model: "claude-sonnet-4-6",
+        model: input.model ?? "claude-sonnet-4-6",
         id: `msg_${input.uuid}`,
         type: "message",
         role: "assistant",
@@ -11586,6 +11590,326 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
       ),
     ),
+  );
+
+  const failedRelayTurn = (
+    name: string,
+    send: {
+      readonly retry?: {
+        readonly status: number | null;
+        readonly error: string;
+        readonly noFirstByte?: true;
+      };
+      readonly result?: {
+        readonly status?: number;
+        readonly text: string;
+        readonly terminalReason?: "api_error" | "prompt_too_long" | "malformed_tool_use_exhausted";
+      };
+    },
+    settings: ClaudeSettings,
+  ) =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({ settings });
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`attempt-claude-relay-failure-${name}`),
+          text: "Continue.",
+          attachments: [],
+        }),
+      );
+      if (send.retry !== undefined) {
+        yield* Queue.offer(
+          harness.sdkMessages,
+          claudeSdkFrame({
+            type: "system",
+            subtype: "api_retry",
+            attempt: 1,
+            max_retries: 10,
+            retry_delay_ms: 600,
+            error_status: send.retry.status,
+            error: send.retry.error,
+            ...(send.retry.noFirstByte === undefined
+              ? {}
+              : { no_response: { waited_ms: 60_000, retry_wait_ms: 600 } }),
+            uuid: "00000000-0000-4000-8000-000000000301",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+      }
+      if (send.result !== undefined) {
+        // The CLI also writes the failure as an assistant message from "<synthetic>".
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeAssistantErrorFrame({
+            uuid: "00000000-0000-4000-8000-000000000303",
+            model: "<synthetic>",
+            text: send.result.text,
+            error:
+              send.result.status === 429
+                ? "rate_limit"
+                : send.result.status === 403
+                  ? "authentication_failed"
+                  : "server_error",
+          }),
+        );
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000302",
+            result: send.result.text,
+            isError: true,
+            terminalReason: send.result.terminalReason ?? "api_error",
+            ...(send.result.status === undefined ? {} : { apiErrorStatus: send.result.status }),
+          }),
+        );
+      }
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") throw new Error("the turn did not fail");
+      const retryFailures = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.type === "error" &&
+        event.turnItem.retry !== undefined
+          ? [event.turnItem.failure]
+          : [],
+      );
+      const messageTexts = harness.events.flatMap((event) =>
+        event.type === "message.updated" ? [event.message.text] : [],
+      );
+      return { failure: terminal.failure, retryFailures, messageTexts };
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    );
+
+  // The frames are what the real CLI emitted against a fake endpoint that answered with that status
+  // (or never answered, or was not listening); the endpoint's reply and address are in the texts.
+  it.effect.each([
+    {
+      name: "401",
+      send: { retry: { status: 401, error: "authentication_failed" } },
+      reason: "key_rejected",
+      failureClass: "auth_error",
+      direct: "claude auth login",
+    },
+    {
+      name: "403",
+      send: {
+        result: {
+          status: 403,
+          text: "Failed to authenticate. API Error: 403 SECRET-BODY relay.example.com/abc",
+        },
+      },
+      reason: "forbidden",
+      failureClass: "permission_error",
+      direct: "API Error: 403",
+    },
+    {
+      name: "404",
+      send: {
+        result: {
+          status: 404,
+          text: "There's an issue with the selected model (claude-haiku-4-5). It may not exist or you may not have access to it. Run --model to pick a different model.",
+        },
+      },
+      reason: "not_found",
+      failureClass: "provider_error",
+      direct: "gave up after repeated API errors",
+    },
+    {
+      name: "429",
+      send: {
+        retry: { status: 429, error: "rate_limit" },
+        result: {
+          status: 429,
+          text: "API Error: Request rejected (429) · SECRET-BODY relay.example.com/abc",
+        },
+      },
+      reason: "rate_limited",
+      retryReason: "rate_limited",
+      failureClass: "usage_limit",
+      direct: "rate limit",
+    },
+    {
+      name: "a gateway's 503 around a 429",
+      send: {
+        result: {
+          status: 503,
+          text: 'API Error: 503 [cpa/claude-opus-5-5] [429]: {"type":"error","error":{"type":"rate_limit_error","message":"SECRET-BODY relay.example.com/abc"}} (reset after 2h54m21s)',
+        },
+      },
+      reason: "rate_limited",
+      failureClass: "usage_limit",
+      direct: "rate limit",
+    },
+    {
+      name: "500",
+      send: {
+        retry: { status: 500, error: "server_error" },
+        result: {
+          status: 500,
+          text: "API Error: 500 SECRET-BODY relay.example.com/abc. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (relay.example.com).",
+        },
+      },
+      reason: "server_error",
+      retryReason: "server_error",
+      failureClass: "provider_error",
+      direct: "API Error: 500",
+    },
+    {
+      name: "timeout",
+      send: {
+        retry: { status: null, error: "unknown" },
+        result: { text: "Request timed out" },
+      },
+      reason: "timeout",
+      failureClass: "provider_error",
+      direct: "gave up after repeated API errors",
+    },
+    {
+      name: "no first byte",
+      send: {
+        retry: { status: null, error: "unknown", noFirstByte: true },
+        result: { text: "Request timed out" },
+      },
+      reason: "timeout",
+      retryReason: "timeout",
+      failureClass: "provider_error",
+      direct: "gave up after repeated API errors",
+    },
+    {
+      name: "connection",
+      send: {
+        retry: { status: null, error: "unknown" },
+        result: {
+          text: "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)",
+        },
+      },
+      reason: "connection",
+      failureClass: "provider_error",
+      direct: "Connection refused",
+    },
+  ] as const)(
+    "gives a failed Claude send through a compatible endpoint the check's reason: $name is $reason",
+    ({ name, send, reason, failureClass, direct, ...rest }) =>
+      Effect.gen(function* () {
+        const viaRelay = yield* failedRelayTurn(name, send, RELAY_CLAUDE_SETTINGS);
+        const relay = { reason, instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID };
+        assert.deepEqual(viaRelay.failure.relay, relay);
+        assert.equal(viaRelay.failure.class, failureClass);
+        assert.notInclude(JSON.stringify(viaRelay), "SECRET-BODY");
+        assert.notInclude(JSON.stringify(viaRelay), "relay.example.com");
+        // The CLI's own account of the failure is an assistant message; it holds the reply and the address.
+        assert.isEmpty(
+          viaRelay.messageTexts.filter((text) => text.includes(send.result?.text ?? " ")),
+        );
+        // The login steps would send the user to the wrong place; the endpoint's settings are the fix.
+        assert.notInclude(viaRelay.failure.message, "claude auth login");
+        // A retry that carries no status does not say whether the CLI timed out or never connected.
+        const retryReason = "retryReason" in rest ? rest.retryReason : undefined;
+        for (const retrying of viaRelay.retryFailures) {
+          assert.equal(retrying.relay?.reason, retryReason);
+        }
+        // The same failure on an instance that is not a compatible endpoint keeps its own words.
+        const plain = yield* failedRelayTurn(`${name}-plain`, send, DEFAULT_CLAUDE_SETTINGS);
+        assert.isUndefined(plain.failure.relay);
+        assert.equal(plain.failure.class, failureClass);
+        assert.include(plain.failure.message, direct);
+        const resultText = "result" in send ? send.result?.text : undefined;
+        if (resultText !== undefined) {
+          assert.isTrue(plain.messageTexts.some((text) => text.includes(resultText)));
+        }
+        for (const retrying of plain.retryFailures) assert.isUndefined(retrying.relay);
+      }),
+  );
+
+  it.effect.each([
+    {
+      name: "not an API error",
+      result: { text: "Stopped.", terminalReason: "malformed_tool_use_exhausted" },
+    },
+    {
+      name: "a prompt past the context window",
+      result: { status: 400, text: "prompt is too long", terminalReason: "prompt_too_long" },
+    },
+  ] as const)(
+    "leaves a compatible endpoint's failure alone when it is not the endpoint's doing: $name",
+    ({ name, result }) =>
+      Effect.gen(function* () {
+        const { failure } = yield* failedRelayTurn(name, { result }, RELAY_CLAUDE_SETTINGS);
+        assert.isUndefined(failure.relay);
+      }),
+  );
+
+  it.effect.each(["unanswered", "retrying"] as const)(
+    "tells a compatible endpoint that stalls by its reason: %s",
+    (phase) =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions({
+          close: Queue.shutdown,
+          settings: RELAY_CLAUDE_SETTINGS,
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`attempt-claude-relay-stall-${phase}`),
+            text: "Continue.",
+            attachments: [],
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "status",
+            status: "requesting",
+            uuid: "00000000-0000-4000-8000-000000000311",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        if (phase === "retrying") {
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "api_retry",
+              attempt: 1,
+              max_retries: 10,
+              retry_delay_ms: 600,
+              error_status: null,
+              error: "unknown",
+              uuid: "00000000-0000-4000-8000-000000000312",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+        }
+        yield* TestClock.adjust("10 minutes");
+        const [terminal] = harness.terminalEvents();
+        assert.equal(terminal?.status, "failed");
+        if (terminal?.status !== "failed") return;
+        assert.deepEqual(terminal.failure.relay, {
+          reason: "timeout",
+          instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+        });
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
   );
 
   it.effect.each(["api_error", "overloaded_status"] as const)(

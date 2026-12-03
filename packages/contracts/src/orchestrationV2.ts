@@ -87,6 +87,7 @@ import {
   RuntimeMode,
 } from "./providerPolicy.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+import { CodexRelayFailureReason } from "./codexRelay.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
 import {
   TurnTokenUsage,
@@ -1810,6 +1811,13 @@ const OrchestrationV2ProviderFailureMessage = TrimmedNonEmptyString.check(
 );
 const OrchestrationV2ProviderFailureCode = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 
+/** A failed send to a compatible endpoint: the reason as a category, and the instance whose settings can fix it. */
+export const OrchestrationV2ProviderFailureRelay = Schema.Struct({
+  reason: CodexRelayFailureReason,
+  instanceId: ProviderInstanceId,
+});
+export type OrchestrationV2ProviderFailureRelay = typeof OrchestrationV2ProviderFailureRelay.Type;
+
 /** Producers must redact credentials before construction. */
 export const OrchestrationV2ProviderFailure = Schema.Struct({
   class: OrchestrationV2ProviderFailureClass,
@@ -1817,6 +1825,7 @@ export const OrchestrationV2ProviderFailure = Schema.Struct({
   code: Schema.NullOr(OrchestrationV2ProviderFailureCode),
   retryable: Schema.NullOr(Schema.Boolean),
   resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  relay: Schema.optional(OrchestrationV2ProviderFailureRelay),
 });
 export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
 
@@ -2527,6 +2536,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   lastErrorClass: Schema.optional(Schema.NullOr(OrchestrationV2ProviderFailureClass)),
   lastErrorCode: Schema.optional(Schema.NullOr(Schema.String)),
   lastErrorRetryCount: Schema.optional(Schema.NullOr(PositiveInt)),
+  lastErrorRelay: Schema.optional(Schema.NullOr(OrchestrationV2ProviderFailureRelay)),
   usageLimitResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummary),
   /** Retired with guest links; no longer populated. Kept so older servers decode. */

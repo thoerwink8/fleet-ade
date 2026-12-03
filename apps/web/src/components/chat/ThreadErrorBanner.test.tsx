@@ -1,9 +1,11 @@
+import { ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   dismissThreadErrorBannerForSession,
   getThreadErrorBannerKey,
   getThreadErrorBannerMessage,
+  getThreadErrorBannerVariant,
   isThreadErrorBannerDismissedForSession,
   shouldShowThreadErrorBanner,
 } from "./ThreadErrorBanner";
@@ -21,6 +23,20 @@ describe("getThreadErrorBannerMessage", () => {
     const error = JSON.stringify({ error: { message: " \n\t ", code: "unsupported_model" } });
 
     expect(getThreadErrorBannerMessage(error)).toBe(error);
+  });
+});
+
+describe("getThreadErrorBannerVariant", () => {
+  const instanceId = ProviderInstanceId.make("relay_work");
+
+  it("warns for an endpoint's rate limit only, whatever class the failure carries", () => {
+    expect(
+      getThreadErrorBannerVariant("usage_limit", null, { reason: "rate_limited", instanceId }),
+    ).toBe("warning");
+    expect(
+      getThreadErrorBannerVariant("usage_limit", null, { reason: "key_rejected", instanceId }),
+    ).toBe("error");
+    expect(getThreadErrorBannerVariant("usage_limit", null, null)).toBe("warning");
   });
 });
 

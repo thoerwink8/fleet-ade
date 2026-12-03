@@ -1,7 +1,31 @@
+import type { ThreadRuntimeSummary } from "@t3tools/client-runtime/state/models";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import type { SidebarThreadSummary } from "../../types";
+
+/** The hover card's one line for a thread's last error, and whether it is a wait rather than a fault. */
+export function sidebarThreadErrorSummary(
+  runtime: Pick<ThreadRuntimeSummary, "lastErrorClass" | "lastErrorRelay">,
+): { readonly label: string; readonly limited: boolean } {
+  // A compatible endpoint's failure is told as its own: its class would send the user to the official login.
+  if (runtime.lastErrorRelay) {
+    const limited = runtime.lastErrorRelay.reason === "rate_limited";
+    return { label: limited ? "兼容接口在限流" : "兼容接口出错", limited };
+  }
+  switch (runtime.lastErrorClass) {
+    case "usage_limit":
+      return { label: "用量到上限", limited: true };
+    case "auth_error":
+      return { label: "需要重新登录", limited: false };
+    case "not_installed":
+      return { label: "未安装智能体", limited: false };
+    case "transport_error":
+      return { label: "连接异常", limited: false };
+    default:
+      return { label: "出错了", limited: false };
+  }
+}
 
 function normalizeSingleLine(text: string): string {
   return text.replace(/\s+/gu, " ").trim();

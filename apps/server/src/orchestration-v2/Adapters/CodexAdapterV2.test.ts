@@ -21,6 +21,7 @@ import {
   type ModelSelection,
   NodeId,
   type OrchestrationV2AppThread,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2RuntimeRequest,
@@ -1640,6 +1641,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
     models?: CodexAdapterV2.CodexAdapterV2Options["models"],
     botActionGuard?: CodexAdapterV2.CodexAdapterV2Options["botActionGuard"],
+    settings: CodexAdapterV2.CodexAdapterV2Options["settings"] = DEFAULT_CODEX_SETTINGS,
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1698,7 +1700,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       };
       const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
         instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
-        settings: DEFAULT_CODEX_SETTINGS,
+        settings,
         environment: {},
         clientFactory,
         ...(onUsageLimits ? { onUsageLimits } : {}),
@@ -6055,6 +6057,115 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   );
 
   it.effect(
+    "tells a compatible endpoint that never answers by its reason, while retrying and when the retry stalls",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "codex-relay-retry-stall";
+        const nativeThreadId = `native-${scenario}-thread`;
+        const nativeTurnId = `native-${scenario}-turn`;
+        const transcript = makeCodexReplayTranscript({
+          scenario,
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Continue." }),
+            {
+              type: "emit_inbound",
+              label: "error/retry",
+              frame: {
+                method: "error",
+                params: {
+                  threadId: nativeThreadId,
+                  turnId: nativeTurnId,
+                  willRetry: true,
+                  error: {
+                    message: "Reconnecting... waiting for network",
+                    additionalDetails:
+                      "Connection failed: error sending request for url (https://relay.example.com/v1/responses)",
+                    codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+                  },
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              label: "turn/interrupt",
+              frame: {
+                id: 4,
+                method: "turn/interrupt",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId },
+              },
+            },
+            { type: "emit_inbound", label: "turn/interrupt", frame: { id: 4, result: {} } },
+            {
+              type: "emit_inbound",
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "interrupted" }),
+                },
+              },
+            },
+          ],
+        });
+        const retryItems: Array<unknown> = [];
+        const retryShown = yield* Deferred.make<void>();
+        const interruptSent = yield* Deferred.make<void>();
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          (event) => {
+            if (event.type !== "turn_item.updated" || event.turnItem.type !== "error")
+              return Effect.void;
+            retryItems.push(event.turnItem.failure);
+            return Deferred.succeed(retryShown, undefined);
+          },
+          (method) =>
+            method === "turn/interrupt" ? Deferred.succeed(interruptSent, undefined) : Effect.void,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          relaySettings,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            text: "Continue.",
+            attemptId: RunAttemptId.make(`attempt-${scenario}`),
+          }),
+        );
+        yield* Deferred.await(retryShown);
+        yield* TestClock.adjust("10 minutes");
+        yield* harness.firstTerminal;
+        yield* Deferred.await(interruptSent);
+        const terminal = harness.terminalEvents()[0];
+        assert.equal(terminal?.status, "failed");
+        if (terminal?.status !== "failed") return;
+        const relay = {
+          reason: "connection",
+          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        };
+        assert.deepEqual(terminal.failure.relay, relay);
+        const retrying = retryItems[0] as OrchestrationV2ProviderFailure;
+        assert.deepEqual(retrying.relay, relay);
+        assert.notInclude(JSON.stringify([retrying, terminal.failure]), "relay.example.com");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
     "fails immediately without retrying when a retry notification reports an auth error",
     () =>
       Effect.gen(function* () {
@@ -8856,6 +8967,170 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ),
         ),
       ),
+  );
+
+  const failedTurnWith = (
+    name: string,
+    error: { readonly message: string; readonly codexErrorInfo: unknown },
+    settings: CodexAdapterV2.CodexAdapterV2Options["settings"],
+    notified = true,
+  ) =>
+    Effect.gen(function* () {
+      const nativeThreadId = `native-relay-failure-${name}`;
+      const nativeTurnId = `turn-relay-failure-${name}`;
+      const transcript = makeCodexReplayTranscript({
+        scenario: `codex-relay-failure-${name}`,
+        entries: [
+          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Continue." }),
+          ...(notified
+            ? [
+                {
+                  type: "emit_inbound" as const,
+                  label: "error",
+                  frame: {
+                    method: "error",
+                    params: {
+                      threadId: nativeThreadId,
+                      turnId: nativeTurnId,
+                      willRetry: false,
+                      error: { ...error, additionalDetails: null },
+                    },
+                  },
+                },
+              ]
+            : []),
+          {
+            type: "emit_inbound",
+            label: "turn/completed",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: { ...makeCodexReplayTurn({ id: nativeTurnId, status: "failed" }), error },
+              },
+            },
+          },
+        ],
+      });
+      const harness = yield* makeCodexReplayHarness(
+        transcript,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        settings,
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          text: "Continue.",
+          attemptId: RunAttemptId.make(`attempt-relay-failure-${name}`),
+        }),
+      );
+      yield* harness.firstTerminal;
+      const terminal = harness.terminalEvents()[0];
+      assert.equal(terminal?.status, "failed");
+      if (terminal?.status !== "failed") throw new Error("the turn did not fail");
+      return terminal.failure;
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    );
+  const relaySettings = decodeCodexSettings({ relay: { baseUrl: "https://relay.example.com/v1" } });
+
+  // The messages are what real Codex sent to a fake endpoint: the reply and the address are in them.
+  it.effect.each([
+    {
+      name: "401",
+      message:
+        "unexpected status 401 Unauthorized: SECRET-UPSTREAM-TEXT, url: https://relay.example.com/v1/responses",
+      info: { httpConnectionFailed: { httpStatusCode: 401 } },
+      reason: "key_rejected",
+    },
+    {
+      name: "403",
+      message:
+        "unexpected status 403 Forbidden: SECRET-UPSTREAM-TEXT, url: https://relay.example.com/v1/responses",
+      info: { httpConnectionFailed: { httpStatusCode: 403 } },
+      reason: "forbidden",
+    },
+    {
+      name: "404",
+      message:
+        "unexpected status 404 Not Found: SECRET-UPSTREAM-TEXT, url: https://relay.example.com/v1/responses",
+      info: { httpConnectionFailed: { httpStatusCode: 404 } },
+      reason: "not_found",
+    },
+    {
+      name: "429",
+      message: "exceeded retry limit, last status: 429 Too Many Requests",
+      info: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+      reason: "rate_limited",
+    },
+    {
+      name: "500",
+      message: "We’re currently experiencing high demand, which may cause temporary errors.",
+      info: "internalServerError",
+      reason: "server_error",
+    },
+    {
+      name: "timeout",
+      message: "stream disconnected before completion: idle timeout waiting for SSE",
+      info: { responseStreamDisconnected: { httpStatusCode: null } },
+      reason: "timeout",
+    },
+    {
+      name: "connection",
+      message:
+        "Connection failed: error sending request for url (https://relay.example.com/v1/responses)",
+      info: { responseStreamDisconnected: { httpStatusCode: null } },
+      reason: "connection",
+    },
+  ] as const)(
+    "gives a failed send through a compatible endpoint the check's reason: $name is $reason",
+    ({ name, message, info, reason }) =>
+      Effect.gen(function* () {
+        const error = { message, codexErrorInfo: info };
+        const viaRelay = yield* failedTurnWith(name, error, relaySettings);
+        // Without the error notice, only the turn's own completion carries it.
+        const alone = yield* failedTurnWith(`${name}-alone`, error, relaySettings, false);
+        assert.deepEqual(alone.relay, viaRelay.relay);
+        assert.notInclude(JSON.stringify(alone), "SECRET-UPSTREAM-TEXT");
+        assert.deepEqual(viaRelay.relay, {
+          reason,
+          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        });
+        assert.notInclude(JSON.stringify(viaRelay), "SECRET-UPSTREAM-TEXT");
+        assert.notInclude(JSON.stringify(viaRelay), "relay.example.com");
+        const direct = yield* failedTurnWith(`${name}-direct`, error, DEFAULT_CODEX_SETTINGS);
+        assert.isUndefined(direct.relay);
+        assert.equal(direct.message, message);
+      }),
+  );
+
+  it.effect("leaves a relay instance's failure alone when it is not the endpoint's doing", () =>
+    Effect.gen(function* () {
+      const message = "The 'gpt-5-codex' model is not supported.";
+      const failure = yield* failedTurnWith(
+        "unrelated",
+        { message, codexErrorInfo: "modelNotFound" },
+        relaySettings,
+      );
+      assert.isUndefined(failure.relay);
+      assert.equal(failure.message, message);
+    }),
   );
 
   // regression: #28032 an unlisted codexErrorInfo dropped the failed turn/completed

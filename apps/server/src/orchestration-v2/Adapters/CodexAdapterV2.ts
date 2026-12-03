@@ -127,6 +127,10 @@ import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEve
 import { isCommandMissingCause } from "@t3tools/provider-core/server/snapshotProbe";
 import { codexAppServerArgs, resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
 import { applyCodexRelay } from "../../provider/codexRelay.ts";
+import {
+  classifyRelaySendFailure,
+  RELAY_SEND_FAILURE_MESSAGE,
+} from "../../provider/codexRelayCheck.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -1316,6 +1320,34 @@ function withCodexManagedFailure(
       };
 }
 
+/**
+ * A send through a compatible endpoint that fails says why in the terms of the endpoint check,
+ * and drops Codex's own message: it carries the endpoint's reply and its full address.
+ */
+function withCodexRelayFailure(
+  failure: OrchestrationV2ProviderFailure,
+  input: {
+    readonly instanceId: ProviderInstanceId | undefined;
+    readonly errorInfo: CodexErrorInfo | null | undefined;
+    readonly code: string | null | undefined;
+    readonly message: string | null | undefined;
+  },
+): OrchestrationV2ProviderFailure {
+  if (input.instanceId === undefined) return failure;
+  const reason = classifyRelaySendFailure({
+    status: codexErrorHttpStatus(input.errorInfo),
+    code: input.code ?? null,
+    message: input.message ?? null,
+  });
+  return reason === null
+    ? failure
+    : {
+        ...failure,
+        message: RELAY_SEND_FAILURE_MESSAGE[reason],
+        relay: { reason, instanceId: input.instanceId },
+      };
+}
+
 function failureResetAt(
   failure: OrchestrationV2ProviderFailure,
   snapshot: CodexRateLimitSnapshot | undefined,
@@ -1978,6 +2010,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     threadId === null ? Effect.undefined : mcpSessions.read(threadId);
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
   const continuationRequests = adapterOptions.continuationRequests;
+  const relayInstanceId =
+    adapterOptions.settings.relay === undefined ? undefined : adapterOptions.instanceId;
 
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: adapterOptions.instanceId,
@@ -5382,16 +5416,25 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               isRetry: payload.willRetry,
             });
             if (!payload.willRetry || notificationClass === "auth_error") {
-              const failure = withCodexManagedFailure(
-                makeProviderFailure({
-                  message,
+              const failure = withCodexRelayFailure(
+                withCodexManagedFailure(
+                  makeProviderFailure({
+                    message,
+                    code: notificationCode,
+                    class: notificationClass,
+                    ...(notificationClass === "auth_error" ||
+                    notificationClass === "permission_error"
+                      ? { retryable: false }
+                      : {}),
+                  }),
+                  payload.error,
+                ),
+                {
+                  instanceId: relayInstanceId,
+                  errorInfo: payload.error.codexErrorInfo,
                   code: notificationCode,
-                  class: notificationClass,
-                  ...(notificationClass === "auth_error" || notificationClass === "permission_error"
-                    ? { retryable: false }
-                    : {}),
-                }),
-                payload.error,
+                  message,
+                },
               );
               context.latestProviderFailure = {
                 nativeMessage: payload.error.message,
@@ -5425,14 +5468,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               retryDelayMs: null,
             };
             const code = notificationCode;
-            const failure = withCodexManagedFailure(
-              makeProviderFailure({
-                message,
+            const failure = withCodexRelayFailure(
+              withCodexManagedFailure(
+                makeProviderFailure({
+                  message,
+                  code,
+                  class: notificationClass,
+                  retryable: true,
+                }),
+                payload.error,
+              ),
+              {
+                instanceId: relayInstanceId,
+                errorInfo: payload.error.codexErrorInfo,
                 code,
-                class: notificationClass,
-                retryable: true,
-              }),
-              payload.error,
+                message,
+              },
             );
             const itemOrdinal =
               previous?.itemOrdinal ??
@@ -6613,16 +6664,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (failureCode === undefined || failureCode === previousFailure.nativeCode) &&
                 (exhaustionStatus === null || previousFailure.failure.class === failureClass)
                   ? previousFailure.failure
-                  : withCodexManagedFailure(
-                      makeProviderFailure({
-                        message: input.failureMessage,
+                  : withCodexRelayFailure(
+                      withCodexManagedFailure(
+                        makeProviderFailure({
+                          message: input.failureMessage,
+                          code: failureCode,
+                          class: failureClass,
+                          ...(failureClass === "auth_error" || failureClass === "permission_error"
+                            ? { retryable: false }
+                            : {}),
+                        }),
+                        input.failureMessage,
+                      ),
+                      {
+                        instanceId: relayInstanceId,
+                        errorInfo: input.failureErrorInfo,
                         code: failureCode,
-                        class: failureClass,
-                        ...(failureClass === "auth_error" || failureClass === "permission_error"
-                          ? { retryable: false }
-                          : {}),
-                      }),
-                      input.failureMessage,
+                        message: input.failureMessage,
+                      },
                     );
               return {
                 type: "turn.terminal",

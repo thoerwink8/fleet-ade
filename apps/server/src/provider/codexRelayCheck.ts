@@ -1,4 +1,9 @@
-import { settingsSecretLiteral, type ClaudeRelay, type CodexRelay } from "@t3tools/contracts";
+import {
+  settingsSecretLiteral,
+  type ClaudeRelay,
+  type CodexRelay,
+  type CodexRelayFailureReason,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -56,6 +61,51 @@ const classifyStatus = (status: number): CodexRelayCheck => {
   }
   if (status >= 500) return { status: "unreachable", reason: "server_error" };
   return { status: "unreachable", reason: "unexpected_status" };
+};
+
+/** A send that got no HTTP answer: it ran out of time, or never reached the relay. */
+export const classifyRelayTransportFailure = (message: string | null): "timeout" | "connection" =>
+  /timed?[\s_-]?out/i.test(message ?? "") ? "timeout" : "connection";
+
+/**
+ * Codex reports a failed request to the relay as an error carrying the status the relay answered
+ * with, or only a code when it never got one. Reading both the way the check does keeps the two
+ * telling the user the same thing; anything else (a bad request body, a sandbox error) is not the
+ * relay's doing and gives none.
+ */
+export function classifyRelaySendFailure(input: {
+  readonly status: number | null;
+  readonly code: string | null;
+  readonly message: string | null;
+}): CodexRelayFailureReason | null {
+  if (input.status !== null) {
+    const { reason } = classifyStatus(input.status);
+    return reason === "ok" ? "unexpected_status" : reason;
+  }
+  if (input.code === "internalServerError" || input.code === "serverOverloaded") {
+    return "server_error";
+  }
+  if (
+    input.code === "httpConnectionFailed" ||
+    input.code === "responseStreamConnectionFailed" ||
+    input.code === "responseStreamDisconnected"
+  ) {
+    return classifyRelayTransportFailure(input.message);
+  }
+  return null;
+}
+
+/** What a user may be told about a failed send; fixed text, since the real message holds the relay's reply and its address. */
+export const RELAY_SEND_FAILURE_MESSAGE: Record<CodexRelayFailureReason, string> = {
+  key_rejected: "The compatible endpoint rejected the API key (HTTP 401).",
+  forbidden: "The compatible endpoint refused access (HTTP 403).",
+  not_found: "The compatible endpoint has no such address (HTTP 404).",
+  rate_limited: "The compatible endpoint is rate limiting requests (HTTP 429).",
+  request_rejected: "The compatible endpoint did not accept the request.",
+  server_error: "The compatible endpoint returned a server error.",
+  unexpected_status: "The compatible endpoint returned an unexpected status.",
+  timeout: "The compatible endpoint did not respond in time.",
+  connection: "Could not connect to the compatible endpoint.",
 };
 
 /**

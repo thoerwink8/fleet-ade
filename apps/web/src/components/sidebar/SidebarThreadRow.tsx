@@ -118,6 +118,7 @@ import {
   formatSidebarRowCounts,
   formatSidebarRowDisplayTitle,
   resolveSidebarRowPreviewText,
+  sidebarThreadErrorSummary,
 } from "./SidebarThreadRow.logic";
 import { SidebarRelativeTimeLabel, SidebarRowIconButton, SidebarRowShell } from "./SidebarRowShell";
 
@@ -228,6 +229,7 @@ function SidebarThreadTooltip({
     .filter((instanceId) => instanceId !== modelInstanceId)
     .map((instanceId) => providerEntryByInstanceId.get(instanceId)?.displayName ?? instanceId);
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
+  const lastError = thread.runtime?.lastError ? sidebarThreadErrorSummary(thread.runtime) : null;
   return (
     <ThreadHoverCardPopup side="right" align="start" sideOffset={4}>
       <ThreadHoverCard
@@ -308,25 +310,15 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
-        {thread.runtime?.lastError ? (
+        {lastError ? (
           <div
             className={cn(
               "flex min-w-0 items-center gap-2",
-              thread.runtime.lastErrorClass === "usage_limit" ? "text-warning" : "text-error",
+              lastError.limited ? "text-warning" : "text-error",
             )}
           >
             <CircleAlertIcon className="size-3 shrink-0 stroke-current" />
-            <div className="min-w-0 truncate">
-              {thread.runtime.lastErrorClass === "usage_limit"
-                ? "用量到上限"
-                : thread.runtime.lastErrorClass === "auth_error"
-                  ? "需要重新登录"
-                  : thread.runtime.lastErrorClass === "not_installed"
-                    ? "未安装智能体"
-                    : thread.runtime.lastErrorClass === "transport_error"
-                      ? "连接异常"
-                      : "出错了"}
-            </div>
+            <div className="min-w-0 truncate">{lastError.label}</div>
           </div>
         ) : null}
       </ThreadHoverCard>
@@ -487,9 +479,7 @@ function SidebarThreadDetails(props: {
         </div>
       ) : null}
       {thread.runtime?.lastError ? (
-        <div className="fa-cap">
-          {thread.runtime.lastErrorClass === "usage_limit" ? "已达到用量上限" : "发生错误"}
-        </div>
+        <div className="fa-cap">{sidebarThreadErrorSummary(thread.runtime).label}</div>
       ) : null}
       {thread.commander === true ? <div className="fa-cap">指挥</div> : null}
       {props.pinned ? <div className="fa-cap">已置顶</div> : null}

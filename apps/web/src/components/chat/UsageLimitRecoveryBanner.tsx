@@ -1,6 +1,8 @@
 import {
   type OrchestrationV2LimitRecovery,
   type OrchestrationV2LimitRecoveryUpdate,
+  type OrchestrationV2ProviderFailureRelay,
+  type ProviderInstanceId,
   type RunId,
 } from "@t3tools/contracts";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
@@ -24,6 +26,9 @@ import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 type RecoveryProps = {
   runId: RunId;
   errorCode: string | null;
+  /** A compatible endpoint's rate limit: told by its own reason, with a way to its settings. */
+  relay?: OrchestrationV2ProviderFailureRelay | null;
+  onOpenInstanceSettings?: (instanceId: ProviderInstanceId) => void;
   resetAt: string | null;
   stoppedAt: string;
   settled: boolean;
@@ -69,31 +74,55 @@ export function usageLimitRecoveryBannerItem(props: RecoveryProps): ComposerBann
       ? `${when} 自动继续`
       : `${when} 重置`
     : "重置时间未知，请手动重试";
-  const item: ComposerBannerStackItem = !chatGptLimit
+  const relay = props.relay ?? null;
+  const item: ComposerBannerStackItem = relay
     ? {
         id: `usage-limit-recovery:${runId}`,
         variant: "warning",
         group: "environment",
         icon: <GaugeIcon />,
-        title: "已达到用量上限",
-        description: resetDescription,
-        actions: recoveryActions,
-      }
-    : {
-        id: `usage-limit-recovery:${runId}`,
-        variant: "warning",
-        group: "environment",
-        // OpenAI's partner guidelines specify this ChatGPT notice and its actions.
-        icon: <OpenAI aria-hidden="true" />,
-        title: "已达到 ChatGPT 用量上限",
+        // The strip is narrow on a phone, so the title is the short form and the wait goes below it.
+        title: "兼容接口在限流（429）",
         description: resetDescription,
         actions: (
           <>
+            {props.onOpenInstanceSettings ? (
+              <InlineButton
+                touchTarget="padded"
+                onClick={() => props.onOpenInstanceSettings?.(relay.instanceId)}
+              >
+                去设置检查
+              </InlineButton>
+            ) : null}
             {recoveryActions}
-            <ChatGptUsageButton size="sm" variant="ghost" />
           </>
         ),
-      };
+      }
+    : !chatGptLimit
+      ? {
+          id: `usage-limit-recovery:${runId}`,
+          variant: "warning",
+          group: "environment",
+          icon: <GaugeIcon />,
+          title: "已达到用量上限",
+          description: resetDescription,
+          actions: recoveryActions,
+        }
+      : {
+          id: `usage-limit-recovery:${runId}`,
+          variant: "warning",
+          group: "environment",
+          // OpenAI's partner guidelines specify this ChatGPT notice and its actions.
+          icon: <OpenAI aria-hidden="true" />,
+          title: "已达到 ChatGPT 用量上限",
+          description: resetDescription,
+          actions: (
+            <>
+              {recoveryActions}
+              <ChatGptUsageButton size="sm" variant="ghost" />
+            </>
+          ),
+        };
   return withComposerBannerActionFailure(item, props.actionFailure, () =>
     props.dismissActionFailure?.(item.id),
   );

@@ -27,6 +27,9 @@ import {
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 const decodeFailure = Schema.decodeSync(OrchestrationV2ProviderFailure);
+const failureJson = Schema.fromJsonString(OrchestrationV2ProviderFailure);
+const encodeFailureJson = Schema.encodeSync(failureJson);
+const decodeFailureJson = Schema.decodeSync(failureJson);
 const decodeFailureClass = Schema.decodeSync(OrchestrationV2ProviderFailureClass);
 
 const decodeOrchestrationV2TurnItemJson = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
@@ -547,6 +550,8 @@ describe("thread open stats", () => {
     expect(decode({ ...shell, lastErrorClass: "not_installed" }).lastErrorClass).toBe(
       "not_installed",
     );
+    const lastErrorRelay = { reason: "not_found", instanceId: "relay_work" } as const;
+    expect(decode({ ...shell, lastErrorRelay }).lastErrorRelay).toEqual(lastErrorRelay);
   });
 
   it("decodes a failure class this build does not know as unknown instead of failing", () => {
@@ -555,6 +560,42 @@ describe("thread open stats", () => {
     expect(decodeFailureClass("auth_error")).toBe("auth_error");
     expect(decodeFailure({ ...failure, class: "auth_error" }).class).toBe("auth_error");
   });
+
+  it.each([
+    {
+      name: "Codex",
+      failure: {
+        class: "auth_error",
+        message: "The compatible endpoint rejected the API key (HTTP 401).",
+        code: "httpConnectionFailed",
+        retryable: false,
+        relay: { reason: "key_rejected", instanceId: "relay_work" },
+      },
+    },
+    {
+      name: "Claude",
+      failure: {
+        class: "usage_limit",
+        message: "The compatible endpoint is rate limiting requests (HTTP 429).",
+        code: "api_error_429",
+        retryable: true,
+        relay: { reason: "rate_limited", instanceId: "claude_relay_work" },
+      },
+    },
+  ] as const)(
+    "carries a $name compatible endpoint's failure reason and instance over the wire",
+    ({ failure }) => {
+      const wire = encodeFailureJson(decodeFailure(failure));
+      expect(JSON.parse(wire)).toEqual(failure);
+      expect(decodeFailureJson(wire)).toEqual(failure);
+      expect(() =>
+        decodeFailure({
+          ...failure,
+          relay: { reason: "not_a_reason", instanceId: "relay_work" },
+        } as never),
+      ).toThrow();
+    },
+  );
 });
 
 describe("background work kinds from older or newer servers", () => {

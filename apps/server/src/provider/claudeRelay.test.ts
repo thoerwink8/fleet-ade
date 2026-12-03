@@ -2,7 +2,11 @@ import { ClaudeSettings, type ClaudeRelay } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { applyClaudeRelay, claudeRelayContinuationSuffix } from "./claudeRelay.ts";
+import {
+  applyClaudeRelay,
+  classifyClaudeRelaySendFailure,
+  claudeRelayContinuationSuffix,
+} from "./claudeRelay.ts";
 
 const decodeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 const relayOf = (input: Record<string, unknown> = {}): ClaudeRelay => {
@@ -86,5 +90,27 @@ describe("claudeRelayContinuationSuffix", () => {
     expect(claudeRelayContinuationSuffix(relayOf())).not.toBe(
       claudeRelayContinuationSuffix(relayOf({ baseUrl: "https://other.example.com" })),
     );
+  });
+});
+
+describe("classifyClaudeRelaySendFailure", () => {
+  it.each([
+    ["401", 401, false, null, "key_rejected"],
+    ["403", 403, false, null, "forbidden"],
+    ["404", 404, false, null, "not_found"],
+    ["429", 429, false, null, "rate_limited"],
+    ["529", 529, false, null, "server_error"],
+    ["a status wins over the auth flag", 403, true, null, "forbidden"],
+    ["not signed in, no status", null, true, "Not logged in · Please run /login", "key_rejected"],
+    ["timeout", null, false, "Request timed out", "timeout"],
+    [
+      "refused",
+      null,
+      false,
+      "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)",
+      "connection",
+    ],
+  ] as const)("reads %s as the check does", (_name, status, authFailure, text, expected) => {
+    expect(classifyClaudeRelaySendFailure({ status, authFailure, text })).toBe(expected);
   });
 });

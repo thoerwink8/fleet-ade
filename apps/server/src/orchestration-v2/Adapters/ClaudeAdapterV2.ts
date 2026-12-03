@@ -104,6 +104,7 @@ import {
   defaultInstanceIdForDriver,
   isCompactionCommandMessage,
   parseGoalCommand,
+  type CodexRelayFailureReason,
   type MessageId,
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
@@ -176,6 +177,8 @@ import {
   resolveClaudeSdkExecutablePath,
 } from "../../provider/Drivers/ClaudeExecutable.ts";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
+import { classifyClaudeRelaySendFailure } from "../../provider/claudeRelay.ts";
+import { RELAY_SEND_FAILURE_MESSAGE } from "../../provider/codexRelayCheck.ts";
 import {
   planClaudeSkillDispatch,
   type ClaudeSkillTarget,
@@ -4639,6 +4642,48 @@ function providerFailureFromResult(
   });
 }
 
+/**
+ * A failed call through a compatible endpoint says why in the terms of the endpoint check, and
+ * drops the CLI's own text: it carries the endpoint's reply and its address.
+ */
+function withClaudeRelayFailure(
+  failure: OrchestrationV2ProviderFailure,
+  instanceId: ProviderInstanceId | undefined,
+  reason: CodexRelayFailureReason | null,
+): OrchestrationV2ProviderFailure {
+  if (instanceId === undefined || reason === null) return failure;
+  // A gateway may wrap its 429 in another status; the class has read it as a limit, and the client shows limits by class.
+  const told = failure.class === "usage_limit" ? "rate_limited" : reason;
+  return {
+    ...failure,
+    message: RELAY_SEND_FAILURE_MESSAGE[told],
+    relay: { reason: told, instanceId },
+  };
+}
+
+/** The endpoint's doing is an API error; running out of context or a bad image is not, whoever answers. */
+function claudeResultRelayReason(
+  message: SDKResultMessage,
+  authFailure: boolean,
+): CodexRelayFailureReason | null {
+  if (message.subtype !== "success") return null;
+  const status = message.api_error_status ?? null;
+  const reason = message.terminal_reason;
+  if (reason === "prompt_too_long" || reason === "image_error" || reason === "blocking_limit") {
+    return null;
+  }
+  if (status === null && reason !== "api_error") return null;
+  return classifyClaudeRelaySendFailure({ status, authFailure, text: message.result });
+}
+
+/** Without a status or a missing first byte, a retry does not say whether the CLI timed out or never connected. */
+function claudeRetryRelayReason(message: SDKAPIRetryMessage): CodexRelayFailureReason | null {
+  if (message.no_response !== undefined) return "timeout";
+  const authFailure = message.error === "authentication_failed";
+  if (message.error_status === null && !authFailure) return null;
+  return classifyClaudeRelaySendFailure({ status: message.error_status, authFailure, text: null });
+}
+
 function providerFailureFromApiRetry(message: SDKAPIRetryMessage): OrchestrationV2ProviderFailure {
   const errorName = message.error.replaceAll("_", " ");
   const isAuth = message.error_status === 401 || message.error === "authentication_failed";
@@ -5401,6 +5446,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
+  const relayInstanceId =
+    adapterOptions.settings.relay === undefined ? undefined : adapterOptions.instanceId;
   const loadModelCatalog = (
     adapterOptions.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)
   ).pipe(
@@ -9480,16 +9527,25 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             if (key === "retryTimeout") {
               const retry = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
               if (retry === undefined) return;
-              context.stallFailure = { ...retry.failure, retryable: false };
+              // Ten minutes of retries without an answer is, to the user, an endpoint that does not respond.
+              context.stallFailure = withClaudeRelayFailure(
+                { ...retry.failure, retryable: false },
+                relayInstanceId,
+                retry.failure.relay === undefined ? "timeout" : null,
+              );
             } else {
               const cause = new ClaudeRequestTimeoutError({ timeoutMs: CLAUDE_REQUEST_TIMEOUT_MS });
-              context.stallFailure = makeProviderFailure({
-                cause,
-                class: "transport_error",
-                code: "claude_request_unanswered",
-                message: cause.message,
-                retryable: false,
-              });
+              context.stallFailure = withClaudeRelayFailure(
+                makeProviderFailure({
+                  cause,
+                  class: "transport_error",
+                  code: "claude_request_unanswered",
+                  message: cause.message,
+                  retryable: false,
+                }),
+                relayInstanceId,
+                "timeout",
+              );
             }
             yield* interruptTurn({
               providerThread: context.input.providerThread,
@@ -10852,7 +10908,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           if (message.type === "system" && message.subtype === "api_retry") {
             const updatedAt = yield* DateTime.now;
-            const failure = providerFailureFromApiRetry(message);
+            const failure = withClaudeRelayFailure(
+              providerFailureFromApiRetry(message),
+              relayInstanceId,
+              claudeRetryRelayReason(message),
+            );
             if (failure.class === "auth_error") {
               const authMessage =
                 context.authenticationFailureMessage ??
@@ -10863,7 +10923,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               context.authenticationFailureMessage = authMessage;
               const authFailure: OrchestrationV2ProviderFailure = {
                 ...failure,
-                message: authMessage,
+                // The endpoint's reason already says which setting to change; the login steps would mislead.
+                message: failure.relay === undefined ? authMessage : failure.message,
                 retryable: false,
               };
               yield* finalizeActiveTurn({
@@ -11482,6 +11543,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           ) {
             return;
           }
+          // The CLI writes an endpoint's failure as an assistant message holding the reply and the
+          // address; the turn's failure already says why, in words that hold neither.
+          if (
+            relayInstanceId !== undefined &&
+            message.type === "assistant" &&
+            message.error !== undefined &&
+            message.message.model === "<synthetic>"
+          ) {
+            return;
+          }
           if (assistantText !== null && assistantText.text.length > 0) {
             const text =
               streamedSnapshotReply === null ? assistantText.text : unstreamedSnapshotText.join("");
@@ -11680,10 +11751,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         !permissionDenied && context.authenticationFailureMessage !== undefined,
                     },
                   );
-            const terminalFailure =
+            const usageFailure =
               resultFailure?.class === "usage_limit"
                 ? { ...resultFailure, resetAt: resetAt ?? resultFailure.resetAt ?? null }
                 : resultFailure;
+            const terminalFailure =
+              usageFailure === null || limitedCompaction !== null
+                ? usageFailure
+                : withClaudeRelayFailure(
+                    usageFailure,
+                    relayInstanceId,
+                    claudeResultRelayReason(
+                      message,
+                      !permissionDenied && context.authenticationFailureMessage !== undefined,
+                    ),
+                  );
             yield* finalizeActiveTurn({
               context,
               status: interrupted
