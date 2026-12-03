@@ -135,7 +135,7 @@ import {
 import {
   readThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
-  useDelegatedUnderParent,
+  useNestedUnderParent,
   useProjects,
   useServerConfigs,
   useQuietThreadShells,
@@ -343,7 +343,7 @@ interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
-  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly nestedUnderParent: ReadonlySet<string>;
   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
@@ -420,7 +420,7 @@ function useSidebarThreads(input: {
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   readonly threads: readonly EnvironmentThreadShell[];
-  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly nestedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
 }) {
   const {
@@ -430,7 +430,7 @@ function useSidebarThreads(input: {
     connectedEnvironmentIds,
     optimisticDrop,
     threads,
-    delegatedUnderParent,
+    nestedUnderParent,
     routeRowThreadKey,
   } = input;
   const workingShelfEnabled = useClientSettings((s) => s.sidebarWorkingShelfEnabled);
@@ -481,7 +481,7 @@ function useSidebarThreads(input: {
   const partition = partitionSidebarThreads({
     threads,
     scopedProjectKeys,
-    delegatedUnderParent,
+    nestedUnderParent,
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
@@ -635,7 +635,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const {
     threads,
     scopedProjectKeys,
-    delegatedUnderParent,
+    nestedUnderParent,
     serverConfigs,
     optimisticDrop,
     workingShelfEnabled,
@@ -647,7 +647,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const visible = filterSidebarV2VisibleThreads(
     threads,
     scopedProjectKeys,
-    delegatedUnderParent,
+    nestedUnderParent,
     routeRowThreadKey,
   );
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
@@ -975,7 +975,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectGroupByScopeKey,
     projectScopeItems: lookupProjectScopeItems,
   } = useSidebarLookups();
-  const delegatedUnderParent = useDelegatedUnderParent();
+  const nestedUnderParent = useNestedUnderParent();
   const router = useRouter();
   const locationPathname = useLocation({ select: (location) => location.pathname });
   const projectSettingsSearch = useLocation({
@@ -1186,13 +1186,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               routeThreadRef.threadId,
               routeThreadRef.environmentId,
               threads,
+              nestedUnderParent,
             ),
           ),
         );
   const routeActivePath =
     routeThreadRef === null
       ? undefined
-      : resolveSidebarActivePath(routeThreadRef.threadId, routeThreadRef.environmentId, threads);
+      : resolveSidebarActivePath(
+          routeThreadRef.threadId,
+          routeThreadRef.environmentId,
+          threads,
+          nestedUnderParent,
+        );
   // Led by the open thread, so moving between two sessions under one row expands it again.
   const routeNestExpansion =
     routeThreadKey === null || routeRowThreadKey === null || routeActivePath === undefined
@@ -1219,7 +1225,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeKey: routeRowThreadKey,
     isSearching: isSearchingThreads,
     scopedProjectKeys: chosenScopeProjectKeys,
-    delegatedUnderParent,
+    nestedUnderParent,
     findThread: (key) => threads.find((candidate) => threadShellKey(candidate) === key),
   });
   const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
@@ -1389,7 +1395,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     connectedEnvironmentIds,
     optimisticDrop,
     threads: listedThreads,
-    delegatedUnderParent,
+    nestedUnderParent,
     routeRowThreadKey,
   });
 
@@ -2023,7 +2029,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workingShelfExpanded,
     snoozedShelfExpanded,
     settledShelfExpanded,
-    resolveSidebarNestedLayoutKey(threads, threadNestExpandedByKey),
+    resolveSidebarNestedLayoutKey(threads, threadNestExpandedByKey, nestedUnderParent),
   ].join(":");
   const previousShelfExpansionKeyRef = useRef(shelfExpansionKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records moved rows and updates list motion after each layout-affecting commit

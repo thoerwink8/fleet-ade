@@ -3112,6 +3112,7 @@ const make = Effect.gen(function* () {
                   ...(parent.thread.linkOrigin === undefined
                     ? {}
                     : { linkOrigin: parent.thread.linkOrigin }),
+                  creatorThreadId: scope.thread.threadId,
                 })
                 .pipe(
                   Effect.mapError((error) =>

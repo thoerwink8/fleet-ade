@@ -163,6 +163,142 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
+  it("lists a session an agent created under its creator while that thread has a row", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const root = v2ThreadShell;
+    const created = (id: string, creator: typeof root, overrides: Partial<typeof root> = {}) => ({
+      ...root,
+      id: ThreadId.make(id),
+      createdBy: "agent" as const,
+      creationSource: "mcp" as const,
+      creatorThreadId: creator.id,
+      lineage: { ...root.lineage, rootThreadId: ThreadId.make(id) },
+      ...overrides,
+    });
+    const session = created("session", root);
+    const question = {
+      id: RuntimeRequestId.make("question"),
+      kind: "user_input" as const,
+      createdAt: v2Now,
+      blocking: true,
+    };
+    const sessionOfSession = created("session-of-session", session, {
+      pendingRuntimeRequest: question,
+    });
+    const providerSubagent = {
+      ...root,
+      id: ThreadId.make("provider-subagent"),
+      creationSource: "provider" as const,
+      lineage: {
+        ...root.lineage,
+        parentThreadId: root.id,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    // A provider's own subagent has no row, so a session it created stays in the lists.
+    const sessionOfRowless = created("session-of-rowless", providerSubagent);
+    const sessionOfMissing = created("session-of-missing", {
+      ...root,
+      id: ThreadId.make("gone"),
+    });
+    // Lists can be narrowed to one project, so a session in another keeps its own row.
+    const sessionElsewhere = created("session-elsewhere", root, { projectId: otherProjectId });
+    // A task's row sits under its parent's, so a session it created sits under the task's.
+    const otherRoot = { ...root, id: ThreadId.make("other-root") };
+    const task = {
+      ...providerSubagent,
+      id: ThreadId.make("task"),
+      creationSource: "mcp" as const,
+      lineage: { ...providerSubagent.lineage, parentThreadId: otherRoot.id },
+    };
+    const sessionOfTask = created("session-of-task", task, { pendingRuntimeRequest: question });
+    const snapshot = {
+      ...v2ShellSnapshot,
+      threads: [
+        root,
+        session,
+        sessionOfSession,
+        providerSubagent,
+        sessionOfRowless,
+        sessionOfMissing,
+        sessionElsewhere,
+        otherRoot,
+        task,
+        sessionOfTask,
+      ],
+    };
+    registry.set(snapshotAtom(environmentId), snapshot);
+    const nestedUnder = (thread: typeof root) =>
+      registry
+        .get(threads.nestedSessionRefsAtom({ environmentId, threadId: thread.id }))
+        .map((ref) => ref.threadId);
+    const listed = () =>
+      registry.get(threads.navigationThreadShellsAtom).map((thread) => thread.id);
+    const dispose = registry.mount(threads.navigationThreadShellsAtom);
+
+    expect(nestedUnder(root)).toEqual([session.id]);
+    expect(nestedUnder(session)).toEqual([sessionOfSession.id]);
+    expect(nestedUnder(task)).toEqual([sessionOfTask.id]);
+    expect(listed()).toEqual([
+      root.id,
+      sessionOfRowless.id,
+      sessionOfMissing.id,
+      sessionElsewhere.id,
+      otherRoot.id,
+    ]);
+    // Every row above a created session shows its question. The session asks and notifies as
+    // itself, so what notifications read stays as it was.
+    const flagOf = (thread: typeof root) =>
+      registry.get(threads.threadShellAtom({ environmentId, threadId: thread.id }))
+        ?.pendingSubagentRequest;
+    expect(flagOf(session)).toBe("user_input");
+    expect(flagOf(root)).toBe("user_input");
+    expect(flagOf(task)).toBe("user_input");
+    expect(flagOf(otherRoot)).toBe("user_input");
+    expect(registry.get(threads.pendingSubagentRequestsAtom(environmentId)).size).toBe(0);
+    expect(registry.get(threads.delegatedUnderParentAtom).size).toBe(0);
+
+    const underParent = registry.get(threads.nestedUnderParentAtom);
+    registry.set(snapshotAtom(environmentId), {
+      ...snapshot,
+      threads: snapshot.threads.map((thread) =>
+        thread.id === session.id ? { ...thread, title: "正在跑" } : thread,
+      ),
+    });
+    expect(registry.get(threads.nestedUnderParentAtom)).toBe(underParent);
+
+    // An approval a session itself waits on outranks the question further down.
+    registry.set(snapshotAtom(environmentId), {
+      ...snapshot,
+      threads: snapshot.threads.map((thread) =>
+        thread.id === session.id
+          ? { ...thread, pendingRuntimeRequest: { ...question, kind: "command" as const } }
+          : thread,
+      ),
+    });
+    expect(flagOf(root)).toBe("approval");
+    expect(flagOf(session)).toBe("user_input");
+
+    // An archived creator leaves the lists, and its sessions come back out on their own.
+    registry.set(snapshotAtom(environmentId), {
+      ...snapshot,
+      threads: snapshot.threads.map((thread) =>
+        thread.id === root.id ? { ...thread, archivedAt: v2Now } : thread,
+      ),
+    });
+    expect(nestedUnder(root)).toEqual([]);
+    expect(nestedUnder(session)).toEqual([sessionOfSession.id]);
+    expect(listed()).toEqual([
+      session.id,
+      sessionOfRowless.id,
+      sessionOfMissing.id,
+      sessionElsewhere.id,
+      otherRoot.id,
+    ]);
+    dispose();
+    registry.dispose();
+  });
+
   it("keeps a live subagent question inside the parent without flagging its thread", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const root = v2ThreadShell;

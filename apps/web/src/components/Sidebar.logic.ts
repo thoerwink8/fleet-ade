@@ -834,35 +834,51 @@ export function isSidebarHiddenThread(thread: Pick<SidebarThreadSummary, "lineag
 
 const EMPTY_SIDEBAR_ACTIVE_PATH: readonly string[] = [];
 
-// Walks up to the nearest thread the sidebar lists, keeping the hidden threads passed on the
-// way, the one nearest the listed thread first.
+type SidebarRowChainThread = Pick<SidebarThreadSummary, "id" | "environmentId" | "lineage"> & {
+  readonly source: Pick<SidebarThreadSummary["source"], "creatorThreadId">;
+};
+
+// Walks up to the nearest thread the sidebar lists at the top level, keeping the threads passed
+// on the way, the one nearest that thread first. A session an agent created is passed while it
+// sits under its creator (`nestedUnderParent`).
 function resolveSidebarRowChain(
   threadId: ThreadId,
   environmentId: EnvironmentId,
-  threads: readonly Pick<SidebarThreadSummary, "id" | "environmentId" | "lineage">[],
+  threads: readonly SidebarRowChainThread[],
+  nestedUnderParent: ReadonlySet<string>,
 ): { readonly rowThreadId: ThreadId; readonly below: readonly ThreadId[] } {
   const broken = { rowThreadId: threadId, below: [] };
   const findThread = (id: ThreadId) =>
     threads.find((thread) => thread.id === id && thread.environmentId === environmentId);
+  const parentIdOf = (thread: SidebarRowChainThread) =>
+    isSidebarHiddenThread(thread)
+      ? thread.lineage.parentThreadId
+      : thread.source.creatorThreadId !== undefined &&
+          nestedUnderParent.has(scopedThreadKey(scopeThreadRef(environmentId, thread.id)))
+        ? thread.source.creatorThreadId
+        : undefined;
   const below: ThreadId[] = [];
   let thread = findThread(threadId);
-  while (thread !== undefined && isSidebarHiddenThread(thread)) {
-    if (thread.lineage.parentThreadId === null || below.includes(thread.id)) return broken;
+  while (thread !== undefined) {
+    const parentId = parentIdOf(thread);
+    if (parentId === undefined) return { rowThreadId: thread.id, below };
+    if (parentId === null || below.includes(thread.id)) return broken;
     below.unshift(thread.id);
-    thread = findThread(thread.lineage.parentThreadId);
+    thread = findThread(parentId);
   }
-  return thread === undefined ? broken : { rowThreadId: thread.id, below };
+  return broken;
 }
 
-// Subagent and side-chat threads have no sidebar row, so an open one is represented by
-// its nearest listed ancestor. A broken chain (missing parent, cycle,
+// A thread under another has no top-level sidebar row, so an open one is represented by its
+// nearest ancestor that has. A broken chain (missing parent, cycle,
 // other environment) resolves to the thread itself, which then matches no row.
 export function resolveSidebarRowThreadId(
   threadId: ThreadId,
   environmentId: EnvironmentId,
-  threads: readonly Pick<SidebarThreadSummary, "id" | "environmentId" | "lineage">[],
+  threads: readonly SidebarRowChainThread[],
+  nestedUnderParent: ReadonlySet<string>,
 ): ThreadId {
-  return resolveSidebarRowChain(threadId, environmentId, threads).rowThreadId;
+  return resolveSidebarRowChain(threadId, environmentId, threads, nestedUnderParent).rowThreadId;
 }
 
 /**
@@ -872,16 +888,18 @@ export function resolveSidebarRowThreadId(
 export function resolveSidebarActivePath(
   threadId: ThreadId,
   environmentId: EnvironmentId,
-  threads: readonly Pick<SidebarThreadSummary, "id" | "environmentId" | "lineage">[],
+  threads: readonly SidebarRowChainThread[],
+  nestedUnderParent: ReadonlySet<string>,
 ): readonly string[] {
-  const { below } = resolveSidebarRowChain(threadId, environmentId, threads);
+  const { below } = resolveSidebarRowChain(threadId, environmentId, threads, nestedUnderParent);
   return below.length === 0
     ? EMPTY_SIDEBAR_ACTIVE_PATH
     : below.map((id) => scopedThreadKey(scopeThreadRef(environmentId, id)));
 }
 
 type SidebarNestCandidate = Pick<SidebarThreadSummary, "id" | "environmentId" | "archivedAt"> & {
-  readonly source: Parameters<typeof isNestedSessionThread>[0];
+  readonly source: Parameters<typeof isNestedSessionThread>[0] &
+    Pick<SidebarThreadSummary["source"], "creatorThreadId">;
 };
 
 /** The rows a route must expand for the open thread's own row to show under its parents. */
@@ -896,8 +914,14 @@ export function resolveSidebarRouteNestExpansion(
     const thread = threads.find(
       (candidate) => scopedThreadKey(scopeThreadRef(candidate.environmentId, candidate.id)) === key,
     );
-    // A provider's own subagent has no row, so nothing below it can show either.
-    if (thread === undefined || !isNestedSessionThread(thread.source)) break;
+    // A provider's own subagent has no row, so nothing below it can show either. A listed
+    // thread is on the path only as a session under its creator, which has one.
+    if (
+      thread === undefined ||
+      !(isNestedSessionThread(thread.source) || isListedThreadLineage(thread.source.lineage))
+    ) {
+      break;
+    }
     expand.push(parentKey);
     parentKey = key;
   }
@@ -911,14 +935,18 @@ export function resolveSidebarRouteNestExpansion(
 export function resolveSidebarNestedLayoutKey(
   threads: readonly SidebarNestCandidate[],
   expandedByKey: Readonly<Record<string, boolean>>,
+  nestedUnderParent: ReadonlySet<string>,
 ): string {
   if (Object.keys(expandedByKey).length === 0) return "";
   const counts = new Map<string, number>();
   for (const thread of threads) {
-    const parentId = thread.source.lineage.parentThreadId;
-    if (parentId === null || thread.archivedAt !== null || !isNestedSessionThread(thread.source)) {
-      continue;
-    }
+    if (thread.archivedAt !== null) continue;
+    const parentId = isNestedSessionThread(thread.source)
+      ? thread.source.lineage.parentThreadId
+      : nestedUnderParent.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)))
+        ? (thread.source.creatorThreadId ?? null)
+        : null;
+    if (parentId === null) continue;
     const parentKey = scopedThreadKey(scopeThreadRef(thread.environmentId, parentId));
     if (expandedByKey[parentKey] === true) {
       counts.set(parentKey, (counts.get(parentKey) ?? 0) + 1);
@@ -931,8 +959,8 @@ export function resolveSidebarNestedLayoutKey(
 }
 
 /**
- * `delegatedUnderParent` holds the tasks linked environments run for a thread
- * the sidebar lists, by thread key; they show under that thread, as subagents do.
+ * `nestedUnderParent` holds, by thread key, the tasks linked environments run for a thread
+ * the sidebar lists and the sessions agents created; they show under that thread.
  */
 export function filterSidebarV2VisibleThreads<
   T extends Pick<SidebarThreadSummary, "archivedAt" | "environmentId" | "id" | "lineage"> &
@@ -942,7 +970,7 @@ export function filterSidebarV2VisibleThreads<
 >(
   threads: readonly T[],
   scopedProjectKeys: ReadonlySet<string> | null,
-  delegatedUnderParent: ReadonlySet<string>,
+  nestedUnderParent: ReadonlySet<string>,
   routeRowThreadKey: string | null = null,
 ): T[] {
   return threads.filter(
@@ -951,7 +979,7 @@ export function filterSidebarV2VisibleThreads<
       !isShownUnderParent(
         { environmentId: thread.environmentId, threadId: thread.id },
         thread.lineage,
-        delegatedUnderParent,
+        nestedUnderParent,
       ) &&
       (!isEmptySidebarThread(thread) ||
         scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === routeRowThreadKey) &&
@@ -2295,11 +2323,11 @@ export function sortSidebarV2ProjectGroups<
   projects: readonly TProject[],
   threads: readonly TThread[],
   sortOrder: SidebarProjectSortOrder,
-  delegatedUnderParent: ReadonlySet<string>,
+  nestedUnderParent: ReadonlySet<string>,
 ): TProject[] {
   return sortLogicalProjectsForSidebar(
     projects,
-    filterSidebarV2VisibleThreads(threads, null, delegatedUnderParent),
+    filterSidebarV2VisibleThreads(threads, null, nestedUnderParent),
     sortOrder,
   );
 }

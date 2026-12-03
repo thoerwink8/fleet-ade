@@ -41,6 +41,7 @@ const EMPTY_NESTED_SESSIONS_BY_PARENT: ReadonlyMap<
   ThreadId,
   ReadonlyArray<OrchestrationV2ThreadShell>
 > = new Map();
+const EMPTY_CREATED_SESSION_PARENTS: ReadonlyMap<ThreadId, ThreadId> = new Map();
 const EMPTY_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = Object.freeze([]);
 const EMPTY_THREAD_REFS_BY_PROJECT: ReadonlyMap<
   ProjectId,
@@ -62,17 +63,17 @@ const isChildRunLive = (
       thread.status === "waiting";
 
 /**
- * Whether a thread shows under its parent rather than in thread lists: a
- * subagent, a side chat, or a task a linked environment delegated here whose parent the
- * client lists (`delegatedUnderParent`, by thread key). A task whose parent
- * the client cannot list stays in the lists, so its work is never out of reach.
+ * Whether a thread shows under its parent rather than in thread lists: a subagent, a side
+ * chat, or one in `underParent` (by thread key): a task a linked environment delegated
+ * here or, in lists, a session an agent created, while the client lists its parent.
+ * Without that parent it stays in the lists, so its work is never out of reach.
  */
 export function isShownUnderParent(
   ref: ScopedThreadRef,
   lineage: OrchestrationV2ThreadShell["lineage"],
-  delegatedUnderParent: ReadonlySet<string>,
+  underParent: ReadonlySet<string>,
 ): boolean {
-  return !isListedThreadLineage(lineage) || delegatedUnderParent.has(threadKey(ref));
+  return !isListedThreadLineage(lineage) || underParent.has(threadKey(ref));
 }
 
 /** Provider-native
@@ -109,6 +110,52 @@ function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentReq
     return null;
   }
   return kind === "user_input" ? "user_input" : "approval";
+}
+
+/**
+ * Whether a thread has a row in thread lists, at the top level or nested under one that has.
+ * A task a linked environment delegated here may show inside its parent's view instead.
+ */
+function hasListRow(
+  index: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+  threadId: ThreadId,
+  seen = new Set<ThreadId>(),
+): boolean {
+  const thread = index.get(threadId);
+  if (thread === undefined || thread.archivedAt !== null || seen.has(threadId)) return false;
+  if (isListedThreadLineage(thread.lineage)) return thread.delegatedFrom === undefined;
+  const parentId = thread.lineage.parentThreadId;
+  return (
+    isNestedSessionThread(thread) &&
+    parentId !== null &&
+    hasListRow(index, parentId, seen.add(threadId))
+  );
+}
+
+/**
+ * The sessions agents created, by the creating thread whose row each sits under. A creator
+ * with no row leaves its sessions in the lists, so their work is never out of reach. So does
+ * a creator in another project: lists can be narrowed to one project.
+ */
+function createdSessionParents(
+  index: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+): ReadonlyMap<ThreadId, ThreadId> {
+  let parents: Map<ThreadId, ThreadId> | undefined;
+  for (const thread of index.values()) {
+    const creatorId = thread.creatorThreadId;
+    if (
+      creatorId === undefined ||
+      thread.archivedAt !== null ||
+      !isListedThreadLineage(thread.lineage) ||
+      index.get(creatorId)?.projectId !== thread.projectId ||
+      !hasListRow(index, creatorId)
+    ) {
+      continue;
+    }
+    parents ??= new Map();
+    parents.set(thread.id, creatorId);
+  }
+  return parents ?? EMPTY_CREATED_SESSION_PARENTS;
 }
 
 /**
@@ -164,6 +211,38 @@ const sameRequests = (
 ) =>
   left.size === right.size &&
   [...right].every(([threadId, request]) => left.get(threadId) === request);
+
+/**
+ * What each row shows as asked beneath it: `taskRequests`, plus what a created session or its
+ * tasks ask, on every row above that session. The session still asks and notifies as itself,
+ * so only lists read this.
+ */
+function rowRequestsByThread(
+  index: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+  createdUnder: ReadonlyMap<ThreadId, ThreadId>,
+  taskRequests: ReadonlyMap<ThreadId, PendingSubagentRequest>,
+): ReadonlyMap<ThreadId, PendingSubagentRequest> {
+  const requests = new Map(taskRequests);
+  for (const [sessionId, creatorId] of createdUnder) {
+    const kind = index.get(sessionId)?.pendingRuntimeRequest?.kind;
+    const own = kind === undefined || kind === "auth_refresh" ? null : kind;
+    const request =
+      own !== null && own !== "user_input" ? "approval" : (taskRequests.get(sessionId) ?? own);
+    if (request === null) continue;
+    const seen = new Set<ThreadId>();
+    for (let rowId: ThreadId | null = creatorId; rowId !== null && !seen.has(rowId);) {
+      seen.add(rowId);
+      if (requests.get(rowId) !== "approval") requests.set(rowId, request);
+      const row = index.get(rowId);
+      rowId =
+        createdUnder.get(rowId) ??
+        (row === undefined || isListedThreadLineage(row.lineage)
+          ? null
+          : row.lineage.parentThreadId);
+    }
+  }
+  return requests;
+}
 
 export function childThreadInputsTitle(
   children: ReadonlyArray<Pick<EnvironmentThreadShell, "hasPendingApprovals" | "lineage">>,
@@ -287,14 +366,26 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-side-chats-by-parent:${environmentId}`)),
   );
 
-  // Delegated tasks by parent, for the list rows that nest them. Without any it stays the
-  // same empty map, so those rows do no work.
+  // Without created sessions it stays the same empty map.
+  const environmentCreatedSessionParentsAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => createdSessionParents(get(environmentThreadIndexAtom(environmentId)))).pipe(
+      Atom.withLabel(`environment-created-session-parents:${environmentId}`),
+    ),
+  );
+
+  // Delegated tasks and created sessions by parent, for the list rows that nest them. Without
+  // any it stays the same empty map, so those rows do no work.
   const environmentNestedSessionsByParentAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
       let byParent: Map<ThreadId, OrchestrationV2ThreadShell[]> | undefined;
+      const createdUnder = get(environmentCreatedSessionParentsAtom(environmentId));
       for (const thread of get(environmentThreadsAtom(environmentId))) {
-        const parentId = thread.lineage.parentThreadId;
-        if (parentId === null || thread.archivedAt !== null || !isNestedSessionThread(thread)) {
+        const parentId = createdUnder.get(thread.id) ?? thread.lineage.parentThreadId;
+        if (
+          parentId === null ||
+          thread.archivedAt !== null ||
+          !(createdUnder.has(thread.id) || isNestedSessionThread(thread))
+        ) {
           continue;
         }
         byParent ??= new Map();
@@ -384,6 +475,24 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-pending-subagent-requests:${environmentId}`));
   });
 
+  // Without created sessions this is the tasks' own map, so nothing downstream reruns.
+  const rowRequestsAtom = Atom.family((environmentId: EnvironmentId) => {
+    let previous: ReadonlyMap<ThreadId, PendingSubagentRequest> = EMPTY_SUBAGENT_REQUESTS;
+    return Atom.make((get) => {
+      const taskRequests = get(pendingSubagentRequestsAtom(environmentId));
+      const createdUnder = get(environmentCreatedSessionParentsAtom(environmentId));
+      if (createdUnder.size === 0) return taskRequests;
+      const next = rowRequestsByThread(
+        get(environmentThreadIndexAtom(environmentId)),
+        createdUnder,
+        taskRequests,
+      );
+      if (sameRequests(previous, next)) return previous;
+      previous = next;
+      return next;
+    }).pipe(Atom.withLabel(`environment-row-requests:${environmentId}`));
+  });
+
   const environmentThreadRefsAtom = Atom.family((environmentId: EnvironmentId) => {
     let previous: ReadonlyArray<ScopedThreadRef> = [];
     return Atom.make((get) => {
@@ -448,11 +557,7 @@ export function createEnvironmentThreadShellAtoms(input: {
       const source = get(environmentThreadIndexAtom(ref.environmentId)).get(ref.threadId) ?? null;
       return source === null
         ? null
-        : scopedThread(
-            ref.environmentId,
-            source,
-            get(pendingSubagentRequestsAtom(ref.environmentId)),
-          );
+        : scopedThread(ref.environmentId, source, get(rowRequestsAtom(ref.environmentId)));
     }).pipe(Atom.withLabel(`environment-thread-shell:${key}`));
   });
 
@@ -513,9 +618,7 @@ export function createEnvironmentThreadShellAtoms(input: {
           seen.add(childKey);
           pending.push(childKey);
           if (subagentRequest(thread) !== null || sideChatRequest(thread) !== null) {
-            next.push(
-              scopedThread(environmentId, thread, get(pendingSubagentRequestsAtom(environmentId))),
-            );
+            next.push(scopedThread(environmentId, thread, get(rowRequestsAtom(environmentId))));
           }
         }
       }
@@ -580,7 +683,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         previous = EMPTY_THREAD_SHELLS;
         return previous;
       }
-      const subagentRequests = get(pendingSubagentRequestsAtom(ref.environmentId));
+      const subagentRequests = get(rowRequestsAtom(ref.environmentId));
       const next = sideChats.map((thread) =>
         scopedThread(ref.environmentId, thread, subagentRequests),
       );
@@ -615,7 +718,7 @@ export function createEnvironmentThreadShellAtoms(input: {
           ) ?? EMPTY_SCOPED_THREAD_REFS;
         if (refs.length === 0) continue;
         const threads = get(environmentThreadIndexAtom(projectRef.environmentId));
-        const subagentRequests = get(pendingSubagentRequestsAtom(projectRef.environmentId));
+        const subagentRequests = get(rowRequestsAtom(projectRef.environmentId));
         for (const ref of refs) {
           const key = threadKey(ref);
           if (seen.has(key)) {
@@ -653,7 +756,7 @@ export function createEnvironmentThreadShellAtoms(input: {
   const threadShellsAtom = Atom.make((get) => {
     const next: EnvironmentThreadShell[] = [];
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
-      const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
+      const subagentRequests = get(rowRequestsAtom(environmentId));
       for (const thread of get(environmentThreadsAtom(environmentId))) {
         next.push(scopedThread(environmentId, thread, subagentRequests));
       }
@@ -762,13 +865,36 @@ export function createEnvironmentThreadShellAtoms(input: {
     return next;
   }).pipe(Atom.withLabel("environment-delegated-under-parent"));
 
+  // The thread keys lists nest under another row: those tasks, and the sessions agents
+  // created. A created session still asks and notifies as itself, unlike a task.
+  let previousNestedUnderParent: ReadonlySet<string> = new Set();
+  const nestedUnderParentAtom = Atom.make((get) => {
+    const delegated = get(delegatedUnderParentAtom);
+    let next: Set<string> | undefined;
+    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+      for (const threadId of get(environmentCreatedSessionParentsAtom(environmentId)).keys()) {
+        next ??= new Set(delegated);
+        next.add(threadKey({ environmentId, threadId }));
+      }
+    }
+    if (next === undefined) return delegated;
+    if (
+      next.size === previousNestedUnderParent.size &&
+      [...next].every((key) => previousNestedUnderParent.has(key))
+    ) {
+      return previousNestedUnderParent;
+    }
+    previousNestedUnderParent = next;
+    return next;
+  }).pipe(Atom.withLabel("environment-nested-under-parent"));
+
   let previousNavigationShells: ReadonlyArray<EnvironmentThreadShell> = [];
   const navigationThreadShellsAtom = Atom.make((get) => {
     const next: EnvironmentThreadShell[] = [];
-    const underParent = get(delegatedUnderParentAtom);
+    const underParent = get(nestedUnderParentAtom);
     const hidden = get(hiddenThreadKeysAtom);
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
-      const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
+      const subagentRequests = get(rowRequestsAtom(environmentId));
       for (const thread of get(environmentThreadsAtom(environmentId))) {
         if (
           thread.archivedAt !== null ||
@@ -798,6 +924,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     quietThreadShellsAtom,
     navigationThreadShellsAtom,
     delegatedUnderParentAtom,
+    nestedUnderParentAtom,
     pendingSubagentRequestsAtom,
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),
