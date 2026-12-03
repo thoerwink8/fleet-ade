@@ -41,7 +41,7 @@ import { subscribeOrchestrationV2Shell } from "../src/ws.ts";
 
 const database = SqlitePersistence.layerMemory;
 const eventStore = OrchestrationEventStore.layer.pipe(Layer.provide(database));
-const settings = Schema.decodeUnknownSync(AcpRegistrySettings)({
+const settings = Schema.decodeSync(AcpRegistrySettings)({
   agentId: "replay-agent",
   authMethodId: "replay",
 });
@@ -113,6 +113,7 @@ const program = Effect.gen(function* () {
     const ready = yield* Deferred.make<void>();
     const finished = yield* Deferred.make<void>();
     const messages: Array<OrchestrationV2ShellStreamItem> = [];
+    const receivedAt: Array<number> = [];
     const threadManagement = ThreadManagement.ThreadManagementService.of({
       getThreadShell: orchestrator.getThreadShell,
       getShellSnapshot: orchestrator.getShellSnapshot,
@@ -137,6 +138,7 @@ const program = Effect.gen(function* () {
         Effect.gen(function* () {
           messages.push(item);
           if (item.kind === "synchronized") yield* Deferred.succeed(ready, undefined);
+          if (item.kind === "thread.updated") receivedAt.push(Date.now());
           if (item.kind !== "thread.updated") return;
           if (item.thread.pendingRuntimeRequest !== null) {
             yield* orchestrator.dispatch({
@@ -159,6 +161,21 @@ const program = Effect.gen(function* () {
     yield* Deferred.await(finished);
     yield* Fiber.interrupt(subscriber);
     const threadUpdates = messages.filter((item) => item.kind === "thread.updated");
+    if (process.env.SHELL_MEASURE_DUMP === "1") {
+      yield* Effect.promise(() =>
+        import("node:fs").then((fs) =>
+          fs.writeFileSync(
+            "/tmp/shell-updates-full.json",
+            JSON.stringify(
+              threadUpdates.map((item, index) => ({
+                ...encode(item),
+                receivedAt: receivedAt[index],
+              })),
+            ),
+          ),
+        ),
+      );
+    }
     const fieldBytes: Record<string, number> = {};
     let total = 0;
     for (const item of threadUpdates) {
@@ -168,22 +185,19 @@ const program = Effect.gen(function* () {
         fieldBytes[field] = (fieldBytes[field] ?? 0) + bytes(field) + 1 + bytes(value);
       }
     }
-    console.log(
-      JSON.stringify(
-        {
-          count: threadUpdates.length,
-          bytes: total,
-          fields: Object.fromEntries(Object.entries(fieldBytes).sort((a, b) => b[1] - a[1])),
-        },
-        null,
-        2,
-      ),
+    return JSON.stringify(
+      {
+        count: threadUpdates.length,
+        bytes: total,
+        fields: Object.fromEntries(Object.entries(fieldBytes).sort((a, b) => b[1] - a[1])),
+      },
+      null,
+      2,
     );
-    return messages.length;
   }).pipe(Effect.provide(runtime), Effect.provide(eventStore), Effect.provide(database));
 }).pipe(
   Effect.scoped,
   Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, IdAllocator.layer)),
 );
 
-await Effect.runPromise(program);
+console.log(await Effect.runPromise(program));
