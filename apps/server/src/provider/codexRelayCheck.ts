@@ -24,7 +24,8 @@ export const MAX_CODEX_RELAY_MODELS = 500;
 const MAX_RELAY_MODELS_BYTES = 1024 * 1024;
 const MAX_RELAY_MODEL_ID_LENGTH = 200;
 const NON_CONVERSATIONAL_MODEL =
-  /(?:^|[-_./:])(embedding|embeddings|tts|whisper|moderation|image|images)(?:$|[-_./:])/i;
+  /(?:^|[-_./:])(embedding|embeddings|tts|whisper|moderation)(?:$|[-_./:])/i;
+const IMAGE_MODEL_PREFIX = /^(?:gpt-image|dall-e|imagen|stable-diffusion|flux)(?:$|[-_./:])/i;
 
 /** The key and extra headers every request to the relay carries, whichever endpoint it is for. */
 const relayRequestHeaders = (relay: CodexRelay): Record<string, string> => {
@@ -107,7 +108,8 @@ function parseCodexRelayModels(text: string): ReadonlyArray<string> | undefined 
     if (
       trimmed === "" ||
       trimmed.length > MAX_RELAY_MODEL_ID_LENGTH ||
-      NON_CONVERSATIONAL_MODEL.test(trimmed)
+      NON_CONVERSATIONAL_MODEL.test(trimmed) ||
+      IMAGE_MODEL_PREFIX.test(trimmed)
     )
       continue;
     ids.add(trimmed);
@@ -161,9 +163,16 @@ export const fetchCodexRelayModels = Effect.fn("CodexRelay.fetchModels")(
           Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
           Effect.provideService(HttpClient.TracerPropagationEnabled, false),
         );
-    const primary = yield* fetch(`${relay.baseUrl}/models`).pipe(Effect.flatMap(readModels));
+    const primary = yield* fetch(`${relay.baseUrl}/models`).pipe(
+      Effect.flatMap(readModels),
+      Effect.orElseSucceed(() => undefined),
+    );
     if (primary !== undefined) return primary;
-    const fallback = yield* fetch(`${relay.baseUrl}/v1/models`).pipe(Effect.flatMap(readModels));
+    if (relay.baseUrl.endsWith("/v1")) return [];
+    const fallback = yield* fetch(`${relay.baseUrl}/v1/models`).pipe(
+      Effect.flatMap(readModels),
+      Effect.orElseSucceed(() => undefined),
+    );
     return fallback ?? [];
   },
   (effect) =>

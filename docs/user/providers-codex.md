@@ -58,6 +58,8 @@ list again, so run it after the endpoint gains a model. Your ChatGPT or Codex
 login agents are unaffected. If the address omits `/v1`, Fleet ADE also tries
 `/v1/models` when loading the model list.
 
+Filtered non-conversational models can still be added by typing them under **Models**.
+
 ## Allow more time for agent checks
 
 If an authenticated Codex installation reports “Timed out while checking Codex

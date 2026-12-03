@@ -255,15 +255,85 @@ it.effect("falls back to /v1/models when the base URL omitted /v1", () =>
   }),
 );
 
+it.effect("does not append /v1 twice", () =>
+  Effect.gen(function* () {
+    const paths: Array<string> = [];
+    const models = yield* listModels(
+      respondWith((request) => {
+        paths.push(new URL(request.url).pathname);
+        return new Response("nope", { status: 404 });
+      }),
+      relayOf({ baseUrl: "https://relay.example.com/v1" }),
+    );
+    assert.deepStrictEqual(paths, ["/v1/models"]);
+    assert.deepStrictEqual(models, []);
+  }),
+);
+
+it.effect("falls back after a transport failure", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const models = yield* listModels(
+      HttpClient.make((request) => {
+        calls += 1;
+        if (calls === 1)
+          return Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({ request }),
+            }),
+          );
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(request, new Response(modelsBody("gpt-live"))),
+        );
+      }),
+      relayOf({ baseUrl: "https://relay.example.com" }),
+    );
+    assert.deepStrictEqual(models, ["gpt-live"]);
+  }),
+);
+
+it.effect("applies catalog limits to the fallback response", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const ids = Array.from({ length: MAX_CODEX_RELAY_MODELS + 1 }, (_, index) => `m-${index}`);
+    const models = yield* listModels(
+      respondWith(() => {
+        calls += 1;
+        return calls === 1
+          ? new Response("nope", { status: 404 })
+          : new Response(modelsBody(...ids));
+      }),
+      relayOf({ baseUrl: "https://relay.example.com" }),
+    );
+    assert.strictEqual(models.length, MAX_CODEX_RELAY_MODELS);
+  }),
+);
+
 it.effect("filters non-conversational model ids", () =>
   Effect.gen(function* () {
     const models = yield* listModels(
       respondWith(
         () =>
-          new Response(modelsBody("gpt-chat", "text-embedding-3-small", "whisper-1", "image-gen")),
+          new Response(
+            modelsBody(
+              "gpt-chat",
+              "deepseek-chat",
+              "llama-3.2-11b-vision",
+              "gemini-2.5-flash",
+              "text-embedding-3-small",
+              "whisper-1",
+              "gpt-image-1",
+              "dall-e-3",
+            ),
+          ),
       ),
     );
-    assert.deepStrictEqual(models, ["gpt-chat"]);
+    assert.deepStrictEqual(models, [
+      "gpt-chat",
+      "deepseek-chat",
+      "llama-3.2-11b-vision",
+      "gemini-2.5-flash",
+    ]);
   }),
 );
 
