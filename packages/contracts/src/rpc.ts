@@ -7,6 +7,7 @@ import {
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
 import {
+  CodexConfigImportError,
   CodexConfigProvider,
   ImportedCodexConfigProvider,
   ImportCodexConfigProviderInput,
@@ -833,12 +834,12 @@ const WsServerTestCodexRelayRpc = Rpc.make(WS_METHODS.serverTestCodexRelay, {
 const WsServerListCodexConfigProvidersRpc = Rpc.make(WS_METHODS.serverListCodexConfigProviders, {
   payload: Schema.Struct({}),
   success: Schema.Array(CodexConfigProvider),
-  error: EnvironmentAuthorizationError,
+  error: Schema.Union([CodexConfigImportError, EnvironmentAuthorizationError]),
 });
 const WsServerImportCodexConfigProviderRpc = Rpc.make(WS_METHODS.serverImportCodexConfigProvider, {
   payload: ImportCodexConfigProviderInput,
   success: ImportedCodexConfigProvider,
-  error: EnvironmentAuthorizationError,
+  error: Schema.Union([CodexConfigImportError, EnvironmentAuthorizationError]),
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {

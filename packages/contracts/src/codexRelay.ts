@@ -113,6 +113,7 @@ export const CodexRelayCheckResult = Schema.Union([
 ]);
 export type CodexRelayCheckResult = typeof CodexRelayCheckResult.Type;
 
+/** One `[model_providers.*]` entry of the Codex config on the machine running the server; no credential value is in it. */
 export const CodexConfigProvider = Schema.Struct({
   name: TrimmedNonEmptyString,
   baseUrl: Schema.optional(TrimmedNonEmptyString),
@@ -122,11 +123,43 @@ export const CodexConfigProvider = Schema.Struct({
   hasExperimentalBearerToken: Schema.Boolean,
 });
 export type CodexConfigProvider = typeof CodexConfigProvider.Type;
-export const ImportCodexConfigProviderInput = Schema.Struct({ name: TrimmedNonEmptyString });
+
+export const CodexConfigImportErrorReason = Schema.Literals([
+  "file_not_found",
+  "unreadable",
+  "invalid_toml",
+  "provider_not_found",
+  "unsupported_wire_api",
+  "missing_base_url",
+  "invalid_base_url",
+  "instance_exists",
+  "save_failed",
+]);
+export type CodexConfigImportErrorReason = typeof CodexConfigImportErrorReason.Type;
+
+export class CodexConfigImportError extends Schema.TaggedError<CodexConfigImportError>()(
+  "CodexConfigImportError",
+  { reason: CodexConfigImportErrorReason, detail: Schema.String },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+/** The instance is created on the server, so the credential never reaches the client. */
+export const ImportCodexConfigProviderInput = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  instanceId: ProviderInstanceId,
+  displayName: Schema.optional(TrimmedNonEmptyString),
+});
 export type ImportCodexConfigProviderInput = typeof ImportCodexConfigProviderInput.Type;
+
 export const ImportedCodexConfigProvider = Schema.Struct({
-  provider: CodexConfigProvider,
-  relay: CodexRelay,
+  instanceId: ProviderInstanceId,
+  /** `saved`: a key now sits in the server's secret store; `environment`: only a variable name was kept. */
+  credential: Schema.Literals(["saved", "environment", "none"]),
+  /** Header names that could not be carried over: their value lives in an environment variable or the name is not allowed. */
+  skippedHeaderNames: Schema.Array(TrimmedNonEmptyString),
 });
 export type ImportedCodexConfigProvider = typeof ImportedCodexConfigProvider.Type;
 

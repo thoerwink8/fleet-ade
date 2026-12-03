@@ -641,6 +641,88 @@ describe("settings mutation authorization", () => {
   );
 });
 
+it.effect("keeps the Codex config listing behind the providers:manage grant", () =>
+  Effect.gen(function* () {
+    let handled = 0;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.serverListCodexConfigProviders
+        > => tag !== WS_METHODS.serverListCodexConfigProviders,
+      ),
+    );
+    const handlers = group.toLayerHandler(WS_METHODS.serverListCodexConfigProviders, () =>
+      Effect.sync(() => {
+        handled++;
+        return [];
+      }),
+    );
+    const denied = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthSettingsWriteScope]))),
+    );
+    expect(
+      yield* denied[WS_METHODS.serverListCodexConfigProviders]({}).pipe(Effect.flip),
+    ).toMatchObject({
+      requiredPermission: AuthProvidersManageScope,
+    });
+    expect(handled).toBe(0);
+    const granted = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthProvidersManageScope]))),
+    );
+    yield* granted[WS_METHODS.serverListCodexConfigProviders]({});
+    expect(handled).toBe(1);
+  }),
+);
+
+it.effect("keeps the Codex config import behind the providers:manage grant", () =>
+  Effect.gen(function* () {
+    let handled = 0;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.serverImportCodexConfigProvider
+        > => tag !== WS_METHODS.serverImportCodexConfigProvider,
+      ),
+    );
+    const handlers = group.toLayerHandler(WS_METHODS.serverImportCodexConfigProvider, () =>
+      Effect.sync(() => {
+        handled++;
+        return {
+          instanceId: ProviderInstanceId.make("codex_imported"),
+          credential: "none" as const,
+          skippedHeaderNames: [],
+        };
+      }),
+    );
+    const denied = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthSettingsWriteScope]))),
+    );
+    expect(
+      yield* denied[WS_METHODS.serverImportCodexConfigProvider]({
+        name: "relay",
+        instanceId: ProviderInstanceId.make("codex_imported"),
+      }).pipe(Effect.flip),
+    ).toMatchObject({
+      requiredPermission: AuthProvidersManageScope,
+    });
+    expect(handled).toBe(0);
+    const granted = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthProvidersManageScope]))),
+    );
+    yield* granted[WS_METHODS.serverImportCodexConfigProvider]({
+      name: "relay",
+      instanceId: ProviderInstanceId.make("codex_imported"),
+    });
+    expect(handled).toBe(1);
+  }),
+);
+
 it.effect("requires task permission before attaching a prepared worktree to a thread", () =>
   Effect.gen(function* () {
     const group = WsRpcGroup.omit(
