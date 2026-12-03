@@ -938,11 +938,9 @@ it.layer(
       yield* manager.open(openInput());
       yield* TestClock.adjust("1 second");
 
-      expect(
-        (yield* getEvents).some(
-          (event) => event.type === "activity" && event.label === "Google Chrome",
-        ),
-      ).toBe(true);
+      expect((yield* getEvents).find((event) => event.type === "activity")).toMatchObject({
+        label: "Google Chrome",
+      });
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
