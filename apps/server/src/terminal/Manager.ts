@@ -1733,7 +1733,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     /* Provider events include streaming deltas; avoid a span for each update. */
     Effect.fnUntraced(function* (event: TerminalEvent) {
       // Terminal activity invalidates quiet marks; the sleeping poll loop must look again.
-      if (inPoll === 0) pollWake.openUnsafe();
+      pollWake.openUnsafe();
       for (const listener of terminalEventListeners) {
         yield* listener(event).pipe(Effect.ignoreCause({ log: true }));
       }
@@ -2736,8 +2736,6 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   // Process identity prevents a restarted shell from inheriting quiet state.
   let quietSessions = new WeakMap<TerminalSessionState, QuietTerminalSession>();
   // Terminal activity re-arms the poll loop sleeping through a quiet stretch.
-  // Depth of the poll loop's own publishes; they carry no information the loop lacks.
-  let inPoll = 0;
   const pollWake = yield* Latch.make();
   // Wall-clock completion of the last process-table snapshot; 0 forces the next poll to take one.
   let lastSnapshotAtMs = 0;
@@ -2879,13 +2877,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       });
 
       if (Option.isSome(event)) {
-        // The poll just inspected this state; its own event must not re-arm the loop.
-        inPoll += 1;
-        try {
-          yield* publishEvent(event.value);
-        } finally {
-          inPoll -= 1;
-        }
+        yield* publishEvent(event.value);
       }
 
       const processKey = next.hasRunningSubprocess
@@ -2953,8 +2945,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
                 const sleepMs = Math.max(backoffMs, sleepBeforeNextMs);
                 // Only a quiet stretch may be cut short by terminal activity; a failure or
                 // slow-query backoff holds its full length or every output event would undo it.
-                return sleepBeforeNextMs > subprocessPollIntervalMs &&
-                  subprocessSnapshotFailureCount === 0
+                return sleepBeforeNextMs > subprocessPollIntervalMs
                   ? Effect.timeoutOrElse(pollWake.await, {
                       duration: Duration.millis(sleepMs),
                       orElse: () => Effect.void,
