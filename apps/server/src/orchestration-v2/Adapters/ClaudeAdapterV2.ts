@@ -4652,7 +4652,13 @@ function withClaudeRelayFailure(
   reason: CodexRelayFailureReason | null,
 ): OrchestrationV2ProviderFailure {
   if (instanceId === undefined || reason === null) return failure;
-  return { ...failure, message: RELAY_SEND_FAILURE_MESSAGE[reason], relay: { reason, instanceId } };
+  // A gateway may wrap its 429 in another status; the class has read it as a limit, and the client shows limits by class.
+  const told = failure.class === "usage_limit" ? "rate_limited" : reason;
+  return {
+    ...failure,
+    message: RELAY_SEND_FAILURE_MESSAGE[told],
+    relay: { reason: told, instanceId },
+  };
 }
 
 /** The endpoint's doing is an API error; running out of context or a bad image is not, whoever answers. */

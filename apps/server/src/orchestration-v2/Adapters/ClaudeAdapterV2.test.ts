@@ -11733,6 +11733,18 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       direct: "rate limit",
     },
     {
+      name: "a gateway's 503 around a 429",
+      send: {
+        result: {
+          status: 503,
+          text: 'API Error: 503 [cpa/claude-opus-5-5] [429]: {"type":"error","error":{"type":"rate_limit_error","message":"SECRET-BODY relay.example.com/abc"}} (reset after 2h54m21s)',
+        },
+      },
+      reason: "rate_limited",
+      failureClass: "usage_limit",
+      direct: "rate limit",
+    },
+    {
       name: "500",
       send: {
         retry: { status: 500, error: "server_error" },
