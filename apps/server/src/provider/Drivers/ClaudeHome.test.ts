@@ -100,4 +100,58 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         ).toBe("custom");
       }),
   );
+
+  describe("relay", () => {
+    const relay = { baseUrl: "https://relay.example.com", apiKey: "relay-key-value" };
+
+    it.effect(
+      "wins over the host, the instance's own variables, and the user's settings entrypoint",
+      () =>
+        Effect.gen(function* () {
+          const host = {
+            ANTHROPIC_API_KEY: "official-key",
+            CLAUDE_CODE_OAUTH_TOKEN: "official-login",
+            KEEP: "1",
+          };
+          const instance = [
+            {
+              name: "ANTHROPIC_BASE_URL",
+              value: "https://elsewhere.example.com",
+              sensitive: false,
+            },
+            { name: "ANTHROPIC_DEFAULT_SONNET_MODEL", value: "relay-sonnet", sensitive: false },
+          ];
+          const environment = yield* mergeClaudeProcessEnvironment(
+            { homePath: "", relay },
+            instance,
+            host,
+          );
+          expect(environment).toEqual({
+            CLAUDE_CODE_ENTRYPOINT: "t3-code",
+            ANTHROPIC_BASE_URL: "https://relay.example.com",
+            ANTHROPIC_AUTH_TOKEN: "relay-key-value",
+            ANTHROPIC_DEFAULT_SONNET_MODEL: "relay-sonnet",
+            CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1",
+            KEEP: "1",
+          });
+          // An instance without a relay still inherits what the host has.
+          expect(
+            (yield* mergeClaudeProcessEnvironment({ homePath: "" }, undefined, host))
+              .ANTHROPIC_API_KEY,
+          ).toBe("official-key");
+        }),
+    );
+
+    it.effect("is a different continuation group from the same home without a relay", () =>
+      Effect.gen(function* () {
+        const plain = yield* makeClaudeContinuationGroupKey({ homePath: "" });
+        const first = yield* makeClaudeContinuationGroupKey({ homePath: "", relay });
+        const second = yield* makeClaudeContinuationGroupKey({
+          homePath: "",
+          relay: { ...relay, baseUrl: "https://other.example.com" },
+        });
+        expect(new Set([plain, first, second]).size).toBe(3);
+      }),
+    );
+  });
 });

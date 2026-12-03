@@ -70,6 +70,31 @@ if (configDirMustBe && process.env.CLAUDE_CONFIG_DIR !== configDirMustBe) {
   fail("CLAUDE_CONFIG_DIR was " + (process.env.CLAUDE_CONFIG_DIR ?? ""), 5);
 }
 
+// A relay instance's turn: ask the endpoint named in the environment, as Claude Code would, and
+// answer with what it said.
+if (process.env.T3_FAKE_CLAUDE_RELAY === "1") {
+  for (const name of ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]) {
+    if (process.env[name] !== undefined) fail(name + " reached the relay instance", 13);
+  }
+  const response = await fetch(process.env.ANTHROPIC_BASE_URL + "/v1/messages", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + process.env.ANTHROPIC_AUTH_TOKEN,
+      "anthropic-version": "2023-06-01",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model: argv[argv.indexOf("--model") + 1],
+      max_tokens: 64,
+      messages: [{ role: "user", content: stdinContent }],
+    }),
+  });
+  if (!response.ok) fail("relay answered " + response.status, 14);
+  const reply = await response.json();
+  process.stdout.write(JSON.stringify({ structured_output: JSON.parse(reply.content[0].text) }));
+  process.exit(0);
+}
+
 const stderrText = process.env.T3_FAKE_CLAUDE_STDERR;
 if (stderrText) {
   process.stderr.write(stderrText + "\n");

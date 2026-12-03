@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeHttp from "node:http";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { ClaudeSettings, ProviderInstanceId } from "@t3tools/contracts";
@@ -24,6 +27,7 @@ import {
 import * as TextGeneration from "./TextGeneration.ts";
 import { sanitizeThreadTitle } from "@t3tools/provider-core/server/textGenerationUtils";
 import { ClaudeExecutableFileCheck } from "../provider/Drivers/ClaudeExecutable.ts";
+import { mergeClaudeProcessEnvironment } from "../provider/Drivers/ClaudeHome.ts";
 import { makeClaudeTextGeneration } from "./ClaudeTextGeneration.ts";
 import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
@@ -71,6 +75,8 @@ function withFakeClaudeEnv<A, E, R>(
     configDirMustBe?: string;
     cwdMustNotBe?: string;
     claudeConfig?: Partial<ClaudeSettings>;
+    /** Launch through the same environment a relay instance gets, and let the fake call the relay. */
+    relayRound?: true;
   },
   effectFn: (textGeneration: TextGeneration.TextGeneration["Service"]) => Effect.Effect<A, E, R>,
 ) {
@@ -92,6 +98,7 @@ function withFakeClaudeEnv<A, E, R>(
       T3_FAKE_CLAUDE_STDIN_MUST_CONTAIN: input.stdinMustContain,
       T3_FAKE_CLAUDE_CWD_MUST_NOT_BE: input.cwdMustNotBe,
       T3_FAKE_CLAUDE_CONFIG_DIR_MUST_BE: input.configDirMustBe,
+      T3_FAKE_CLAUDE_RELAY: input.relayRound ? "1" : undefined,
     };
     const environment: NodeJS.ProcessEnv = {
       ...Object.fromEntries(
@@ -101,12 +108,17 @@ function withFakeClaudeEnv<A, E, R>(
         Object.entries(fakeClaudeEnv).filter(([, value]) => value !== undefined),
       ),
       PATH: `${binDir}${pathDelimiter}${hostEnv.PATH ?? ""}`,
+      ...(input.relayRound
+        ? { ANTHROPIC_API_KEY: "official-key", CLAUDE_CODE_OAUTH_TOKEN: "official-login" }
+        : {}),
     };
 
     const config = decodeClaudeSettings(input.claudeConfig ?? {});
     const textGeneration = yield* makeClaudeTextGeneration(
       config,
-      environment,
+      input.relayRound
+        ? yield* mergeClaudeProcessEnvironment(config, undefined, environment)
+        : environment,
       Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
     );
     return yield* effectFn(textGeneration);
@@ -261,6 +273,68 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
           }),
       );
     }),
+  );
+
+  it.effect(
+    "runs a round through a relay: the key reaches the endpoint only from the environment",
+    () =>
+      Effect.gen(function* () {
+        const requests: Array<{
+          url: string | undefined;
+          authorization: string | undefined;
+          apiKey: string | undefined;
+        }> = [];
+        const server = yield* Effect.acquireRelease(
+          Effect.promise(
+            () =>
+              new Promise<NodeHttp.Server>((resolve) => {
+                const created = NodeHttp.createServer((request, response) => {
+                  requests.push({
+                    url: request.url,
+                    authorization: request.headers.authorization,
+                    apiKey: request.headers["x-api-key"] as string | undefined,
+                  });
+                  response.setHeader("content-type", "application/json");
+                  response.end(
+                    JSON.stringify({
+                      type: "message",
+                      content: [{ type: "text", text: JSON.stringify({ title: "Via the relay" }) }],
+                    }),
+                  );
+                });
+                created.listen(0, "127.0.0.1", () => resolve(created));
+              }),
+          ),
+          (created) => Effect.promise(() => new Promise((resolve) => created.close(resolve))),
+        );
+        const address = server.address();
+        if (address === null || typeof address === "string") return yield* Effect.die("no port");
+        return yield* withFakeClaudeEnv(
+          {
+            output: "",
+            relayRound: true,
+            argsMustNotContain: "relay-key-value",
+            claudeConfig: {
+              relay: { baseUrl: `http://127.0.0.1:${address.port}`, apiKey: "relay-key-value" },
+            },
+          },
+          (textGeneration) =>
+            Effect.gen(function* () {
+              const generated = yield* textGeneration.generateThreadTitle({
+                cwd: process.cwd(),
+                message: "thread title",
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("claudeAgent"),
+                  model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+                },
+              });
+              expect(generated.title).toBe(sanitizeThreadTitle("Via the relay"));
+              expect(requests).toEqual([
+                { url: "/v1/messages", authorization: "Bearer relay-key-value", apiKey: undefined },
+              ]);
+            }),
+        );
+      }).pipe(Effect.scoped),
   );
 
   it.effect("retries without --no-session-persistence when the Claude CLI rejects it", () =>

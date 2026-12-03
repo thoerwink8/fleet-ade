@@ -19,6 +19,7 @@ import {
   type RelayFormDraft,
   type RelayFormError,
   type RelayHeaderRow,
+  type RelayProtocol,
 } from "./codexRelayForm.logic";
 import { SecretInput } from "./SecretInput";
 import { SecretSettingsControl, type ProviderSettingsFieldModel } from "./ProviderSettingsForm";
@@ -44,21 +45,28 @@ function RelayTestRow({
   environmentId,
   draft,
   instanceId,
+  protocol,
   disabled,
 }: {
   readonly environmentId: EnvironmentId;
   readonly draft: RelayFormDraft;
   readonly instanceId: ProviderInstanceId | undefined;
+  readonly protocol: RelayProtocol;
   readonly disabled: boolean;
 }) {
-  const canTest = useAtomValue(serverEnvironment.testCodexRelay.permissionAtom(environmentId));
-  const testRelay = useAtomCommand(serverEnvironment.testCodexRelay);
+  const canTestCodex = useAtomValue(serverEnvironment.testCodexRelay.permissionAtom(environmentId));
+  const canTestClaude = useAtomValue(
+    serverEnvironment.testClaudeRelay.permissionAtom(environmentId),
+  );
+  const canTest = protocol === "anthropic" ? canTestClaude : canTestCodex;
+  const testCodexRelay = useAtomCommand(serverEnvironment.testCodexRelay);
+  const testClaudeRelay = useAtomCommand(serverEnvironment.testClaudeRelay);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
   const [state, setState] = useState<TestState | null>(null);
   const [attempted, setAttempted] = useState(false);
-  const built = relayFromDraft(draft);
+  const built = relayFromDraft(draft, protocol);
   // A result belongs to the values it tested; editing the form hides it.
   const key = JSON.stringify([instanceId, built.ok ? built.relay : null]);
   const current = state?.key === key ? state : null;
@@ -68,17 +76,19 @@ function RelayTestRow({
     setAttempted(true);
     if (!built.ok) return;
     setState({ status: "testing", key });
-    const response = await testRelay({
-      environmentId,
-      input: { ...(instanceId === undefined ? {} : { instanceId }), relay: built.relay },
-    });
+    const input = { ...(instanceId === undefined ? {} : { instanceId }), relay: built.relay };
+    // Only a Codex relay carries headers, and only its endpoint takes them.
+    const response =
+      "headers" in built.relay
+        ? await testCodexRelay({ environmentId, input: { ...input, relay: built.relay } })
+        : await testClaudeRelay({ environmentId, input: { ...input, relay: built.relay } });
     if (response._tag === "Success" && shouldRefreshModelsAfterTest(response.value, instanceId)) {
       // The picker reads the instance's model list from the server; nothing here waits on it.
       void refreshProviders({ environmentId, input: { instanceId } });
     }
     setState(
       response._tag === "Success"
-        ? { status: "done", key, shown: describeRelayCheck(response.value) }
+        ? { status: "done", key, shown: describeRelayCheck(response.value, protocol) }
         : { status: "failed", key, detail: TEST_UNAVAILABLE_DETAIL },
     );
   };
@@ -198,6 +208,7 @@ function RelayHeaderEditor({
 
 /** The fields of a Codex instance that talks to an OpenAI-compatible endpoint, plus its test. */
 export function CodexRelayFields({
+  protocol = "openai",
   environmentId,
   idPrefix,
   draft,
@@ -207,6 +218,8 @@ export function CodexRelayFields({
   readOnly = false,
   formError,
 }: {
+  /** Claude Code's endpoint speaks the Anthropic API and takes no extra headers; Codex's speaks OpenAI's. */
+  readonly protocol?: RelayProtocol;
   readonly environmentId: EnvironmentId;
   readonly idPrefix: string;
   readonly draft: RelayFormDraft;
@@ -229,7 +242,9 @@ export function CodexRelayFields({
         title={<label htmlFor={`${idPrefix}-base-url`}>接口地址</label>}
         description={
           <span id={`${idPrefix}-base-url-description`}>
-            OpenAI 兼容接口的地址，通常以 /v1 结尾。
+            {protocol === "anthropic"
+              ? "Anthropic 兼容接口的地址，通常不带 /v1。"
+              : "OpenAI 兼容接口的地址，通常以 /v1 结尾。"}
           </span>
         }
         status={
@@ -247,7 +262,11 @@ export function CodexRelayFields({
             font="mono"
             className="w-full max-w-full @min-[32rem]/settings-row:w-80"
             value={draft.baseUrl}
-            placeholder="https://relay.example.com/v1"
+            placeholder={
+              protocol === "anthropic"
+                ? "https://relay.example.com"
+                : "https://relay.example.com/v1"
+            }
             disabled={readOnly}
             aria-invalid={formError?.field === "address" ? true : undefined}
             onCommit={(baseUrl) => onChange({ ...draft, baseUrl })}
@@ -274,50 +293,52 @@ export function CodexRelayFields({
           />
         }
       />
-      <SettingsRow
-        title="额外请求头"
-        description="随每个请求一起发送。标为敏感的值和密钥一样保存，不会再显示。"
-        status={
-          formError?.field === "header" ? (
-            <span role="alert" className="text-destructive">
-              {formError.error}
-            </span>
-          ) : undefined
-        }
-        control={
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={readOnly}
-            onClick={() =>
-              onChange({ ...draft, headers: [...draft.headers, makeRelayHeaderRow()] })
-            }
-          >
-            <PlusIcon />
-            添加请求头
-          </Button>
-        }
-      >
-        {draft.headers.length > 0 ? (
-          <div className="mt-3 min-w-0 space-y-2 pb-2">
-            {draft.headers.map((row, index) => (
-              <RelayHeaderEditor
-                key={row.id}
-                row={row}
-                index={index}
-                onChange={(next) => updateHeader(row.id, next)}
-                onRemove={() =>
-                  onChange({
-                    ...draft,
-                    headers: draft.headers.filter((entry) => entry.id !== row.id),
-                  })
-                }
-              />
-            ))}
-          </div>
-        ) : null}
-      </SettingsRow>
+      {protocol === "openai" ? (
+        <SettingsRow
+          title="额外请求头"
+          description="随每个请求一起发送。标为敏感的值和密钥一样保存，不会再显示。"
+          status={
+            formError?.field === "header" ? (
+              <span role="alert" className="text-destructive">
+                {formError.error}
+              </span>
+            ) : undefined
+          }
+          control={
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={readOnly}
+              onClick={() =>
+                onChange({ ...draft, headers: [...draft.headers, makeRelayHeaderRow()] })
+              }
+            >
+              <PlusIcon />
+              添加请求头
+            </Button>
+          }
+        >
+          {draft.headers.length > 0 ? (
+            <div className="mt-3 min-w-0 space-y-2 pb-2">
+              {draft.headers.map((row, index) => (
+                <RelayHeaderEditor
+                  key={row.id}
+                  row={row}
+                  index={index}
+                  onChange={(next) => updateHeader(row.id, next)}
+                  onRemove={() =>
+                    onChange({
+                      ...draft,
+                      headers: draft.headers.filter((entry) => entry.id !== row.id),
+                    })
+                  }
+                />
+              ))}
+            </div>
+          ) : null}
+        </SettingsRow>
+      ) : null}
       {models ? (
         <SettingsRow
           title={<label htmlFor={`${idPrefix}-models`}>手填模型</label>}
@@ -338,6 +359,7 @@ export function CodexRelayFields({
         environmentId={environmentId}
         draft={draft}
         instanceId={instanceId}
+        protocol={protocol}
         disabled={readOnly}
       />
     </>

@@ -1701,6 +1701,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:import-codex-config-provider",
       tag: WS_METHODS.serverImportCodexConfigProvider,
     }),
+    testClaudeRelay: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:test-claude-relay",
+      tag: WS_METHODS.serverTestClaudeRelay,
+    }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",
       tag: WS_METHODS.serverListTextGeneratorModels,

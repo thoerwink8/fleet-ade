@@ -2000,6 +2000,61 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect(
+    "keeps a Claude relay key in the secret store, hides it from clients, and a redacted echo keeps it",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const instanceId = ProviderInstanceId.make("claude_relay");
+        const relayOf = (settings: ServerSettings) =>
+          (settings.providerInstances[instanceId]!.config as { relay: { apiKey?: unknown } }).relay;
+        yield* service.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              config: {
+                relay: { baseUrl: "https://relay.example.com", apiKey: "relay-key-value" },
+              },
+            },
+          },
+        });
+        assert.notInclude(yield* fs.readFileString(config.settingsPath), "relay-key-value");
+
+        const saved = yield* service.getSettings;
+        assert.equal(relayOf(saved).apiKey, "relay-key-value");
+
+        const client = ServerSettingsModule.redactServerSettingsForClient(saved, {
+          secretReferences: true,
+        });
+        assert.notInclude(JSON.stringify(client), "relay-key-value");
+        assert.equal(relayOf(client).apiKey, SECRET_REDACTED);
+
+        const failure = yield* Effect.flip(
+          service.updateProviderInstance({
+            operation: "upsert",
+            instanceId,
+            instance: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              config: { relay: { baseUrl: "https://relay2.example.com", apiKey: SECRET_REDACTED } },
+            },
+          }),
+        );
+        assert.match(failure.detail ?? "", /enter.*again/i);
+
+        const echoed = yield* service.updateProviderInstance({
+          operation: "upsert",
+          instanceId,
+          instance: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            config: { relay: { baseUrl: "https://relay.example.com", apiKey: SECRET_REDACTED } },
+          },
+        });
+        assert.equal(relayOf(echoed).apiKey, "relay-key-value");
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("leaves a relay key that names a secret provider as the reference it is", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;

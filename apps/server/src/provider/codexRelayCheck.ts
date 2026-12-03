@@ -1,4 +1,4 @@
-import { settingsSecretLiteral, type CodexRelay } from "@t3tools/contracts";
+import { settingsSecretLiteral, type ClaudeRelay, type CodexRelay } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -28,11 +28,13 @@ const NON_CONVERSATIONAL_MODEL =
 const IMAGE_MODEL_PREFIX = /^(?:gpt-image|dall-e|imagen|stable-diffusion|flux)(?:$|[-_./:])/i;
 
 /** The key and extra headers every request to the relay carries, whichever endpoint it is for. */
-const relayRequestHeaders = (relay: CodexRelay): Record<string, string> => {
+const relayRequestHeaders = (
+  relay: Pick<CodexRelay, "apiKey"> & Partial<Pick<CodexRelay, "headers">>,
+): Record<string, string> => {
   const apiKey = settingsSecretLiteral(relay.apiKey);
   return {
     ...Object.fromEntries(
-      relay.headers
+      (relay.headers ?? [])
         .filter((header) => header.value !== "")
         .map((header) => [header.name, header.value]),
     ),
@@ -57,15 +59,15 @@ const classifyStatus = (status: number): CodexRelayCheck => {
 };
 
 /**
- * One empty `POST {base}/responses`: a relay that authenticates it and then finds it empty is
- * usable; 401 or 403 is not. Costs no tokens. Only the status is read, never the body, so a huge
- * or endless reply cannot hold the check and nothing the relay says reaches a client.
+ * One empty POST to `url`: a relay that authenticates it and then finds it empty is usable; 401
+ * or 403 is not. Costs no tokens. Only the status is read, never the body, so a huge or endless
+ * reply cannot hold the check and nothing the relay says reaches a client.
  */
-export const checkCodexRelay = Effect.fn("CodexRelay.check")(
-  function* (relay: CodexRelay) {
+const checkRelayEndpoint = Effect.fn("Relay.check")(
+  function* (url: string, headers: Record<string, string>) {
     const http = yield* HttpClient.HttpClient;
-    const request = HttpClientRequest.post(`${relay.baseUrl}/responses`).pipe(
-      HttpClientRequest.setHeaders(relayRequestHeaders(relay)),
+    const request = HttpClientRequest.post(url).pipe(
+      HttpClientRequest.setHeaders(headers),
       HttpClientRequest.bodyText("{}", "application/json"),
     );
     const response = yield* http.execute(request).pipe(
@@ -88,6 +90,19 @@ export const checkCodexRelay = Effect.fn("CodexRelay.check")(
       })),
     ),
 );
+
+export const checkCodexRelay = (relay: CodexRelay) =>
+  checkRelayEndpoint(`${relay.baseUrl}/responses`, relayRequestHeaders(relay));
+
+/**
+ * Claude Code appends `/v1/messages` to its base URL and sends the key as a bearer token, so the
+ * check does the same, with the version header the Messages API requires.
+ */
+export const checkClaudeRelay = (relay: ClaudeRelay) =>
+  checkRelayEndpoint(`${relay.baseUrl}/v1/messages`, {
+    "anthropic-version": "2023-06-01",
+    ...relayRequestHeaders(relay),
+  });
 
 /** The model ids of an OpenAI-format `/models` reply, or none when it is not one. */
 function parseCodexRelayModels(text: string): ReadonlyArray<string> | undefined {

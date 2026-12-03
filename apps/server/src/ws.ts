@@ -174,6 +174,7 @@ import {
 } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
+import * as ClaudeRelayTester from "./provider/ClaudeRelayTester.ts";
 import * as CodexRelayTester from "./provider/CodexRelayTester.ts";
 import * as CodexConfigImport from "./provider/CodexConfigImport.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
@@ -1487,6 +1488,7 @@ export const layerWsRpc = (
       const secretCheck = yield* SecretCheck.SecretCheck;
       const codexRelayTester = yield* CodexRelayTester.CodexRelayTester;
       const codexConfigImport = yield* CodexConfigImport.CodexConfigImport;
+      const claudeRelayTester = yield* ClaudeRelayTester.ClaudeRelayTester;
       const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
       const textGenerators = yield* TextGenerators.TextGenerators;
       const sourceControlRepositories =
@@ -2626,6 +2628,7 @@ export const layerWsRpc = (
         [WS_METHODS.serverTestCodexRelay]: (input) => codexRelayTester.test(input),
         [WS_METHODS.serverListCodexConfigProviders]: () => codexConfigImport.list(),
         [WS_METHODS.serverImportCodexConfigProvider]: (input) => codexConfigImport.import(input),
+        [WS_METHODS.serverTestClaudeRelay]: (input) => claudeRelayTester.test(input),
         [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
           TraceDiagnostics.readTraceDiagnostics({
             traceFilePath: config.serverTracePath,

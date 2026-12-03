@@ -1,4 +1,5 @@
 import {
+  ClaudeRelay,
   CodexRelay,
   SETTINGS_SECRET_PLACEHOLDER,
   type CodexRelayCheckResult,
@@ -27,11 +28,15 @@ export interface RelayFormError {
   readonly error: string;
 }
 
+/** Which API the endpoint speaks: what the form asks for, what a test posts to, and what a miss means. */
+export type RelayProtocol = "openai" | "anthropic";
+
 export type RelayFromDraft =
-  | { readonly ok: true; readonly relay: CodexRelay }
+  | { readonly ok: true; readonly relay: CodexRelay | ClaudeRelay }
   | ({ readonly ok: false } & RelayFormError);
 
 const decodeRelay = Schema.decodeUnknownOption(CodexRelay);
+const decodeClaudeRelay = Schema.decodeUnknownOption(ClaudeRelay);
 let headerRowId = 0;
 export const makeRelayHeaderRow = (
   init: Partial<Omit<RelayHeaderRow, "id">> = {},
@@ -73,7 +78,13 @@ export function relayDraftFromConfig(relay: unknown): RelayFormDraft {
   };
 }
 
-export function relayFromDraft(draft: RelayFormDraft): RelayFromDraft {
+const ADDRESS_ERROR =
+  "接口地址须以 http:// 或 https:// 开头，且不能带用户名、密码、? 参数或 # 片段。";
+
+export function relayFromDraft(
+  draft: RelayFormDraft,
+  protocol: RelayProtocol = "openai",
+): RelayFromDraft {
   const baseUrl = draft.baseUrl.trim();
   const headers = draft.headers
     .filter((row) => row.name.trim() !== "")
@@ -85,11 +96,18 @@ export function relayFromDraft(draft: RelayFormDraft): RelayFromDraft {
     return {
       ok: false,
       field: "address",
-      error:
-        baseUrl === ""
-          ? "请输入接口地址。"
-          : "接口地址须以 http:// 或 https:// 开头，且不能带用户名、密码、? 参数或 # 片段。",
+      error: baseUrl === "" ? "请输入接口地址。" : ADDRESS_ERROR,
     };
+  }
+  // Claude Code takes an address and a key only; the headers list is not part of its form.
+  if (protocol === "anthropic") {
+    const decodedClaude = decodeClaudeRelay({
+      baseUrl,
+      ...(apiKey === undefined ? {} : { apiKey }),
+    });
+    return Option.isSome(decodedClaude)
+      ? { ok: true, relay: decodedClaude.value }
+      : { ok: false, field: "address", error: ADDRESS_ERROR };
   }
   const decoded = decodeRelay({ baseUrl, ...(apiKey === undefined ? {} : { apiKey }), headers });
   if (Option.isNone(decoded)) {
@@ -136,6 +154,7 @@ const RELAY_CHECK_DETAIL: Record<string, string> = {
   timeout: "等待超过 15 秒没有回应。",
   connection: "无法建立连接，请检查地址和网络。",
   not_found: "这个地址下没有 /responses，请检查地址是否漏了 /v1。",
+  not_found_anthropic: "这个地址下没有 /v1/messages，地址通常不带 /v1，请检查。",
   server_error: "接口返回了服务端错误。",
   unexpected_status: "接口返回了意料之外的状态。",
   key_rejected: "接口拒绝了这个密钥。",
@@ -143,8 +162,16 @@ const RELAY_CHECK_DETAIL: Record<string, string> = {
 };
 
 /** Titles and reasons for a relay check; only the category is ever shown, never the relay's reply. */
-export function describeRelayCheck(result: CodexRelayCheckResult): RelayCheckPresentation {
-  const detail = RELAY_CHECK_DETAIL[result.reason] ?? "";
+export function describeRelayCheck(
+  result: CodexRelayCheckResult,
+  protocol: RelayProtocol = "openai",
+): RelayCheckPresentation {
+  const detail =
+    RELAY_CHECK_DETAIL[
+      result.reason === "not_found" && protocol === "anthropic"
+        ? "not_found_anthropic"
+        : result.reason
+    ] ?? "";
   switch (result.status) {
     case "available":
       return { tone: "ok", title: "可用", detail };

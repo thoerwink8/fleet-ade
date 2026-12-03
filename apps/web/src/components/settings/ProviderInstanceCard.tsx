@@ -703,7 +703,7 @@ interface ProviderInstanceCardProps {
 
 const EMPTY_ACP_PROJECTS: NonNullable<ProviderInstanceCardProps["acpProjects"]> = [];
 const NO_SECRET_SOURCES: ReadonlyArray<SecretSource> = [];
-/** A Codex config that routes through an OpenAI-compatible endpoint rather than the official login. */
+/** A Codex or Claude config that routes through a compatible endpoint rather than the official login. */
 function isRelayConfigRecord(config: unknown): config is Record<string, unknown> {
   return (
     config !== null &&
@@ -1371,7 +1371,7 @@ export function ProviderInstanceCard({
         </SettingsSection>
       ) : null}
 
-      {instance.driver === "codex" &&
+      {(instance.driver === "codex" || instance.driver === "claudeAgent") &&
       environmentId !== undefined &&
       isRelayConfigRecord(instance.config) ? (
         <SettingsSection
@@ -1381,6 +1381,7 @@ export function ProviderInstanceCard({
           className={readOnly ? "opacity-50 select-none" : undefined}
         >
           <CodexRelayInstanceSection
+            protocol={instance.driver === "claudeAgent" ? "anthropic" : "openai"}
             environmentId={environmentId}
             instanceId={instanceId}
             config={instance.config}

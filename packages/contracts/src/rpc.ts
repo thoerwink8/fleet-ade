@@ -13,6 +13,7 @@ import {
   ImportCodexConfigProviderInput,
   CodexRelayCheckResult,
   CodexRelayTestError,
+  TestClaudeRelayInput,
   TestCodexRelayInput,
 } from "./codexRelay.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
@@ -482,6 +483,7 @@ export const WS_METHODS = {
   serverTestCodexRelay: "server.testCodexRelay",
   serverListCodexConfigProviders: "server.listCodexConfigProviders",
   serverImportCodexConfigProvider: "server.importCodexConfigProvider",
+  serverTestClaudeRelay: "server.testClaudeRelay",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -840,6 +842,12 @@ const WsServerImportCodexConfigProviderRpc = Rpc.make(WS_METHODS.serverImportCod
   payload: ImportCodexConfigProviderInput,
   success: ImportedCodexConfigProvider,
   error: Schema.Union([CodexConfigImportError, EnvironmentAuthorizationError]),
+});
+
+const WsServerTestClaudeRelayRpc = Rpc.make(WS_METHODS.serverTestClaudeRelay, {
+  payload: TestClaudeRelayInput,
+  success: CodexRelayCheckResult,
+  error: Schema.Union([CodexRelayTestError, EnvironmentAuthorizationError]),
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
@@ -2007,6 +2015,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerTestCodexRelayRpc,
   WsServerListCodexConfigProvidersRpc,
   WsServerImportCodexConfigProviderRpc,
+  WsServerTestClaudeRelayRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,

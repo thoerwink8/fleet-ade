@@ -3,7 +3,7 @@ import { isSecretReference, settingsSecretLiteral, type CodexRelay } from "@t3to
 /** Codex stores this id in rollouts and needs it unchanged to resume, so it never varies per instance. */
 export const CODEX_RELAY_PROVIDER_ID = "t3_relay";
 export const CODEX_RELAY_API_KEY_ENV = "T3_RELAY_API_KEY";
-export const relayKeySourceError = (relay: CodexRelay): string | undefined =>
+export const relayKeySourceError = (relay: Pick<CodexRelay, "apiKey">): string | undefined =>
   isSecretReference(relay.apiKey)
     ? "The relay key cannot come from a secret provider yet; enter the key itself."
     : undefined;

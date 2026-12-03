@@ -74,6 +74,7 @@ import {
   relayFromDraft,
   type RelayFormDraft,
   type RelayFormError,
+  type RelayProtocol,
 } from "./codexRelayForm.logic";
 import { useSecretSources } from "./SecretSourceInput";
 
@@ -87,8 +88,18 @@ const FEATURED_DRIVER_OPTIONS = DRIVER_OPTIONS.filter((option) => option.feature
 const MORE_DRIVER_OPTIONS = DRIVER_OPTIONS.filter((option) => option.featured === false);
 const EMPTY_CONFIG_DRAFT: Record<string, unknown> = {};
 const CODEX_DRIVER_KIND = ProviderDriverKind.make("codex");
-const RELAY_DEFAULT_LABEL = "Codex 兼容接口";
-const RELAY_DEFAULT_INSTANCE_ID = "codex_relay";
+const CLAUDE_DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
+/** Each driver that can reach a compatible endpoint: what a new instance is called, and what the endpoint speaks. */
+const RELAY_DRIVERS = new Map<
+  ProviderDriverKind,
+  { readonly label: string; readonly instanceId: string; readonly protocol: RelayProtocol }
+>([
+  [CODEX_DRIVER_KIND, { label: "Codex 兼容接口", instanceId: "codex_relay", protocol: "openai" }],
+  [
+    CLAUDE_DRIVER_KIND,
+    { label: "Claude 兼容接口", instanceId: "claude_relay", protocol: "anthropic" },
+  ],
+]);
 function validateInstanceId(id: string, existing: ReadonlySet<string>): string | null {
   if (id.length === 0) return "请输入智能体 ID。";
   if (id.length > 64) return "智能体 ID 不能超过 64 个字符。";
@@ -194,7 +205,7 @@ export function AddProviderInstanceDialog({
   const [configByDriver, setConfigByDriver] = useState<Record<string, Record<string, unknown>>>({});
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  // Set while adding a Codex agent that reaches an OpenAI-compatible endpoint instead of signing in.
+  // Set while adding a Codex or Claude agent that reaches a compatible endpoint instead of signing in.
   const [relayDraft, setRelayDraft] = useState<RelayFormDraft | null>(null);
   const [relayModelsText, setRelayModelsText] = useState("");
   const [relayError, setRelayError] = useState<RelayFormError | null>(null);
@@ -397,27 +408,26 @@ export function AddProviderInstanceDialog({
     setHasAttemptedSubmit(false);
   };
 
+  const relayDriver = RELAY_DRIVERS.get(driver);
   const handleRelayConfiguration = () => {
-    setDriver(CODEX_DRIVER_KIND);
+    if (relayDriver === undefined) return;
     setRelayDraft((existing) => existing ?? emptyRelayDraft());
     setIdentityByDriver((existing) =>
-      updateProviderIdentityDraft(existing, CODEX_DRIVER_KIND, {
-        label: RELAY_DEFAULT_LABEL,
-        instanceIdOverride: existingIds.has(RELAY_DEFAULT_INSTANCE_ID)
-          ? null
-          : RELAY_DEFAULT_INSTANCE_ID,
+      updateProviderIdentityDraft(existing, driver, {
+        label: relayDriver.label,
+        instanceIdOverride: existingIds.has(relayDriver.instanceId) ? null : relayDriver.instanceId,
       }),
     );
     setHasAttemptedSubmit(false);
     setWizardStep(1);
   };
 
-  const handleOfficialCodexConfiguration = () => {
+  const handleOfficialConfiguration = () => {
     if (relayDraft !== null) {
       setRelayDraft(null);
       setRelayError(null);
       setIdentityByDriver((existing) =>
-        updateProviderIdentityDraft(existing, CODEX_DRIVER_KIND, {
+        updateProviderIdentityDraft(existing, driver, {
           label: driverOption.label,
           instanceIdOverride: null,
         }),
@@ -433,8 +443,8 @@ export function AddProviderInstanceDialog({
     if (instanceIdError !== null || (isAcpRegistry && acpSelectionError !== null)) return;
 
     let relayConfig: Record<string, unknown> | undefined;
-    if (relayDraft !== null) {
-      const built = relayFromDraft(relayDraft);
+    if (relayDraft !== null && relayDriver !== undefined) {
+      const built = relayFromDraft(relayDraft, relayDriver.protocol);
       if (!built.ok) {
         setRelayError({ field: built.field, error: built.error });
         setWizardStep(2);
@@ -442,7 +452,8 @@ export function AddProviderInstanceDialog({
       }
       const customModels = customModelsFromText(relayModelsText);
       relayConfig = {
-        setupMode: "existing",
+        // Only an existing Codex install can take a relay; Claude has no setup modes.
+        ...(driver === CODEX_DRIVER_KIND ? { setupMode: "existing" } : {}),
         relay: built.relay,
         ...(customModels.length > 0 ? { customModels } : {}),
       };
@@ -775,19 +786,22 @@ export function AddProviderInstanceDialog({
                 />
               </SettingsGroup>
 
-              {relayDraft !== null && driver === "codex" ? (
+              {relayDraft !== null && relayDriver !== undefined ? (
                 <SettingsGroup variant="plain" className={cn(wizardStep !== 2 && "hidden")}>
-                  <CodexConfigImportSection
-                    environmentId={environmentId}
-                    instanceId={instanceId}
-                    instanceIdError={instanceIdError}
-                    displayName={label.trim() || RELAY_DEFAULT_LABEL}
-                    disabled={isSaving}
-                    onImported={handleConfigImported}
-                  />
+                  {driver === CODEX_DRIVER_KIND ? (
+                    <CodexConfigImportSection
+                      environmentId={environmentId}
+                      instanceId={instanceId}
+                      instanceIdError={instanceIdError}
+                      displayName={label.trim() || relayDriver.label}
+                      disabled={isSaving}
+                      onImported={handleConfigImported}
+                    />
+                  ) : null}
                   <CodexRelayFields
+                    protocol={relayDriver.protocol}
                     environmentId={environmentId}
-                    idPrefix="add-provider-codex-relay"
+                    idPrefix={`add-provider-${driver}-relay`}
                     draft={relayDraft}
                     onChange={(next) => {
                       setRelayDraft(next);
@@ -834,7 +848,7 @@ export function AddProviderInstanceDialog({
               </Button>
               {wizardStep === 0 && driver === "codex" ? (
                 <>
-                  <Button variant="secondary" size="sm" onClick={handleOfficialCodexConfiguration}>
+                  <Button variant="secondary" size="sm" onClick={handleOfficialConfiguration}>
                     手动配置
                   </Button>
                   <Button variant="secondary" size="sm" onClick={handleRelayConfiguration}>
@@ -844,6 +858,15 @@ export function AddProviderInstanceDialog({
                     size="sm"
                     onClick={() => setAddingChatGptAccount(true)}
                   />
+                </>
+              ) : wizardStep === 0 && driver === CLAUDE_DRIVER_KIND ? (
+                <>
+                  <Button variant="secondary" size="sm" onClick={handleRelayConfiguration}>
+                    通过兼容接口
+                  </Button>
+                  <Button size="sm" onClick={handleOfficialConfiguration}>
+                    下一步
+                  </Button>
                 </>
               ) : wizardStep < (isAcpRegistry ? 1 : 2) ? (
                 <Button

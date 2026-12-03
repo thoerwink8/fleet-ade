@@ -181,3 +181,21 @@ export class CodexRelayTestError extends Schema.TaggedError<CodexRelayTestError>
     return this.detail;
   }
 }
+
+/**
+ * What Claude Code takes from a relay: an address and one bearer token, both only in the child's
+ * environment. It has no extra headers: a header value would have to ride in `ANTHROPIC_CUSTOM_HEADERS`,
+ * a variable Claude Code's subprocess scrub does not recognize as a credential.
+ */
+export const ClaudeRelay = Schema.Struct({
+  baseUrl: CodexRelay.fields.baseUrl,
+  apiKey: CodexRelay.fields.apiKey,
+});
+export type ClaudeRelay = typeof ClaudeRelay.Type;
+
+export const TestClaudeRelayInput = Schema.Struct({
+  /** As `TestCodexRelayInput.instanceId`: the saved Claude instance whose stored key stands in for a redacted one. */
+  instanceId: Schema.optional(ProviderInstanceId),
+  relay: ClaudeRelay,
+});
+export type TestClaudeRelayInput = typeof TestClaudeRelayInput.Type;
