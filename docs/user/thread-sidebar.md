@@ -252,6 +252,12 @@ them under the thread, then select one to open it.
 Stop on a thread also stops the subagents it delegated to.
 Before archiving the parent, wait for its delegated tasks to finish or cancel them.
 
+Threads an agent starts in the same project are counted and listed under the
+thread that started them too. They stay ordinary threads: message them directly,
+and stopping the thread above leaves them running. When one waits for an approval
+or an answer, the thread above shows it. Archiving the thread above moves them
+back into the list.
+
 Subagent threads started by the agent can't take messages; message the parent
 thread instead. When such a subagent needs an approval or an answer, the parent
 thread asks for it.

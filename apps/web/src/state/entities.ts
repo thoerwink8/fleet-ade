@@ -137,9 +137,9 @@ export function useAllEnvironmentProjectSnapshotsReady(): boolean {
   return useAtomValue(allEnvironmentProjectSnapshotsReadyAtom);
 }
 
-/** Tasks linked environments run for a listed thread, by thread key; lists show them under it. */
-export function useDelegatedUnderParent(): ReadonlySet<string> {
-  return useAtomValue(environmentThreadShells.delegatedUnderParentAtom);
+/** The thread keys lists show under another row: linked environments' tasks and created sessions. */
+export function useNestedUnderParent(): ReadonlySet<string> {
+  return useAtomValue(environmentThreadShells.nestedUnderParentAtom);
 }
 
 export function useThreadShellsForProjectRefs(

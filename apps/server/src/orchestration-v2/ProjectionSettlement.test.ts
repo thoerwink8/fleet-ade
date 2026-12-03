@@ -146,9 +146,11 @@ it.effect.each([["sql", layerSql]] as const)(
   ([, testLayer]) =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
+      const creatorThreadId = ThreadId.make("thread:settlement:creator");
       const threadId = yield* createThread("snoozed-question-approval", {
         snoozedAt: now,
         snoozedUntil: DateTime.add(now, { days: 1 }),
+        creatorThreadId,
       });
       const question: OrchestrationV2RuntimeRequest = {
         id: RuntimeRequestId.make("question"),
@@ -188,6 +190,7 @@ it.effect.each([["sql", layerSql]] as const)(
           for (const candidate of [shell, ProjectionStore.threadShellFromProjection(projection)]) {
             assert.equal(candidate.pendingRuntimeRequest?.id, expected);
             assert.equal(isSnoozed(candidate, DateTime.toEpochMillis(now)), snoozed);
+            assert.equal(candidate.creatorThreadId, creatorThreadId);
           }
         });
       yield* setRequest({

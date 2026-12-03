@@ -216,27 +216,51 @@ describe("sidebar thread lineage helpers", () => {
     const elsewhere = subagentOf("thread-elsewhere", root.id, otherEnvironmentId);
     const threads = [root, fork, child, grandchild, forkChild, orphan, elsewhere];
 
-    expect(resolveSidebarRowThreadId(child.id, environmentId, threads)).toBe(root.id);
-    expect(resolveSidebarRowThreadId(grandchild.id, environmentId, threads)).toBe(root.id);
-    expect(resolveSidebarRowThreadId(forkChild.id, environmentId, threads)).toBe(fork.id);
-    expect(resolveSidebarRowThreadId(elsewhere.id, otherEnvironmentId, threads)).toBe(elsewhere.id);
-    expect(resolveSidebarRowThreadId(orphan.id, environmentId, threads)).toBe(orphan.id);
+    const none = new Set<string>();
+    expect(resolveSidebarRowThreadId(child.id, environmentId, threads, none)).toBe(root.id);
+    expect(resolveSidebarRowThreadId(grandchild.id, environmentId, threads, none)).toBe(root.id);
+    expect(resolveSidebarRowThreadId(forkChild.id, environmentId, threads, none)).toBe(fork.id);
+    expect(resolveSidebarRowThreadId(elsewhere.id, otherEnvironmentId, threads, none)).toBe(
+      elsewhere.id,
+    );
+    expect(resolveSidebarRowThreadId(orphan.id, environmentId, threads, none)).toBe(orphan.id);
     const loopA = subagentOf("thread-loop-a", ThreadId.make("thread-loop-b"));
     const loopB = subagentOf("thread-loop-b", loopA.id);
-    expect(resolveSidebarRowThreadId(loopA.id, environmentId, [loopA, loopB])).toBe(loopA.id);
+    expect(resolveSidebarRowThreadId(loopA.id, environmentId, [loopA, loopB], none)).toBe(loopA.id);
 
     const key = (thread: { id: ThreadId }) =>
       scopedThreadKey(scopeThreadRef(environmentId, thread.id));
-    expect(resolveSidebarActivePath(root.id, environmentId, threads)).toEqual([]);
-    expect(resolveSidebarActivePath(grandchild.id, environmentId, threads)).toEqual([
+    expect(resolveSidebarActivePath(root.id, environmentId, threads, none)).toEqual([]);
+    expect(resolveSidebarActivePath(grandchild.id, environmentId, threads, none)).toEqual([
       key(child),
       key(grandchild),
     ]);
-    expect(resolveSidebarActivePath(forkChild.id, environmentId, threads)).toEqual([
+    expect(resolveSidebarActivePath(forkChild.id, environmentId, threads, none)).toEqual([
       key(forkChild),
     ]);
-    expect(resolveSidebarActivePath(orphan.id, environmentId, threads)).toEqual([]);
-    expect(resolveSidebarActivePath(loopA.id, environmentId, [loopA, loopB])).toEqual([]);
+    expect(resolveSidebarActivePath(orphan.id, environmentId, threads, none)).toEqual([]);
+    expect(resolveSidebarActivePath(loopA.id, environmentId, [loopA, loopB], none)).toEqual([]);
+
+    // A session an agent created is passed too, while the lists show it under its creator.
+    const createdBy = (id: string, creatorId: ThreadId) => {
+      const thread = makeThreadFixture({ id: ThreadId.make(id), environmentId });
+      return { ...thread, source: { ...thread.source, creatorThreadId: creatorId } };
+    };
+    const session = createdBy("thread-session", root.id);
+    const sessionChild = subagentOf("thread-session-child", session.id);
+    const withSession = [...threads, session, sessionChild];
+    const under = new Set([key(session)]);
+    expect(resolveSidebarRowThreadId(sessionChild.id, environmentId, withSession, under)).toBe(
+      root.id,
+    );
+    expect(resolveSidebarActivePath(sessionChild.id, environmentId, withSession, under)).toEqual([
+      key(session),
+      key(sessionChild),
+    ]);
+    expect(resolveSidebarRowThreadId(session.id, environmentId, withSession, none)).toBe(
+      session.id,
+    );
+    expect(resolveSidebarActivePath(session.id, environmentId, withSession, none)).toEqual([]);
   });
 
   it("expands and measures only the rows that nest sessions of their own", () => {
@@ -285,14 +309,33 @@ describe("sidebar thread lineage helpers", () => {
     ).toEqual([]);
     expect(resolveSidebarRouteNestExpansion(key(root), [], threads)).toEqual([]);
 
-    expect(resolveSidebarNestedLayoutKey(threads, {})).toBe("");
-    expect(resolveSidebarNestedLayoutKey(threads, { [key(root)]: true })).toBe(`${key(root)}:1`);
+    const none = new Set<string>();
+    expect(resolveSidebarNestedLayoutKey(threads, {}, none)).toBe("");
+    expect(resolveSidebarNestedLayoutKey(threads, { [key(root)]: true }, none)).toBe(
+      `${key(root)}:1`,
+    );
     expect(
-      resolveSidebarNestedLayoutKey([...threads, under("thread-task-2", root.id)], {
-        [key(root)]: true,
-        [key(task)]: true,
-      }),
+      resolveSidebarNestedLayoutKey(
+        [...threads, under("thread-task-2", root.id)],
+        { [key(root)]: true, [key(task)]: true },
+        none,
+      ),
     ).toBe([`${key(root)}:2`, `${key(task)}:1`].toSorted().join("|"));
+
+    // A session an agent created has a row under its creator only while the lists nest it there.
+    const created = makeThreadFixture({ id: ThreadId.make("thread-session"), environmentId });
+    const session = { ...created, source: { ...created.source, creatorThreadId: task.id } };
+    const withSession = [...threads, session];
+    expect(
+      resolveSidebarRouteNestExpansion(key(root), [key(task), key(session)], withSession),
+    ).toEqual([key(root), key(task)]);
+    const expanded = { [key(root)]: true, [key(task)]: true };
+    expect(resolveSidebarNestedLayoutKey(withSession, expanded, new Set([key(session)]))).toBe(
+      [`${key(root)}:1`, `${key(task)}:2`].toSorted().join("|"),
+    );
+    expect(resolveSidebarNestedLayoutKey(withSession, expanded, none)).toBe(
+      [`${key(root)}:1`, `${key(task)}:1`].toSorted().join("|"),
+    );
   });
 });
 
@@ -1638,7 +1681,7 @@ describe("resolveSidebarRouteReveal", () => {
         routeKey: hiddenKey,
         isSearching: false,
         scopedProjectKeys,
-        delegatedUnderParent: new Set(),
+        nestedUnderParent: new Set(),
         findThread,
       }),
     ).toEqual({ pendingKey: hiddenKey, widensScope: true });
@@ -1652,7 +1695,7 @@ describe("resolveSidebarRouteReveal", () => {
         routeKey: hiddenKey,
         isSearching: false,
         scopedProjectKeys,
-        delegatedUnderParent: new Set(),
+        nestedUnderParent: new Set(),
         findThread,
       }),
     ).toEqual({ pendingKey: null, widensScope: false });
@@ -1668,7 +1711,7 @@ describe("resolveSidebarRouteReveal", () => {
         routeKey,
         isSearching: false,
         scopedProjectKeys,
-        delegatedUnderParent: new Set(),
+        nestedUnderParent: new Set(),
         findThread,
       });
     resolve("environment-test:unlisted");
@@ -1682,7 +1725,7 @@ describe("resolveSidebarRouteReveal", () => {
         routeKey: hiddenKey,
         isSearching: true,
         scopedProjectKeys,
-        delegatedUnderParent: new Set(),
+        nestedUnderParent: new Set(),
         findThread,
       }),
     ).toEqual({ pendingKey: hiddenKey, widensScope: false });

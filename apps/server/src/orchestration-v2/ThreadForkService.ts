@@ -114,9 +114,10 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
           cause: forkableSourceRunStatusError(sourceRun),
         });
       }
-      // The remote parent delegated the source thread, not its forks.
+      // The remote parent delegated the source thread, and its creator made it, not its forks.
       const {
         delegatedFrom: _delegatedFrom,
+        creatorThreadId: _creatorThreadId,
         rotatedTo: _rotatedTo,
         ...inherited
       } = input.sourceProjection.thread;

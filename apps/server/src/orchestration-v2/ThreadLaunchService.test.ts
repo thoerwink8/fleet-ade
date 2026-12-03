@@ -511,16 +511,17 @@ it.effect("retains automation and sender attribution while a message waits in th
   return Effect.gen(function* () {
     const launches = yield* ThreadLaunch.ThreadLaunchService;
     const threads = yield* ThreadManagement.ThreadManagementService;
-    const launched = yield* launches.launch(
-      launchInput({
+    const senderThreadId = ThreadId.make("thread:agent-sender");
+    const launched = yield* launches.launch({
+      ...launchInput({
         command: "command:automation:queue",
         thread: "thread:automation:queue",
         message: "First message",
         workspace: { type: "worktree", baseRef: "main" },
       }),
-    );
+      creatorThreadId: senderThreadId,
+    });
     const scheduledTaskId = ScheduledTaskId.make("scheduled-task:queued");
-    const senderThreadId = ThreadId.make("thread:agent-sender");
     const queued = yield* threads.sendToThread({
       projectId,
       commandId: CommandId.make("command:automation:queued"),
@@ -536,6 +537,7 @@ it.effect("retains automation and sender attribution while a message waits in th
     });
     assert.equal(queued.delivery, "queued");
     const projection = yield* threads.getThreadProjection(launched.threadId);
+    assert.equal(projection.thread.creatorThreadId, senderThreadId);
     const message = projection.messages.find((item) => item.id === queued.message.id);
     assert.equal(message?.scheduledTaskId, scheduledTaskId);
     assert.equal(message?.senderThreadId, senderThreadId);

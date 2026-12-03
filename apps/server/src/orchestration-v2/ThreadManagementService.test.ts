@@ -65,6 +65,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
       threadId: ThreadId.make("thread:elsewhere"),
       title: "Somewhere else",
     },
+    creatorThreadId: ThreadId.make("thread:forged-creator"),
   };
 
   const stamped = ThreadManagementService.withCreationProvenance(command, {
@@ -77,6 +78,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
   });
   expect(stamped).not.toHaveProperty("linkOrigin");
   expect(stamped).not.toHaveProperty("delegatedFrom");
+  expect(stamped).not.toHaveProperty("creatorThreadId");
 });
 
 const layerReceiptsTest = CommandReceiptStore.layer.pipe(
