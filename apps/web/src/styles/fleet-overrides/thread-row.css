@@ -49,6 +49,24 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Hover swaps the time for the wider actions, so a control ahead of them would slide from under
+   the pointer and leave an action in its place. The count sits after them, at the row's edge.
+   Touch shows the time and the actions side by side, and nothing moves. */
+@media (pointer: fine) {
+  .fa-trow .end > .pr:has(.ade-trow-nest-toggle) {
+    order: 1;
+  }
+
+  /* A nested row has no actions to swap in, so its time stays where it is. */
+  .ade-trow-nest .fa-trow:is(:hover, :focus-within) .tm {
+    display: inline;
+  }
+
+  .ade-trow-nest .fa-trow:is(:hover, :focus-within) .acts {
+    display: none;
+  }
+}
+
 /* Nested sessions step in by one status gutter, so their dots line up under the parent's title.
    They stack above the parent row, whose 44px touch zones reach past its own 32px. */
 .ade-trow-nest {

@@ -290,6 +290,18 @@ describe("sidebar nested sessions", () => {
       ...screen.container.querySelectorAll<HTMLElement>('[data-testid="sidebar-row-nested"]'),
     ];
 
+    // Hover swaps the time for the wider actions, and the count is pressed, so it stays put.
+    const unloadedRow = screen.container.querySelector<HTMLElement>(
+      '[data-sidebar-row="local:unloaded"]',
+    )!;
+    const countLeft = () =>
+      unloadedRow.querySelector(".ade-trow-nest-toggle")!.getBoundingClientRect().left;
+    const restingLeft = countLeft();
+    await userEvent.hover(unloadedRow);
+    expect(unloadedRow.matches(":hover")).toBe(true);
+    expect(countLeft()).toBe(restingLeft);
+    await userEvent.unhover(unloadedRow);
+
     const expand = page.getByRole("button", { name: "展开 2 个子会话" });
     await expect.element(expand).toHaveAttribute("aria-expanded", "false");
     expect(nestedRows()).toHaveLength(0);
