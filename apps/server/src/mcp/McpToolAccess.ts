@@ -1,4 +1,6 @@
 import {
+  AGENT_UI_SCOPES,
+  type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   EnvironmentId,
   mcpClientScopes,
@@ -197,6 +199,35 @@ export const writes = <P, A, E, R>(
         Effect.flatMap(() => handle(params)),
       ),
     () => orchestratingCaller,
+  );
+
+export interface WindowCaller {
+  readonly id: string;
+  readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
+}
+
+// Only an agent in a thread holds UI permissions; every outside client, at any access level, holds none.
+const windowCaller = (scope: McpInvocationContext.McpInvocationScope): WindowCaller =>
+  scope.client === undefined && scope.thread !== undefined
+    ? { id: `thread:${scope.thread.threadId}`, scopes: AGENT_UI_SCOPES }
+    : { id: scope.client?.sessionId ?? "unknown", scopes: [] };
+
+/**
+ * Looks at or drives the app window the user allowed. What the caller may do comes from who it is
+ * and nothing it passes. The thread must still own a live run, as for any write by a thread; its
+ * runtime and interaction modes do not limit this, since it changes neither code nor files and the
+ * user allows each window. Whether a window answers is `ClientControl`'s to say.
+ */
+export const controlsWindow = <P, A, E, R>(
+  handle: (params: P, caller: WindowCaller) => Effect.Effect<A, E, R>,
+) =>
+  declare(
+    (params: P) =>
+      readCaller().pipe(
+        Effect.tap(assertLiveCaller),
+        Effect.flatMap(({ scope }) => handle(params, windowCaller(scope))),
+      ),
+    undefined,
   );
 
 /** Changes coordinator state for an authenticated linked environment, never for a thread caller. */
