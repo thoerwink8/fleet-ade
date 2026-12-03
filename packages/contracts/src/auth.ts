@@ -302,6 +302,13 @@ export const mcpClientScopes = (access: AuthMcpClientAccess): ReadonlyArray<Auth
         ]
       : [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
 
+/** Every UI permission. Only an agent running inside a thread holds them; MCP client sessions never do. */
+export const AGENT_UI_SCOPES = [
+  AuthUiReadScope,
+  AuthUiCaptureScope,
+  AuthUiOperateScope,
+] as const satisfies ReadonlyArray<AuthEnvironmentScope>;
+
 /** The random part of a one-time pairing code: this many characters from this alphabet. */
 export const PAIRING_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 export const PAIRING_CODE_LENGTH = 12;

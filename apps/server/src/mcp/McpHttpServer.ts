@@ -20,6 +20,7 @@ import {
 import packageJson from "../../package.json" with { type: "json" };
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ClientControl from "../ClientControl.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
@@ -58,6 +59,8 @@ import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
+import * as UiHandlers from "./toolkits/ui/handlers.ts";
+import { ScreenshotTool, UiScreenshotToolkit, UiToolkit } from "./toolkits/ui/tools.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -477,6 +480,29 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
   );
 });
 
+const registerUiScreenshot = Effect.fn("McpHttpServer.registerUiScreenshot")(function* () {
+  const control = yield* ClientControl.ClientControl;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const built = yield* decodeAsAdvertised(UiScreenshotToolkit);
+  yield* registerImageTool(
+    ScreenshotTool,
+    (payload) =>
+      built
+        .handle("t3_ui_screenshot", payload)
+        .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption)),
+    (effect) =>
+      effect.pipe(
+        Effect.provideService(ClientControl.ClientControl, control),
+        Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+      ),
+    "screenshot",
+    (error) =>
+      isOrchestratorMcpFailure(error) || AiError.isAiError(error)
+        ? error.message
+        : "Window screenshot failed.",
+  );
+});
+
 /** Each tool call gets a span named for its tool; arguments stay out, as they carry prompts and IDs. */
 const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, R>(
   registration: Effect.Effect<A, E, R>,
@@ -583,6 +609,12 @@ export const layerHtmlToolkit = Layer.mergeAll(
   toolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
   imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview),
 ).pipe(Layer.provide(HtmlRender.layer));
+
+/** Outside layerTools, like the fleet toolkits: niche tools stay out of every agent's context budget. */
+export const layerUiToolkit = Layer.mergeAll(
+  toolkitRegistration(UiToolkit, UiHandlers.layer),
+  imageToolRegistration(registerUiScreenshot(), UiHandlers.layerScreenshot),
+);
 
 export const layerOrchestratorToolkit = toolkitRegistration(
   OrchestratorToolkit,
@@ -736,6 +768,7 @@ export const layer = layerMcpTransport(
     layerFleetCoordinatorToolkit,
     layerFleetSummaryToolkit,
     layerFleetTasksToolkit,
+    layerUiToolkit,
     layerToolSearch,
   ),
 );

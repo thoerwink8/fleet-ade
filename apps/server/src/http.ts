@@ -1,4 +1,4 @@
-import { uiControlScopes, WindowControlOperation } from "@t3tools/contracts";
+import { WindowControlOperation } from "@t3tools/contracts";
 import * as ClientControl from "./ClientControl.ts";
 import * as Mime from "effect/http/Mime";
 import {
@@ -325,37 +325,20 @@ export const layerWindowControlRoute = Layer.unwrap(
         const request = yield* HttpServerRequest.HttpServerRequest;
         const session = yield* authenticateRawRoute();
         const input = yield* decodeUiRequest(yield* request.json);
-        const scope = uiControlScopes[input.operation.kind];
-        if (!session.scopes.includes(scope)) {
-          yield* Effect.logInfo("Window control request", {
-            caller: session.sessionId,
-            client: input.client,
-            ...(input.operation.kind === "screenshot"
-              ? { bytes: 0 }
-              : {
-                  command:
-                    input.operation.kind === "run" ? input.operation.command : input.operation.kind,
-                }),
-            result: "insufficient_scope",
-          });
-          return yield* failEnvironmentScopeRequired(scope);
-        }
-
-        if (input.operation.kind === "clients") {
-          yield* Effect.logInfo("Window control request", {
-            caller: session.sessionId,
-            command: "clients",
-            result: "Success",
-          });
-          return HttpServerResponse.jsonUnsafe(yield* service.clients);
-        }
-        const result = yield* service.request(session.sessionId, input.client, input.operation);
+        const result = yield* service.control(
+          { id: session.sessionId, scopes: session.scopes },
+          input,
+        );
+        if (result.kind === "clients") return HttpServerResponse.jsonUnsafe(result.clients);
         if (result.kind === "screenshot")
           return HttpServerResponse.uint8Array(Buffer.from(result.png, "base64"), {
             contentType: "image/png",
           });
         return HttpServerResponse.jsonUnsafe(result);
       }).pipe(
+        Effect.catchTags({
+          ControlScopeError: (error) => failEnvironmentScopeRequired(error.scope),
+        }),
         Effect.catchTags({
           EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
           EnvironmentInternalError: HttpServerRespondable.toResponse,
