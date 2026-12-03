@@ -146,6 +146,19 @@ export function createSidebarSortingStrategy(input: {
     }
     const scale =
       slimHeight !== undefined ? slimHeight / 36 : (headerScale ?? (cardHeight ?? 82) / 82);
+    // The list's own space between rows, read from two neighbours: a fixed one drifts every row
+    // below the first as soon as the list is restyled.
+    const neighbour = items.findIndex((item, index) => {
+      const rect = rects[index];
+      const next = items[index + 1];
+      return (
+        rect !== undefined &&
+        rects[index + 1] !== undefined &&
+        (item.kind === "thread" || rect.height > 0) &&
+        !isShelfHeader(next)
+      );
+    });
+    const gap = neighbour < 0 ? 0 : rects[neighbour + 1]!.top - rects[neighbour]!.bottom;
     cardHeight ??= 82 * scale;
     slimHeight ??= 36 * scale;
     const labelHeight = (input.boundaryLabelHeight ?? 0) * scale;
@@ -179,7 +192,6 @@ export function createSidebarSortingStrategy(input: {
       if (groups[name].length > 0) projected.push(...groups[name]);
       else marker(`${name}-placeholder`);
     };
-    projected.push(...groups.commander);
     marker("pinned-header");
     projected.push(...groups.pinned);
     marker("pinned-divider");
@@ -219,6 +231,10 @@ export function createSidebarSortingStrategy(input: {
             ? fallback
             : (rect?.height ?? fallback);
     });
+    // Rows above the pinned header (the commander's, those waiting on the user) keep their place:
+    // none is a drop target, and one dragged out of them goes back to its slot.
+    const start = indices.get(sidebarMarkerId("pinned-header")) ?? 0;
+    const origin = rects[start] ?? rects[0];
     const firstShelf = items.findIndex(isShelfHeader);
     const shelfRect = rects[firstShelf];
     const beforeShelf = rects[firstShelf - 1];
@@ -227,11 +243,13 @@ export function createSidebarSortingStrategy(input: {
       shelfRect && beforeShelf && lastRect && shelfRect.top > beforeShelf.bottom + 1
         ? Math.max(
             0,
-            lastRect.bottom - rects[0].top - heights.reduce((sum, height) => sum + height + 1, -1),
+            lastRect.bottom -
+              origin.top -
+              heights.reduce((sum, height) => sum + height + gap, -gap),
           )
         : 0;
-    const result = items.map(() => hidden);
-    let top = rects[0].top;
+    const result = items.map((_, index) => (index < start ? stationary : hidden));
+    let top = origin.top;
     for (const [projectedIndex, item] of projected.entries()) {
       if (isShelfHeader(item)) {
         top += shelfSpace;
@@ -240,7 +258,7 @@ export function createSidebarSortingStrategy(input: {
       const index = indices.get(sidebarListItemId(item));
       const rect = index === undefined ? undefined : rects[index];
       if (index !== undefined && rect) result[index] = { ...stationary, y: top - rect.top };
-      top += heights[projectedIndex]! + 1;
+      top += heights[projectedIndex]! + gap;
     }
     result[activeIndex] = stationary;
     return result;

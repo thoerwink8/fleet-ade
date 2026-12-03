@@ -415,8 +415,11 @@ export function resolveSidebarDropTarget(
   if (pinnedHeaderIndex !== -1 && overIndex < pinnedHeaderIndex) return null;
   if (items[overIndex]?.kind === "thread" && items[overIndex].section === "commander") return null;
   const moved = items.filter((_, index) => index !== activeIndex);
-  moved.splice(overIndex, 0, items[activeIndex]!);
-  const section = sectionAtSidebarSlot(moved, overIndex);
+  // A row coming up to the pinned header lands under it: the rows above it wait on the user.
+  const slot =
+    overIndex === pinnedHeaderIndex && activeIndex > overIndex ? overIndex + 1 : overIndex;
+  moved.splice(slot, 0, items[activeIndex]!);
+  const section = sectionAtSidebarSlot(moved, slot);
   if (
     section === "commander" ||
     section === "working" ||
@@ -429,7 +432,8 @@ export function resolveSidebarDropTarget(
   let currentSection: SidebarSection = "pinned";
   for (const item of moved) {
     if (item.kind === "marker") {
-      if (item.marker === "pinned-header") currentSection = "pinned";
+      if (item.marker === "attention-header") currentSection = "attention";
+      else if (item.marker === "pinned-header") currentSection = "pinned";
       else if (item.marker === "pinned-divider") currentSection = "active";
       else if (
         item.marker === "working-header" ||
@@ -439,7 +443,7 @@ export function resolveSidebarDropTarget(
         break;
     } else if (item.section === "commander") continue;
     else if (currentSection === "pinned") pinnedOrder.push(item.key);
-    else activeOrder.push(item.key);
+    else if (currentSection === "active") activeOrder.push(item.key);
   }
   return { section, pinnedOrder, activeOrder };
 }
