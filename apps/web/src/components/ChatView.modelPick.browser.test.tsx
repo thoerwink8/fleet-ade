@@ -28,7 +28,8 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   ]);
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
-// Its own file: the app's shell subscription outlives a test, and it must list this thread.
+// Keep this file separate because importing ChatView here takes 6-11s and the browser test
+// timeout must include the initial transform.
 it("a model picked for an existing thread reaches the server before any message is sent", async () => {
   const thread = threadWithHistory("thread-model-pick", 1);
   using _environment = installFakeEnvironment([thread], { acceptCommands: true });
