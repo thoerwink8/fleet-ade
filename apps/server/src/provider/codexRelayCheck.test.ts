@@ -18,6 +18,7 @@ import * as Logger from "effect/Logger";
 import {
   checkClaudeRelay,
   checkCodexRelay,
+  classifyRelaySendFailure,
   fetchCodexRelayModels,
   MAX_CODEX_RELAY_MODELS,
   type CodexRelayCheck,
@@ -57,8 +58,38 @@ it.effect.each([
   Effect.gen(function* () {
     const result = yield* check(respondWith(() => new Response("{}", { status })));
     expect(result).toEqual({ status: expected, reason });
+    // A send that fails with the same status reads as the check reads it.
+    if (reason !== "ok") {
+      expect(classifyRelaySendFailure({ status, code: null, message: null })).toBe(reason);
+    }
   }),
 );
+
+it.each([
+  [
+    "idle timeout",
+    "responseStreamDisconnected",
+    "stream disconnected: idle timeout waiting for SSE",
+    "timeout",
+  ],
+  [
+    "connect timeout",
+    "httpConnectionFailed",
+    "error sending request: operation timed out",
+    "timeout",
+  ],
+  [
+    "refused",
+    "responseStreamDisconnected",
+    "Connection failed: error sending request",
+    "connection",
+  ],
+  ["server error", "internalServerError", "high demand", "server_error"],
+  ["not the relay's doing", "modelNotFound", "model is not supported", null],
+  ["no signal at all", null, null, null],
+] as const)("reads a send failure with no status: %s", (_name, code, message, expected) => {
+  expect(classifyRelaySendFailure({ status: null, code, message })).toBe(expected);
+});
 
 it.effect("posts an empty JSON request to the responses endpoint with the key and headers", () =>
   Effect.gen(function* () {

@@ -63,6 +63,7 @@ export function threadErrorSummary(
     lastErrorClass: currentFailure?.class ?? null,
     lastErrorCode: currentFailure?.code ?? null,
     lastErrorRetryCount: currentFailure !== null ? retryCount : null,
+    lastErrorRelay: currentFailure?.relay ?? null,
   };
 }
 

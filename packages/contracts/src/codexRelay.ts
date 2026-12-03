@@ -90,6 +90,20 @@ export const CodexRelay = Schema.Struct({
 });
 export type CodexRelay = typeof CodexRelay.Type;
 
+/** Why a send to a relay failed, in the same terms as a check result; `ok` is not a failure. */
+export const CodexRelayFailureReason = Schema.Literals([
+  "request_rejected",
+  "rate_limited",
+  "timeout",
+  "connection",
+  "not_found",
+  "server_error",
+  "unexpected_status",
+  "key_rejected",
+  "forbidden",
+]);
+export type CodexRelayFailureReason = typeof CodexRelayFailureReason.Type;
+
 /** What a relay check found, as a category only: nothing the relay sent back is ever included. */
 export const CodexRelayCheckResult = Schema.Union([
   Schema.Struct({

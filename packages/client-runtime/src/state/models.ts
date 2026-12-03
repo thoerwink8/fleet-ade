@@ -11,6 +11,7 @@ import type {
   OrchestrationV2ProviderGoal,
   OrchestrationV2RunStatus,
   OrchestrationV2ProviderFailureClass,
+  OrchestrationV2ProviderFailureRelay,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
   PlanId,
@@ -117,6 +118,7 @@ export interface ThreadRuntimeSummary {
   /** Identifies the failure occurrence so repeating the same message is a new banner. */
   readonly lastErrorSource?: string | null;
   readonly lastErrorRetryCount?: number | null;
+  readonly lastErrorRelay?: OrchestrationV2ProviderFailureRelay | null;
   readonly usageLimitResetAt?: string | null;
   readonly updatedAt: string;
 }
@@ -274,6 +276,7 @@ function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeSummary 
     lastErrorClass: thread.lastErrorClass ?? null,
     lastErrorCode: thread.lastErrorCode ?? null,
     lastErrorRetryCount: thread.lastErrorRetryCount ?? null,
+    lastErrorRelay: thread.lastErrorRelay ?? null,
     usageLimitResetAt: thread.usageLimitResetAt ?? null,
     updatedAt: iso(thread.updatedAt),
   };
