@@ -8,6 +8,8 @@ import {
 } from "./orchestrationV2.ts";
 import {
   CodexConfigProvider,
+  ImportedCodexConfigProvider,
+  ImportCodexConfigProviderInput,
   CodexRelayCheckResult,
   CodexRelayTestError,
   TestCodexRelayInput,
@@ -478,6 +480,7 @@ export const WS_METHODS = {
   serverCheckSecretSource: "server.checkSecretSource",
   serverTestCodexRelay: "server.testCodexRelay",
   serverListCodexConfigProviders: "server.listCodexConfigProviders",
+  serverImportCodexConfigProvider: "server.importCodexConfigProvider",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -830,6 +833,11 @@ const WsServerTestCodexRelayRpc = Rpc.make(WS_METHODS.serverTestCodexRelay, {
 const WsServerListCodexConfigProvidersRpc = Rpc.make(WS_METHODS.serverListCodexConfigProviders, {
   payload: Schema.Struct({}),
   success: Schema.Array(CodexConfigProvider),
+  error: EnvironmentAuthorizationError,
+});
+const WsServerImportCodexConfigProviderRpc = Rpc.make(WS_METHODS.serverImportCodexConfigProvider, {
+  payload: ImportCodexConfigProviderInput,
+  success: ImportedCodexConfigProvider,
   error: EnvironmentAuthorizationError,
 });
 
@@ -1997,6 +2005,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerCheckSecretSourceRpc,
   WsServerTestCodexRelayRpc,
   WsServerListCodexConfigProvidersRpc,
+  WsServerImportCodexConfigProviderRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,

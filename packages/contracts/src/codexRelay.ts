@@ -122,6 +122,13 @@ export const CodexConfigProvider = Schema.Struct({
   hasExperimentalBearerToken: Schema.Boolean,
 });
 export type CodexConfigProvider = typeof CodexConfigProvider.Type;
+export const ImportCodexConfigProviderInput = Schema.Struct({ name: TrimmedNonEmptyString });
+export type ImportCodexConfigProviderInput = typeof ImportCodexConfigProviderInput.Type;
+export const ImportedCodexConfigProvider = Schema.Struct({
+  provider: CodexConfigProvider,
+  relay: CodexRelay,
+});
+export type ImportedCodexConfigProvider = typeof ImportedCodexConfigProvider.Type;
 
 export const TestCodexRelayInput = Schema.Struct({
   /**
