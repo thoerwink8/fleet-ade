@@ -208,7 +208,7 @@ function seedDraftRows(
 }
 
 describe("sidebar thread row density", () => {
-  it("paints a 32px one-line row and a 52px needs-you row at 390 and 1280", async () => {
+  it("paints every row as one 32px line at 390 and 1280", async () => {
     using _draftStore = seedDraftRows([{ id: "draft-density", prompt: "草稿单行对齐检查" }]);
     const projectKey = `${environmentId}:${projectId}`;
     const running = thread("running", "排查登录超时", {
@@ -295,10 +295,9 @@ describe("sidebar thread row density", () => {
       const draftBadge = draft.querySelector<HTMLElement>('[data-slot="badge"]')!;
       const draftBadgeStyle = getComputedStyle(draftBadge);
       const unreadTitle = getComputedStyle(unreadRow.querySelector(".t")!);
-      const reason = getComputedStyle(approval.querySelector(".s")!);
       expect(idle.getBoundingClientRect().height).toBe(32);
       expect(draft.getBoundingClientRect().height).toBe(32);
-      expect(approval.getBoundingClientRect().height).toBe(52);
+      expect(approval.getBoundingClientRect().height).toBe(32);
       expect(title.fontSize).toBe("14px");
       expect(title.fontWeight).toBe("400");
       expect(draftTitle.fontSize).toBe("14px");
@@ -306,7 +305,7 @@ describe("sidebar thread row density", () => {
       expect(draftTitle.fontWeight).toBe("400");
       expect(draftTitle.whiteSpace).toBe("nowrap");
       expect(draftTitle.textOverflow).toBe("ellipsis");
-      expect(unreadTitle.fontWeight).toBe("500");
+      expect(unreadTitle.fontWeight).toBe("400");
       expect(title.whiteSpace).toBe("nowrap");
       expect(title.textOverflow).toBe("ellipsis");
       expect(time.fontSize).toBe("12px");
@@ -319,10 +318,6 @@ describe("sidebar thread row density", () => {
       expect(draftBadgeStyle.fontSize).toBe("12px");
       expect(Number(draftBadgeStyle.fontWeight)).toBeLessThanOrEqual(500);
       expect(draftBadgeStyle.height).toBe("20px");
-      expect(reason.fontSize).toBe("12px");
-      expect(reason.color).toBe(probeColor("--fa-fg-muted"));
-      expect(reason.whiteSpace).toBe("nowrap");
-      expect(reason.textOverflow).toBe("ellipsis");
       expect(idleStyle.borderTopWidth).toBe("0px");
       expect(idleStyle.boxShadow).toBe("none");
       expect(px(idleStyle.borderTopLeftRadius)).toBeLessThanOrEqual(8);
@@ -331,13 +326,15 @@ describe("sidebar thread row density", () => {
       expect(draftStyle.boxShadow).toBe("none");
       expect(px(draftStyle.borderTopLeftRadius)).toBeLessThanOrEqual(8);
       expect(draftStyle.backgroundColor).toBe("rgba(0, 0, 0, 0)");
-      expect(getComputedStyle(idle.querySelector(".lead")!).width).toBe("16px");
-      expect(getComputedStyle(draft.querySelector(".lead")!).width).toBe("16px");
+      expect(getComputedStyle(idle.querySelector(".lead")!).width).toBe("8px");
+      expect(getComputedStyle(draft.querySelector(".lead")!).width).toBe("8px");
+      expect(idle.querySelector(".lead")!.childElementCount).toBe(0);
       expect(getComputedStyle(runningRow.querySelector(".fa-dot")!).backgroundColor).toBe(
         probeColor("--fa-success"),
       );
       expect(unreadRow.querySelector(".fa-dot")?.className).toContain("fa-dot--new");
-      expect(approval.querySelector(".s")?.textContent).toBe("等你批准，点开处理");
+      expect(approval.querySelector(".s")).toBeNull();
+      expect(approval.querySelector(".tm")?.textContent).toBe("等你批准");
       expect(approval.querySelector(".fa-dot")?.className).toContain("fa-dot--needs");
     };
 
@@ -348,7 +345,6 @@ describe("sidebar thread row density", () => {
     measure();
     expect(idle.getBoundingClientRect().height).toBe(wide);
     expect(draft.getBoundingClientRect().height).toBe(wide);
-    expect(approval.getBoundingClientRect().height).toBe(52);
   });
 
   it("keeps the placeholder height equal to the painted height across 200 rows", async () => {

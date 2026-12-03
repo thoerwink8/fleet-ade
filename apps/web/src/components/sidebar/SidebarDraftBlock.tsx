@@ -1,5 +1,5 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { GitBranchIcon, SquarePenIcon, XIcon } from "lucide-react";
+import { GitBranchIcon, XIcon } from "lucide-react";
 import {
   memo,
   useState,
@@ -145,7 +145,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
       onDetailsOpenChange={setDetailsOpen}
       detailsLabel="草稿详情"
       details={<SidebarDraftDetails presentation={presentation} project={props.project} />}
-      lead={<SquarePenIcon aria-hidden className="size-3.5 text-muted-foreground" />}
+      lead={null}
       body={
         <div className="t" dir={textDirection(presentation.title)} aria-hidden>
           {presentation.title}

@@ -64,14 +64,13 @@ type SidebarRowLiAttrs = Omit<ComponentPropsWithoutRef<"li">, "ref" | "className
 
 /**
  * Shared `.fa-trow` row shell used by both sidebar thread rows and sidebar draft rows.
- * Owns single-line/two-line height, hover/selected/focus styling, touch-row action spacing,
+ * Owns the row height, hover/selected/focus styling, touch-row action spacing,
  * and the lazy details card (`TooltipPopup variant="panel"`).
  */
 export function SidebarRowShell({
   liRef,
   liClassName,
   liProps,
-  multiline,
   rowRef,
   rowKey,
   navigationParent,
@@ -103,7 +102,6 @@ export function SidebarRowShell({
   liRef?: Ref<HTMLLIElement> | undefined;
   liClassName?: string | undefined;
   liProps?: SidebarRowLiAttrs | undefined;
-  multiline?: boolean | undefined;
   rowRef?: Ref<HTMLDivElement> | undefined;
   rowKey: string;
   navigationParent?: string | undefined;
@@ -137,8 +135,7 @@ export function SidebarRowShell({
       ref={liRef}
       {...liProps}
       className={cn(
-        "list-none [content-visibility:auto]",
-        multiline ? "[contain-intrinsic-size:auto_52px]" : "[contain-intrinsic-size:auto_32px]",
+        "list-none [content-visibility:auto] [contain-intrinsic-size:auto_32px]",
         liClassName,
       )}
     >
@@ -157,11 +154,7 @@ export function SidebarRowShell({
               aria-disabled={disabled || undefined}
               data-testid={testId}
               aria-busy={busy || undefined}
-              className={cn(
-                "fa-trow w-full text-left select-none",
-                !multiline && "fa-trow--1",
-                rowClassName,
-              )}
+              className={cn("fa-trow fa-trow--1 w-full text-left select-none", rowClassName)}
               onClick={onClick}
               onDoubleClick={onDoubleClick}
               onKeyDown={onKeyDown}

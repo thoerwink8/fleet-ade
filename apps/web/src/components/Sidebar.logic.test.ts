@@ -47,8 +47,9 @@ import {
   resolveThreadAttention,
   shouldShowSidebarEmptyState,
   sidebarProjectScopeLabel,
-  threadAttentionSubtitleText,
+  threadAttentionDetail,
 } from "./Sidebar.logic";
+import { RELAY_FAILURE_TEXT } from "./chat/relayFailureText";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   sortActiveThreadsByOrderKey,
@@ -1913,24 +1914,68 @@ describe("resolveThreadAttention", () => {
       false,
     );
 
-    expect(threadAttentionSubtitleText({ attention: blocking, attentionOffline: true })).toBe(
-      "等你批准，点开处理",
-    );
-    expect(
-      threadAttentionSubtitleText({ attention: blocking, attentionOffline: false, isRoute: true }),
-    ).toBe("等你批准");
-    expect(threadAttentionSubtitleText({ attention: failed, attentionOffline: true })).toBe(
-      "上一轮出错了，点开处理",
-    );
-    expect(threadAttentionSubtitleText({ attention: failed, attentionOffline: false })).toBe(
-      "上一轮出错了，点开处理",
-    );
-
     expect(isThreadAttentionDismissible({ attention: failed, attentionOffline: true })).toBe(false);
     expect(isThreadAttentionDismissible({ attention: failed, attentionOffline: false })).toBe(true);
     expect(isThreadAttentionDismissible({ attention: blocking, attentionOffline: false })).toBe(
       false,
     );
+  });
+
+  it("adds to the status word only what it cannot say", () => {
+    const approval = { category: "approval" as const, blocking: true, unseen: true };
+    const failed = { category: "failed" as const, blocking: false, unseen: true };
+    const held = (id: string, summary: string) => ({
+      id: BotHeldActionId.make(id),
+      threadId: ThreadId.make("thread-held"),
+      category: "delete" as const,
+      summary,
+      createdAt: beforeVisit,
+    });
+    const instanceId = ProviderInstanceId.make("relay_work");
+    const failedRuntime = {
+      status: "failed" as const,
+      activeRunId: null,
+      providerInstanceId: instanceId,
+      providerName: "Claude",
+      lastError: "401",
+      updatedAt: visitedAt,
+    };
+
+    expect(threadAttentionDetail({ attention: approval, thread: { runtime: null } })).toBeNull();
+    expect(
+      threadAttentionDetail({
+        attention: approval,
+        thread: { runtime: null, heldActions: [held("bot-held:1", "rm -rf dist")] },
+      }),
+    ).toBe("rm -rf dist");
+    expect(
+      threadAttentionDetail({
+        attention: approval,
+        thread: {
+          runtime: null,
+          heldActions: [held("bot-held:1", "rm -rf dist"), held("bot-held:2", "rm -rf build")],
+        },
+      }),
+    ).toBe("rm -rf dist 等 2 项");
+    expect(
+      threadAttentionDetail({
+        attention: failed,
+        thread: {
+          runtime: {
+            ...failedRuntime,
+            lastErrorClass: "auth_error",
+            lastErrorRelay: { reason: "key_rejected", instanceId },
+          },
+        },
+      }),
+    ).toBe(RELAY_FAILURE_TEXT.key_rejected);
+    expect(
+      threadAttentionDetail({
+        attention: failed,
+        thread: { runtime: { ...failedRuntime, lastErrorClass: "provider_error" } },
+      }),
+    ).toBeNull();
+    expect(threadAttentionDetail({ attention: failed, thread: { runtime: null } })).toBeNull();
   });
 });
 
@@ -1975,7 +2020,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "ready",
       expectedMarkLabel: null,
       expectedHoverLabel: "空闲",
-      expectedSubtitle: null,
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -1992,7 +2038,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "failed",
       expectedMarkLabel: "出错了",
       expectedHoverLabel: "出错了",
-      expectedSubtitle: null,
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2008,7 +2055,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "approval",
       expectedMarkLabel: "等你批准",
       expectedHoverLabel: "等你批准",
-      expectedSubtitle: "等你批准",
+      expectedHeld: "等你批准",
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2025,7 +2073,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "working",
       expectedMarkLabel: "运行中",
       expectedHoverLabel: "运行中",
-      expectedSubtitle: null,
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2043,7 +2092,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "waiting",
       expectedMarkLabel: "等待中",
       expectedHoverLabel: "等待中",
-      expectedSubtitle: null,
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2061,7 +2111,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "waiting",
       expectedMarkLabel: "等待中",
       expectedHoverLabel: "等待中",
-      expectedSubtitle: null,
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2081,7 +2132,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "working",
       expectedMarkLabel: "运行中",
       expectedHoverLabel: "运行中",
-      expectedSubtitle: null,
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2098,7 +2150,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "working",
       expectedMarkLabel: "运行中",
       expectedHoverLabel: "运行中",
-      expectedSubtitle: null,
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2115,7 +2168,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "working",
       expectedMarkLabel: "运行中",
       expectedHoverLabel: "运行中",
-      expectedSubtitle: null,
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2132,7 +2186,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "failed",
       expectedMarkLabel: "出错了",
       expectedHoverLabel: "出错了",
-      expectedSubtitle: "上一轮出错了，点开处理",
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2151,7 +2206,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "ready",
       expectedMarkLabel: null,
       expectedHoverLabel: "空闲",
-      expectedSubtitle: null,
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2170,7 +2226,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "ready",
       expectedMarkLabel: null,
       expectedHoverLabel: "空闲",
-      expectedSubtitle: null,
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2188,11 +2245,12 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "approval",
       expectedMarkLabel: "等你批准",
       expectedHoverLabel: "等你批准",
-      expectedSubtitle: "等你批准，点开处理",
+      expectedHeld: "等你批准",
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
-      name: "unseen completed non-route thread sits in attention with new-result mark and subtitle",
+      name: "unseen completed non-route thread sits in attention with new-result mark",
       thread: makeThreadFixture({
         latestRun: makeRun("completed", afterVisit),
         runtime: completedRuntime,
@@ -2205,7 +2263,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "ready",
       expectedMarkLabel: "有新结果",
       expectedHoverLabel: "有新结果",
-      expectedSubtitle: "有新结果，点开查看",
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: true,
     },
     {
@@ -2218,7 +2277,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "input",
       expectedMarkLabel: "等你回答",
       expectedHoverLabel: "等你回答",
-      expectedSubtitle: "等你回答，点开处理",
+      expectedHeld: "等你回答",
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2236,7 +2296,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "working",
       expectedMarkLabel: "运行中",
       expectedHoverLabel: "运行中",
-      expectedSubtitle: null,
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
     {
@@ -2263,7 +2324,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "approval",
       expectedMarkLabel: "等你批准",
       expectedHoverLabel: "等你批准",
-      expectedSubtitle: "等你批准，点开处理",
+      expectedHeld: "等你批准",
+      expectedDetail: "Recursive delete: rm -rf dist",
       expectedUnread: false,
     },
     {
@@ -2290,7 +2352,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "approval",
       expectedMarkLabel: "等你批准",
       expectedHoverLabel: "等你批准",
-      expectedSubtitle: "等你批准",
+      expectedHeld: "等你批准",
+      expectedDetail: "Recursive delete: rm -rf dist",
       expectedUnread: false,
     },
     {
@@ -2308,7 +2371,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
       expectedStatus: "approval",
       expectedMarkLabel: "等你批准",
       expectedHoverLabel: "等你批准",
-      expectedSubtitle: null,
+      expectedHeld: null,
+      expectedDetail: null,
       expectedUnread: false,
     },
   ] as const;
@@ -2327,10 +2391,10 @@ describe("resolveSidebarThreadState status × section consistency", () => {
     expect(resolved.status).toBe(row.expectedStatus);
     expect(resolved.rowMark?.label ?? null).toBe(row.expectedMarkLabel);
     expect(resolved.hoverDot.label).toBe(row.expectedHoverLabel);
-    expect(resolved.subtitle).toBe(row.expectedSubtitle);
+    expect(resolved.heldLabel).toBe(row.expectedHeld);
+    expect(resolved.attentionDetail).toBe(row.expectedDetail);
     expect(resolved.isUnread).toBe(row.expectedUnread);
     if (resolved.section === "attention") {
-      expect(resolved.subtitle).not.toBeNull();
       expect(resolved.rowMark).not.toBeNull();
     }
 
@@ -2344,7 +2408,8 @@ describe("resolveSidebarThreadState status × section consistency", () => {
     });
     expect(rowPresentation.status).toBe(resolved.status);
     expect(rowPresentation.rowMark).toEqual(resolved.rowMark);
-    expect(rowPresentation.subtitle).toBe(resolved.subtitle);
+    expect(rowPresentation.heldLabel).toBe(resolved.heldLabel);
+    expect(rowPresentation.attentionDetail).toBe(resolved.attentionDetail);
     expect(rowPresentation.isUnread).toBe(resolved.isUnread);
   });
 });

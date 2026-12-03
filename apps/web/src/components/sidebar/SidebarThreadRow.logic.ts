@@ -3,27 +3,34 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import type { SidebarThreadSummary } from "../../types";
+import { RELAY_FAILURE_TEXT } from "../chat/relayFailureText";
 
-/** The hover card's one line for a thread's last error, and whether it is a wait rather than a fault. */
+/**
+ * The sidebar's one line for a thread's last error: whether it is a wait rather than a fault, and
+ * whether it says more than the row's status word already does.
+ */
 export function sidebarThreadErrorSummary(
   runtime: Pick<ThreadRuntimeSummary, "lastErrorClass" | "lastErrorRelay">,
-): { readonly label: string; readonly limited: boolean } {
+): { readonly label: string; readonly limited: boolean; readonly specific: boolean } {
   // A compatible endpoint's failure is told as its own: its class would send the user to the official login.
   if (runtime.lastErrorRelay) {
-    const limited = runtime.lastErrorRelay.reason === "rate_limited";
-    return { label: limited ? "兼容接口在限流" : "兼容接口出错", limited };
+    return {
+      label: RELAY_FAILURE_TEXT[runtime.lastErrorRelay.reason],
+      limited: runtime.lastErrorRelay.reason === "rate_limited",
+      specific: true,
+    };
   }
   switch (runtime.lastErrorClass) {
     case "usage_limit":
-      return { label: "用量到上限", limited: true };
+      return { label: "用量到上限", limited: true, specific: false };
     case "auth_error":
-      return { label: "需要重新登录", limited: false };
+      return { label: "需要重新登录", limited: false, specific: true };
     case "not_installed":
-      return { label: "未安装智能体", limited: false };
+      return { label: "未安装智能体", limited: false, specific: true };
     case "transport_error":
-      return { label: "连接异常", limited: false };
+      return { label: "连接异常", limited: false, specific: true };
     default:
-      return { label: "出错了", limited: false };
+      return { label: "出错了", limited: false, specific: false };
   }
 }
 
