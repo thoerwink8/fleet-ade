@@ -96,7 +96,8 @@ it("keeps each registry image when adding a model from another ACP agent", async
 });
 
 it("keeps a docked picker open after a pick and hands focus to that model's effort", async () => {
-  const instanceId = ProviderInstanceId.make("codex");
+  // A relay agent is a codex-driver instance under its own id.
+  const instanceId = ProviderInstanceId.make("relay");
   const entries = deriveProviderInstanceEntries([
     {
       instanceId,
@@ -161,6 +162,11 @@ it("keeps a docked picker open after a pick and hands focus to that model's effo
   await screen.getByRole("button", { name: "选择模型" }).click();
   const search = page.getByPlaceholder("搜索模型…");
   await expect.element(search).toHaveFocus();
+  await userEvent.keyboard("pla");
+  await expect.element(page.getByRole("option", { name: /Plain model/ })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /Second model/ })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Backspace}{Backspace}{Backspace}");
+  await expect.element(page.getByRole("option", { name: /Second model/ })).toBeVisible();
   await userEvent.keyboard("{ArrowRight}");
   await expect.element(page.getByRole("radio", { name: "High" })).toHaveFocus();
   await userEvent.keyboard("{ArrowLeft}");

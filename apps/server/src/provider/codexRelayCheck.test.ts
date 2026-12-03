@@ -309,6 +309,62 @@ it.effect("applies catalog limits to the fallback response", () =>
   }),
 );
 
+it.effect("gives no models for a fallback reply past the size limit", () =>
+  Effect.gen(function* () {
+    const encoder = new TextEncoder();
+    const sizes = [
+      () =>
+        new Response(modelsBody("gpt-a"), {
+          headers: { "content-length": String(50 * 1024 * 1024) },
+        }),
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start: (controller) => {
+              controller.enqueue(encoder.encode(modelsBody("gpt-a")));
+              for (let index = 0; index < 32; index += 1) {
+                controller.enqueue(encoder.encode(" ".repeat(64 * 1024)));
+              }
+              controller.close();
+            },
+          }),
+        ),
+    ];
+    for (const oversized of sizes) {
+      let calls = 0;
+      const models = yield* listModels(
+        respondWith(() => {
+          calls += 1;
+          return calls === 1 ? new Response("nope", { status: 404 }) : oversized();
+        }),
+        relayOf({ baseUrl: "https://relay.example.com" }),
+      );
+      assert.deepStrictEqual(models, []);
+    }
+  }),
+);
+
+it.effect("shares one deadline between the first request and the fallback", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const slow = HttpClient.make((request) => {
+      calls += 1;
+      const answer =
+        calls === 1 ? new Response("nope", { status: 404 }) : new Response(modelsBody("gpt-live"));
+      return Effect.sleep("10 seconds").pipe(
+        Effect.as(HttpClientResponse.fromWeb(request, answer)),
+      );
+    });
+    const fiber = yield* listModels(slow, relayOf({ baseUrl: "https://relay.example.com" })).pipe(
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust("14 seconds");
+    assert.isUndefined(fiber.pollUnsafe());
+    yield* TestClock.adjust("1 second");
+    assert.deepStrictEqual(yield* Fiber.join(fiber), []);
+  }),
+);
+
 it.effect("filters non-conversational model ids", () =>
   Effect.gen(function* () {
     const models = yield* listModels(
@@ -320,6 +376,7 @@ it.effect("filters non-conversational model ids", () =>
               "deepseek-chat",
               "llama-3.2-11b-vision",
               "gemini-2.5-flash",
+              "llava-image-chat",
               "text-embedding-3-small",
               "whisper-1",
               "gpt-image-1",
@@ -333,6 +390,7 @@ it.effect("filters non-conversational model ids", () =>
       "deepseek-chat",
       "llama-3.2-11b-vision",
       "gemini-2.5-flash",
+      "llava-image-chat",
     ]);
   }),
 );
