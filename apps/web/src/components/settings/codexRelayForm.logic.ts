@@ -130,6 +130,105 @@ export function setRelayHeaderSensitive(row: RelayHeaderRow, sensitive: boolean)
   };
 }
 
+export interface RelayPasteSplit {
+  readonly baseUrl?: string;
+  readonly apiKey?: string;
+}
+
+const URL_VALUE = /^https?:\/\/\S+$/i;
+const KEY_NAME = /key|token|secret|authorization/i;
+const URL_NAME = /^(base[_-]?url|api[_-]?base|api[_-]?url|endpoint|url|base)$/i;
+const BARE_KEY = /^[\w.~+/=-]{8,}$/;
+const NAMED_LINE = /^\s*(?:export\s+)?["']?([A-Za-z][\w.-]*)["']?\s*[=:](?!\/\/)\s*(.+?)\s*$/;
+
+const cleanValue = (raw: string) =>
+  raw
+    .trim()
+    .replace(/[,;]+$/, "")
+    .replace(/^(["'`])(.*)\1$/, "$2")
+    .trim();
+
+const only = (values: ReadonlySet<string>) => (values.size === 1 ? [...values][0] : undefined);
+
+function collectJsonStrings(
+  node: unknown,
+  out: Array<{ name: string; value: string }>,
+  depth = 0,
+): void {
+  if (depth > 4 || node === null || typeof node !== "object") return;
+  for (const [name, value] of Object.entries(node)) {
+    if (typeof value === "string") out.push({ name, value });
+    else collectJsonStrings(value, out, depth + 1);
+  }
+}
+
+function parseJsonPairs(text: string): Array<{ name: string; value: string }> | null {
+  for (const candidate of [text, `{${text}}`]) {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (parsed === null || typeof parsed !== "object") continue;
+      const pairs: Array<{ name: string; value: string }> = [];
+      collectJsonStrings(parsed, pairs);
+      return pairs;
+    } catch {
+      // Not JSON; the line reader below handles the rest.
+    }
+  }
+  return null;
+}
+
+/**
+ * Finds the address and key in a pasted block: two lines, `NAME=value` lines, or a JSON fragment.
+ * A field that is missing or ambiguous (two different addresses or keys) is left out, never guessed.
+ */
+export function splitRelayPaste(text: string): RelayPasteSplit {
+  const urls = new Set<string>();
+  const namedKeys = new Set<string>();
+  const bareKeys = new Set<string>();
+  const take = (name: string | undefined, rawValue: string) => {
+    const value = cleanValue(rawValue);
+    if (value === "") return;
+    if (URL_VALUE.test(value)) {
+      urls.add(value);
+    } else if (name !== undefined && URL_NAME.test(name)) {
+      return;
+    } else if (name !== undefined && KEY_NAME.test(name)) {
+      const key = value.replace(/^Bearer\s+/i, "");
+      if (key !== "" && !/\s/.test(key)) namedKeys.add(key);
+    } else if (name === undefined && BARE_KEY.test(value)) {
+      bareKeys.add(value);
+    }
+  };
+
+  const jsonPairs = parseJsonPairs(text.trim());
+  if (jsonPairs !== null) {
+    for (const { name, value } of jsonPairs) take(name, value);
+  } else {
+    for (const line of text.split(/\r?\n/)) {
+      const named = NAMED_LINE.exec(line);
+      if (named !== null) {
+        take(named[1], named[2] ?? "");
+        continue;
+      }
+      for (const token of line.split(/[\s,]+/)) take(undefined, token);
+    }
+  }
+
+  const baseUrl = only(urls);
+  const apiKey = only(namedKeys) ?? (namedKeys.size === 0 ? only(bareKeys) : undefined);
+  return {
+    ...(baseUrl === undefined ? {} : { baseUrl }),
+    ...(apiKey === undefined ? {} : { apiKey }),
+  };
+}
+
+/** A paste fills the form only when it holds both an address and a key; anything less is typed as is. */
+export function applyRelayPaste(draft: RelayFormDraft, text: string): RelayFormDraft | null {
+  const { baseUrl, apiKey } = splitRelayPaste(text);
+  if (baseUrl === undefined || apiKey === undefined) return null;
+  return { ...draft, baseUrl, apiKey };
+}
+
 export function customModelsFromText(text: string): ReadonlyArray<string> {
   return [
     ...new Set(

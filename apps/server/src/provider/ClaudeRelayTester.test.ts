@@ -15,6 +15,7 @@ import { SECRET_REDACTED } from "../settingsSecrets.ts";
 import * as ClaudeRelayTester from "./ClaudeRelayTester.ts";
 
 const SAVED = ProviderInstanceId.make("claude_relay");
+const KEYLESS = ProviderInstanceId.make("claude_keyless");
 
 const layer = Layer.effect(ClaudeRelayTester.ClaudeRelayTester, ClaudeRelayTester.make).pipe(
   Layer.provideMerge(
@@ -23,6 +24,10 @@ const layer = Layer.effect(ClaudeRelayTester.ClaudeRelayTester, ClaudeRelayTeste
         [SAVED]: {
           driver: "claudeAgent",
           config: { relay: { baseUrl: "https://saved.test", apiKey: "saved-key" } },
+        },
+        [KEYLESS]: {
+          driver: "claudeAgent",
+          config: { relay: { baseUrl: "https://keyless.test" } },
         },
       },
     }),
@@ -92,6 +97,23 @@ it.effect.each([
       tester.test(input).pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
     );
     expect(failure).toBeInstanceOf(CodexRelayTestError);
+    expect(upstream).not.toHaveBeenCalled();
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("refuses a placeholder when the saved instance has no key", () =>
+  Effect.gen(function* () {
+    const upstream = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+    const tester = yield* ClaudeRelayTester.ClaudeRelayTester;
+    const failure = yield* Effect.flip(
+      tester
+        .test({
+          instanceId: KEYLESS,
+          relay: { baseUrl: "https://keyless.test", apiKey: SECRET_REDACTED },
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
+    );
+    expect(failure.detail).toContain("no saved key");
     expect(upstream).not.toHaveBeenCalled();
   }).pipe(Effect.provide(layer)),
 );

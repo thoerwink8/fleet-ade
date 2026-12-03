@@ -42,8 +42,12 @@ nothing is counted against a ChatGPT plan.
 
 In **Settings → Agents**, add a Codex agent and choose **Through a compatible
 endpoint**. Enter the address, usually ending in `/v1`, and a key if the endpoint
-needs one; a gateway on this computer often does not. Use **Test** before you
-save. For a remote computer, select it first and set the endpoint up there: each
+needs one; a gateway on this computer often does not. A row of common
+addresses (OpenRouter, DeepSeek, Kimi, GLM) fills in the address with one click;
+the key is still yours to enter. You can also paste a whole block of address and
+key (two lines, `NAME=value` lines, or a JSON snippet) into either box: if both
+are found, each goes to its own field, otherwise the text is pasted as is. Use
+**Test** before you save. For a remote computer, select it first and set the endpoint up there: each
 computer keeps its own.
 
 If the computer already has a Codex `config.toml` with a `[model_providers.*]`

@@ -1,7 +1,9 @@
 import { ProviderInstanceId, SETTINGS_SECRET_PLACEHOLDER } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { RELAY_PRESETS } from "./codexRelayPresets";
 import {
+  applyRelayPaste,
   customModelsFromText,
   describeRelayCheck,
   emptyRelayDraft,
@@ -9,6 +11,7 @@ import {
   relayFromDraft,
   setRelayHeaderSensitive,
   shouldRefreshModelsAfterTest,
+  splitRelayPaste,
   type RelayFormDraft,
 } from "./codexRelayForm.logic";
 
@@ -208,5 +211,87 @@ describe("shouldRefreshModelsAfterTest", () => {
     expect(shouldRefreshModelsAfterTest({ status: "available", reason: "ok" }, undefined)).toBe(
       false,
     );
+  });
+});
+
+describe("splitRelayPaste", () => {
+  const url = "https://api.example.com/v1";
+  const key = "sk-test-0123456789abcdef";
+
+  it.each([
+    ["two lines, address first", `${url}\n${key}`],
+    ["two lines, key first", `${key}\r\n${url}\r\n`],
+    ["KEY=value lines", `OPENAI_BASE_URL=${url}\nOPENAI_API_KEY=${key}`],
+    ["export and quotes", `export OPENAI_BASE_URL="${url}"\nexport OPENAI_API_KEY='${key}'`],
+    ["name: value lines", `base_url: ${url}\napi_key: ${key}`],
+    ["bearer header line", `${url}\nAuthorization: Bearer ${key}`],
+    ["JSON object", JSON.stringify({ base_url: url, api_key: key })],
+    ["nested JSON", JSON.stringify({ provider: { baseURL: url, apiKey: key } })],
+    ["JSON fragment", `"base_url": "${url}",\n"api_key": "${key}"`],
+    ["one line, space separated", `${url} ${key}`],
+  ])("splits %s", (_name, text) => {
+    expect(splitRelayPaste(text)).toEqual({ baseUrl: url, apiKey: key });
+  });
+
+  it("reports only the address when there is no key", () => {
+    expect(splitRelayPaste(url)).toEqual({ baseUrl: url });
+    expect(splitRelayPaste(`OPENAI_BASE_URL=${url}`)).toEqual({ baseUrl: url });
+  });
+
+  it("reports only the key when there is no address", () => {
+    expect(splitRelayPaste(key)).toEqual({ apiKey: key });
+    expect(splitRelayPaste(`OPENAI_API_KEY=${key}`)).toEqual({ apiKey: key });
+  });
+
+  it("leaves out a field it cannot decide", () => {
+    expect(splitRelayPaste(`${url}\nhttps://other.example.com/v1\n${key}`)).toEqual({
+      apiKey: key,
+    });
+    expect(splitRelayPaste(`${url}\nOPENAI_API_KEY=${key}\nOTHER_TOKEN=tok-9876543210`)).toEqual({
+      baseUrl: url,
+    });
+  });
+
+  it("does not fall back to a loose token when two named keys disagree", () => {
+    expect(
+      splitRelayPaste(
+        `${url}\nOPENAI_API_KEY=${key}\nBACKUP_API_KEY=sk-other-9876543210\nloose-token-abcdef`,
+      ),
+    ).toEqual({ baseUrl: url });
+  });
+
+  it("drops a bare Bearer prefix", () => {
+    expect(splitRelayPaste(`${url}\nBearer ${key}`)).toEqual({ baseUrl: url, apiKey: key });
+  });
+
+  it("finds nothing in text that is neither", () => {
+    expect(splitRelayPaste("")).toEqual({});
+    expect(splitRelayPaste("请把地址和密钥发给我")).toEqual({});
+    expect(splitRelayPaste("hello world")).toEqual({});
+  });
+});
+
+describe("applyRelayPaste", () => {
+  it("fills address and key and keeps the headers", () => {
+    const headers = [{ id: "h", name: "X-Team", value: "blue", sensitive: false }];
+    expect(
+      applyRelayPaste(draft({ baseUrl: "", headers }), "https://a.example.com/v1\nsk-abcdefgh1234"),
+    ).toEqual({ baseUrl: "https://a.example.com/v1", apiKey: "sk-abcdefgh1234", headers });
+  });
+
+  it("returns null unless both are found, so the paste lands as typed", () => {
+    expect(applyRelayPaste(draft(), "https://a.example.com/v1")).toBeNull();
+    expect(applyRelayPaste(draft(), "sk-abcdefgh1234")).toBeNull();
+    expect(applyRelayPaste(draft(), "随便一段话")).toBeNull();
+  });
+});
+
+describe("RELAY_PRESETS", () => {
+  it("lists addresses the form accepts, each with a source", () => {
+    for (const preset of RELAY_PRESETS) {
+      expect(relayFromDraft(draft({ baseUrl: preset.baseUrl })).ok).toBe(true);
+      expect(preset.source).toMatch(/^https:\/\//);
+    }
+    expect(new Set(RELAY_PRESETS.map((preset) => preset.baseUrl)).size).toBe(RELAY_PRESETS.length);
   });
 });
