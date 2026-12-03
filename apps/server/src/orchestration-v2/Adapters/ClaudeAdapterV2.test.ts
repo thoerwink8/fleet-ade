@@ -3398,13 +3398,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       | "server_error"
       | undefined;
     readonly text?: string;
+    readonly model?: string;
     readonly parentToolUseId?: string | null;
     readonly apiErrorParams?: unknown;
   }) =>
     claudeSdkFrame({
       type: "assistant",
       message: {
-        model: "claude-sonnet-4-6",
+        model: input.model ?? "claude-sonnet-4-6",
         id: `msg_${input.uuid}`,
         type: "message",
         role: "assistant",
@@ -11632,6 +11633,21 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         );
       }
       if (send.result !== undefined) {
+        // The CLI also writes the failure as an assistant message from "<synthetic>".
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeAssistantErrorFrame({
+            uuid: "00000000-0000-4000-8000-000000000303",
+            model: "<synthetic>",
+            text: send.result.text,
+            error:
+              send.result.status === 429
+                ? "rate_limit"
+                : send.result.status === 403
+                  ? "authentication_failed"
+                  : "server_error",
+          }),
+        );
         yield* Queue.offer(
           harness.sdkMessages,
           makeResultFrame({
@@ -11653,7 +11669,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ? [event.turnItem.failure]
           : [],
       );
-      return { failure: terminal.failure, retryFailures };
+      const messageTexts = harness.events.flatMap((event) =>
+        event.type === "message.updated" ? [event.message.text] : [],
+      );
+      return { failure: terminal.failure, retryFailures, messageTexts };
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -11759,6 +11778,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal(viaRelay.failure.class, failureClass);
         assert.notInclude(JSON.stringify(viaRelay), "SECRET-BODY");
         assert.notInclude(JSON.stringify(viaRelay), "relay.example.com");
+        // The CLI's own account of the failure is an assistant message; it holds the reply and the address.
+        assert.isEmpty(
+          viaRelay.messageTexts.filter((text) => text.includes(send.result?.text ?? " ")),
+        );
         // The login steps would send the user to the wrong place; the endpoint's settings are the fix.
         assert.notInclude(viaRelay.failure.message, "claude auth login");
         // A retry that carries no status does not say whether the CLI timed out or never connected.
@@ -11771,6 +11794,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.isUndefined(plain.failure.relay);
         assert.equal(plain.failure.class, failureClass);
         assert.include(plain.failure.message, direct);
+        const resultText = "result" in send ? send.result?.text : undefined;
+        if (resultText !== undefined) {
+          assert.isTrue(plain.messageTexts.some((text) => text.includes(resultText)));
+        }
         for (const retrying of plain.retryFailures) assert.isUndefined(retrying.relay);
       }),
   );

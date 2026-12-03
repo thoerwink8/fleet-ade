@@ -589,7 +589,10 @@ describe("thread open stats", () => {
       expect(JSON.parse(wire)).toEqual(failure);
       expect(decodeFailureJson(wire)).toEqual(failure);
       expect(() =>
-        decodeFailure({ ...failure, relay: { reason: "not_a_reason", instanceId: "relay_work" } }),
+        decodeFailure({
+          ...failure,
+          relay: { reason: "not_a_reason", instanceId: "relay_work" },
+        } as never),
       ).toThrow();
     },
   );

@@ -11537,6 +11537,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           ) {
             return;
           }
+          // The CLI writes an endpoint's failure as an assistant message holding the reply and the
+          // address; the turn's failure already says why, in words that hold neither.
+          if (
+            relayInstanceId !== undefined &&
+            message.type === "assistant" &&
+            message.error !== undefined &&
+            message.message.model === "<synthetic>"
+          ) {
+            return;
+          }
           if (assistantText !== null && assistantText.text.length > 0) {
             const text =
               streamedSnapshotReply === null ? assistantText.text : unstreamedSnapshotText.join("");
