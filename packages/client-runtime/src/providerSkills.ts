@@ -353,14 +353,20 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
             result._tag === "Success" ? findProvider(result.value.providers) : undefined;
           const snapshot =
             refreshedProvider && resolveProviderWorkspaceSnapshot(refreshedProvider, cwd);
+          const held = provider && resolveProviderWorkspaceSnapshot(provider, cwd);
+          // The body did not change. A pending scan still has to be asked again.
+          const unchanged =
+            refreshedProvider?.workspaceSnapshotUnchanged === true &&
+            held !== undefined &&
+            !isProviderWorkspaceSnapshotPending(held);
           // A new server timestamp proves progress even when the client clock is ahead.
           // @effect-diagnostics-next-line globalDate:off
           const completedAt = Date.now();
           const refreshed =
-            hasCompleteProviderWorkspaceSnapshot(refreshedProvider, cwd) &&
-            (hasCurrentProviderWorkspaceSnapshot(refreshedProvider, cwd, completedAt) ||
-              snapshot?.checkedAt !==
-                (provider && resolveProviderWorkspaceSnapshot(provider, cwd))?.checkedAt);
+            unchanged ||
+            (hasCompleteProviderWorkspaceSnapshot(refreshedProvider, cwd) &&
+              (hasCurrentProviderWorkspaceSnapshot(refreshedProvider, cwd, completedAt) ||
+                snapshot?.checkedAt !== held?.checkedAt));
           if (!refreshed) retryLater();
         }, retryLater);
         return plan.state;

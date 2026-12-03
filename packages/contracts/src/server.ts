@@ -283,6 +283,15 @@ export const ServerProvider = Schema.Struct({
   catalogDigest: Schema.optionalKey(TrimmedNonEmptyString),
   /** Set by the client, never sent: the `catalogDigest` its slash commands and skills belong to. */
   loadedCatalogDigest: Schema.optionalKey(TrimmedNonEmptyString),
+  /**
+   * The cwd snapshot the client named with `workspaceSnapshotDigest` is still current, so
+   * `workspaceSnapshots` is left out. Older clients never send a digest and never see this.
+   */
+  workspaceSnapshotUnchanged: Schema.optionalKey(Schema.Boolean),
+  /** Digest of that cwd snapshot. Present only beside `workspaceSnapshotUnchanged`. */
+  workspaceSnapshotDigest: Schema.optionalKey(TrimmedNonEmptyString),
+  /** That snapshot's `checkedAt`, so the holder can refresh its TTL without the body. */
+  workspaceSnapshotCheckedAt: Schema.optionalKey(IsoDateTime),
 });
 export type ServerProvider = typeof ServerProvider.Type;
 
