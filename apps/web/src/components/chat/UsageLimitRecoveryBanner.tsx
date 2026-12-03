@@ -22,7 +22,6 @@ import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { withComposerBannerActionFailure } from "./composerBannerActionFailure";
 import type { ComposerBannerActionFailure } from "./composerSendFailure.logic";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
-import { RELAY_FAILURE_TEXT } from "./relayFailureText";
 
 type RecoveryProps = {
   runId: RunId;
@@ -82,7 +81,8 @@ export function usageLimitRecoveryBannerItem(props: RecoveryProps): ComposerBann
         variant: "warning",
         group: "environment",
         icon: <GaugeIcon />,
-        title: RELAY_FAILURE_TEXT[relay.reason],
+        // The strip is narrow on a phone, so the title is the short form and the wait goes below it.
+        title: "兼容接口在限流（429）",
         description: resetDescription,
         actions: (
           <>

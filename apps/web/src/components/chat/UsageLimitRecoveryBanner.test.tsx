@@ -90,7 +90,7 @@ describe("usageLimitRecoveryBannerItem", () => {
       timestampFormat: "24-hour",
       onChange: async () => {},
     });
-    expect(item.title).toBe("兼容接口在限流（429），稍后再试。");
+    expect(item.title).toBe("兼容接口在限流（429）");
     expect(item.description).toBe("重置时间未知，请手动重试");
     const button = findElement(item.actions, (props) => props.children === "去设置检查");
     button.props.onClick?.();
