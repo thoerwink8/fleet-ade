@@ -5,6 +5,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  AuthMcpClientAccess,
   DEFAULT_SERVER_SETTINGS,
   ChatImageAttachment,
   CommandId,
@@ -1294,7 +1295,7 @@ it.effect("t3_ui tools check the caller's UI grant, then route through ClientCon
       const first = result.content[0];
       return result.isError === true && first?.type === "text" ? first.text : "";
     };
-    const clientCaller = (access: "read-only" | "auto", linked?: boolean) => ({
+    const clientCaller = (access: AuthMcpClientAccess, linked?: boolean) => ({
       ...scope,
       thread: undefined,
       client: { sessionId: "ui-client", label: "agent", access, linked },
@@ -1317,21 +1318,34 @@ it.effect("t3_ui tools check the caller's UI grant, then route through ClientCon
       "does not allow control",
     );
 
-    // Grants come from the caller: read-only looks but does not operate, a linked peer does neither.
-    expect(
-      text(yield* call("t3_ui_run", { command: "sidebar.toggle" }, clientCaller("read-only"))),
-    ).toContain("does not hold ui:operate");
-    expect(text(yield* call("t3_ui_state", {}, clientCaller("read-only")))).toContain(
-      "No window allows control",
-    );
-    expect(text(yield* call("t3_ui_state", {}, clientCaller("auto", true)))).toContain(
-      "does not hold ui:read",
-    );
-    expect(
-      text(yield* call("t3_ui_run", { command: "sidebar.toggle" }, clientCaller("auto"))),
-    ).toContain("No window allows control");
+    // Only an agent in a thread holds UI permissions; no outside client does, at any access level.
+    for (const access of AuthMcpClientAccess.literals) {
+      for (const linked of [false, true]) {
+        const outside = clientCaller(access, linked);
+        expect(text(yield* call("t3_ui_state", {}, outside)), access).toContain(
+          "does not hold ui:read",
+        );
+        expect(
+          text(yield* call("t3_ui_run", { command: "sidebar.toggle" }, outside)),
+          access,
+        ).toContain("does not hold ui:operate");
+        expect(text(yield* call("t3_ui_screenshot", {}, outside)), access).toContain(
+          "does not hold ui:capture",
+        );
+      }
+    }
 
     const desktop = yield* control.register(windowA, true, true);
+    // A thread with no active run no longer owns its credential: refused before any window is asked.
+    const gone = {
+      ...scope,
+      thread: { ...scope.thread!, threadId: ThreadId.make("mcp-core-ui-idle") },
+    };
+    expect(text(yield* call("t3_ui_run", { command: "sidebar.toggle" }, gone))).toContain(
+      "no longer owns an active thread run",
+    );
+    expect(yield* Queue.size(desktop)).toBe(0);
+
     const run = yield* Effect.forkChild(
       call("t3_ui_run", { command: "open-settings", section: "general" }),
     );
@@ -1368,5 +1382,21 @@ it.effect("t3_ui tools check the caller's UI grant, then route through ClientCon
     yield* Queue.take(desktop);
     yield* TestClock.adjust("5 seconds");
     expect(text(yield* Fiber.join(slow))).toContain("did not answer within 5 seconds");
-  }).pipe(Effect.provide(layerUiToolkit)),
+  }).pipe(
+    Effect.provide(
+      layerUiToolkit.pipe(
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (id) =>
+              Effect.succeed(
+                McpToolAccessTestkit.liveThreadShell(
+                  id,
+                  id === "mcp-core-ui-idle" ? { activeRunId: null } : {},
+                ),
+              ),
+          }),
+        ),
+      ),
+    ),
+  ),
 );

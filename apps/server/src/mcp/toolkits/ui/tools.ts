@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 
 import * as ClientControl from "../../../ClientControl.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const Client = Schema.optional(
@@ -13,7 +14,11 @@ const Client = Schema.optional(
 
 const imageShared = {
   failure: OrchestratorMcpFailure,
-  dependencies: [McpInvocationContext.McpInvocationContext, ClientControl.ClientControl],
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ClientControl.ClientControl,
+    ThreadManagementService.ThreadManagementService,
+  ],
 };
 const shared = { ...imageShared, failureMode: "return" as const };
 

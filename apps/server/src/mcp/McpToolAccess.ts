@@ -4,7 +4,6 @@ import {
   AuthOrchestrationOperateScope,
   EnvironmentId,
   mcpClientScopes,
-  mcpUiScopes,
   type OrchestrationV2LinkOrigin,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -207,29 +206,26 @@ export interface WindowCaller {
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
 }
 
+// Only an agent in a thread holds UI permissions; every outside client, at any access level, holds none.
 const windowCaller = (scope: McpInvocationContext.McpInvocationScope): WindowCaller =>
-  scope.client !== undefined
-    ? {
-        id: scope.client.sessionId,
-        scopes: scope.client.linked === true ? [] : mcpUiScopes(scope.client.access),
-      }
-    : scope.thread !== undefined
-      ? { id: `thread:${scope.thread.threadId}`, scopes: AGENT_UI_SCOPES }
-      : { id: "unknown", scopes: [] };
+  scope.client === undefined && scope.thread !== undefined
+    ? { id: `thread:${scope.thread.threadId}`, scopes: AGENT_UI_SCOPES }
+    : { id: scope.client?.sessionId ?? "unknown", scopes: [] };
 
 /**
  * Looks at or drives the app window the user allowed. What the caller may do comes from who it is
- * and nothing it passes: an agent in a thread holds every UI permission, a client holds what its
- * access level derives, and a linked environment holds none. Whether a window answers is
- * `ClientControl`'s to say, so the handler only hands `caller` to it.
+ * and nothing it passes. The thread must still own a live run, as for any write by a thread; its
+ * runtime and interaction modes do not limit this, since it changes neither code nor files and the
+ * user allows each window. Whether a window answers is `ClientControl`'s to say.
  */
 export const controlsWindow = <P, A, E, R>(
   handle: (params: P, caller: WindowCaller) => Effect.Effect<A, E, R>,
 ) =>
   declare(
     (params: P) =>
-      McpInvocationContext.McpInvocationContext.pipe(
-        Effect.flatMap((scope) => handle(params, windowCaller(scope))),
+      readCaller().pipe(
+        Effect.tap(assertLiveCaller),
+        Effect.flatMap(({ scope }) => handle(params, windowCaller(scope))),
       ),
     undefined,
   );

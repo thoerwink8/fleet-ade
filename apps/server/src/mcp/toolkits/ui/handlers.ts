@@ -20,7 +20,7 @@ const controlFailure =
     if (error._tag === "ControlScopeError")
       return failure(
         "capability_denied",
-        `This MCP client does not hold ${error.scope}; a read-only client can look at the app window but not run commands in it.`,
+        `This caller does not hold ${error.scope}: only an agent running in a T3 thread may use the app window tools.`,
       );
     switch (error.reason) {
       case "select an allowed window": {

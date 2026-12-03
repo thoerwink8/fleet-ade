@@ -482,6 +482,7 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
 
 const registerUiScreenshot = Effect.fn("McpHttpServer.registerUiScreenshot")(function* () {
   const control = yield* ClientControl.ClientControl;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
   const built = yield* decodeAsAdvertised(UiScreenshotToolkit);
   yield* registerImageTool(
     ScreenshotTool,
@@ -489,7 +490,11 @@ const registerUiScreenshot = Effect.fn("McpHttpServer.registerUiScreenshot")(fun
       built
         .handle("t3_ui_screenshot", payload)
         .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption)),
-    (effect) => effect.pipe(Effect.provideService(ClientControl.ClientControl, control)),
+    (effect) =>
+      effect.pipe(
+        Effect.provideService(ClientControl.ClientControl, control),
+        Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+      ),
     "screenshot",
     (error) =>
       isOrchestratorMcpFailure(error) || AiError.isAiError(error)

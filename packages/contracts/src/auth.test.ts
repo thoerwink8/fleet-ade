@@ -5,7 +5,6 @@ import * as Schema from "effect/Schema";
 import {
   AuthMcpClientAccess,
   mcpClientScopes,
-  mcpUiScopes,
   AuthEnvironmentScopes,
   AuthEnvironmentScope,
   authScopeRequiredResponse,
@@ -38,12 +37,6 @@ describe("authorization grants", () => {
     expect(grants).not.toContain("ui:capture");
     expect(grants).not.toContain("ui:read");
     expect(grants).not.toContain("ui:operate");
-  });
-  it.each(AuthMcpClientAccess.literals)("derives UI permissions for %s MCP clients", (access) => {
-    const grants = mcpUiScopes(access);
-    expect(grants).toContain("ui:read");
-    expect(grants).toContain("ui:capture");
-    expect(grants.includes("ui:operate")).toBe(access !== "read-only");
   });
   it("decodes retired scopes without offering them in new grants", () => {
     const decodeAuthEnvironmentScopes = Schema.decodeSync(AuthEnvironmentScopes);
