@@ -3100,8 +3100,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <TooltipProvider
-                key="sidebar-thread-search-tooltips-150"
-                delay={150}
+                key="sidebar-thread-search-tooltips-600"
+                delay={600}
                 closeDelay={0}
                 timeout={400}
               >
@@ -3225,8 +3225,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ) : null}
           {!isSearchingThreads ? (
             <TooltipProvider
-              key="sidebar-thread-tooltips-150"
-              delay={150}
+              key="sidebar-thread-tooltips-600"
+              delay={600}
               closeDelay={0}
               timeout={400}
             >

@@ -1,10 +1,11 @@
 /* Sidebar thread rows use @fleet/design's .fa-trow. Rules here are only what that file does not
-   cover: unread weight, the rename field, the always-visible woke button, touch hit areas,
+   cover: the status gutter, the rename field, the always-visible woke button, touch hit areas,
    and the details surface. */
 
-/* The preview marks unread rows with is-unread, but thread-row.css leaves .t at weight 400. */
-.fa-trow.ade-trow--unread .t {
-  font-weight: 500;
+/* A row is its title. The lead holds only a status dot, so the gutter is the dot's width. */
+.fa-trow {
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  column-gap: var(--fa-space-2);
 }
 
 .fa-trow .ade-trow-rename {
@@ -27,11 +28,6 @@
 
 .fa-trow .t.ade-trow-title-pending {
   opacity: 0.55;
-}
-
-/* The dot's ring should match the sidebar surface. The library leaves --fa-ring to the list. */
-.fa-trow {
-  --fa-ring: var(--sidebar);
 }
 
 /* .fa-icon-btn is 28px. thread-row.css sizes it to 24px only inside .acts. */

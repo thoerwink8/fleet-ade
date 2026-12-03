@@ -44,6 +44,7 @@ import {
 import type { SidebarThreadSummary, Thread } from "../types";
 import { normalizeSearchText } from "../lib/utils";
 import { isLatestRunSettled } from "../session-logic";
+import { sidebarThreadErrorSummary } from "./sidebar/SidebarThreadRow.logic";
 import { THREAD_STATUS_TEXT } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { observeIntersection } from "../lib/observeIntersection";
 import { deadlineAfter, deadlineStore, type ClockStore } from "@t3tools/client-runtime/clock";
@@ -1332,22 +1333,30 @@ export function isThreadAttentionDismissible(input: {
   );
 }
 
-export function threadAttentionSubtitleText(input: {
+/** What the status word cannot say: which action is held, or which error it was. Null when there is no more to tell. */
+export function threadAttentionDetail(input: {
   readonly attention: ThreadAttention;
-  readonly attentionOffline?: boolean | undefined;
-  readonly isRoute?: boolean | undefined;
-}): string {
+  readonly thread: Pick<SidebarThreadSummary, "runtime"> & {
+    readonly heldActions?: SidebarThreadSummary["heldActions"];
+  };
+}): string | null {
   switch (input.attention.category) {
-    case "approval":
-      return input.isRoute ? "等你批准" : "等你批准，点开处理";
-    case "input":
-      return input.isRoute ? "等你回答" : "等你回答，点开处理";
+    case "approval": {
+      const held = input.thread.heldActions ?? [];
+      const first = held[0];
+      if (first === undefined) return null;
+      return held.length === 1 ? first.summary : `${first.summary} 等 ${held.length} 项`;
+    }
     case "failed":
-      return "上一轮出错了，点开处理";
-    case "limited":
-      return "用量受限，点开处理";
+    case "limited": {
+      const runtime = input.thread.runtime;
+      if (!runtime?.lastError) return null;
+      const summary = sidebarThreadErrorSummary(runtime);
+      return summary.specific ? summary.label : null;
+    }
+    case "input":
     case "completed":
-      return "有新结果，点开查看";
+      return null;
   }
 }
 
@@ -1364,7 +1373,10 @@ export interface SidebarThreadHoverDot {
 export interface SidebarRowPresentation {
   readonly status: SidebarThreadStatus;
   readonly isUnread: boolean;
-  readonly subtitle: string | null;
+  /** Why the agent is held, shown where the time would be. Every other state is the dot's to tell. */
+  readonly heldLabel: string | null;
+  /** What the details card adds to the status word: the held action, or which error it was. */
+  readonly attentionDetail: string | null;
   readonly rowMark: SidebarThreadRowMark | null;
   readonly statusLabel: string | null;
   readonly hoverDot: SidebarThreadHoverDot;
@@ -1373,11 +1385,12 @@ export interface SidebarRowPresentation {
 export type SidebarRowPresentationThread = ThreadAttentionInput &
   Pick<SidebarThreadSummary, "latestRun" | "runtime"> & {
     readonly goal?: SidebarThreadSummary["goal"];
+    readonly heldActions?: SidebarThreadSummary["heldActions"];
     readonly turnCount?: number | undefined;
     readonly visibleItemCount?: number | undefined;
   };
 
-/** Derive row dot, unread highlight, subtitle, accessibility label, and hover status from one judgment. */
+/** Derive row dot, unread state, status word, details line, accessibility label, and hover status from one judgment. */
 export function resolveSidebarRowPresentation(input: {
   readonly section: SidebarSection;
   readonly thread: SidebarRowPresentationThread;
@@ -1412,13 +1425,21 @@ export function resolveSidebarRowPresentation(input: {
     status === "ready" &&
     (attention?.category === "completed" || hasUnseenCompletion({ ...thread, lastVisitedAt }));
 
-  const subtitle =
+  const shownAttention =
     section === "attention" &&
     attention !== null &&
     (!isRoute || attention.blocking) &&
     !(isRoute && attention.category === "completed")
-      ? threadAttentionSubtitleText({ attention, isRoute })
+      ? attention
       : null;
+  const heldLabel =
+    shownAttention?.category === "approval"
+      ? "等你批准"
+      : shownAttention?.category === "input"
+        ? "等你回答"
+        : null;
+  const attentionDetail =
+    shownAttention === null ? null : threadAttentionDetail({ attention: shownAttention, thread });
 
   const hasRun =
     thread.latestRun != null || (thread.turnCount ?? 0) > 0 || (thread.visibleItemCount ?? 0) > 0;
@@ -1490,7 +1511,7 @@ export function resolveSidebarRowPresentation(input: {
       break;
   }
 
-  return { status, isUnread, subtitle, rowMark, statusLabel, hoverDot };
+  return { status, isUnread, heldLabel, attentionDetail, rowMark, statusLabel, hoverDot };
 }
 
 export interface SidebarResolvedThreadState extends SidebarRowPresentation {

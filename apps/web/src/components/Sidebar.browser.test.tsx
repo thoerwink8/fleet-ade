@@ -439,7 +439,7 @@ describe("sidebar attention offline rows", () => {
     expect(getComputedStyle(failedRow).opacity).toBe("1");
     expect(failedRow.className).toContain("cursor-default");
     expect(failedRow.getAttribute("aria-disabled")).toBe("true");
-    expect(failedRow.textContent).toContain("上一轮出错了，点开处理");
+    expect(failedRow.querySelector(".fa-dot")?.getAttribute("aria-label")).toBe("出错了");
     expect(failedRow.textContent).not.toContain("电脑已断线，连上后处理");
     expect(screen.getByTestId("sidebar-offline-banner").element().textContent).toContain(
       "电脑已断线，连上后处理",

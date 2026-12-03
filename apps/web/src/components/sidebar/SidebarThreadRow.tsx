@@ -326,12 +326,6 @@ function SidebarThreadTooltip({
   );
 }
 
-function agentMarkLetter(name: string | null): string {
-  const trimmed = name?.trim() ?? "";
-  if (trimmed.length === 0) return "·";
-  return [...trimmed][0] ?? "·";
-}
-
 // Mounted only while the details surface is open, so its queries stay off the closed row.
 function SidebarThreadDetails(props: {
   thread: SidebarThreadSummary;
@@ -413,6 +407,9 @@ function SidebarThreadDetails(props: {
       <WorkingDuration startedAt={thread.latestRun?.completedAt ?? null} />
     ) : null;
   const driverKind = providerEntry?.driverKind ?? null;
+  const lastError = thread.runtime?.lastError ? sidebarThreadErrorSummary(thread.runtime) : null;
+  // The status line above already says a plain failure; only a specific one is worth a second line.
+  const lastErrorLabel = lastError?.specific ? lastError.label : null;
   return (
     <div data-testid="sidebar-thread-details">
       <div className="ade-thread-details__title">{props.displayTitle}</div>
@@ -478,8 +475,8 @@ function SidebarThreadDetails(props: {
           {terminalProcessLabel(runningTerminalIds.length)}
         </div>
       ) : null}
-      {thread.runtime?.lastError ? (
-        <div className="fa-cap">{sidebarThreadErrorSummary(thread.runtime).label}</div>
+      {lastErrorLabel !== null && lastErrorLabel !== props.attentionReason ? (
+        <div className="fa-cap">{lastErrorLabel}</div>
       ) : null}
       {thread.commander === true ? <div className="fa-cap">指挥</div> : null}
       {props.pinned ? <div className="fa-cap">已置顶</div> : null}
@@ -828,12 +825,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     isWoke,
   });
   const { status, isUnread, rowMark, hoverDot } = presentation;
-  const attentionReason = presentation.subtitle;
   const isWokeStatus = status === "ready" && !isUnread && isWoke;
   const prStatus = prStatusIndicator(pr, linkedPullRequestStatus?.sourceControlProvider);
-  const modelInstanceId = thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
-  const providerEntry = props.providerEntryByInstanceId.get(modelInstanceId) ?? null;
-  const agentName = providerEntry?.displayName ?? thread.runtime?.providerName ?? null;
   const displayTitle = formatSidebarRowDisplayTitle(thread.title, props.titleSuffix ?? null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const attentionDisabled = isThreadAttentionRowDisabled({
@@ -1001,7 +994,6 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     ) : null;
 
   const isCommander = thread.commander === true;
-  const needsYou = attentionReason !== null;
   const selected = props.isActive || isSelected || props.sweepAction !== null;
   const accessibility = resolveSidebarRowAccessibility({
     title: displayTitle,
@@ -1053,7 +1045,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     workspaceRoot: props.project?.workspaceRoot ?? null,
     status,
     hoverDot,
-    attentionReason,
+    attentionReason: presentation.attentionDetail,
     pinned: props.isPinned,
     hasUnsentDraft,
     scratchMachineLabel: props.scratchMachineLabel,
@@ -1075,7 +1067,6 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         ...sortableLiAttrs,
         ...fileDropHandlers,
       }}
-      multiline={needsYou}
       rowRef={rowRef}
       rowKey={threadKey}
       navigationParent={props.navigationParent}
@@ -1086,7 +1077,6 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       disabled={attentionDisabled}
       busy={isRegeneratingTitle}
       rowClassName={cn(
-        isUnread && "ade-trow--unread",
         isFileDragOver && "ade-trow--file",
         sortable?.isDragging && "ade-trow--drag",
         attentionDisabled && "cursor-default",
@@ -1101,12 +1091,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       detailsLabel="会话详情"
       details={<SidebarThreadDetails {...detailProps} />}
       lead={
-        <span className="fa-agent" aria-hidden>
-          {agentMarkLetter(agentName)}
-          {rowMark ? (
-            <span className={cn("fa-dot", rowMark.dot)} role="img" aria-label={rowMark.label} />
-          ) : null}
-        </span>
+        rowMark ? (
+          <span className={cn("fa-dot", rowMark.dot)} role="img" aria-label={rowMark.label} />
+        ) : null
       }
       body={
         <>
@@ -1126,7 +1113,6 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
               {displayTitle}
             </div>
           )}
-          {attentionReason !== null ? <div className="s">{attentionReason}</div> : null}
           {isRegeneratingTitle ? (
             <span role="status" className="sr-only">
               正在重新生成标题
@@ -1146,7 +1132,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         ) : isWokeStatus ? (
           "暂缓结束"
         ) : (
-          <SidebarRelativeTimeLabel timestamp={activityTimestamp} />
+          (presentation.heldLabel ?? <SidebarRelativeTimeLabel timestamp={activityTimestamp} />)
         )
       }
       actions={

@@ -598,7 +598,7 @@ describe("sidebar mobile touch targets", () => {
       }
     }
 
-    const relativeTimePattern = /^(刚刚|\d+\s*(分钟|小时|天)前)$/;
+    const relativeTimePattern = /^(刚刚|\d+\s*(分钟|小时|天))$/;
     const rowLabelChecks: Array<[HTMLElement, RegExp, HTMLButtonElement[]]> = [
       [cardRow, relativeTimePattern, [cardDiscardDraft, cardSnooze, cardSettle]],
       [settledCardRow, relativeTimePattern, [cardUnsettle]],

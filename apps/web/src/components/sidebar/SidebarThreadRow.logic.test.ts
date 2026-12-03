@@ -8,6 +8,7 @@ import {
   resolveSidebarRowPreviewText,
   sidebarThreadErrorSummary,
 } from "./SidebarThreadRow.logic";
+import { RELAY_FAILURE_TEXT } from "../chat/relayFailureText";
 
 describe("sidebarThreadErrorSummary", () => {
   it("tells a compatible endpoint failure as its own, not by its class", () => {
@@ -17,16 +18,19 @@ describe("sidebarThreadErrorSummary", () => {
         lastErrorClass: "auth_error",
         lastErrorRelay: { reason: "key_rejected", instanceId },
       }),
-    ).toEqual({ label: "兼容接口出错", limited: false });
+    ).toEqual({ label: RELAY_FAILURE_TEXT.key_rejected, limited: false, specific: true });
     expect(
       sidebarThreadErrorSummary({
         lastErrorClass: "provider_error",
         lastErrorRelay: { reason: "rate_limited", instanceId },
       }),
-    ).toEqual({ label: "兼容接口在限流", limited: true });
+    ).toEqual({ label: RELAY_FAILURE_TEXT.rate_limited, limited: true, specific: true });
     expect(
       sidebarThreadErrorSummary({ lastErrorClass: "auth_error", lastErrorRelay: null }),
-    ).toEqual({ label: "需要重新登录", limited: false });
+    ).toEqual({ label: "需要重新登录", limited: false, specific: true });
+    expect(
+      sidebarThreadErrorSummary({ lastErrorClass: "provider_error", lastErrorRelay: null }),
+    ).toEqual({ label: "出错了", limited: false, specific: false });
   });
 });
 
