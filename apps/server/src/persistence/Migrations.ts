@@ -123,6 +123,8 @@ import Migration0112 from "./Migrations/112_ProviderTurnUsage.ts";
 import Migration0113 from "./Migrations/113_PurgeThreadRecords.ts";
 import Migration0114 from "./Migrations/114_ChildSessionSummaryPullRequest.ts";
 import Migration0115 from "./Migrations/115_BotHeldActions.ts";
+import Migration0116 from "./Migrations/116_QueuedTurnInputIndexJsonValid.ts";
+import Migration0117 from "./Migrations/117_TurnItemMessageOrdinalIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -241,6 +243,8 @@ const migrationEntries = [
   [113, "PurgeThreadRecords", Migration0113],
   [114, "ChildSessionSummaryPullRequest", Migration0114],
   [115, "BotHeldActions", Migration0115],
+  [116, "QueuedTurnInputIndexJsonValid", Migration0116],
+  [117, "TurnItemMessageOrdinalIndex", Migration0117],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

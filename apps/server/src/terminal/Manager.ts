@@ -55,6 +55,7 @@ import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -109,6 +110,8 @@ const PROCESS_TABLE_QUERY_TIMEOUT = "15 seconds";
 const CLOSE_IDLE_QUERY_TIMEOUT = { posix: "1 second", win32: "1500 millis" } as const;
 // Discover children started without terminal input or output.
 const QUIET_SUBPROCESS_SNAPSHOT_EVERY_TICKS = 30;
+// Bounds how late a steady command's silent exit or new child is seen.
+const STEADY_SUBPROCESS_SNAPSHOT_EVERY_TICKS = 5;
 const DEFAULT_PROCESS_KILL_GRACE_MS = 1_000;
 const DEFAULT_MAX_RETAINED_INACTIVE_SESSIONS = 128;
 const DEFAULT_OPEN_COLS = 120;
@@ -489,6 +492,7 @@ function terminalActivityMark(session: TerminalSessionState): number {
 interface QuietTerminalSession {
   readonly process: PtyAdapter.PtyProcess | null;
   readonly mark: number;
+  readonly processKey: string | null;
   readonly idleSnapshots: number;
 }
 
@@ -1728,6 +1732,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const publishEvent =
     /* Provider events include streaming deltas; avoid a span for each update. */
     Effect.fnUntraced(function* (event: TerminalEvent) {
+      // Terminal activity invalidates quiet marks; the sleeping poll loop must look again.
+      pollWake.openUnsafe();
       for (const listener of terminalEventListeners) {
         yield* listener(event).pipe(Effect.ignoreCause({ log: true }));
       }
@@ -2729,16 +2735,26 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   // Two unchanged snapshots cover children forked just after the first snapshot.
   // Process identity prevents a restarted shell from inheriting quiet state.
   let quietSessions = new WeakMap<TerminalSessionState, QuietTerminalSession>();
-  let skippedQuietTicks = 0;
-  const isQuiet = (session: TerminalSessionState & { pid: number }) => {
+  // Terminal activity re-arms the poll loop sleeping through a quiet stretch.
+  const pollWake = yield* Latch.make();
+  // Wall-clock completion of the last process-table snapshot; 0 forces the next poll to take one.
+  let lastSnapshotAtMs = 0;
+  // A session's cadence is how many poll intervals may pass between snapshots of it. Quiet and
+  // steady sessions sleep the whole stretch instead of waking each tick to skip it; the wake
+  // latch re-arms the loop the moment terminal activity invalidates the quiet mark.
+  const quietSessionCadenceTicks = (session: TerminalSessionState & { pid: number }) => {
     const quiet = quietSessions.get(session);
-    return (
-      quiet !== undefined &&
-      quiet.idleSnapshots === 2 &&
-      quiet.process === session.process &&
-      quiet.mark === terminalActivityMark(session) &&
-      !session.hasRunningSubprocess
-    );
+    if (
+      quiet === undefined ||
+      quiet.idleSnapshots < 2 ||
+      quiet.process !== session.process ||
+      quiet.mark !== terminalActivityMark(session)
+    ) {
+      return 1;
+    }
+    return quiet.processKey === null
+      ? QUIET_SUBPROCESS_SNAPSHOT_EVERY_TICKS
+      : STEADY_SUBPROCESS_SNAPSHOT_EVERY_TICKS;
   };
 
   const pollSubprocessActivity = Effect.fn("terminal.pollSubprocessActivity")(function* () {
@@ -2756,16 +2772,23 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }));
 
     if (runningSessions.length === 0) {
-      return { snapshotSucceeded: true, queryElapsedMs: 0 };
+      return {
+        snapshotSucceeded: true,
+        queryElapsedMs: 0,
+        sleepBeforeNextMs: subprocessPollIntervalMs,
+      };
     }
-    if (
-      runningSessions.every(({ session }) => isQuiet(session)) &&
-      skippedQuietTicks < QUIET_SUBPROCESS_SNAPSHOT_EVERY_TICKS - 1
-    ) {
-      skippedQuietTicks += 1;
-      return { snapshotSucceeded: true, queryElapsedMs: 0 };
+    // A quiet or steady session needs no snapshot for its cadence of ticks. Instead of waking
+    // every tick to skip the query, the loop sleeps the whole stretch; the wake latch re-arms
+    // it the moment terminal activity invalidates the quiet mark.
+    const preCadenceTicks = Math.min(
+      ...runningSessions.map(({ session }) => quietSessionCadenceTicks(session)),
+    );
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const dueInMs = lastSnapshotAtMs + preCadenceTicks * subprocessPollIntervalMs - nowMs;
+    if (preCadenceTicks > 1 && dueInMs > 0) {
+      return { snapshotSucceeded: true, queryElapsedMs: 0, sleepBeforeNextMs: dueInMs };
     }
-    skippedQuietTicks = 0;
 
     const { inspector, snapshotSucceeded, queryElapsedMs } = yield* acquireSubprocessInspector(
       PROCESS_TABLE_QUERY_TIMEOUT,
@@ -2775,7 +2798,11 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         reason: inspector.failure,
       });
       quietSessions = new WeakMap();
-      return { snapshotSucceeded: false, queryElapsedMs };
+      return {
+        snapshotSucceeded: false,
+        queryElapsedMs,
+        sleepBeforeNextMs: subprocessPollIntervalMs,
+      };
     }
 
     const subprocessInspector = inspector.success;
@@ -2853,9 +2880,11 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         yield* publishEvent(event.value);
       }
 
+      const processKey = next.hasRunningSubprocess
+        ? `${nextChildLabel}:${next.processIds.toSorted((a, b) => a - b).join(",")}`
+        : null;
       if (
         snapshotSucceeded &&
-        !next.hasRunningSubprocess &&
         session.status === "running" &&
         session.pid === terminalPid &&
         session.process === process &&
@@ -2864,7 +2893,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         quietSessions.set(session, {
           process,
           mark,
-          idleSnapshots: previous?.process === process && previous.mark === mark ? 2 : 1,
+          processKey,
+          idleSnapshots:
+            previous?.process === process &&
+            previous.mark === mark &&
+            previous.processKey === processKey
+              ? 2
+              : 1,
         });
       }
     });
@@ -2874,7 +2909,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       discard: true,
     });
 
-    return { snapshotSucceeded, queryElapsedMs };
+    lastSnapshotAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+    return {
+      snapshotSucceeded,
+      queryElapsedMs,
+      sleepBeforeNextMs:
+        Math.min(...runningSessions.map(({ session }) => quietSessionCadenceTicks(session))) *
+        subprocessPollIntervalMs,
+    };
   });
 
   const hasRunningSessions = readManagerState.pipe(
@@ -2889,21 +2931,42 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       Effect.flatMap((active) =>
         active
           ? pollSubprocessActivity().pipe(
-              Effect.flatMap(({ snapshotSucceeded, queryElapsedMs }) => {
+              Effect.flatMap(({ snapshotSucceeded, queryElapsedMs, sleepBeforeNextMs }) => {
                 subprocessSnapshotFailureCount = snapshotSucceeded
                   ? 0
                   : Math.min(subprocessSnapshotFailureCount + 1, 30);
-                const delayMs = subprocessSnapshotPollDelayMs(
+                const backoffMs = subprocessSnapshotPollDelayMs(
                   subprocessPollIntervalMs,
                   subprocessSnapshotFailureCount,
                   queryElapsedMs,
                 );
-                return Effect.sleep(delayMs);
+                // Close before sleeping so activity during the snapshot still wakes the loop.
+                pollWake.closeUnsafe();
+                const sleepMs = Math.max(backoffMs, sleepBeforeNextMs);
+                // Only a quiet stretch may be cut short by terminal activity; a failure or
+                // slow-query backoff holds its full length or every output event would undo it.
+                return sleepBeforeNextMs > subprocessPollIntervalMs
+                  ? Effect.timeoutOrElse(pollWake.await, {
+                      duration: Duration.millis(sleepMs),
+                      orElse: () => Effect.void,
+                    })
+                  : Effect.sleep(sleepMs);
               }),
             )
           : Effect.sync(() => {
               subprocessSnapshotFailureCount = 0;
-            }).pipe(Effect.flatMap(() => Effect.sleep(subprocessPollIntervalMs))),
+            }).pipe(
+              Effect.flatMap(() => {
+                pollWake.closeUnsafe();
+                // No terminal can start a subprocess without opening, which opens the latch.
+                return Effect.timeoutOrElse(pollWake.await, {
+                  duration: Duration.millis(
+                    subprocessPollIntervalMs * QUIET_SUBPROCESS_SNAPSHOT_EVERY_TICKS,
+                  ),
+                  orElse: () => Effect.void,
+                });
+              }),
+            ),
       ),
     ),
   ).pipe(Effect.forkIn(workerScope));
@@ -3462,6 +3525,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       });
     }
     session.inputCount += 1;
+    pollWake.openUnsafe();
     yield* Effect.try({
       try: () => process.write(input.data),
       catch: (cause) =>

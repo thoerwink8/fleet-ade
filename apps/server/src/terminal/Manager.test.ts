@@ -927,7 +927,7 @@ it.layer(
 
   it.effect("labels a running command by its whole process name, spaces included", () =>
     Effect.gen(function* () {
-      const { manager } = yield* createManager(5, {
+      const { manager, getEvents } = yield* createManager(5, {
         subprocessPollIntervalMs: 1_000,
         processKillGraceMs: 0,
         processTable: Effect.succeed([
@@ -935,17 +935,181 @@ it.layer(
           { pid: 200, ppid: 9000, name: "Google Chrome" },
         ]),
       }).pipe(Effect.provide(layerWithHostPlatform("darwin")));
-      const label = yield* Deferred.make<string>();
-      const unsubscribe = yield* manager.subscribe((event) =>
-        event.type === "activity"
-          ? Deferred.succeed(label, event.label).pipe(Effect.asVoid)
-          : Effect.void,
-      );
-      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
       yield* manager.open(openInput());
       yield* TestClock.adjust("1 second");
 
-      expect(yield* Deferred.await(label)).toBe("Google Chrome");
+      expect((yield* getEvents).find((event) => event.type === "activity")).toMatchObject({
+        label: "Google Chrome",
+      });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("backs off polling a steady command and still sees it exit within five seconds", () =>
+    Effect.gen(function* () {
+      const shell = { pid: 9000, ppid: 1, name: "zsh" };
+      let table = [shell, { pid: 200, ppid: 9000, name: "node" }];
+      let queries = 0;
+      const { manager, ptyAdapter, getEvents } = yield* createManager(5, {
+        subprocessPollIntervalMs: 1_000,
+        processKillGraceMs: 0,
+        processTable: Effect.sync(() => {
+          queries += 1;
+          return table;
+        }),
+      }).pipe(Effect.provide(layerWithHostPlatform("linux")));
+      const activity = Effect.map(getEvents, (events) =>
+        events.flatMap((event) =>
+          event.type === "activity" ? [event.hasRunningSubprocess ? event.label : null] : [],
+        ),
+      );
+      yield* manager.open(openInput());
+
+      yield* TestClock.adjust("10 minutes");
+      expect(yield* activity).toEqual(["node"]);
+      expect(queries).toBeGreaterThanOrEqual(115);
+      expect(queries).toBeLessThanOrEqual(125);
+
+      table = [...table, { pid: 201, ppid: 200, name: "esbuild" }];
+      ptyAdapter.processes[0]!.emitData("rebuilt\r\n");
+      queries = 0;
+      yield* TestClock.adjust("1 second");
+      // The wake latch re-arms the loop at once and the one-tick cadence queries once more.
+      expect(queries).toBe(2);
+
+      yield* TestClock.adjust("1 minute");
+      table = [shell];
+      yield* TestClock.adjust("5 seconds");
+      expect(yield* activity).toEqual(["node", null]);
+      yield* manager.close({ threadId: "thread-1" });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("resets steady polling when the subprocess identity changes", () =>
+    Effect.gen(function* () {
+      const shell = { pid: 9000, ppid: 1, name: "zsh" };
+      let table = [shell, { pid: 200, ppid: 9000, name: "node" }];
+      let queries = 0;
+      const { manager } = yield* createManager(5, {
+        subprocessPollIntervalMs: 1_000,
+        processKillGraceMs: 0,
+        processTable: Effect.sync(() => {
+          queries += 1;
+          return table;
+        }),
+      }).pipe(Effect.provide(layerWithHostPlatform("linux")));
+      yield* manager.open(openInput());
+      yield* TestClock.adjust("10 seconds");
+      table = [shell, { pid: 201, ppid: 9000, name: "node" }];
+      yield* TestClock.adjust("1 second");
+      const afterChange = queries;
+      yield* TestClock.adjust("1 second");
+      expect(queries).toBe(afterChange + 1);
+      yield* manager.close({ threadId: "thread-1" });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("returns a terminal to its quiet cadence after the poll reports a subprocess", () =>
+    Effect.gen(function* () {
+      const shell = { pid: 9000, ppid: 1, name: "zsh" };
+      const child = { pid: 200, ppid: 9000, name: "node" };
+      let table = [shell];
+      let queries = 0;
+      const { manager, ptyAdapter, getEvents } = yield* createManager(5, {
+        subprocessPollIntervalMs: 1_000,
+        processKillGraceMs: 0,
+        processTable: Effect.sync(() => {
+          queries += 1;
+          return table;
+        }),
+      }).pipe(Effect.provide(layerWithHostPlatform("linux")));
+      yield* manager.open(openInput());
+
+      // Settle onto the thirty-tick quiet cadence, then start a child the poll only sees
+      // because terminal output re-arms the loop. Both activity events are published by
+      // the poll itself; neither may re-arm the loop's quiet sleep afterwards.
+      yield* TestClock.adjust("3 seconds");
+      table = [shell, child];
+      ptyAdapter.processes[0]!.emitData("started\r\n");
+      yield* TestClock.adjust("1 second");
+      table = [shell];
+      yield* TestClock.adjust("7 seconds");
+      expect(
+        (yield* getEvents)
+          .filter((event) => event.type === "activity")
+          .map((event) => (event.type === "activity" ? event.hasRunningSubprocess : null)),
+      ).toEqual([true, false]);
+      queries = 0;
+      yield* TestClock.adjust("20 seconds");
+      expect(queries).toBe(0);
+      yield* manager.close({ threadId: "thread-1" });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("paces failing process-table queries even while terminal output arrives", () =>
+    Effect.gen(function* () {
+      const queryTimes: number[] = [];
+      const { manager, ptyAdapter } = yield* createFallbackManager("linux", {
+        run: () =>
+          Effect.gen(function* () {
+            queryTimes.push(yield* Clock.currentTimeMillis);
+            return {
+              stdout: "",
+              stderr: "ps exploded",
+              code: ChildProcessSpawner.ExitCode(1),
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            };
+          }),
+      });
+      yield* manager.open(openInput());
+
+      // Queries fail at once, so the loop backs off 1s, 2s, 4s, 8s, 16s. Output mid-backoff
+      // re-arms the wake latch but must not shorten the failure pacing.
+      yield* TestClock.adjust(Duration.millis(6_999));
+      ptyAdapter.processes[0]!.emitData("noise\r\n");
+      yield* TestClock.adjust(Duration.millis(16_001));
+      expect(queryTimes).toEqual([0, 2_000, 6_000, 14_000]);
+      yield* manager.close({ threadId: "thread-1" });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("wakes a quiet terminal's poll within a second of terminal input", () =>
+    Effect.gen(function* () {
+      const shell = { pid: 9000, ppid: 1, name: "zsh" };
+      let table = [shell];
+      let queries = 0;
+      const { manager } = yield* createManager(5, {
+        subprocessPollIntervalMs: 1_000,
+        processKillGraceMs: 0,
+        processTable: Effect.sync(() => {
+          queries += 1;
+          return table;
+        }),
+      }).pipe(Effect.provide(layerWithHostPlatform("linux")));
+      yield* manager.open(openInput());
+
+      // Two quiet snapshots settle the shell onto the thirty-tick cadence; the next
+      // twenty-seven seconds pass without a process-table query.
+      yield* TestClock.adjust("3 seconds");
+      queries = 0;
+      yield* TestClock.adjust("27 seconds");
+      expect(queries).toBe(0);
+
+      // Input invalidates the quiet mark, so the sleeping loop must look again at once:
+      // a child started quietly right after the input is seen within a second.
+      yield* manager.write({
+        threadId: "thread-1",
+        terminalId: DEFAULT_TERMINAL_ID,
+        data: "npm run build\n",
+      });
+      table = [shell, { pid: 200, ppid: 9000, name: "node" }];
+      yield* TestClock.adjust("1 second");
+      // The input itself re-arms the loop at once and the one-tick cadence queries once more.
+      expect(queries).toBe(2);
+      yield* manager.close({ threadId: "thread-1" });
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
@@ -1005,9 +1169,7 @@ it.layer(
         );
 
         yield* manager.open(openInput());
-        yield* TestClock.adjust("1 second");
-        yield* Deferred.await(started);
-        yield* TestClock.adjust("5 seconds");
+        yield* TestClock.adjust("6 seconds");
 
         expect(
           (yield* getEvents).some(
@@ -1029,9 +1191,10 @@ it.layer(
       );
 
       yield* manager.open(openInput());
-      yield* TestClock.adjust("1 second");
-      yield* Deferred.await(started);
-      yield* TestClock.adjust("5 seconds");
+      // Opening the terminal re-arms the poll loop, so the first query no longer waits a tick.
+      yield* TestClock.adjust(Duration.millis(1));
+      expect(queries).toHaveLength(1);
+      yield* TestClock.adjust(Duration.millis(4_999));
       yield* TestClock.adjust(Duration.millis(19_999));
 
       expect(queries).toHaveLength(1);
@@ -1052,10 +1215,7 @@ it.layer(
       );
 
       yield* manager.open(openInput());
-      yield* TestClock.adjust("1 second");
-      yield* Deferred.await(started);
-      yield* TestClock.adjust("2 minutes");
-      yield* TestClock.adjust("2 minutes");
+      yield* TestClock.adjust("4 minutes");
 
       const [hung, next] = queries;
       expect(hung!.end! - hung!.start).toBe(15_000);

@@ -60,6 +60,8 @@ describe("V2 preview upgrade", () => {
         [113, "PurgeThreadRecords"],
         [114, "ChildSessionSummaryPullRequest"],
         [115, "BotHeldActions"],
+        [116, "QueuedTurnInputIndexJsonValid"],
+        [117, "TurnItemMessageOrdinalIndex"],
       ]);
       const after = yield* sql`SELECT * FROM pipeline_runs`;
       assert.deepStrictEqual(
@@ -182,6 +184,8 @@ describe("V2 preview upgrade", () => {
         [113, "PurgeThreadRecords"],
         [114, "ChildSessionSummaryPullRequest"],
         [115, "BotHeldActions"],
+        [116, "QueuedTurnInputIndexJsonValid"],
+        [117, "TurnItemMessageOrdinalIndex"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -223,6 +227,8 @@ describe("V2 preview upgrade", () => {
         [113, "PurgeThreadRecords"],
         [114, "ChildSessionSummaryPullRequest"],
         [115, "BotHeldActions"],
+        [116, "QueuedTurnInputIndexJsonValid"],
+        [117, "TurnItemMessageOrdinalIndex"],
       ]);
       const after = yield* sql<{
         readonly name: string;
@@ -346,6 +352,8 @@ describe("V2 preview upgrade", () => {
         [113, "PurgeThreadRecords"],
         [114, "ChildSessionSummaryPullRequest"],
         [115, "BotHeldActions"],
+        [116, "QueuedTurnInputIndexJsonValid"],
+        [117, "TurnItemMessageOrdinalIndex"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
