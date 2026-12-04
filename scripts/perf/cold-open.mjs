@@ -34,7 +34,8 @@ function pairUrl() {
   ).replace(/\x1b\[[0-9;]*m/g, "");
   const match = out.match(/Pairing URL: (\S+)/);
   if (!match) throw new Error("pair output has no pairing URL");
-  return match[1];
+  // `pair` prints the origin of the start banner, which differs from --origin when that port is taken.
+  return match[1].replace(/^https?:\/\/[^/]+/, origin);
 }
 
 // Base64-VLQ decode of one source-map segment into its signed fields.
