@@ -1,16 +1,12 @@
-// Cold-opens one thread in a fresh browser context and reports the three longest
-// renderer tasks with the app frames sampled inside them, mapped back to sources.
-// Run against a production build (`pnpm start`) so the bundle has source maps.
-//
-// Usage: node scripts/perf/cold-open.mjs --origin http://127.0.0.1:3773 \
-//          --thread <environmentId>/<threadId> [--runs 7] [--base-dir .t3]
-// Prints one JSON line per run, then a summary: median first row over the runs after the first.
-import { execFileSync } from "node:child_process";
+// Cold-opens a thread on a production build (`pnpm start`, which ships source maps) and reports
+// the three longest renderer tasks mapped back to sources, plus the median first-row time.
+// Usage: node scripts/perf/cold-open.mjs --origin <url> --thread <environmentId>/<threadId> [--runs 7]
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { createRequire } from "node:module";
+import * as NodeModule from "node:module";
 
-const require = createRequire(import.meta.url);
+const require = NodeModule.createRequire(import.meta.url);
 const repoRoot = NodePath.resolve(import.meta.dirname, "../..");
 const { chromium } = require(NodePath.join(repoRoot, "scripts/node_modules/playwright-core"));
 
@@ -27,7 +23,7 @@ const baseDir = argValue("--base-dir", ".t3");
 const threadPath = `/${environmentId}/${encodeURIComponent(threadId)}`;
 
 function pairUrl() {
-  const out = execFileSync(
+  const out = NodeChildProcess.execFileSync(
     process.execPath,
     ["apps/server/src/bin.ts", "pair", "--base-dir", baseDir],
     { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true },

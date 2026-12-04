@@ -1,16 +1,11 @@
-// Cold-opens one thread against a react-profiling build (T3CODE_REACT_PROFILING=1) and ranks
-// rendered components by fiber actualDuration, split per commit, so the cost of first paint can
-// be attributed to concrete components. Numbers come from an unminified profiling bundle, so
-// they rank components but do not reproduce production wall time.
-//
-// Usage: node scripts/perf/cold-open-react-profile.mjs --origin http://127.0.0.1:3773 \
-//          --thread <environmentId>/<threadId> [--runs 3] [--base-dir .t3]
-// Prints one JSON line per run with per-commit rows and an aggregate ranking.
-import { execFileSync } from "node:child_process";
+// Ranks components by fiber actualDuration per commit on a T3CODE_REACT_PROFILING=1 build.
+// The bundle is unminified, so it ranks components but does not reproduce production wall time.
+// Usage: node scripts/perf/cold-open-react-profile.mjs --origin <url> --thread <environmentId>/<threadId> [--runs 3]
+import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
-import { createRequire } from "node:module";
+import * as NodeModule from "node:module";
 
-const require = createRequire(import.meta.url);
+const require = NodeModule.createRequire(import.meta.url);
 const repoRoot = NodePath.resolve(import.meta.dirname, "../..");
 const { chromium } = require(NodePath.join(repoRoot, "scripts/node_modules/playwright-core"));
 
@@ -27,7 +22,7 @@ const baseDir = argValue("--base-dir", ".t3");
 const threadPath = `/${environmentId}/${encodeURIComponent(threadId)}`;
 
 function pairUrl() {
-  const out = execFileSync(
+  const out = NodeChildProcess.execFileSync(
     process.execPath,
     ["apps/server/src/bin.ts", "pair", "--base-dir", baseDir],
     { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
