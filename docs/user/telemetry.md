@@ -29,3 +29,9 @@ settings. An overridden signal shows **Set by environment** and names the variab
 receivers that need authentication and `T3CODE_OTLP_PROTOCOL=http/protobuf` for receivers that do
 not accept JSON. An endpoint set with `OTEL_EXPORTER_OTLP_*` takes its headers and protocol from
 `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_PROTOCOL` instead.
+
+The installed app keeps its own trace file at `~/.t3/userdata/logs/server.trace.ndjson` and records
+only `Warn` spans and above, such as event-loop stalls and heap spikes. To record every span while
+you investigate a problem, set `T3CODE_TRACE_MIN_LEVEL=Info` before starting the app and restart it.
+A dev run already records `Info`. Set the variable to `Warn` to record warnings only. The desktop
+app reads it only when launched from that shell.

@@ -153,6 +153,11 @@ The local trace file is always on. OTLP export is opt-in.
 ### Option 1: Local Traces Only
 
 You do not need any extra env vars. Just run the app normally and inspect `server.trace.ndjson`.
+A production launch (no dev server URL) records spans at `Warn` and above. A dev launch records
+`Info` and above, which is most spans. Either way, set `T3CODE_TRACE_MIN_LEVEL=Info` before starting
+the app and restart it to record everything; `Warn` goes back to warnings only. The desktop app only
+picks the variable up when launched from that shell, not from Finder, Spotlight, the dock, or the
+Start menu.
 
 Examples:
 
@@ -606,7 +611,7 @@ Local trace file:
 - `T3CODE_TRACE_MAX_BYTES`: per-file rotation size, default `10485760`
 - `T3CODE_TRACE_MAX_FILES`: rotated file count, default `10`
 - `T3CODE_TRACE_BATCH_WINDOW_MS`: flush window, default `1000`
-- `T3CODE_TRACE_MIN_LEVEL`: minimum trace level, default `Info`
+- `T3CODE_TRACE_MIN_LEVEL`: minimum trace level, default `Warn` in production and `Info` in dev
 - `T3CODE_TRACE_TIMING_ENABLED`: enable timing metadata, default `true`
 
 OTLP export:

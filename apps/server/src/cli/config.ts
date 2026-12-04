@@ -112,7 +112,10 @@ export const traceMaxFilesConfig = Config.Int("T3CODE_TRACE_MAX_FILES").pipe(
 
 const EnvServerConfig = Config.all({
   logLevel: Config.LogLevel("T3CODE_LOG_LEVEL").pipe(Config.withDefault("Info")),
-  traceMinLevel: Config.LogLevel("T3CODE_TRACE_MIN_LEVEL").pipe(Config.withDefault("Info")),
+  traceMinLevel: Config.LogLevel("T3CODE_TRACE_MIN_LEVEL").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
   traceTimingEnabled: Config.Boolean("T3CODE_TRACE_TIMING_ENABLED").pipe(Config.withDefault(true)),
   traceFile: traceFileConfig,
   traceMaxBytes: Config.Int("T3CODE_TRACE_MAX_BYTES").pipe(Config.withDefault(10 * 1024 * 1024)),
@@ -506,7 +509,9 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
 
   const config: ServerConfig.ServerConfig["Service"] = {
     logLevel,
-    traceMinLevel: env.traceMinLevel,
+    // Full spans are only worth their idle CPU and disk cost in dev; production
+    // keeps warning-level and worse (event-loop stalls, heap spikes) unless asked.
+    traceMinLevel: env.traceMinLevel ?? (devUrl === undefined ? "Warn" : "Info"),
     traceTimingEnabled: env.traceTimingEnabled,
     traceBatchWindowMs: env.traceBatchWindowMs,
     traceMaxBytes: env.traceMaxBytes,

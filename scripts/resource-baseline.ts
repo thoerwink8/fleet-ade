@@ -59,6 +59,8 @@ export interface ScenarioResult {
   readonly scenario: string;
   readonly durationSeconds: number;
   readonly roles: ReadonlyArray<RoleReading>;
+  /** Bytes appended to server.trace.ndjson and its rotated backups during the window. */
+  readonly traceBytesWritten: number;
 }
 
 interface RunOptions {
@@ -464,6 +466,7 @@ export function medianOf(runs: ReadonlyArray<ScenarioResult>): ScenarioResult {
     scenario: first.scenario,
     durationSeconds: pick(runs.map((run) => run.durationSeconds)),
     roles,
+    traceBytesWritten: pick(runs.map((run) => run.traceBytesWritten)),
   };
 }
 
@@ -471,13 +474,37 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const TRACE_FILE_NAME = "server.trace.ndjson";
+
+/** Total size of the server's trace file and its rotated backups in one home. */
+function traceFileBytes(home: string): number {
+  const logsDir = NodePath.join(home, "userdata", "logs");
+  let entries: ReadonlyArray<string>;
+  try {
+    entries = NodeFS.readdirSync(logsDir);
+  } catch {
+    return 0;
+  }
+  let total = 0;
+  for (const entry of entries) {
+    if (entry !== TRACE_FILE_NAME && !entry.startsWith(`${TRACE_FILE_NAME}.`)) continue;
+    try {
+      total += NodeFS.statSync(NodePath.join(logsDir, entry)).size;
+    } catch {
+      // Rotation renames fast; a file gone mid-scan is counted on the next read.
+    }
+  }
+  return total;
+}
+
 /** Samples once a second until the window has elapsed. */
 async function sampleWindow(
   monitor: Monitor,
   session: AppSession,
   durationMs: number,
-): Promise<{ readonly durationSeconds: number; readonly roles: ReadonlyArray<RoleReading> }> {
+): Promise<Omit<ScenarioResult, "scenario">> {
   const samples: TimedSample[] = [];
+  const traceBytesAtStart = traceFileBytes(session.home);
   const startedAt = Date.now();
   for (;;) {
     const atMs = Date.now();
@@ -485,7 +512,12 @@ async function sampleWindow(
     if (atMs - startedAt >= durationMs) break;
     await sleep(Math.max(0, SAMPLE_INTERVAL_MS - (Date.now() - atMs)));
   }
-  return summarize(samples, { mainPid: session.mainPid, serverPid: session.serverPid });
+  // One batch window so records buffered at the last sample have landed on disk.
+  await sleep(1_500);
+  return {
+    ...summarize(samples, { mainPid: session.mainPid, serverPid: session.serverPid }),
+    traceBytesWritten: traceFileBytes(session.home) - traceBytesAtStart,
+  };
 }
 
 /**
@@ -865,6 +897,13 @@ export function renderReport(input: {
     lines.push(
       `| comparison:${input.comparison.name} | all | ${reading.processes} | ${mib(reading.residentBytes)} | ${reading.cpuSeconds.toFixed(2)} |`,
     );
+  }
+  if (input.scenarios.length > 0) {
+    lines.push(``, `Trace file bytes written inside the measured window:`, ``);
+    lines.push(`| scenario | bytes written |`, `| --- | ---: |`);
+    for (const scenario of input.scenarios) {
+      lines.push(`| ${scenario.scenario} | ${scenario.traceBytesWritten} |`);
+    }
   }
   return `${lines.join("\n")}\n`;
 }
