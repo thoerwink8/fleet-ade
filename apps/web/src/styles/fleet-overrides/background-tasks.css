@@ -9,16 +9,23 @@
  * text sizes with the `font` shorthand, which would set --fa-font-sans and cut these rows off
  * from the Settings -> Appearance font override; the pin restores inheritance.
  *
- * Deliberately different from the library: grid columns keep a 98px title minimum, column-gap
- * 8px (library 12px), padding 2px 8px (library right 8 / left 12), .end gap 6px (library 8px),
- * .tm with no 40px minimum, 12px stop icon, the .sub line as a one-line ellipsis block (the
- * library wraps it as flex). Hover, active, focus and the seam border also stay because they
- * live in the library's row.css, which the app does not import.
+ * Deliberately different from the library: the section keeps 12px above and 8px below (library
+ * 12/12) and its hairline on the last section too (the library drops it); grid columns keep a
+ * 98px title minimum, column-gap 8px (library 12px), padding 2px 8px (library right 8 / left 12),
+ * .end gap 6px (library 8px), .tm with no 40px minimum, 12px stop icon, the .sub line as a one-line
+ * ellipsis block (the library wraps it as flex). A selected row keeps the 2px padding (the library
+ * grows an expanded row to 6px) and a two-line row keeps 4px (library 6px). Hover, active, focus
+ * and the seam border also stay because they live in the library's row.css, which the app does not
+ * import.
  */
 
 .fa-sec[data-thread-details-tasks] {
   min-width: 0;
   max-width: 100%;
+  /* The library pads a section 12px above and below and drops the hairline on the last one; this
+     section keeps the tighter 12/8 rhythm and the hairline under every section. */
+  padding: 12px 0 8px;
+  border-bottom: 1px solid var(--fa-border);
 }
 
 [data-thread-details-tasks] .fa-sec__h,
@@ -40,6 +47,12 @@
   border-block: 2px solid transparent;
   background-clip: padding-box;
   user-select: none;
+}
+/* A selected row sets aria-expanded, which the library reads as "expanded" and pads to 6px; the
+   row here opens its detail beside it, so the padding stays the single-line 2px. A row that really
+   carries a progress line grows to 4px below, still short of the library's 6px. */
+[data-thread-details-tasks] .fa-task[aria-expanded="true"] {
+  padding-block: 2px;
 }
 
 [data-thread-details-tasks] .fa-task:not([data-static]):hover {
