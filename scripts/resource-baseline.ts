@@ -488,9 +488,24 @@ async function sampleWindow(
 
 /**
  * Runs the packaged server's CLI against the measurement home. The CLI locates
- * the running server through its runtime record and signs in on its own.
+ * the running server through its runtime record and signs in on its own. Its
+ * process-identity check can miss a server that just booted, so a miss is
+ * retried a few times before it counts.
  */
-function cli(
+async function cli(
+  home: string,
+  args: ReadonlyArray<string>,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  for (let attempt = 1; ; attempt += 1) {
+    const result = await cliOnce(home, args);
+    if (result.code === 0 || attempt === 4 || !result.stderr.includes("No running")) {
+      return result;
+    }
+    await sleep(2_000);
+  }
+}
+
+function cliOnce(
   home: string,
   args: ReadonlyArray<string>,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -917,9 +932,17 @@ async function main(): Promise<void> {
         const session = await startApp(options, home);
         try {
           runs.push(await scenario.run(session, monitor, { longThreadId }));
+        } catch (error) {
+          console.error(
+            `${scenario.name} run ${run} failed: ${error instanceof Error ? error.message : error}`,
+          );
         } finally {
           session.stop();
         }
+      }
+      if (runs.length === 0) {
+        console.error(`${scenario.name} produced no reading`);
+        continue;
       }
       const median = medianOf(runs);
       results.push(median);
