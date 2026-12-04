@@ -62,7 +62,6 @@
   outline: 2px solid var(--fa-focus-ring);
   outline-offset: -2px;
 }
-
 /* Rows with a progress line grow to the 52px two-line height. */
 [data-thread-details-tasks] .fa-task:has(> .sub) {
   min-height: 52px;
@@ -71,6 +70,11 @@
 
 [data-thread-details-tasks] .fa-task > .ty.is-bad {
   color: var(--fa-danger);
+}
+
+[data-thread-details-tasks] .fa-task > .ty .fa-ic {
+  width: 16px;
+  height: 16px;
 }
 
 [data-thread-details-tasks] .fa-task .t {
