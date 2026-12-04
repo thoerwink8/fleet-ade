@@ -514,7 +514,7 @@ function SnoozeMenuButton(props: {
                   aria-label="暂缓会话"
                   onClick={(event) => event.stopPropagation()}
                   onDoubleClick={(event) => event.stopPropagation()}
-                  className="fa-icon-btn ade-touch-target"
+                  className="fa-icon-btn fa-touch"
                 />
               }
             />
@@ -742,7 +742,7 @@ function ThreadRenameInput(props: {
       }}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
-      className="ade-trow-rename"
+      className="rename"
     />
   );
 }
@@ -782,7 +782,7 @@ function NestedSessionsToggle(props: { threadKey: string; count: number; expande
             tabIndex={-1}
             aria-expanded={props.expanded}
             aria-label={label}
-            className="fa-icon-btn ade-trow-nest-toggle ade-touch-target"
+            className="fa-count-btn ade-trow-nest-toggle fa-touch"
             onClick={(event) => {
               event.stopPropagation();
               useUiStateStore.getState().setThreadNestExpanded(props.threadKey, !props.expanded);
@@ -824,7 +824,7 @@ function NestedSessionRows(
     // The parent's list item is the drag handle; a press on a nested row is not a drag of it.
     <ul
       role="presentation"
-      className="ade-trow-nest"
+      className="fa-trow-nest"
       onPointerDown={(event) => event.stopPropagation()}
     >
       {refs.map((ref) => {
@@ -1272,11 +1272,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     prBadgeShape?.kind === "stack" || pr || currentLinkedPr ? (
       <ThreadPullRequestBadgeControl
         render={
-          <button
-            type="button"
-            tabIndex={-1}
-            className="fa-icon-btn ade-trow-pr ade-touch-target"
-          />
+          <button type="button" tabIndex={-1} className="fa-count-btn ade-trow-pr fa-touch" />
         }
         badge={prBadgeShape}
         pullRequests={thread.pullRequests}
@@ -1359,7 +1355,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             />
           ) : (
             <div
-              className={cn("t", isRegeneratingTitle && "ade-trow-title-pending")}
+              className={cn("t", isRegeneratingTitle && "is-pending")}
               dir={textDirection(displayTitle)}
               aria-hidden
             >
@@ -1377,7 +1373,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       endOverride={sortable?.isDragging || props.sweepAction !== null ? dragDestination : null}
       endPrefix={
         prBadge || nest.count > 0 ? (
-          <span className="pr ade-touch-row ade-touch-row--gap-2 gap-2">
+          <span className="pr fa-touch-row fa-touch-row--gap-2 gap-2">
             {prBadge}
             {nest.count > 0 ? (
               <NestedSessionsToggle

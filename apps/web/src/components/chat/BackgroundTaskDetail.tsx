@@ -375,7 +375,7 @@ export function BackgroundTaskDetail(props: {
             {folds ? (
               <button
                 type="button"
-                className="ade-task-detail__link ade-touch-target"
+                className="ade-task-detail__link fa-touch"
                 aria-expanded={instructionOpen}
                 onClick={() => setInstructionOpen((open) => !open)}
               >
@@ -479,7 +479,7 @@ export function BackgroundTaskDetail(props: {
           <>
             <button
               type="button"
-              className="ade-task-detail__fold ade-touch-target"
+              className="ade-task-detail__fold fa-touch"
               aria-expanded={processOpen}
               onClick={() => setProcessOpen((open) => !open)}
             >

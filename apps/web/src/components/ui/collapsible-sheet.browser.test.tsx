@@ -41,7 +41,7 @@ function contrastRatio(first: string, second: string): number {
 const popupEl = () => document.querySelector<HTMLElement>('[data-slot="sheet-popup"]');
 const backdropEl = () => document.querySelector<HTMLElement>('[data-slot="sheet-backdrop"]');
 
-function SheetDemo(props: { keepMounted?: boolean; side?: "left" | "right" | "top" | "bottom" }) {
+function SheetDemo(props: { keepMounted?: boolean; side?: "left" | "right" | "bottom" }) {
   const [open, setOpen] = useState(false);
   return (
     <>

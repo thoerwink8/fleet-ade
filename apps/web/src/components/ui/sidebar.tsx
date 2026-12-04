@@ -917,9 +917,9 @@ function SidebarGroup({
 }
 
 const sidebarMenuTouchRowClasses = {
-  "gap-1": "ade-touch-row ade-touch-row--gap-1 pointer-coarse:gap-1",
-  "gap-2": "ade-touch-row ade-touch-row--gap-2 pointer-coarse:gap-2",
-  "gap-3": "ade-touch-row ade-touch-row--gap-3 pointer-coarse:gap-3",
+  "gap-1": "fa-touch-row fa-touch-row--gap-1 pointer-coarse:gap-1",
+  "gap-2": "fa-touch-row fa-touch-row--gap-2 pointer-coarse:gap-2",
+  "gap-3": "fa-touch-row fa-touch-row--gap-3 pointer-coarse:gap-3",
 } as const;
 
 function SidebarMenu({
@@ -963,11 +963,11 @@ const sidebarMenuButtonVariants = cva(
       size: {
         default:
           "h-8 overflow-hidden rounded-[var(--control-radius)] px-[var(--sidebar-row-content-inset)] py-1.5 text-row",
-        icon: "ade-touch-target relative size-8 justify-center overflow-visible rounded-[var(--control-radius)] p-0",
+        icon: "fa-touch relative size-8 justify-center overflow-visible rounded-[var(--control-radius)] p-0",
         "icon-sm":
-          "ade-touch-target relative size-7 justify-center overflow-visible rounded-[var(--control-radius)] p-0 max-md:size-8 pointer-coarse:size-8",
+          "fa-touch relative size-7 justify-center overflow-visible rounded-[var(--control-radius)] p-0 max-md:size-8 pointer-coarse:size-8",
         scope:
-          "ade-touch-target ade-touch-target--y h-8 max-w-40 min-w-0 shrink overflow-hidden rounded-[var(--control-radius)] px-2 py-1.5 text-row",
+          "fa-touch fa-touch--y h-8 max-w-40 min-w-0 shrink overflow-hidden rounded-[var(--control-radius)] px-2 py-1.5 text-row",
         lg: "h-12 overflow-hidden rounded-[var(--control-radius)] px-[var(--sidebar-row-content-inset)] py-2 text-row group-data-[collapsible=icon]:p-0!",
         sm: "h-7 overflow-hidden rounded-[var(--control-radius)] px-[var(--sidebar-row-content-inset)] py-2 text-meta",
       },

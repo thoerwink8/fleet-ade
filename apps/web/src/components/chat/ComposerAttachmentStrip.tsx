@@ -355,7 +355,7 @@ export function ComposerAttachmentFileList({
             <button
               type="button"
               disabled={needsReattach}
-              className="ade-touch-target ade-touch-target--y min-w-0 flex-1 truncate text-left hover:underline focus-visible:outline-2"
+              className="fa-touch fa-touch--y min-w-0 flex-1 truncate text-left hover:underline focus-visible:outline-2"
               onClick={() => onPreviewFile(file.id)}
             >
               {file.name}
@@ -377,7 +377,7 @@ export function ComposerAttachmentFileList({
                 formatAttachmentSize(file.sizeBytes)
               )}
             </span>
-            <span className="ade-touch-row ade-touch-row--gap-5 flex shrink-0 items-center gap-1 pointer-coarse:gap-5">
+            <span className="fa-touch-row fa-touch-row--gap-5 flex shrink-0 items-center gap-1 pointer-coarse:gap-5">
               {!needsReattach && upload?.status === "failed" ? (
                 <Tooltip>
                   <TooltipTrigger
@@ -488,13 +488,13 @@ export function ComposerRestingImagePreviews({
   return (
     <div
       data-chat-composer-resting-images="true"
-      className="ade-touch-row ade-touch-row--gap-1 flex shrink-0 items-center gap-1 ps-1"
+      className="fa-touch-row fa-touch-row--gap-1 flex shrink-0 items-center gap-1 ps-1"
     >
       {visibleImages.map((image) => (
         <button
           key={image.id}
           type="button"
-          className="ade-touch-target ade-touch-target--bordered relative size-7 shrink-0 cursor-zoom-in rounded-md border border-border/70 bg-muted/60"
+          className="fa-touch fa-touch--bordered relative size-7 shrink-0 cursor-zoom-in rounded-md border border-border/70 bg-muted/60"
           aria-label={`预览 ${image.name}`}
           onPointerDown={(event) => event.preventDefault()}
           onClick={() => {
@@ -541,7 +541,7 @@ export function ComposerRestingImagePreviews({
       {counts.overflowCount > 0 ? (
         <button
           type="button"
-          className="ade-touch-target ade-touch-target--bordered flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border/70 bg-muted/60 font-medium text-secondary-label text-xs tabular-nums outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+          className="fa-touch fa-touch--bordered flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border/70 bg-muted/60 font-medium text-secondary-label text-xs tabular-nums outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
           aria-label={`显示另外 ${String(counts.overflowCount)} 张图片附件`}
           onPointerDown={(event) => event.preventDefault()}
           onClick={onShowMore}

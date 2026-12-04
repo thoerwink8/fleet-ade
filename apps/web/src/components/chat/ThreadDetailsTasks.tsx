@@ -133,7 +133,7 @@ function BackgroundTaskStopButton(props: {
   const button = (
     <button
       type="button"
-      className="fa-icon-btn ade-touch-target"
+      className="fa-icon-btn fa-touch"
       aria-label={
         state.kind === "stopping"
           ? "正在停止"
@@ -489,7 +489,7 @@ export function ThreadDetailsTasks(props: {
             <li>
               <button
                 type="button"
-                className="note ade-touch-target"
+                className="note fa-touch"
                 data-completed-count
                 aria-expanded={completedOpen}
                 onClick={() => setCompletedOpen((open) => !open)}

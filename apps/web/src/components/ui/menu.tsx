@@ -118,12 +118,10 @@ function MenuGroup(props: MenuPrimitive.Group.Props) {
 
 function MenuItem({
   className,
-  inset: _inset,
   density = "default",
   variant = "default",
   ...props
 }: MenuPrimitive.Item.Props & {
-  inset?: boolean;
   density?: "default" | "touch";
   variant?: "default" | "destructive" | "ghost";
 }) {
@@ -131,7 +129,6 @@ function MenuItem({
     <MenuPrimitive.Item
       className={cn("fa-item", variant === "destructive" && "fa-item--danger", className)}
       data-density={density}
-      data-inset={_inset}
       data-slot="menu-item"
       data-variant={variant}
       {...props}
@@ -159,7 +156,7 @@ function MenuCheckboxItem({
   variant = "default",
   ...props
 }: MenuPrimitive.CheckboxItem.Props & {
-  variant?: "default" | "icon" | "switch";
+  variant?: "default" | "icon";
 }) {
   return (
     <MenuPrimitive.CheckboxItem
@@ -168,39 +165,30 @@ function MenuCheckboxItem({
       data-slot="menu-checkbox-item"
       {...props}
     >
-      {variant === "switch" ? (
-        <>
-          <span className="grow">{children}</span>
-          <MenuPrimitive.CheckboxItemIndicator className="ade-menu-switch" keepMounted>
-            <span className="ade-menu-switch__thumb" />
-          </MenuPrimitive.CheckboxItemIndicator>
-        </>
-      ) : (
-        <>
-          <MenuPrimitive.CheckboxItemIndicator
-            className={cn("tick", variant === "icon" && "-mx-0.5")}
-            keepMounted
-          >
-            {variant === "icon" ? (
-              <svg
-                aria-hidden="true"
-                className="fa-ic"
-                fill="none"
-                stroke="currentColor"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="1.75"
-                viewBox="0 0 24 24"
-              >
-                <path d="M5.252 12.7 10.2 18.63 18.748 5.37" />
-              </svg>
-            ) : (
-              <CheckIcon aria-hidden="true" className="fa-ic" />
-            )}
-          </MenuPrimitive.CheckboxItemIndicator>
-          <span className="grow">{children}</span>
-        </>
-      )}
+      <>
+        <MenuPrimitive.CheckboxItemIndicator
+          className={cn("tick", variant === "icon" && "-mx-0.5")}
+          keepMounted
+        >
+          {variant === "icon" ? (
+            <svg
+              aria-hidden="true"
+              className="fa-ic"
+              fill="none"
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="1.75"
+              viewBox="0 0 24 24"
+            >
+              <path d="M5.252 12.7 10.2 18.63 18.748 5.37" />
+            </svg>
+          ) : (
+            <CheckIcon aria-hidden="true" className="fa-ic" />
+          )}
+        </MenuPrimitive.CheckboxItemIndicator>
+        <span className="grow">{children}</span>
+      </>
     </MenuPrimitive.CheckboxItem>
   );
 }
@@ -245,17 +233,10 @@ function MenuRadioItemIndicator({
   );
 }
 
-function MenuGroupLabel({
-  className,
-  inset: _inset,
-  ...props
-}: MenuPrimitive.GroupLabel.Props & {
-  inset?: boolean;
-}) {
+function MenuGroupLabel({ className, ...props }: MenuPrimitive.GroupLabel.Props) {
   return (
     <MenuPrimitive.GroupLabel
       className={cn("fa-glabel", className)}
-      data-inset={_inset}
       data-slot="menu-label"
       {...props}
     />
@@ -290,19 +271,16 @@ function MenuSub(props: MenuPrimitive.SubmenuRoot.Props) {
 
 function MenuSubTrigger({
   className,
-  inset: _inset,
   density = "default",
   children,
   ...props
 }: MenuPrimitive.SubmenuTrigger.Props & {
-  inset?: boolean;
   density?: "default" | "touch";
 }) {
   return (
     <MenuPrimitive.SubmenuTrigger
       className={cn("fa-item", className)}
       data-density={density}
-      data-inset={_inset}
       data-slot="menu-sub-trigger"
       {...props}
     >

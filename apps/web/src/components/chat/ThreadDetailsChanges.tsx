@@ -286,7 +286,7 @@ export function ThreadDetailsChanges(props: {
           {model.hiddenCount > 0 || expanded ? (
             <button
               type="button"
-              className="ade-details-note ade-touch-target"
+              className="ade-details-note fa-touch"
               aria-expanded={expanded}
               onClick={() => setExpanded((open) => !open)}
             >

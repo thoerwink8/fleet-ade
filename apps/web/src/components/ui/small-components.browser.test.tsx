@@ -154,6 +154,7 @@ describe("Empty, Label, and NumberField", () => {
           expect(getComputedStyle(fieldsetLabel).opacity, `${themeId} fieldset opacity`).toBe("1");
           expect(getComputedStyle(groupLabel).color, `${themeId} group label`).toBe(muted);
           expect(getComputedStyle(groupLabel).opacity, `${themeId} group opacity`).toBe("1");
+
           expect(getComputedStyle(defaultGroup).borderColor, `${themeId} field border`).toBe(
             getComputedStyle(referenceInput).borderColor,
           );

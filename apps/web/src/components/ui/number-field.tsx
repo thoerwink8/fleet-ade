@@ -30,7 +30,7 @@ export function NumberFieldGroup({
 }: NumberFieldPrimitive.Group.Props): React.ReactElement {
   return (
     <NumberFieldPrimitive.Group
-      className={cn("fa-input fa-input--group ade-number-field-group", className)}
+      className={cn("fa-number", className)}
       data-slot="number-field-group"
       {...props}
     />
@@ -43,7 +43,7 @@ export function NumberFieldDecrement({
 }: NumberFieldPrimitive.Decrement.Props): React.ReactElement {
   return (
     <NumberFieldPrimitive.Decrement
-      className={cn("fa-input__affix ade-number-field-step", className)}
+      className={cn("fa-number__step", className)}
       data-slot="number-field-decrement"
       {...props}
     >
@@ -58,7 +58,7 @@ export function NumberFieldIncrement({
 }: NumberFieldPrimitive.Increment.Props): React.ReactElement {
   return (
     <NumberFieldPrimitive.Increment
-      className={cn("fa-input__affix ade-number-field-step", className)}
+      className={cn("fa-number__step", className)}
       data-slot="number-field-increment"
       {...props}
     >
@@ -73,7 +73,7 @@ export function NumberFieldInput({
 }: NumberFieldPrimitive.Input.Props): React.ReactElement {
   return (
     <NumberFieldPrimitive.Input
-      className={cn("fa-input__control fa-num ade-number-field-input", className)}
+      className={cn("fa-number__input", className)}
       data-slot="number-field-input"
       {...props}
     />

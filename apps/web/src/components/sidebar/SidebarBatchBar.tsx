@@ -109,7 +109,7 @@ export function SidebarBatchBar(props: {
             </Button>
           </span>
         ) : null}
-        <span className="is-overflow ade-batch-danger">
+        <span className="is-overflow is-danger">
           <Button
             variant="danger-ghost"
             size="sm"

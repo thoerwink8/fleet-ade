@@ -60,7 +60,7 @@ describe("Touch hit-area expansion and overlap splitting", () => {
           </SidebarMenu>
           <button
             type="button"
-            className="ade-touch-target flex size-6 items-center justify-center"
+            className="fa-touch flex size-6 items-center justify-center"
             aria-label="Raw Icon"
           >
             <PlusIcon className="size-3.5" />
@@ -95,11 +95,11 @@ describe("Touch hit-area expansion and overlap splitting", () => {
     }
   });
 
-  it("splits overlapping hit areas halfway between adjacent icon buttons in ade-touch-row", async () => {
+  it("splits overlapping hit areas halfway between adjacent icon buttons in fa-touch-row", async () => {
     await using _pointer = await emulateCoarsePointer();
     await using screen = await render(
       <div className="flex flex-col items-start gap-12 p-12">
-        <div className="ade-touch-row ade-touch-row--gap-1 flex items-center gap-1">
+        <div className="fa-touch-row fa-touch-row--gap-1 flex items-center gap-1">
           <Button size="xs" icon aria-label="Tight Left">
             <PlusIcon className="size-3.5" />
           </Button>
@@ -107,7 +107,7 @@ describe("Touch hit-area expansion and overlap splitting", () => {
             <PlusIcon className="size-3.5" />
           </Button>
         </div>
-        <div className="ade-touch-row ade-touch-row--gap-5 flex items-center gap-1 pointer-coarse:gap-5">
+        <div className="fa-touch-row fa-touch-row--gap-5 flex items-center gap-1 pointer-coarse:gap-5">
           <Button size="xs" icon aria-label="Wide First">
             <PlusIcon className="size-3.5" />
           </Button>
@@ -164,7 +164,7 @@ describe("Touch hit-area expansion and overlap splitting", () => {
       <div className="p-12">
         <button
           type="button"
-          className="ade-touch-target flex size-6 items-center justify-center"
+          className="fa-touch flex size-6 items-center justify-center"
           aria-label="Desktop Raw Icon"
         >
           <PlusIcon className="size-3.5" />

@@ -272,7 +272,7 @@ export const ChatHeader = memo(function ChatHeader({
                       type="button"
                       aria-label={`在 ${activeProjectName} 中新建会话`}
                       onClick={onNewThreadInProject}
-                      className="ade-touch-target ade-touch-target--y inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-secondary-label transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      className="fa-touch fa-touch--y inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-secondary-label transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     />
                   }
                 >
@@ -299,7 +299,7 @@ export const ChatHeader = memo(function ChatHeader({
                       type="button"
                       aria-label={`打开父会话：${parentThreadLink.title}`}
                       onClick={() => onOpenThread(parentThreadLink.threadId)}
-                      className="ade-touch-target ade-touch-target--y inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      className="fa-touch fa-touch--y inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     />
                   }
                 >
@@ -355,7 +355,7 @@ export const ChatHeader = memo(function ChatHeader({
                     aria-haspopup="menu"
                     onClick={openMenuFromTitle}
                     onDoubleClick={canOperateThread ? handleTitleDoubleClick : undefined}
-                    className="ade-touch-target ade-touch-target--y group/thread-title inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    className="fa-touch fa-touch--y group/thread-title inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   />
                 }
               >

@@ -501,7 +501,7 @@ function QueuedMessage(props: {
         ) : null}
       </Tooltip>
       {props.heldLabel ? <span className="shrink-0">{props.heldLabel}</span> : null}
-      <span className="ade-touch-row ade-touch-row--gap-5 flex shrink-0 items-center gap-0.5 pointer-coarse:gap-5">
+      <span className="fa-touch-row fa-touch-row--gap-5 flex shrink-0 items-center gap-0.5 pointer-coarse:gap-5">
         {attribution === "agent" &&
         senderRef &&
         // Only an environment this client is connected to can open the sender's thread there.

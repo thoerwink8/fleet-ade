@@ -144,7 +144,7 @@ export function SidebarSectionHeader(props: {
           aria-expanded={props.toggle.expanded}
           data-drag-state={dragState}
           data-testid={`sidebar-${shelf}-shelf-toggle`}
-          className="fa-ghead ade-ghead-toggle ade-touch-target ade-touch-target--y"
+          className="fa-ghead fa-ghead--btn fa-touch fa-touch--y"
         >
           <ChevronRightIcon
             aria-hidden="true"
