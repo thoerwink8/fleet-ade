@@ -346,7 +346,6 @@ export default defineConfig(() => {
         ? {
             alias: {
               "react-dom/client": "react-dom/profiling",
-              "react-dom": "react-dom/profiling",
             },
           }
         : {}),
