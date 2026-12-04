@@ -53,6 +53,9 @@ const builtDev = process.env.T3CODE_BUILT_DEV === "1";
 
 const bundledDevEnv = process.env.T3CODE_BUNDLED_DEV?.trim().toLowerCase();
 const bundledDev = bundledDevEnv === "1" || bundledDevEnv === "true";
+// T3CODE_REACT_PROFILING=1 builds with react-dom/profiling and no minification, so fiber
+// actualDuration is populated and component function names survive for measurement scripts.
+const reactProfiling = process.env.T3CODE_REACT_PROFILING === "1";
 
 // Bundled dev and `build --watch` pass Rolldown `exclude` but not Vite's default `ignored`, so
 // they watch node_modules. Those files are pnpm-store hardlinks shared by every worktree, so each
@@ -339,6 +342,13 @@ export default defineConfig(() => {
     resolve: {
       tsconfigPaths: true,
       dedupe: ["react", "react-dom"],
+      ...(reactProfiling
+        ? {
+            alias: {
+              "react-dom/client": "react-dom/profiling",
+            },
+          }
+        : {}),
     },
     experimental: {
       bundledDev,
@@ -389,6 +399,7 @@ export default defineConfig(() => {
       emptyOutDir: true,
       manifest: true,
       sourcemap: buildSourcemap,
+      minify: !reactProfiling,
       ...(builtDev ? { watch: { exclude: rolldownWatchExclude } } : {}),
       rolldownOptions: {
         output: {

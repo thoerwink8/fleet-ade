@@ -38,6 +38,9 @@
         "bot-preamble-probe.ts",
         // Run by path: node scripts/bot-guard-replay.ts --db <copy>
         "bot-guard-replay.ts",
+        // Run by path against a production build: node scripts/perf/cold-open*.mjs
+        "perf/cold-open.mjs",
+        "perf/cold-open-react-profile.mjs",
         // Installed onto the headless France host by scripts/deploy/france-github-app.sh.
         "deploy/git-credential-fleet-ade-app.mjs",
       ],
