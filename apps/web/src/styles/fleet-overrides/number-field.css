@@ -1,96 +1,37 @@
-/* NumberField composes the grouped input frame. Its steppers sit inside the frame
-   rather than adding their own boxes, and the input keeps a width so it stays typeable. */
-.ade-number-field-group {
-  gap: 0;
-  padding: 0;
-  height: auto;
-  overflow: visible;
+/* The library's .fa-number--sm lives on the frame. The app size sits on the root, so the
+   frame picks it up from there. Below 640 the old field grew a step; the library does not. */
+[data-slot="number-field"][data-size="sm"] > .fa-number {
+  height: var(--fa-ctrl-sm);
 }
 
-/* The steppers sit inside the frame, so the frame sets the height: 32, or 28 at sm. */
-@media (min-width: 640px) {
-  .ade-number-field-group {
-    min-height: var(--fa-ctrl);
-  }
-}
-
-[data-slot="number-field"][data-size="sm"] .ade-number-field-group {
-  min-height: var(--fa-ctrl-sm);
-}
-
-@media (max-width: 639.98px) {
-  [data-slot="number-field"][data-size="sm"] .ade-number-field-group {
-    min-height: var(--fa-ctrl);
-  }
-}
-
-.ade-number-field-step {
-  position: relative;
-  align-self: center;
-  border: 0;
-  border-radius: var(--fa-radius-sm);
+/* The library step is flush. The app keeps 1px inside the frame and a short colour fade. */
+.fa-number__step {
   margin-inline: 1px;
-  background: transparent;
-  padding: 0 var(--fa-space-3);
-  cursor: pointer;
   transition:
     color var(--fa-dur-fast) var(--fa-ease-out),
     background-image var(--fa-dur-fast) var(--fa-ease-out);
 }
 
-.ade-number-field-step:hover:not(:disabled):not([data-disabled]) {
-  color: var(--fa-fg);
-  background-image: linear-gradient(var(--fa-hover), var(--fa-hover));
-}
-
-.ade-number-field-step:disabled,
-.ade-number-field-step[data-disabled] {
-  color: var(--fa-fg-muted);
-  cursor: not-allowed;
-}
-
-.ade-number-field-step svg {
-  width: 16px;
-  height: 16px;
-}
-
-/* On touch the visual field stays input-sized; only the steppers' hit area grows. */
-@media (pointer: coarse) {
-  .ade-number-field-step::after {
-    content: "";
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: max(100%, 44px);
-    height: max(100%, 44px);
-    transform: translate(-50%, -50%);
-  }
-}
-
-.fa-input--group .ade-number-field-input {
-  min-width: 3ch;
-  align-self: center;
-  text-align: center;
-}
-
-[data-slot="number-field"][data-size="sm"] .ade-number-field-step,
-[data-slot="number-field"][data-size="sm"] .ade-number-field-input {
-  height: var(--fa-ctrl-xs);
-}
-
-[data-slot="number-field"]:not([data-size="sm"]) .ade-number-field-step,
-[data-slot="number-field"]:not([data-size="sm"]) .ade-number-field-input {
-  height: var(--fa-ctrl-sm);
-}
-
 @media (max-width: 639.98px) {
-  [data-slot="number-field"][data-size="sm"] .ade-number-field-step,
-  [data-slot="number-field"][data-size="sm"] .ade-number-field-input {
+  [data-slot="number-field"]:not([data-size="sm"]) > .fa-number {
+    height: 36px;
+  }
+
+  [data-slot="number-field"][data-size="sm"] > .fa-number {
+    height: var(--fa-ctrl);
+  }
+
+  [data-slot="number-field"]:not([data-size="sm"]) .fa-number__input,
+  [data-slot="number-field"]:not([data-size="sm"]) .fa-number__step {
+    height: calc(var(--fa-ctrl) - 2 * var(--fa-bw-1));
+  }
+
+  [data-slot="number-field"][data-size="sm"] .fa-number__input,
+  [data-slot="number-field"][data-size="sm"] .fa-number__step {
     height: var(--fa-ctrl-sm);
   }
 
-  [data-slot="number-field"]:not([data-size="sm"]) .ade-number-field-step,
-  [data-slot="number-field"]:not([data-size="sm"]) .ade-number-field-input {
-    height: calc(var(--fa-ctrl) - 2 * var(--fa-bw-1));
+  .fa-number__input {
+    font-size: 16px;
   }
 }

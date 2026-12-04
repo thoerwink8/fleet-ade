@@ -1,32 +1,3 @@
-.fa-btn {
-  flex-shrink: 0;
-}
-
-.fa-btn svg {
-  pointer-events: none;
-}
-
-.fa-btn.ade-btn--multiline {
-  height: auto;
-  min-height: var(--fa-ctrl);
-  /* 4px from the text to the outer edge, so one line still lands on the control height. */
-  padding-block: calc(var(--fa-space-1) - var(--fa-bw-1));
-  white-space: normal;
-}
-
-.fa-btn.fa-btn--sm.ade-btn--multiline {
-  min-height: var(--fa-ctrl-sm);
-}
-
-.fa-btn.ade-btn--link {
-  text-underline-offset: var(--fa-space-1);
-}
-
-.fa-btn.ade-btn--link:not([disabled], [data-disabled], [aria-disabled="true"]):is(:hover, :active) {
-  background-image: none;
-  text-decoration: underline;
-}
-
 .fa-btn.ade-btn--glass {
   background-color: var(--fa-overlay);
   border-color: var(--fa-border);
@@ -104,50 +75,28 @@ html[data-theme="dark"]
   background-color: color-mix(in srgb, var(--warning) 24%, transparent);
 }
 
-/* @fleet/design gives every .fa-btn a centred 44px ::after on a coarse pointer; a compact button in a bar keeps 32px. */
+/* Library .fa-btn--icon.fa-btn--xs sets width 24 at the same specificity; this rule comes later
+   in the layer, so the compact button stays 32 on touch, matching the library ::after target. */
 @media (pointer: coarse) {
-  .fa-btn.ade-btn--touch-compact::after {
+  .fa-btn.fa-btn--touch-compact::after {
     min-width: var(--fa-ctrl);
     min-height: var(--fa-ctrl);
   }
 }
 
 @media (max-width: 767.98px), (pointer: coarse) {
-  .fa-btn.ade-btn--touch-compact {
+  .fa-btn.fa-btn--touch-compact {
     width: var(--fa-ctrl);
     height: var(--fa-ctrl);
   }
 }
 
-/* These themes map --fa-hover to an opaque accent, which would paint over a danger
-   fill. Keep the library's translucent wash, including on the inherited --fa-wash2. */
-:is(html[data-theme-id="grove"], html[data-theme-id="ember"])
-  .fa-btn:is(.fa-btn--danger, .fa-btn--danger-secondary, .fa-btn--danger-ghost):not(
-    [disabled],
-    [data-disabled],
-    [aria-disabled="true"]
-  ) {
-  --fa-hover: color-mix(in srgb, var(--fa-fg) 5%, transparent);
-  --fa-wash2:
-    linear-gradient(var(--fa-hover), var(--fa-hover)),
-    linear-gradient(var(--fa-hover), var(--fa-hover));
-}
-
-/* A pressed toggle keeps the neutral selected fill, not the accent and not the
-   hover gradient, so idle, hover and pressed read as three different states.
-   Disabled stays muted text but the fill remains, so a pressed disabled toggle
-   is still visibly pressed. */
-.fa-btn.ade-toggle:is([aria-pressed="true"], [data-pressed]) {
-  background-color: var(--fa-selected);
-  background-image: none;
-}
-
-.fa-btn.ade-toggle:is([aria-pressed="true"], [data-pressed]):is(
-    [disabled],
-    [data-disabled],
-    [aria-disabled="true"]
-  ) {
-  background-color: var(--fa-selected);
-  background-image: none;
-  color: var(--fa-fg-muted);
+/* Library .fa-touch sets --fa-touch-border to 1px on every icon control; HEAD gave an icon
+   control with no bordered class 0, so its ::after stayed inside the gap. Restored here so an
+   adjacent pair meets at the midpoint instead of overlapping by 1px. Drop once the library
+   corrects the gap formula. */
+@media (pointer: coarse) {
+  .fa-touch-row > .fa-icon-btn.fa-touch {
+    --fa-touch-border: 0px;
+  }
 }
