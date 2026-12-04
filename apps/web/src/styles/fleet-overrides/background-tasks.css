@@ -1,35 +1,31 @@
 /* 后台任务 section in the session overview.
  *
- * The section and its rows follow the v2 session column (session-panel.css and task-row.css in
- * @fleet/design, which the app does not import yet): sections split by hairlines with small
- * 14/500 titles; rows are the design's task grid — 32px with one line, 52px with the progress
- * line. The title never wraps and keeps a minimum width so narrow panels still read clearly.
- * Running rows carry a static status dot, so nothing on the surface repaints continuously.
+ * The section shell (.fa-sec) and the task row (.fa-task) come from @fleet/design's
+ * session-panel.css and task-row.css, imported in index.css ahead of this file. What stays here
+ * is only what the library does not carry or where this section's values differ from the
+ * library's: the 98px title minimum, the under-240px three-line narrow layout, the 6-row scroll,
+ * the static/selected row states, the agent badge clearance, the empty line and finished-work
+ * toggle, the coarse-pointer hit targets, and the font-family pin below. The library writes its
+ * text sizes with the `font` shorthand, which would set --fa-font-sans and cut these rows off
+ * from the Settings -> Appearance font override; the pin restores inheritance.
+ *
+ * Deliberately different from the library: grid columns keep a 98px title minimum, column-gap
+ * 8px (library 12px), padding 2px 8px (library right 8 / left 12), .end gap 6px (library 8px),
+ * .tm with no 40px minimum, 12px stop icon, the .sub line as a one-line ellipsis block (the
+ * library wraps it as flex). Hover, active, focus and the seam border also stay because they
+ * live in the library's row.css, which the app does not import.
  */
 
 .fa-sec[data-thread-details-tasks] {
   min-width: 0;
   max-width: 100%;
-  padding: 12px 0 8px;
-  border-bottom: 1px solid var(--fa-border);
 }
 
-[data-thread-details-tasks] .fa-sec__h {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  height: 32px;
-  padding: 0 20px;
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 20px;
-  color: var(--fa-fg);
-}
-
-[data-thread-details-tasks] .fa-sec__b {
-  display: flex;
-  flex-direction: column;
-  padding: 0 8px;
+[data-thread-details-tasks] .fa-sec__h,
+[data-thread-details-tasks] .fa-task .t,
+[data-thread-details-tasks] .fa-task .tm,
+[data-thread-details-tasks] .fa-task .sub {
+  font-family: inherit;
 }
 
 /* The design's task grid: type icon | title | agent + status + elapsed + stop.
@@ -37,18 +33,12 @@
 [data-thread-details-tasks] .fa-task {
   --fa-hv: linear-gradient(var(--fa-hover), var(--fa-hover));
 
-  display: grid;
   grid-template-columns: 16px minmax(98px, 1fr) auto;
   column-gap: 8px;
   row-gap: 2px;
-  align-items: center;
-  min-height: 32px;
   padding: 2px 8px;
   border-block: 2px solid transparent;
   background-clip: padding-box;
-  border-radius: 8px;
-  cursor: pointer;
-  outline: 0;
   user-select: none;
 }
 
@@ -79,43 +69,17 @@
   padding-block: 4px;
 }
 
-[data-thread-details-tasks] .fa-task > .ty {
-  display: inline-flex;
-  color: var(--fa-fg-muted);
-}
-
 [data-thread-details-tasks] .fa-task > .ty.is-bad {
   color: var(--fa-danger);
 }
 
-[data-thread-details-tasks] .fa-task > .ty .fa-ic {
-  width: 16px;
-  height: 16px;
-}
-
 [data-thread-details-tasks] .fa-task .t {
-  display: flex;
   min-width: 98px;
-  align-items: center;
-  gap: 4px;
-  font-size: 14px;
-  line-height: 20px;
-  color: var(--fa-fg);
-}
-
-[data-thread-details-tasks] .fa-task .t .x {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 [data-thread-details-tasks] .fa-task .end {
-  display: flex;
   min-width: 0;
-  align-items: center;
   gap: 6px;
-  white-space: nowrap;
 }
 
 /* The agent badge's status dot hangs 4px past the badge's lower-right corner and carries a 2px ring
@@ -128,16 +92,9 @@
 [data-thread-details-tasks] .fa-task .tm {
   flex: none;
   min-width: 0;
-  font-size: 12px;
-  line-height: 16px;
-  font-variant-numeric: tabular-nums;
-  color: var(--fa-fg-muted);
-  text-align: right;
 }
 
 [data-thread-details-tasks] .fa-task .fa-icon-btn {
-  width: 24px;
-  height: 24px;
   margin-block: -2px;
 }
 
@@ -147,16 +104,11 @@
 }
 
 [data-thread-details-tasks] .fa-task .sub {
-  grid-column: 2 / 4;
   display: block;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 12px;
-  line-height: 16px;
   white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  color: var(--fa-fg-muted);
 }
 
 /* A section under 240px wide (the narrow layout the row's own code decides; see
@@ -201,10 +153,6 @@
 }
 
 [data-thread-details-tasks] .fa-task .sub .st.is-bad {
-  color: var(--fa-danger);
-}
-
-[data-thread-details-tasks] .fa-task .sub .bad {
   color: var(--fa-danger);
 }
 

@@ -39,6 +39,8 @@
 @import "@fleet/design/styles/status-tag.css" layer(fleet);
 @import "@fleet/design/styles/thread-row.css" layer(fleet);
 @import "./styles/fleet-overrides/thread-row.css" layer(fleet);
+@import "@fleet/design/styles/session-panel.css" layer(fleet);
+@import "@fleet/design/styles/task-row.css" layer(fleet);
 @import "./styles/fleet-overrides/background-tasks.css" layer(fleet);
 @import "./styles/fleet-overrides/thread-details-zones.css" layer(fleet);
 @import "./styles/fleet-overrides/background-task-detail.css" layer(fleet);
