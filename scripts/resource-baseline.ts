@@ -332,7 +332,9 @@ export function classifyRole(
   if (identity.pid === identity.mainPid) return "main";
   if (GPU_FLAGS.some((flag) => command.includes(flag))) return "gpu";
   if (RENDERER_FLAGS.some((flag) => command.includes(flag))) return "renderer";
-  if (identity.pid === identity.serverPid) return "server";
+  // The runtime record's pid can name a helper rather than the server process
+  // itself, so fall back to the command that runs the packaged server entry.
+  if (identity.pid === identity.serverPid || command.includes("server.asar")) return "server";
   if (serverDescendants.has(identity.pid)) return "provider";
   if (command.includes("t3-resource-monitor")) return "resource-monitor";
   return "other";
