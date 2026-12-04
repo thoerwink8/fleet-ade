@@ -83,7 +83,10 @@ const mapCache = new Map();
 function loadMap(file) {
   if (!mapCache.has(file)) {
     const path = NodePath.join(repoRoot, "apps/server/dist/client/assets", `${file}.map`);
-    mapCache.set(file, NodeFS.existsSync(path) ? parseMappings(JSON.parse(NodeFS.readFileSync(path, "utf8"))) : null);
+    mapCache.set(
+      file,
+      NodeFS.existsSync(path) ? parseMappings(JSON.parse(NodeFS.readFileSync(path, "utf8"))) : null,
+    );
   }
   return mapCache.get(file);
 }
@@ -172,7 +175,8 @@ function analyze(events) {
   const nodes = new Map();
   const parent = new Map();
   const samples = [];
-  const profileStart = events.find((e) => e.name === "Profile" && e.pid === pid)?.args?.data?.startTime;
+  const profileStart = events.find((e) => e.name === "Profile" && e.pid === pid)?.args?.data
+    ?.startTime;
   for (const e of events) {
     if (e.name !== "ProfileChunk" || e.pid !== pid) continue;
     const data = e.args.data;
@@ -205,7 +209,9 @@ function analyze(events) {
       const frames = new Map();
       for (const sample of inTask) {
         // The deepest app-bundle frame is the code that drove the work; library and native leaves are noise here.
-        const app = stackOf(sample.id).find((f) => (f.url ?? "").includes("/assets/") && f.functionName);
+        const app = stackOf(sample.id).find(
+          (f) => (f.url ?? "").includes("/assets/") && f.functionName,
+        );
         if (!app) continue;
         const key = `${app.functionName || "(anon)"} ${sourceOf(app)}`;
         frames.set(key, (frames.get(key) ?? 0) + msPerSample);
@@ -228,11 +234,18 @@ for (let run = 1; run <= runs; run++) {
   results.push({ run, ...result });
   console.log(JSON.stringify({ run, firstRowMs: result.firstRowMs }));
 }
-const warm = results.slice(1).map((r) => r.firstRowMs).sort((a, b) => a - b);
+const warm = results
+  .slice(1)
+  .map((r) => r.firstRowMs)
+  .sort((a, b) => a - b);
 console.log(
   JSON.stringify({
     medianFirstRowMsDroppingFirst: warm[Math.floor(warm.length / 2)],
     all: results.map((r) => r.firstRowMs),
-    longTasksPerRun: results.map((r) => ({ run: r.run, firstRowMs: r.firstRowMs, longTasks: r.longTasks })),
+    longTasksPerRun: results.map((r) => ({
+      run: r.run,
+      firstRowMs: r.firstRowMs,
+      longTasks: r.longTasks,
+    })),
   }),
 );

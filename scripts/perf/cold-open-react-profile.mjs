@@ -53,11 +53,7 @@ const initScript = () => {
   // React 19.3 work tags: 0 function, 1 class, 11 forwardRef, 14 memo, 15 simple memo.
   // Tag 10 is a context provider, not a component.
   const isComponent = (fiber) =>
-    fiber.tag === 0 ||
-    fiber.tag === 1 ||
-    fiber.tag === 11 ||
-    fiber.tag === 14 ||
-    fiber.tag === 15;
+    fiber.tag === 0 || fiber.tag === 1 || fiber.tag === 11 || fiber.tag === 14 || fiber.tag === 15;
 
   const hook = {
     renderers: new Map(),
