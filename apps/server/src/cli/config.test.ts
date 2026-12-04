@@ -128,7 +128,6 @@ const lockHoldingProcess = (lockPath: string) =>
   );
 it.layer(NodeServices.layer)("cli config resolution", (it) => {
   const defaultObservabilityConfig = {
-    traceMinLevel: "Info",
     traceTimingEnabled: true,
     traceBatchWindowMs: 1_000,
     traceMaxBytes: 10 * 1024 * 1024,
@@ -515,6 +514,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         ...derivedPaths,
         host: "127.0.0.1",
         staticDir: undefined,
+        traceMinLevel: "Info",
         devUrl: new URL("http://127.0.0.1:4173"),
         noBrowser: false,
         startupPresentation: "browser",
@@ -604,6 +604,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         logWebSocketEvents: true,
         tailscaleServeEnabled: false,
         tailscaleServePort: 443,
+        traceMinLevel: "Info",
       });
     }),
   );
@@ -834,6 +835,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         host: undefined,
         staticDir: resolved.staticDir,
         devUrl: undefined,
+        traceMinLevel: "Warn",
         noBrowser: true,
         startupPresentation: "headless",
         desktopBootstrapToken: undefined,
@@ -942,6 +944,35 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       ).toBe(3773);
       expect(selected).toEqual([3773]);
     }),
+  );
+
+  it.effect(
+    "defaults the trace level to Warn in production and Info in dev, overridable by env",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-trace-level-" });
+        const resolveLevel = (env: Record<string, string>, devUrl: URL | undefined) =>
+          resolveServerConfig(
+            {
+              ...minimalWebFlags(baseDir),
+              devUrl: Option.fromUndefinedOr(devUrl),
+            },
+            Option.none(),
+          ).pipe(
+            Effect.map((config) => config.traceMinLevel),
+            Effect.provide(
+              Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+            ),
+          );
+
+        expect(yield* resolveLevel({}, undefined)).toBe("Warn");
+        expect(yield* resolveLevel({}, new URL("http://127.0.0.1:4173"))).toBe("Info");
+        expect(yield* resolveLevel({ T3CODE_TRACE_MIN_LEVEL: "Debug" }, undefined)).toBe("Debug");
+        expect(
+          yield* resolveLevel({ T3CODE_TRACE_MIN_LEVEL: "Warn" }, new URL("http://127.0.0.1:4173")),
+        ).toBe("Warn");
+      }),
   );
 
   it.effect(

@@ -106,6 +106,7 @@ describe("resource baseline", () => {
       scenario: "idle-2min",
       durationSeconds: 120,
       roles: [{ role: "main", processes: 1, residentBytes, cpuSeconds }],
+      traceBytesWritten: 512,
     });
     const median = medianOf([run(300, 9), run(100, 1), run(200, 4)]);
     expect(median.roles).toEqual([
@@ -123,6 +124,7 @@ describe("resource baseline", () => {
           scenario: "idle-2min",
           durationSeconds: 120,
           roles: [{ role: "main", processes: 1, residentBytes: 2 * 1024 * 1024, cpuSeconds: 0.5 }],
+          traceBytesWritten: 512,
         },
       ],
       comparison: {
@@ -132,6 +134,7 @@ describe("resource baseline", () => {
     });
     expect(report).toContain("| idle-2min | main | 1 | 2.0 | 0.50 |");
     expect(report).toContain("| comparison:Mirasim.exe | all | 4 | 1.0 | 1.00 |");
+    expect(report).toContain("| idle-2min | 512 |");
   });
 
   it("seeds settings the server accepts, aimed at the checkout's replay agent", () => {
