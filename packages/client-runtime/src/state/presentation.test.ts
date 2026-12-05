@@ -181,7 +181,12 @@ describe("disconnected environment ids", () => {
       connectionId: environmentId as string,
     }),
   });
-  function reachabilityHarness(entries = [remote(FIRST), remote(SECOND)]) {
+  function reachabilityHarness(
+    entries: ReadonlyArray<ReturnType<typeof entry> | ReturnType<typeof remote>> = [
+      remote(FIRST),
+      remote(SECOND),
+    ],
+  ) {
     const catalog = Atom.make<EnvironmentCatalogState>({
       isReady: true,
       entries: new Map(entries.map((item) => [item.target.environmentId, item])),
