@@ -72,6 +72,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  FolderTreeIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -241,9 +242,13 @@ import {
   useSortedProjectGroups,
 } from "./CommandPaletteLookups";
 import {
+  buildMoveThreadProjectItems,
   buildNewThreadInProjectItems,
   buildProjectSearchItems,
 } from "./CommandPaletteProjectItems";
+import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
+import { threadMoveTargets } from "./threadProjectMove.logic";
+import { useMoveThreadToProject } from "../hooks/useMoveThreadToProject";
 import {
   CommandPaletteSubmitButton,
   NewProjectPublishHostPicker,
@@ -287,6 +292,7 @@ import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
 const ADD_PROJECT_ENTRY_GROUP = "add-project";
 const NEW_THREAD_IN_GROUP = "projects";
+const MOVE_THREAD_GROUP = "move-thread-targets";
 
 /** The submenu an open intent starts in; its groups resolve while rendering. */
 function openIntentView(intent: CommandPaletteOpenIntent | null): CommandPaletteView | null {
@@ -512,6 +518,12 @@ function OpenCommandPaletteDialog(props: {
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(referenceThreadRef);
   const activeThreadServerConfig = useServerConfigs().get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
+  );
+  const moveThreadToProject = useMoveThreadToProject();
+  const canMoveThread = useAtomValue(
+    projectEnvironment.moveThread.permissionAtom(
+      activeThread?.environmentId ?? ("" as EnvironmentId),
+    ),
   );
   const activeThreadReferenceCopyTarget =
     referenceThreadRef === null || (pathname === "/pull-requests" && !openPanelPullRequestUrl)
@@ -1523,6 +1535,50 @@ function OpenCommandPaletteDialog(props: {
         }
       },
     });
+  }
+
+  if (activeThread !== null) {
+    const moveTargets = threadMoveTargets({
+      thread: activeThread,
+      projects,
+      scratchWorkspaceRoot: scratchWorkspaceRootFor(activeThread.environmentId),
+      supported: activeThreadServerConfig?.environment.capabilities.threadProjectMoves === true,
+      permitted: canMoveThread === true,
+    });
+    if (moveTargets.length > 0) {
+      const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+      const isRunning = !threadRuntimeCanArchive(activeThread.runtime);
+      actionItems.push({
+        kind: "submenu",
+        value: "action:move-thread",
+        searchTerms: ["move thread", "project", "挪", "移动", "转移"],
+        title: "挪到其他项目…",
+        icon: <FolderTreeIcon className={ITEM_ICON_CLASS} />,
+        addonIcon: <FolderTreeIcon className={ADDON_ICON_CLASS} />,
+        ...(isRunning ? { disabled: true, disabledReason: "运行中，请先停止" } : {}),
+        groups: [
+          {
+            value: MOVE_THREAD_GROUP,
+            label: "项目",
+            items: buildMoveThreadProjectItems({
+              projects: moveTargets.flatMap((target) => {
+                const project = projects.find(
+                  (candidate) =>
+                    candidate.environmentId === activeThread.environmentId &&
+                    candidate.id === target.projectId,
+                );
+                return project ? [{ ...project, displayName: project.title }] : [];
+              }),
+              projectGroupByTargetKey,
+              locationByEnvironmentId: projectEnvironmentLocationById,
+              runProject: async (project) => {
+                await moveThreadToProject(threadRef, project.id, activeThread);
+              },
+            }),
+          },
+        ],
+      });
+    }
   }
 
   if (activeThread !== null) {

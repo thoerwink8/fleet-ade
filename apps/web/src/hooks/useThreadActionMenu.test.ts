@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
   granted: new Set<string>(),
   effects: [] as string[],
   completed: deferred<void>(),
+  moveTargets: [] as ReadonlyArray<{ projectId: string; label: string; detail: undefined }>,
   show: vi.fn<
     (
       items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
@@ -154,6 +155,14 @@ vi.mock("./useThreadActions", () => ({
     ),
 }));
 
+vi.mock("./useMoveThreadToProject", () => ({
+  readThreadMoveTargets: () => state.moveTargets,
+  useMoveThreadToProject: () => async (_ref: unknown, projectId: string) => {
+    recordEffect(`move:${projectId}`);
+    return true;
+  },
+}));
+
 import { useThreadActionMenu } from "./useThreadActionMenu";
 
 const target = {
@@ -173,23 +182,29 @@ beforeEach(() => {
   state.granted = new Set(["primary"]);
   state.effects = [];
   state.completed = deferred<void>();
+  state.moveTargets = [];
   state.show.mockReset().mockResolvedValue(null);
 });
 
 describe("thread menu permissions", () => {
-  it.each(["rename", "regenerate-title", "delete", "pin", "settle", "archive"] as const)(
-    "%s rechecks after the native menu closes",
-    async (action) => {
-      state.granted.add("secondary");
-      const choice = deferred<ThreadActionMenuId | null>();
-      state.show.mockReturnValue(choice.promise);
-      createMenu().openMenu(position);
-      state.granted.delete("secondary");
-      choice.resolve(action);
-      await state.completed.promise;
-      expect(state.effects).toEqual([]);
-    },
-  );
+  it.each([
+    "rename",
+    "regenerate-title",
+    "delete",
+    "pin",
+    "settle",
+    "archive",
+    "move-to-project:p-b",
+  ] as const)("%s rechecks after the native menu closes", async (action) => {
+    state.granted.add("secondary");
+    const choice = deferred<ThreadActionMenuId | null>();
+    state.show.mockReturnValue(choice.promise);
+    createMenu().openMenu(position);
+    state.granted.delete("secondary");
+    choice.resolve(action);
+    await state.completed.promise;
+    expect(state.effects).toEqual([]);
+  });
 
   it("offers find only to a header that can open it, without task permission", async () => {
     createMenu().openMenu(position);
@@ -203,6 +218,23 @@ describe("thread menu permissions", () => {
     expect(items[0]?.disabled).not.toBe(true);
     expect(state.effects).toEqual(["find"]);
     expect(onFind).toHaveBeenCalledExactlyOnceWith(target);
+  });
+
+  it("moves the thread to the project chosen in the move submenu", async () => {
+    state.granted.add("secondary");
+    state.moveTargets = [
+      { projectId: "p-a", label: "A", detail: undefined },
+      { projectId: "p-b", label: "B", detail: undefined },
+    ];
+    state.show.mockResolvedValue("move-to-project:p-b");
+    createMenu().openMenu(position);
+    await state.completed.promise;
+    const move = state.show.mock.calls[0]![0].find((item) => item.id === "move-to-project");
+    expect(move?.children?.map((child) => child.id)).toEqual([
+      "move-to-project:p-a",
+      "move-to-project:p-b",
+    ]);
+    expect(state.effects).toEqual(["move:p-b"]);
   });
 
   it("allows export-markdown without operate permission", async () => {
