@@ -100,3 +100,13 @@ html[data-theme="dark"]
     --fa-touch-border: 0px;
   }
 }
+
+/* The sidebar toggle's pressed state means "sidebar open", not a selected option. v0.4
+   styles/button.css paints every pressed .fa-btn with --fa-selected; v0.3.3 (what main ships)
+   gives the pressed fill as background-image: --fa-hv on a transparent background. This keeps
+   main's pressed look for this one control. Drop once the library exempts icon toggles. */
+[data-sidebar-control]
+  .fa-btn[aria-pressed="true"]:not([disabled], [data-disabled], [aria-disabled="true"]) {
+  background-color: transparent;
+  background-image: var(--fa-hv);
+}
