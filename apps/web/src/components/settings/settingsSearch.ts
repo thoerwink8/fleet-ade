@@ -1,5 +1,5 @@
 import { isElectron, isSecretsFeatureEnabled } from "~/env";
-import { isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
+import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
 import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@t3tools/contracts";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
@@ -49,6 +49,7 @@ export interface SettingsSearchItem {
   readonly scope?: SettingsSearchScope;
   readonly desktopOnly?: boolean;
   readonly windowsOnly?: boolean;
+  readonly notMacOnly?: boolean;
   readonly secretsFeatureOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
@@ -696,6 +697,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     desktopOnly: true,
   },
   {
+    id: "close-window-behavior",
+    title: "关闭窗口时",
+    to: "/settings/general",
+    searchTerms: ["tray close window exit quit background minimize system", "托盘"],
+    desktopOnly: true,
+    notMacOnly: true,
+  },
+  {
     id: "text-generation-model",
     title: "文本生成模型",
     to: "/settings/threads",
@@ -1182,7 +1191,8 @@ export function settingsForThisPlatform(
     (item) =>
       (isElectron || item.desktopOnly !== true) &&
       (!item.secretsFeatureOnly || isSecretsFeatureEnabled) &&
-      (!item.windowsOnly || isWindowsPlatform(platform)),
+      (!item.windowsOnly || isWindowsPlatform(platform)) &&
+      (!item.notMacOnly || !isMacPlatform(platform)),
   );
 }
 
