@@ -7,6 +7,7 @@ import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronGlobalShortcut from "../electron/ElectronGlobalShortcut.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
@@ -25,6 +26,12 @@ export class DesktopSummonShortcut extends Context.Service<
     readonly set: (
       shortcut: KeybindingShortcut | null,
     ) => Effect.Effect<DesktopSummonShortcutResult>;
+    /**
+     * Registers the key saved by the last successful `set`. Runs at start, before any window
+     * exists, so a hidden launch already answers the key. The renderer then syncs from
+     * keybindings.json, which wins.
+     */
+    readonly restore: Effect.Effect<void>;
   }
 >()("@t3tools/desktop/window/DesktopSummonShortcut") {}
 
@@ -32,6 +39,7 @@ const make = Effect.gen(function* () {
   const globalShortcut = yield* ElectronGlobalShortcut.ElectronGlobalShortcut;
   const electronApp = yield* ElectronApp.ElectronApp;
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
+  const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
   const registered = yield* Ref.make<Option.Option<string>>(Option.none());
@@ -55,7 +63,7 @@ const make = Effect.gen(function* () {
   yield* electronApp.on("will-quit", () => runFork(releaseAll));
   yield* Effect.addFinalizer(() => releaseAll);
 
-  const set = Effect.fn("desktop.summonShortcut.set")(function* (
+  const apply = Effect.fn("desktop.summonShortcut.apply")(function* (
     shortcut: KeybindingShortcut | null,
   ): Effect.fn.Return<DesktopSummonShortcutResult> {
     const previous = yield* Ref.get(registered);
@@ -85,9 +93,34 @@ const make = Effect.gen(function* () {
   });
 
   return DesktopSummonShortcut.of({
-    set: Effect.fn("desktop.summonShortcut.serialize")(function* (shortcut) {
-      return yield* gate.withPermits(1)(set(shortcut));
+    set: Effect.fn("desktop.summonShortcut.set")(function* (shortcut) {
+      return yield* gate.withPermits(1)(
+        Effect.gen(function* () {
+          const result = yield* apply(shortcut);
+          // Only a key that registered, or a cleared one, becomes what the next start registers.
+          if (result.ok) {
+            yield* desktopSettings
+              .setSummonShortcut(shortcut)
+              .pipe(
+                Effect.catch((error) =>
+                  logWarning("could not save the summon shortcut", { message: error.message }),
+                ),
+              );
+          }
+          return result;
+        }),
+      );
     }),
+    restore: Effect.fn("desktop.summonShortcut.restore")(function* () {
+      yield* gate.withPermits(1)(
+        Effect.gen(function* () {
+          const { summonShortcut } = yield* desktopSettings.get;
+          if (summonShortcut === null) return;
+          const result = yield* apply(summonShortcut);
+          if (!result.ok) yield* logWarning("saved summon shortcut was not registered", result);
+        }),
+      );
+    })(),
   });
 });
 

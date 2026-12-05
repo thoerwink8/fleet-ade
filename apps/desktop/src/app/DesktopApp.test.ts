@@ -149,6 +149,7 @@ it.effect.each([
           }),
           Effect.provideService(DesktopSummonShortcut.DesktopSummonShortcut, {
             set: () => Effect.succeed({ ok: true }),
+            restore: Effect.void,
           }),
           Effect.provideService(DesktopLinuxUrlHandler.DesktopLinuxUrlHandler, {
             register: Deferred.succeed(registrationStarted, undefined).pipe(

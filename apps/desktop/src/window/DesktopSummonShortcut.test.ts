@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronGlobalShortcut from "../electron/ElectronGlobalShortcut.ts";
 import * as DesktopSummonShortcut from "./DesktopSummonShortcut.ts";
@@ -21,7 +22,12 @@ const KEY_K = key("k");
 const KEY_J_ACCELERATOR = "CommandOrControl+Alt+J";
 const KEY_K_ACCELERATOR = "CommandOrControl+Alt+K";
 
-function setup(options: { readonly heldByOthers?: ReadonlyArray<string> } = {}) {
+function setup(
+  options: {
+    readonly heldByOthers?: ReadonlyArray<string>;
+    readonly saved?: KeybindingShortcut | null;
+  } = {},
+) {
   const calls: string[] = [];
   const held = new Set(options.heldByOthers ?? []);
   const registered = new Map<string, () => void>();
@@ -45,8 +51,12 @@ function setup(options: { readonly heldByOthers?: ReadonlyArray<string> } = {}) 
     }),
   });
   const layer = DesktopSummonShortcut.layer.pipe(
-    Layer.provide(
+    Layer.provideMerge(
       Layer.mergeAll(
+        DesktopAppSettings.layerTest({
+          ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+          summonShortcut: options.saved ?? null,
+        }),
         Layer.succeed(ElectronGlobalShortcut.ElectronGlobalShortcut, globalShortcut),
         Layer.succeed(ElectronApp.ElectronApp, {
           on: (eventName: string, listener: () => void) =>
@@ -170,6 +180,71 @@ describe("DesktopSummonShortcut", () => {
       assert.deepEqual(yield* summon.set(null), { ok: true });
       assert.deepEqual(calls, [`unregister ${KEY_J_ACCELERATOR}`]);
       assert.equal(registered.size, 0);
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  });
+
+  it.effect("registers the saved key at a cold start with no window or renderer", () => {
+    const { calls, registered, layer } = setup({ saved: KEY_J });
+    return Effect.gen(function* () {
+      const summon = yield* DesktopSummonShortcut.DesktopSummonShortcut;
+      assert.deepEqual(calls, [], "nothing registers until restore runs");
+      yield* summon.restore;
+      assert.deepEqual(calls, [`register ${KEY_J_ACCELERATOR}`]);
+      registered.get(KEY_J_ACCELERATOR)?.();
+      yield* Effect.yieldNow;
+      assert.deepEqual(calls.slice(1), ["summon"]);
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  });
+
+  it.effect("registers nothing at a cold start with no saved key", () => {
+    const { calls, layer } = setup();
+    return Effect.gen(function* () {
+      const summon = yield* DesktopSummonShortcut.DesktopSummonShortcut;
+      yield* summon.restore;
+      assert.deepEqual(calls, []);
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  });
+
+  it.effect("lets the renderer sync replace the saved key and saves the new one", () => {
+    const { calls, registered, layer } = setup({ saved: KEY_J });
+    return Effect.gen(function* () {
+      const summon = yield* DesktopSummonShortcut.DesktopSummonShortcut;
+      const settings = yield* DesktopAppSettings.DesktopAppSettings;
+      yield* summon.restore;
+      calls.length = 0;
+      assert.deepEqual(yield* summon.set(KEY_K), { ok: true });
+      assert.deepEqual(calls, [`unregister ${KEY_J_ACCELERATOR}`, `register ${KEY_K_ACCELERATOR}`]);
+      assert.deepEqual([...registered.keys()], [KEY_K_ACCELERATOR]);
+      assert.deepEqual((yield* settings.get).summonShortcut, KEY_K);
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  });
+
+  it.effect("a cleared key is not registered at the next cold start", () => {
+    const first = setup({ saved: KEY_J });
+    return Effect.gen(function* () {
+      const summon = yield* DesktopSummonShortcut.DesktopSummonShortcut;
+      const settings = yield* DesktopAppSettings.DesktopAppSettings;
+      yield* summon.restore;
+      assert.deepEqual(yield* summon.set(null), { ok: true });
+      const saved = (yield* settings.get).summonShortcut;
+      assert.isNull(saved);
+      const second = setup({ saved });
+      yield* Effect.gen(function* () {
+        const next = yield* DesktopSummonShortcut.DesktopSummonShortcut;
+        yield* next.restore;
+        assert.deepEqual(second.calls, []);
+      }).pipe(Effect.scoped, Effect.provide(second.layer));
+    }).pipe(Effect.scoped, Effect.provide(first.layer));
+  });
+
+  it.effect("keeps the saved key when a new key is refused", () => {
+    const { layer } = setup({ saved: KEY_J, heldByOthers: [KEY_K_ACCELERATOR] });
+    return Effect.gen(function* () {
+      const summon = yield* DesktopSummonShortcut.DesktopSummonShortcut;
+      const settings = yield* DesktopAppSettings.DesktopAppSettings;
+      yield* summon.restore;
+      assert.deepEqual(yield* summon.set(KEY_K), { ok: false, reason: "in-use", restored: true });
+      assert.deepEqual((yield* settings.get).summonShortcut, KEY_J);
     }).pipe(Effect.scoped, Effect.provide(layer));
   });
 

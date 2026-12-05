@@ -227,12 +227,41 @@ describe("DesktopSettings", () => {
           mainWindowBounds: { x: 120, y: 80, width: 1280, height: 900 },
           mainWindowMaximized: false,
           serverExposureMode: "network-accessible",
+          summonShortcut: null,
           tailscaleServeEnabled: true,
           tailscaleServePort: 8443,
           wslBackendEnabled: false,
           wslOnly: false,
           wslDistro: null,
         } satisfies DesktopAppSettings.DesktopSettings);
+      }),
+    ),
+  );
+
+  it.effect("keeps the summon shortcut across a restart and drops a damaged one", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        const key = {
+          key: "j",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: true,
+          modKey: true,
+        };
+        assert.isTrue((yield* settings.setSummonShortcut(key)).changed);
+        assert.isFalse((yield* settings.setSummonShortcut({ ...key })).changed);
+        assert.deepEqual((yield* settings.load).summonShortcut, key);
+        yield* settings.setSummonShortcut(null);
+        assert.isNull((yield* settings.load).summonShortcut);
+        yield* fileSystem.writeFileString(
+          environment.desktopSettingsPath,
+          JSON.stringify({ summonShortcut: { key: 3 } }),
+        );
+        assert.isNull((yield* settings.load).summonShortcut);
       }),
     ),
   );
