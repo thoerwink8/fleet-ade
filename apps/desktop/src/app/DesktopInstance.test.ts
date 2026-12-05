@@ -83,8 +83,9 @@ const layerDesktopInstance = (
   );
 };
 
+// Built with the same posix join as the injected `NodePathLayer.layerPosix`; native join gives `\` on Windows.
 const userDataPath = (isDevelopment: boolean) =>
-  NodePath.join(appDataDirectory, isDevelopment ? "t3code-dev" : "t3code-v2");
+  NodePath.posix.join(appDataDirectory, isDevelopment ? "t3code-dev" : "t3code-v2");
 
 describe("DesktopInstance", () => {
   it.each([
