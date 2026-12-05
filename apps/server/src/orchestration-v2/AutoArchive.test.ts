@@ -118,13 +118,18 @@ describe("isAutoArchiveEligible", () => {
     assert.isFalse(eligible({ pinnedAt: LONG_AGO }));
   });
 
-  it("leaves a snoozed thread alone until the snooze ends, then judges it by its activity", () => {
+  it("leaves a snoozed thread alone until the snooze ends", () => {
     assert.isFalse(eligible({ snoozedUntil: ms(NOW_MS + 1) }));
-    assert.isTrue(eligible({ snoozedUntil: ms(NOW_MS) }));
-    assert.isTrue(eligible({ snoozedUntil: ms(NOW_MS - 1) }));
-    assert.isFalse(
-      eligible({ snoozedUntil: ms(NOW_MS - 1), latestUserMessageAt: ms(IDLE_BEFORE_MS + 1) }),
-    );
+    assert.isFalse(eligible({ snoozedUntil: ms(NOW_MS + 1), createdAt: LONG_AGO }));
+  });
+
+  it("counts the end of a snooze as activity, so the thread waits the full period again", () => {
+    // Snooze ended recently: not yet.
+    assert.isFalse(eligible({ snoozedUntil: ms(NOW_MS) }));
+    assert.isFalse(eligible({ snoozedUntil: ms(NOW_MS - 1) }));
+    // Ended exactly at the threshold: still not; one millisecond earlier: archived.
+    assert.isFalse(eligible({ snoozedUntil: ms(IDLE_BEFORE_MS) }));
+    assert.isTrue(eligible({ snoozedUntil: ms(IDLE_BEFORE_MS - 1) }));
   });
 });
 
