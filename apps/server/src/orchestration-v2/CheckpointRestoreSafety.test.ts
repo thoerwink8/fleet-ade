@@ -10,6 +10,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -18,7 +19,10 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
-import { isCheckpointRestoreIsolated } from "./CheckpointRestoreSafety.ts";
+import {
+  checkpointPredatesWorkspaceMove,
+  isCheckpointRestoreIsolated,
+} from "./CheckpointRestoreSafety.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { CheckpointServiceV2 } from "./CheckpointService.ts";
 import { EventSinkV2 } from "./EventSink.ts";
@@ -254,6 +258,23 @@ it.effect.each([
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.each([
+  { movedAfterRun: undefined, appRunOrdinal: 1, predates: false },
+  { movedAfterRun: 0, appRunOrdinal: null, predates: false },
+  { movedAfterRun: 2, appRunOrdinal: null, predates: true },
+  { movedAfterRun: 2, appRunOrdinal: 2, predates: true },
+  { movedAfterRun: 2, appRunOrdinal: 3, predates: false },
+])(
+  "a checkpoint of turn $appRunOrdinal predates a move after turn $movedAfterRun: $predates",
+  ({ movedAfterRun, appRunOrdinal, predates }) => {
+    const thread =
+      movedAfterRun === undefined
+        ? {}
+        : { workspaceMove: { afterRunOrdinal: movedAfterRun, movedAt: DateTime.makeUnsafe(0) } };
+    assert.equal(checkpointPredatesWorkspaceMove(thread, appRunOrdinal), predates);
+  },
+);
+
 it.effect.each([
   {
     name: "ready isolated worktree",
@@ -261,6 +282,25 @@ it.effect.each([
     checkpointStatus: "ready" as const,
     isolatedWorktree: true,
     overlappingThread: false,
+    movedAfterRun: undefined,
+    expected: { canRestoreFiles: true, removedTurnCount: 2 },
+  },
+  {
+    name: "isolated worktree of a thread that moved to another project after that turn",
+    turnCount: 1,
+    checkpointStatus: "ready" as const,
+    isolatedWorktree: true,
+    overlappingThread: false,
+    movedAfterRun: 1,
+    expected: { canRestoreFiles: false, reason: "workspace-moved", removedTurnCount: 2 },
+  },
+  {
+    name: "isolated worktree of a thread that moved before any turn",
+    turnCount: 1,
+    checkpointStatus: "ready" as const,
+    isolatedWorktree: true,
+    overlappingThread: false,
+    movedAfterRun: 0,
     expected: { canRestoreFiles: true, removedTurnCount: 2 },
   },
   {
@@ -269,6 +309,7 @@ it.effect.each([
     checkpointStatus: "missing" as const,
     isolatedWorktree: true,
     overlappingThread: false,
+    movedAfterRun: undefined,
     expected: { canRestoreFiles: false, reason: "checkpoint-missing", removedTurnCount: 3 },
   },
   {
@@ -277,6 +318,7 @@ it.effect.each([
     checkpointStatus: "ready" as const,
     isolatedWorktree: false,
     overlappingThread: false,
+    movedAfterRun: undefined,
     expected: {
       canRestoreFiles: false,
       reason: "shared-workspace",
@@ -290,6 +332,7 @@ it.effect.each([
     checkpointStatus: "ready" as const,
     isolatedWorktree: true,
     overlappingThread: true,
+    movedAfterRun: undefined,
     expected: {
       canRestoreFiles: false,
       reason: "shared-workspace",
@@ -299,7 +342,7 @@ it.effect.each([
   },
 ] as const)(
   "checkRestoreSafety evaluates $name",
-  ({ turnCount, checkpointStatus, isolatedWorktree, overlappingThread, expected }) =>
+  ({ turnCount, checkpointStatus, isolatedWorktree, overlappingThread, movedAfterRun, expected }) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -333,6 +376,14 @@ it.effect.each([
                   id: threadId,
                   projectId,
                   worktreePath,
+                  ...(movedAfterRun === undefined
+                    ? {}
+                    : {
+                        workspaceMove: {
+                          afterRunOrdinal: movedAfterRun,
+                          movedAt: DateTime.makeUnsafe(0),
+                        },
+                      }),
                 } as never),
               getCheckpointContext: () =>
                 Effect.succeed({

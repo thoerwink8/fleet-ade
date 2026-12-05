@@ -66,6 +66,11 @@ const ROLLBACK_FAILURE_PRESENTATIONS: Readonly<
       "无法还原文件：这个目录现在和别的会话或侧聊共用。请重新点回退，选择「只回退会话」保留当前文件改动。",
     action: "retry",
   },
+  "workspace-moved": {
+    message:
+      "无法还原文件：这个会话已移到另一个项目，这一轮的文件改动留在原来的项目里。请重新点回退，选择「只回退会话」。",
+    action: "retry",
+  },
   "checkpoint-unavailable": {
     message:
       "无法还原文件：这一轮的文件快照不可用。请重新点回退，选择「只回退会话」保留当前文件改动。",
@@ -170,9 +175,11 @@ export function describeRevertConfirm(input: {
         restoreUnavailableReason:
           input.availability.reason === "checkpoint-missing"
             ? "这一轮的文件快照没有存下来，所以不会还原文件。"
-            : input.availability.inProjectDirectory === true
-              ? "这个会话直接在项目目录里工作，文件和别的会话共用，所以不会还原文件。"
-              : "这个工作树正和别的会话或侧聊共用，所以不会还原文件。",
+            : input.availability.reason === "workspace-moved"
+              ? "这个会话之后移到了另一个项目，这一轮的文件改动留在原来的项目里，所以不会还原文件。"
+              : input.availability.inProjectDirectory === true
+                ? "这个会话直接在项目目录里工作，文件和别的会话共用，所以不会还原文件。"
+                : "这个工作树正和别的会话或侧聊共用，所以不会还原文件。",
         cancelActionLabel: "取消",
         showRestoreFilesAction: false,
         restoreFilesActionLabel: null,
