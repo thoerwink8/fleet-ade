@@ -72,7 +72,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
-  FolderTreeIcon,
+  FolderInputIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -1553,8 +1553,8 @@ function OpenCommandPaletteDialog(props: {
         value: "action:move-thread",
         searchTerms: ["move thread", "project", "挪", "移动", "转移"],
         title: "挪到其他项目…",
-        icon: <FolderTreeIcon className={ITEM_ICON_CLASS} />,
-        addonIcon: <FolderTreeIcon className={ADDON_ICON_CLASS} />,
+        icon: <FolderInputIcon className={ITEM_ICON_CLASS} />,
+        addonIcon: <FolderInputIcon className={ADDON_ICON_CLASS} />,
         ...(isRunning ? { disabled: true, disabledReason: "运行中，请先停止" } : {}),
         groups: [
           {

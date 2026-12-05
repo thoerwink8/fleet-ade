@@ -141,44 +141,42 @@ describe("threadMoveUnbindsWorktree", () => {
   });
 });
 
-// The refusal texts are the server's own: ThreadProjectMove.ts and Orchestrator.ts refuseProjectMove.
 describe("describeThreadMoveFailure", () => {
-  const failure = (message: string) => ({ _tag: "OrchestrationDispatchCommandError", message });
+  const failure = (code: string, extra: { threadTitle?: string; partial?: boolean } = {}) => ({
+    _tag: "ThreadMoveProjectError",
+    code,
+    message: "server wording may change",
+    ...extra,
+  });
 
   it.each([
-    ["「修复登录」仍在工作。请先结束或停止它。", "子会话「修复登录」还在运行"],
-    ["会话仍在工作，或还在保存检查点。请等它结束或先停止它。", "会话还在运行，或还在保存文件快照"],
-    ["会话正在回退。请等回退结束再移动。", "会话正在回退"],
-    ["目标项目的目录不存在：/work/gone", "目标项目的目录在这台电脑上找不到"],
-    ["已归档的会话不能移到其他项目。", "已归档或已删除的会话不能挪到其他项目"],
-    ["会话不可用，已归档或已删除的会话不能移动。", "已归档或已删除的会话不能挪到其他项目"],
-    ["目标项目不可用。", "目标项目已归档或已删除"],
-    ["这个会话正在执行派发的任务，任务结束前不能移动。", "正在执行派发的任务"],
-    ["会话的项目或工作树在此期间变了。请重试。", "刚刚变了"],
-    ["子代理和侧聊会话跟着主会话走，不能单独移动。", "不能单独挪"],
-    ["会话已经在这个项目里。", "已经在这个项目里"],
-  ])("explains %s", (message, expected) => {
-    const notice = describeThreadMoveFailure(failure(message));
+    ["running", "会话还在运行"],
+    ["awaiting-checkpoint", "还在保存文件快照"],
+    ["rollback-in-progress", "会话正在回退"],
+    ["target-missing", "目标项目的目录在这台电脑上找不到"],
+    ["thread-unavailable", "已归档或已删除的会话不能挪到其他项目"],
+    ["target-unavailable", "目标项目已归档或已删除"],
+    ["lease-active", "正在执行派发的任务"],
+    ["expected-mismatch", "刚刚变了"],
+    ["subagent-thread", "不能单独挪"],
+    ["already-there", "已经在这个项目里"],
+  ])("explains %s independently of server wording", (code, expected) => {
+    const notice = describeThreadMoveFailure(failure(code));
     expect(notice.description).toContain(expected);
     expect(notice).toMatchObject({ title: "无法挪动会话", partial: false });
-    expect(notice.description).not.toContain("移动");
-    expect(notice.description).not.toContain("/work/gone");
+    expect(notice.description).not.toContain("server wording");
   });
 
   it("keeps a partly finished move retryable and says what was left", () => {
     const child = describeThreadMoveFailure(
-      failure(
-        "会话已移动，但「修复登录」没能一起移动：「修复登录」仍在工作。请先结束或停止它。请重试同一个移动。",
-      ),
+      failure("running", { threadTitle: "修复登录", partial: true }),
     );
     expect(child).toMatchObject({ title: "会话没有挪完", partial: true });
     expect(child.description).toContain("子会话「修复登录」没一起挪");
     expect(child.description).toContain("还在运行");
     expect(child.description).toContain("再选一次同一个项目");
 
-    const tasks = describeThreadMoveFailure(
-      failure("会话已移动，但它的定时任务没能一起移动。请重试同一个移动。"),
-    );
+    const tasks = describeThreadMoveFailure(failure("scheduled-tasks", { partial: true }));
     expect(tasks).toMatchObject({ title: "会话没有挪完", partial: true });
     expect(tasks.description).toContain("它的定时任务没一起挪");
   });
@@ -193,7 +191,7 @@ describe("describeThreadMoveFailure", () => {
     expect(describeThreadMoveFailure(new Error("Socket is not connected")).description).toContain(
       "连接断了",
     );
-    const unknown = describeThreadMoveFailure(failure("SQLITE_BUSY: database is locked"));
+    const unknown = describeThreadMoveFailure(failure("unknown-code"));
     expect(unknown.description).toBe("会话没有挪动。请重试。");
     expect(unknown.partial).toBe(false);
   });

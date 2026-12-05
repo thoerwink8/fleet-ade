@@ -285,7 +285,7 @@ export function buildThreadActionMenuItems(
           {
             id: "move-to-project" as const,
             label: "挪到其他项目",
-            icon: "folder-tree",
+            icon: "folder-input",
             disabled: state.isRunning,
             ...(state.isRunning
               ? { detail: "运行中，请先停止" }

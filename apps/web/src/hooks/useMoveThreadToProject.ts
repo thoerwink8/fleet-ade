@@ -62,7 +62,10 @@ export function useMoveThreadToProject() {
     const thread = knownThread ?? readThreadShell(threadRef);
     const target = readProject({ environmentId: threadRef.environmentId, projectId });
     if (thread === null || target === null) {
-      const notice = describeThreadMoveFailure("目标项目不可用。");
+      const notice = describeThreadMoveFailure({
+        _tag: "ThreadMoveProjectError",
+        code: "target-unavailable",
+      });
       showFailure(notice.title, notice.description);
       return false;
     }

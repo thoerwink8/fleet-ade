@@ -21,6 +21,7 @@ import {
   ProjectWriteFileError,
   ProjectWriteFileInput,
   ProjectWriteFileResult,
+  ThreadMoveProjectError,
 } from "./project.ts";
 
 const decodeProjectCreatePayload = Schema.decodeUnknownSync(ProjectCreatePayload);
@@ -28,6 +29,31 @@ const decodeProjectUpdatePayload = Schema.decodeUnknownSync(ProjectUpdatePayload
 const decodeProjectMutation = Schema.decodeUnknownSync(ProjectMutation);
 
 describe("project RPC errors", () => {
+  it("round-trips typed thread move refusals over JSON", () => {
+    const codec = Schema.toCodecJson(ThreadMoveProjectError);
+    const original = new ThreadMoveProjectError({
+      code: "running",
+      message: "会话仍在工作。",
+      threadTitle: "Child",
+      partial: true,
+    });
+    const decoded = Schema.decodeUnknownSync(codec)(Schema.encodeSync(codec)(original));
+    expect(decoded).toMatchObject({
+      _tag: "ThreadMoveProjectError",
+      code: "running",
+      message: "会话仍在工作。",
+      threadTitle: "Child",
+      partial: true,
+    });
+    expect(() =>
+      Schema.decodeUnknownSync(codec)({
+        _tag: "ThreadMoveProjectError",
+        code: "not-a-code",
+        message: "failed",
+      }),
+    ).toThrow();
+  });
+
   it("keeps whitespace in file paths across the wire", () => {
     const roundTrip = <S extends Schema.Codec<unknown, unknown>>(schema: S, value: S["Type"]) =>
       Schema.decodeUnknownSync(schema)(Schema.encodeSync(schema)(value));

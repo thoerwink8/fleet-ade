@@ -3,6 +3,7 @@ import {
   type OrchestrationV2ThreadShell,
   type Project,
   type ThreadId,
+  ThreadMoveProjectFailureCode,
   type ThreadMoveProjectInput,
   type ThreadMoveProjectResult,
 } from "@t3tools/contracts";
@@ -29,6 +30,9 @@ export class ThreadProjectMoveError extends Schema.TaggedError<ThreadProjectMove
   "ThreadProjectMoveError",
   {
     reason: Schema.String,
+    code: Schema.optional(ThreadMoveProjectFailureCode),
+    threadTitle: Schema.optional(Schema.String),
+    partial: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -64,15 +68,23 @@ const make = Effect.gen(function* () {
   const randomId = random.uuidV4();
 
   const fail = (reason: string) => (cause: unknown) =>
-    new ThreadProjectMoveError({ reason, cause });
+    new ThreadProjectMoveError({ reason, code: "failed", cause });
+  const refuse = (code: ThreadMoveProjectFailureCode, reason: string, threadTitle?: string) =>
+    new ThreadProjectMoveError({
+      reason,
+      code,
+      ...(threadTitle === undefined ? {} : { threadTitle }),
+    });
 
-  // The orchestrator's refusals are written for users; wrapped lower-level failures are not.
-  const moveFailure = (fallback: string) => (cause: unknown) =>
+  // The orchestrator's refusals carry a code; anything lower-level is a plain failure.
+  const moveFailure = (fallback: string, threadTitle: string) => (cause: unknown) =>
     new ThreadProjectMoveError({
       reason:
         isDispatchError(cause) && typeof cause.cause === "string"
           ? (userFacingDispatchErrorMessage(cause.cause) ?? fallback)
           : fallback,
+      code: isDispatchError(cause) ? (cause.moveFailure ?? "failed") : "failed",
+      threadTitle,
       cause,
     });
 
@@ -132,17 +144,25 @@ const make = Effect.gen(function* () {
     return from !== null && to !== null && from.canonicalKey === to.canonicalKey;
   });
 
+  /** Whether the destination is the repository `member`'s project already belongs to. */
+  const staysInRepository = Effect.fn("ThreadProjectMove.staysInRepository")(function* (
+    member: OrchestrationV2ThreadShell,
+    target: Project,
+  ) {
+    if (member.projectId === target.id) return true;
+    const source = yield* projects
+      .getById(member.projectId)
+      .pipe(Effect.mapError(fail("无法读取会话所属的项目。")));
+    return yield* sameRepository(Option.getOrUndefined(source), target);
+  });
+
   /** Whether a worktree of `member` is still a worktree of the destination's repository. */
   const keepsWorktree = Effect.fn("ThreadProjectMove.keepsWorktree")(function* (
     member: OrchestrationV2ThreadShell,
     target: Project,
   ) {
     if (member.worktreePath === null) return false;
-    if (member.projectId === target.id) return true;
-    const source = yield* projects
-      .getById(member.projectId)
-      .pipe(Effect.mapError(fail("无法读取会话所属的项目。")));
-    return yield* sameRepository(Option.getOrUndefined(source), target);
+    return yield* staysInRepository(member, target);
   });
 
   const move: ThreadProjectMove["Service"]["move"] = Effect.fn("ThreadProjectMove.move")(
@@ -152,29 +172,23 @@ const make = Effect.gen(function* () {
         .getThreadShell(input.threadId)
         .pipe(Effect.mapError(fail("无法读取会话。")));
       if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null) {
-        return yield* new ThreadProjectMoveError({
-          reason: "会话不可用，已归档或已删除的会话不能移动。",
-        });
+        return yield* refuse("thread-unavailable", "会话不可用，已归档或已删除的会话不能移动。");
       }
       if (thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true) {
-        return yield* new ThreadProjectMoveError({
-          reason: "子代理和侧聊会话跟着主会话走，不能单独移动。",
-        });
+        return yield* refuse("subagent-thread", "子代理和侧聊会话跟着主会话走，不能单独移动。");
       }
       const target = Option.getOrUndefined(
         yield* projects.getById(input.projectId).pipe(Effect.mapError(fail("无法读取目标项目。"))),
       );
       if (target === undefined || target.archivedAt != null) {
-        return yield* new ThreadProjectMoveError({ reason: "目标项目不可用。" });
+        return yield* refuse("target-unavailable", "目标项目不可用。");
       }
       const isDirectory = yield* fileSystem.stat(target.workspaceRoot).pipe(
         Effect.map((stat) => stat.type === "Directory"),
         Effect.orElseSucceed(() => false),
       );
       if (!isDirectory) {
-        return yield* new ThreadProjectMoveError({
-          reason: `目标项目的目录不存在：${target.workspaceRoot}`,
-        });
+        return yield* refuse("target-missing", `目标项目的目录不存在：${target.workspaceRoot}`);
       }
 
       const attached = yield* attachedThreads(thread);
@@ -184,18 +198,23 @@ const make = Effect.gen(function* () {
         (yield* fleet.subtaskLeases()).flatMap((lease) => (lease.lost ? [] : [lease.threadId])),
       );
       if (family.some((member) => leased.has(member.id))) {
-        return yield* new ThreadProjectMoveError({
-          reason: "这个会话正在执行派发的任务，任务结束前不能移动。",
-        });
+        const leasedMember = family.find((member) => leased.has(member.id));
+        return yield* refuse(
+          "lease-active",
+          "这个会话正在执行派发的任务，任务结束前不能移动。",
+          leasedMember?.title,
+        );
       }
       for (const member of family) {
         const records = yield* threads
           .getThreadRecords(member.id, ["runs", "runtimeRequests"], { turnItemTypes: [] })
           .pipe(Effect.mapError(fail(`无法读取「${member.title}」。`)));
         if (threadHasUnfinishedWork(records)) {
-          return yield* new ThreadProjectMoveError({
-            reason: `「${member.title}」仍在工作。请先结束或停止它。`,
-          });
+          return yield* refuse(
+            "running",
+            `「${member.title}」仍在工作。请先结束或停止它。`,
+            member.title,
+          );
         }
       }
 
@@ -210,13 +229,16 @@ const make = Effect.gen(function* () {
             threadId: member.id,
             projectId: target.id,
             worktreePath: (yield* keepsWorktree(member, target)) ? member.worktreePath : null,
+            keepsBranch: yield* staysInRepository(member, target),
             expectedProjectId: expected.expectedProjectId ?? member.projectId,
             expectedWorktreePath:
               expected.expectedWorktreePath === undefined
                 ? member.worktreePath
                 : expected.expectedWorktreePath,
           })
-          .pipe(Effect.mapError(moveFailure(`无法移动「${member.title}」。请重试。`)));
+          .pipe(
+            Effect.mapError(moveFailure(`无法移动「${member.title}」。请重试。`, member.title)),
+          );
       });
 
       // The thread first: everything that can refuse the move refuses it before any thread moves.
@@ -234,6 +256,9 @@ const make = Effect.gen(function* () {
                 (error) =>
                   new ThreadProjectMoveError({
                     reason: `会话已移动，但「${member.title}」没能一起移动：${error.reason}请重试同一个移动。`,
+                    code: error.code ?? "failed",
+                    threadTitle: member.title,
+                    partial: true,
                     cause: error,
                   }),
               ),
@@ -242,7 +267,15 @@ const make = Effect.gen(function* () {
           yield* scheduledTasks
             .moveThreadTasks({ threadIds: family.map((member) => member.id), projectId: target.id })
             .pipe(
-              Effect.mapError(fail("会话已移动，但它的定时任务没能一起移动。请重试同一个移动。")),
+              Effect.mapError(
+                (cause) =>
+                  new ThreadProjectMoveError({
+                    reason: "会话已移动，但它的定时任务没能一起移动。请重试同一个移动。",
+                    code: "scheduled-tasks",
+                    partial: true,
+                    cause,
+                  }),
+              ),
             );
         }),
       );

@@ -1,4 +1,8 @@
-import { isListedThreadLineage, type ProjectId } from "@t3tools/contracts";
+import {
+  isListedThreadLineage,
+  type ProjectId,
+  type ThreadMoveProjectFailureCode,
+} from "@t3tools/contracts";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -90,45 +94,20 @@ export interface ThreadMoveFailureNotice {
 
 const RETRY = "再选一次同一个项目，就会接着挪。";
 
-// Reasons come from the server's own refusals (ThreadProjectMove.ts, Orchestrator.ts refuseProjectMove).
-const REFUSALS: ReadonlyArray<{
-  readonly match: RegExp;
-  readonly describe: (message: string) => string;
-}> = [
-  {
-    match: /仍在工作|还在保存检查点/,
-    describe: (message) => {
-      const name = /「(.+?)」仍在工作/.exec(message)?.[1];
-      return `${name === undefined ? "会话" : `子会话「${name}」`}还在运行，或还在保存文件快照。等它结束，或先停止它，再挪。`;
-    },
-  },
-  { match: /正在回退/, describe: () => "会话正在回退。等回退结束再挪。" },
-  {
-    match: /目标项目的目录不存在/,
-    describe: () => "目标项目的目录在这台电脑上找不到，没法挪过去。先恢复目录，或换一个项目。",
-  },
-  {
-    match: /派发的任务/,
-    describe: () => "这个会话正在执行派发的任务，任务结束前不能挪。",
-  },
-  {
-    match: /子代理和侧聊会话跟着主会话走/,
-    describe: () => "子代理和侧聊会话跟着主会话走，不能单独挪。",
-  },
-  {
-    match: /在此期间变了/,
-    describe: () => "会话的项目或工作树刚刚变了。重新打开菜单再试。",
-  },
-  { match: /已经在这个项目里/, describe: () => "会话已经在这个项目里。" },
-  {
-    match: /已归档的会话|已归档或已删除/,
-    describe: () => "已归档或已删除的会话不能挪到其他项目。先取消归档。",
-  },
-  {
-    match: /目标项目不可用/,
-    describe: () => "目标项目已归档或已删除。换一个项目再试。",
-  },
-];
+const REFUSALS: Record<ThreadMoveProjectFailureCode, string> = {
+  running: "会话还在运行，或还在保存文件快照。等它结束，或先停止它，再挪。",
+  "awaiting-checkpoint": "会话还在保存文件快照。等它结束再挪。",
+  "rollback-in-progress": "会话正在回退。等回退结束再挪。",
+  "target-missing": "目标项目的目录在这台电脑上找不到，没法挪过去。先恢复目录，或换一个项目。",
+  "lease-active": "这个会话正在执行派发的任务，任务结束前不能挪。",
+  "subagent-thread": "子代理和侧聊会话跟着主会话走，不能单独挪。",
+  "expected-mismatch": "会话的项目或工作树刚刚变了。重新打开菜单再试。",
+  "already-there": "会话已经在这个项目里。",
+  "thread-unavailable": "已归档或已删除的会话不能挪到其他项目。先取消归档。",
+  "target-unavailable": "目标项目已归档或已删除。换一个项目再试。",
+  "scheduled-tasks": "",
+  failed: "会话没有挪动。请重试。",
+};
 
 function messageOf(error: unknown): string {
   if (typeof error === "string") return error;
@@ -157,24 +136,40 @@ export function describeThreadMoveFailure(error: unknown): ThreadMoveFailureNoti
       partial: false,
     };
   }
-  const partialChild = /没能一起移动：([\s\S]*)$/.exec(message);
-  if (/定时任务没能一起移动/.test(message) || partialChild !== null) {
-    const child = /「(.+?)」没能一起移动/.exec(message)?.[1];
-    const reason = partialChild === null ? undefined : describeKnownRefusal(partialChild[1] ?? "");
-    const what = child === undefined ? "它的定时任务" : `子会话「${child}」`;
+  if (
+    tag === "ThreadMoveProjectError" &&
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error
+  ) {
+    const code = error.code;
+    const reason =
+      typeof code === "string" && Object.hasOwn(REFUSALS, code)
+        ? REFUSALS[code as ThreadMoveProjectFailureCode]
+        : undefined;
+    const partial = "partial" in error && error.partial === true;
+    const child =
+      "threadTitle" in error && typeof error.threadTitle === "string"
+        ? error.threadTitle
+        : undefined;
+    if (partial) {
+      const what =
+        code === "scheduled-tasks"
+          ? "它的定时任务"
+          : child === undefined
+            ? "子会话"
+            : `子会话「${child}」`;
+      return {
+        title: "会话没有挪完",
+        description: `会话已经挪过去了，但${what}没一起挪。${reason && code !== "failed" ? reason : ""}${RETRY}`,
+        partial: true,
+      };
+    }
     return {
-      title: "会话没有挪完",
-      description: `会话已经挪过去了，但${what}没一起挪。${reason === undefined ? "" : `${reason}`}${RETRY}`,
-      partial: true,
+      title: "无法挪动会话",
+      description: reason || "会话没有挪动。请重试。",
+      partial: false,
     };
   }
-  return {
-    title: "无法挪动会话",
-    description: describeKnownRefusal(message) ?? "会话没有挪动。请重试。",
-    partial: false,
-  };
-}
-
-function describeKnownRefusal(message: string): string | undefined {
-  return REFUSALS.find((refusal) => refusal.match.test(message))?.describe(message);
+  return { title: "无法挪动会话", description: "会话没有挪动。请重试。", partial: false };
 }
