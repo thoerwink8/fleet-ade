@@ -1,5 +1,6 @@
 import {
   DesktopServerExposureModeSchema,
+  KeybindingShortcut,
   type DesktopServerExposureMode,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -30,6 +31,8 @@ export interface DesktopSettings {
   readonly mainWindowBounds: DesktopWindowBounds | null;
   readonly mainWindowMaximized: boolean;
   readonly serverExposureMode: DesktopServerExposureMode;
+  // The last system-wide key that registered, so a start with no window can register it.
+  readonly summonShortcut: KeybindingShortcut | null;
   readonly tailscaleServeEnabled: boolean;
   readonly tailscaleServePort: number;
   readonly wslBackendEnabled: boolean;
@@ -69,6 +72,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   mainWindowBounds: null,
   mainWindowMaximized: false,
   serverExposureMode: "local-only",
+  summonShortcut: null,
   tailscaleServeEnabled: false,
   tailscaleServePort: DEFAULT_TAILSCALE_SERVE_PORT,
   wslBackendEnabled: false,
@@ -89,6 +93,7 @@ const DesktopSettingsDocument = Schema.Struct({
   mainWindowBounds: Schema.optionalKey(Schema.NullOr(DesktopWindowBoundsDocument)),
   mainWindowMaximized: Schema.optionalKey(Schema.Boolean),
   serverExposureMode: Schema.optionalKey(DesktopServerExposureModeSchema),
+  summonShortcut: Schema.optionalKey(Schema.Unknown),
   tailscaleServeEnabled: Schema.optionalKey(Schema.Boolean),
   tailscaleServePort: Schema.optionalKey(Schema.Number),
   // Retired with the desktop auto-updater. Old files still decode; the keys are not kept.
@@ -106,6 +111,7 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 const DesktopSettingsJson = fromLenientJson(DesktopSettingsDocument);
 const decodeDesktopSettingsJson = Schema.decodeEffect(DesktopSettingsJson);
 const encodeDesktopSettingsJson = Schema.encodeEffect(DesktopSettingsJson);
+const decodeSummonShortcut = Schema.decodeUnknownOption(KeybindingShortcut);
 const decodeDesktopWindowBounds = Schema.decodeUnknownOption(DesktopWindowBoundsSchema);
 const desktopWindowBoundsEquivalence = Schema.toEquivalence(DesktopWindowBoundsSchema);
 
@@ -146,6 +152,9 @@ export class DesktopAppSettings extends Context.Service<
     readonly setMainWindowBounds: (
       bounds: DesktopWindowBounds,
       isMaximized: boolean,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setSummonShortcut: (
+      shortcut: KeybindingShortcut | null,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setServerExposureMode: (
       mode: DesktopServerExposureMode,
@@ -202,6 +211,7 @@ function normalizeDesktopSettingsDocument(parsed: DesktopSettingsDocument): Desk
     mainWindowMaximized: mainWindowBounds !== null && parsed.mainWindowMaximized === true,
     serverExposureMode:
       parsed.serverExposureMode === "network-accessible" ? "network-accessible" : "local-only",
+    summonShortcut: Option.getOrNull(decodeSummonShortcut(parsed.summonShortcut)),
     tailscaleServeEnabled: parsed.tailscaleServeEnabled === true,
     tailscaleServePort: normalizeTailscaleServePort(parsed.tailscaleServePort),
     wslBackendEnabled,
@@ -231,6 +241,9 @@ function toDesktopSettingsDocument(
   }
   if (settings.serverExposureMode !== defaults.serverExposureMode) {
     document.serverExposureMode = settings.serverExposureMode;
+  }
+  if (settings.summonShortcut !== null) {
+    document.summonShortcut = settings.summonShortcut;
   }
   if (settings.tailscaleServeEnabled !== defaults.tailscaleServeEnabled) {
     document.tailscaleServeEnabled = settings.tailscaleServeEnabled;
@@ -277,6 +290,19 @@ function setMainWindowBounds(
         mainWindowBounds: bounds,
         mainWindowMaximized: isMaximized,
       };
+}
+
+const summonShortcutEquivalence = Schema.toEquivalence(KeybindingShortcut);
+
+function setSummonShortcut(
+  settings: DesktopSettings,
+  shortcut: KeybindingShortcut | null,
+): DesktopSettings {
+  const unchanged =
+    shortcut === null || settings.summonShortcut === null
+      ? shortcut === settings.summonShortcut
+      : summonShortcutEquivalence(settings.summonShortcut, shortcut);
+  return unchanged ? settings : { ...settings, summonShortcut: shortcut };
 }
 
 function setTailscaleServe(
@@ -496,6 +522,9 @@ export const make = Effect.gen(function* () {
 
       return yield* persist((settings) => setServerExposureMode(settings, mode));
     }),
+    setSummonShortcut: Effect.fn("desktop.settings.setSummonShortcut")(function* (shortcut) {
+      return yield* persist((settings) => setSummonShortcut(settings, shortcut));
+    }),
     setTailscaleServe: Effect.fn("desktop.settings.setTailscaleServe")(function* (input) {
       yield* Effect.annotateCurrentSpan(input);
 
@@ -564,6 +593,9 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
             return update((settings) => setServerExposureMode(settings, mode));
           },
         ),
+        setSummonShortcut: Effect.fn("DesktopAppSettings.setSummonShortcut")(function (shortcut) {
+          return update((settings) => setSummonShortcut(settings, shortcut));
+        }),
         setTailscaleServe: Effect.fn("DesktopAppSettings.setTailscaleServe")(function (input) {
           return update((settings) => setTailscaleServe(settings, input));
         }),

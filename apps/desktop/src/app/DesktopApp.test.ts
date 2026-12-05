@@ -43,6 +43,7 @@ import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
 import * as DesktopOpenAtLogin from "./DesktopOpenAtLogin.ts";
+import * as DesktopSummonShortcut from "../window/DesktopSummonShortcut.ts";
 import * as DesktopTray from "../window/DesktopTray.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
@@ -145,6 +146,10 @@ it.effect.each([
             state: Effect.succeed({ enabled: false, unavailable: null }),
             setEnabled: () => Effect.succeed({ enabled: false, unavailable: null }),
             applyLaunchMode: Effect.void,
+          }),
+          Effect.provideService(DesktopSummonShortcut.DesktopSummonShortcut, {
+            set: () => Effect.succeed({ ok: true }),
+            restore: Effect.void,
           }),
           Effect.provideService(DesktopLinuxUrlHandler.DesktopLinuxUrlHandler, {
             register: Deferred.succeed(registrationStarted, undefined).pipe(

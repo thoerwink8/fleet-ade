@@ -18,6 +18,7 @@ import * as DesktopInstance from "./DesktopInstance.ts";
 import * as DesktopCliCommand from "./DesktopCliCommand.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
 import * as DesktopOpenAtLogin from "./DesktopOpenAtLogin.ts";
+import * as DesktopSummonShortcut from "../window/DesktopSummonShortcut.ts";
 import * as DesktopTray from "../window/DesktopTray.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopBackendManager from "../backend/DesktopBackendManager.ts";
@@ -301,6 +302,7 @@ const startup = Effect.gen(function* () {
   const applicationMenu = yield* DesktopApplicationMenu.DesktopApplicationMenu;
   const tray = yield* DesktopTray.DesktopTray;
   const openAtLogin = yield* DesktopOpenAtLogin.DesktopOpenAtLogin;
+  const summonShortcut = yield* DesktopSummonShortcut.DesktopSummonShortcut;
   const electronApp = yield* ElectronApp.ElectronApp;
   const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
   const linuxUrlHandler = yield* DesktopLinuxUrlHandler.DesktopLinuxUrlHandler;
@@ -369,6 +371,9 @@ const startup = Effect.gen(function* () {
   yield* tray.install;
   // After the tray, which decides whether a launch by the login item can open without a window.
   yield* openAtLogin.applyLaunchMode;
+  // A start with no window (hidden login launch, tray) still answers the key; the renderer
+  // re-syncs it from keybindings.json once it loads.
+  yield* summonShortcut.restore;
   yield* DesktopStartupRecovery.listen;
   // Portal identity is prepared pre-ready; MIME helpers must not gate the backend or window.
   yield* linuxUrlHandler.register.pipe(Effect.forkScoped);

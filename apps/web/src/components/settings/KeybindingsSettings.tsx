@@ -11,6 +11,7 @@ import {
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
+import { useAtomValue } from "@effect/atom-react";
 import { useLocation } from "@tanstack/react-router";
 import {
   type KeyboardEvent,
@@ -35,6 +36,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 
+import { summonShortcutStatusAtom } from "../../desktopSummonShortcut";
+import { isDesktopOnlyCommand, SUMMON_COMMAND } from "../../desktopSummonShortcut.logic";
 import { isElectron } from "../../env";
 import { useOpenInPreferredEditor } from "../../editorPreferences";
 import { formatShortcutLabel } from "../../keybindings";
@@ -1010,15 +1013,26 @@ function KeybindingHoverRowMenu(props: {
   );
 }
 
+// Says what a system-wide key does, and why it is not registered when the desktop shell refused it.
+function SummonRowDescription({ row }: { row: KeybindingRow }) {
+  const status = useAtomValue(summonShortcutStatusAtom);
+  if (status.kind === "failed" && status.key === JSON.stringify(row.binding.shortcut)) {
+    return <span className="text-warning-foreground">{status.message}</span>;
+  }
+  return "全局快捷键，在其他应用中也能把窗口叫到前台。";
+}
+
 function KeybindingSettingsRow(props: KeybindingRowProps) {
   const { row, isSaving, anchorId, allRows, variables, onSave, onReset, onRemove } = props;
   const editor = useKeybindingRowEditor({ row, allRows, onSave });
+  const isSummon = row.command === SUMMON_COMMAND;
 
   return (
     <SettingsRow
       id={anchorId}
       className="group/row rounded-none"
       title={<KeybindingRowTitle row={row} />}
+      description={isSummon ? <SummonRowDescription row={row} /> : undefined}
       control={
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           <KeybindingConflictWarning labels={editor.conflictLabels} />
@@ -1037,7 +1051,7 @@ function KeybindingSettingsRow(props: KeybindingRowProps) {
         </div>
       }
     >
-      <KeybindingRowWhen row={row} editor={editor} variables={variables} />
+      {isSummon ? null : <KeybindingRowWhen row={row} editor={editor} variables={variables} />}
     </SettingsRow>
   );
 }
@@ -1313,8 +1327,11 @@ function useKeybindingCatalog() {
   const serverKeybindings = useSettingsScope().environment?.serverConfig?.keybindings;
   const merged = mergeWithDefaultKeybindings(serverKeybindings ?? []);
   return {
-    commandOptions: buildKeybindingCommandOptions(merged),
-    allRows: buildKeybindingRows(merged),
+    commandOptions: buildKeybindingCommandOptions(merged, { desktop: isElectron }),
+    // A system-wide key means nothing in a browser, so its rows stay out of the web page.
+    allRows: buildKeybindingRows(merged).filter(
+      (row) => isElectron || !isDesktopOnlyCommand(row.command),
+    ),
   };
 }
 

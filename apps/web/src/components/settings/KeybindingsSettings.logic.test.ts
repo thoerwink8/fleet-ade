@@ -8,6 +8,7 @@ import {
 import { resolveShortcutCommand } from "../../keybindings";
 
 import {
+  buildKeybindingCommandOptions,
   buildKeybindingRows,
   buildWhenVariableOptions,
   commandLabel,
@@ -22,6 +23,17 @@ import {
 } from "./KeybindingsSettings.logic";
 
 describe("KeybindingsSettings.logic", () => {
+  it("offers the global summon command on desktop only, and labels it", () => {
+    assert.include(buildKeybindingCommandOptions([], { desktop: true }), "window.summon");
+    assert.notInclude(buildKeybindingCommandOptions([], { desktop: false }), "window.summon");
+    // A rule saved from the desktop app must not bring the command back into a browser.
+    const saved = compileResolvedKeybindingsConfig([
+      { command: "window.summon", key: "mod+alt+j" },
+    ]);
+    assert.notInclude(buildKeybindingCommandOptions(saved, { desktop: false }), "window.summon");
+    assert.equal(commandLabel("window.summon"), "窗口：唤起到前台（全局快捷键）");
+  });
+
   it("keeps sibling row identities when a saved binding moves to the end", () => {
     const bindings = compileResolvedKeybindingsConfig([
       { command: "chat.new", key: "mod+n" },

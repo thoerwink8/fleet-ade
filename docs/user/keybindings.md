@@ -46,6 +46,19 @@ on macOS and Ctrl on Windows and Linux, including GNOME, KDE Plasma, Niri, and
 Hyprland. If a custom desktop shortcut takes the same keys, choose another binding
 in Settings.
 
+## Bring the window forward from any app
+
+In the desktop app, bind **窗口：唤起到前台（全局快捷键）** in Keybindings to a key that works in every
+application, not only in Fleet ADE. Pressing it brings the window to the front and puts the cursor in the
+open session’s input box, including when the window is hidden in the tray, minimized, or on another virtual
+desktop. If the window is already in front with focus, the key does nothing, so it never takes focus away
+from a terminal or a half-typed message. It has no default, so no global key is taken until you set one.
+Remove the binding to turn it off.
+
+The key needs a modifier such as Ctrl, Alt or Shift (function keys can go without). If another application
+already holds the key, or it cannot be a global shortcut, Settings says so on that row and keeps the previous
+key, or none if there was no previous key. This command is not shown in the browser.
+
 ## Copy PR references
 
 With a PR open in the right panel or on the PRs page, use `mod+shift+c`
