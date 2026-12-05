@@ -1512,6 +1512,12 @@ export function createServerEnvironmentAtoms<R, E>(
         );
       },
     }),
+    sessionUsage: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:session-usage",
+      tag: WS_METHODS.serverGetSessionUsage,
+      staleTimeMs: 15_000,
+      refreshTrigger: ({ environmentId }) => usageScanSettingsAtom(environmentId),
+    }),
     threadUsage: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:thread-usage",
       tag: WS_METHODS.serverGetThreadUsage,

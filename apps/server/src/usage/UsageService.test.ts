@@ -2774,6 +2774,8 @@ describe("UsageService", () => {
           yield* Effect.gen(function* () {
             const service = yield* UsageService.make;
             const sql = yield* SqlClient.SqlClient;
+            // Reads never wait for the price fetch, so load the table first.
+            yield* service.refreshRates;
             yield* insertThread(sql, "thread-parent", null);
             yield* insertThread(sql, "thread-child", {
               parent: "thread-parent",
@@ -2865,6 +2867,7 @@ describe("UsageService", () => {
           yield* Effect.gen(function* () {
             const service = yield* UsageService.make;
             const sql = yield* SqlClient.SqlClient;
+            yield* service.refreshRates;
             yield* insertUsage(sql, {
               threadId: "thread-unknown",
               turnId: "turn-u1",
@@ -2975,6 +2978,45 @@ describe("UsageService", () => {
             ),
           );
         }),
+    );
+  });
+
+  describe("readThreadUsage without a price table", () => {
+    it.effect("answers unknown at once while the first price fetch is still pending", () =>
+      Effect.gen(function* () {
+        const { home, settings } = yield* setup;
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_turn_usage (
+              thread_id, provider_turn_id, driver, turn_ordinal, invocation_index, granularity,
+              native_invocation_id, model, uncached_input_tokens, cached_input_tokens,
+              cache_creation_tokens, output_tokens, reasoning_tokens, started_at, ended_at,
+              duration_ms, reported_cost_usd
+            ) VALUES (
+              'thread-cold', 'turn-cold', 'claudeAgent', 1, 0, 'invocation', NULL, 'claude-fable-5',
+              100, NULL, NULL, 10, NULL, NULL, '2026-08-01T10:00:05.000Z', NULL, NULL
+            )
+          `;
+          const usage = yield* service.readThreadUsage({ threadId: ThreadId.make("thread-cold") });
+          assert.deepStrictEqual(
+            [usage.self.inputTokens, usage.self.outputTokens, usage.self.costUsd],
+            [100, 10, null],
+          );
+          assert.strictEqual(usage.self.unpricedRecords, 1);
+        }).pipe(
+          Effect.provide(
+            layerService({
+              prefix: "usage-thread-cold-test",
+              home,
+              settings,
+              // The price source never answers; a read that waited for it would hang here.
+              ratesResponse: () => Effect.never,
+            }),
+          ),
+        );
+      }),
     );
   });
 

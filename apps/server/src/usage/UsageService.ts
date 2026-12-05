@@ -1428,9 +1428,10 @@ export const make = Effect.gen(function* () {
         detail: "无法读取该会话的用量",
       });
     const settings = yield* settingsService.getSettings.pipe(Effect.mapError(queryFailed));
-    // A saved price table answers at once; only a server that has none waits for a first fetch.
+    // A saved price table answers at once. A server with none fetches it in the background (the
+    // fetch can take 10s per source): this read answers unknown rather than wait for it.
     yield* loadSavedRates;
-    if (rates.size === 0) yield* ensureRates(false);
+    if (rates.size === 0) yield* Effect.forkDetach(ensureRates(false));
     const subagentIds = yield* sql<{ readonly thread_id: string }>`
       WITH RECURSIVE subagents(thread_id, parent_id) AS (
         SELECT thread_id, json_extract(payload_json, '$.lineage.parentThreadId')

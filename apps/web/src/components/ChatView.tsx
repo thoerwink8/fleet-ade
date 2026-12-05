@@ -293,8 +293,14 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { ThreadHeaderContext } from "./chat/ThreadHeaderMeta";
-import { formatHeaderContextPercent, formatHeaderCostUsd } from "./chat/threadHeaderMeta.logic";
-import { useThreadUsage } from "../state/usage";
+import {
+  collectThreadUsageSessions,
+  formatHeaderContextPercent,
+  formatHeaderThreadCost,
+  hasThreadUsageRecords,
+  threadUsageFromSession,
+} from "./chat/threadHeaderMeta.logic";
+import { useThreadSessionUsage, useThreadUsage } from "../state/usage";
 import { useSideChat } from "./chat/useSideChat";
 import { useRemoteOpenState } from "~/remoteOpen";
 import { shouldShowOpenInPicker } from "./chat/OpenInPicker.logic";
@@ -1607,16 +1613,33 @@ export default function ChatView(props: ChatViewProps) {
     activeProviderThread,
   );
   const lastProviderTurn = serverProjection?.providerTurns.at(-1);
-  const activeThreadUsage = useThreadUsage(
+  const usageRefreshKey = `${serverProjection?.providerTurns.length ?? 0}:${lastProviderTurn?.status ?? ""}:${activeRuntime?.status ?? ""}`;
+  const projectedThreadUsage = useThreadUsage(
     isServerThread && activeThread
       ? {
           environmentId: activeThread.environmentId,
           threadId: activeThread.id,
-          refreshKey: `${serverProjection?.providerTurns.length ?? 0}:${lastProviderTurn?.status ?? ""}:${activeRuntime?.status ?? ""}`,
+          refreshKey: usageRefreshKey,
         }
       : null,
   );
-  const headerCost = formatHeaderCostUsd(activeThreadUsage?.self.costUsd);
+  // Turns recorded before the usage projection existed have no rows; only those threads fall back
+  // to scanning the provider's transcript, so a thread with rows never pays for the scan.
+  const needsTranscriptUsage =
+    isServerThread &&
+    activeThread !== undefined &&
+    projectedThreadUsage !== null &&
+    !hasThreadUsageRecords(projectedThreadUsage);
+  const transcriptUsage = useThreadSessionUsage(
+    needsTranscriptUsage ? activeThread.environmentId : null,
+    collectThreadUsageSessions(needsTranscriptUsage ? serverProjection?.providerThreads : null),
+    needsTranscriptUsage ? usageRefreshKey : null,
+  );
+  const activeThreadUsage =
+    needsTranscriptUsage && transcriptUsage !== null
+      ? threadUsageFromSession(activeThread.id, transcriptUsage)
+      : projectedThreadUsage;
+  const headerCost = formatHeaderThreadCost(activeThreadUsage?.self);
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(serverProjection);
   const derivedBackgroundWork = deriveBackgroundWorkIndex(serverProjection);
   const derivedBackgroundWorkKey = backgroundWorkIndexKey(derivedBackgroundWork);
