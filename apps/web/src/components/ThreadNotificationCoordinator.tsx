@@ -134,12 +134,13 @@ export function startThreadNotifications(
     setNotificationBadge(0);
   };
 
-  // What the server last said about other clients, once it has answered on a live connection.
+  // What the server last said about other clients; null until it has answered.
   const othersInUse = (environmentId: EnvironmentId): boolean | null => {
     const result = registry.get(
       serverEnvironment.clientPresence({ environmentId, input: { clientId: getClientId() } }),
     );
-    return AsyncResult.isSuccess(result) && !result.waiting ? result.value.othersInUse : null;
+    // An open stream reads as waiting between frames, so only the absence of a value means unknown.
+    return AsyncResult.isSuccess(result) ? result.value.othersInUse : null;
   };
 
   const present = (

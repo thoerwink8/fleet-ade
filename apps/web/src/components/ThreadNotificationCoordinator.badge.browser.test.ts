@@ -243,8 +243,6 @@ function setup() {
       stack.defer(startThreadNotifications(testRegistry, router));
     },
     setOthersInUse: (environmentId: string, othersInUse: boolean) =>
-      testRegistry.set(presenceAtom(environmentId), AsyncResult.success({ othersInUse })),
-    setPresenceReconnecting: (environmentId: string, othersInUse: boolean) =>
       testRegistry.set(
         presenceAtom(environmentId),
         AsyncResult.waiting(AsyncResult.success({ othersInUse })),
@@ -493,10 +491,6 @@ it("holds back a completion while the server says another client is in use, but 
 it.each([
   ["nobody else is in use", (app: ReturnType<typeof setup>) => app.setOthersInUse("one", false)],
   ["the server has not answered", () => undefined],
-  [
-    "the presence stream is reconnecting",
-    (app: ReturnType<typeof setup>) => app.setPresenceReconnecting("one", true),
-  ],
   [
     "only another environment has someone in use",
     (app: ReturnType<typeof setup>) => app.setOthersInUse("two", true),
