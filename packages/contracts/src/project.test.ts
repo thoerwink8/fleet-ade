@@ -37,7 +37,7 @@ describe("project RPC errors", () => {
       threadTitle: "Child",
       partial: true,
     });
-    const decoded = Schema.decodeUnknownSync(codec)(Schema.encodeSync(codec)(original));
+    const decoded = Schema.decodeSync(codec)(Schema.encodeSync(codec)(original));
     expect(decoded).toMatchObject({
       _tag: "ThreadMoveProjectError",
       code: "running",
@@ -45,13 +45,10 @@ describe("project RPC errors", () => {
       threadTitle: "Child",
       partial: true,
     });
-    expect(() =>
-      Schema.decodeUnknownSync(codec)({
-        _tag: "ThreadMoveProjectError",
-        code: "not-a-code",
-        message: "failed",
-      }),
-    ).toThrow();
+    const invalid: unknown = JSON.parse(
+      '{"_tag":"ThreadMoveProjectError","code":"not-a-code","message":"failed"}',
+    );
+    expect(() => Schema.decodeUnknownSync(codec)(invalid)).toThrow();
   });
 
   it("keeps whitespace in file paths across the wire", () => {
