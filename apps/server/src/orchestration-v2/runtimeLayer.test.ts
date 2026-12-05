@@ -4122,6 +4122,124 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect(
+    "auto-archive archives like thread.archive and rechecks the thread when the command runs",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* seedProject({
+          projectId: ProjectId.make("auto-archive-project"),
+          title: "Auto-archive project",
+          workspaceRoot: "/workspace/auto-archive",
+          defaultModelSelection: null,
+          createdAt: "2026-09-07T00:00:00.000Z",
+        });
+        const create = Effect.fn(function* (name: string) {
+          const threadId = ThreadId.make(`auto-archive-${name}`);
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`auto-archive-create-${name}`),
+            threadId,
+            projectId: ProjectId.make("auto-archive-project"),
+            title: `Auto-archive ${name}`,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          return threadId;
+        });
+        const archivedAt = (threadId: ThreadId) =>
+          orchestrator
+            .getThreadProjection(threadId)
+            .pipe(Effect.map((projection) => projection.thread.archivedAt));
+        let attempt = 0;
+        const autoArchive = (threadId: ThreadId, idleBeforeMs: number) =>
+          orchestrator.dispatch({
+            type: "thread.auto-archive",
+            commandId: CommandId.make(`auto-archive-${(attempt += 1)}`),
+            threadId,
+            idleBefore: DateTime.makeUnsafe(idleBeforeMs),
+          });
+        const createdMs = DateTime.toEpochMillis(yield* DateTime.now);
+
+        const idle = yield* create("idle");
+        const atThreshold = yield* autoArchive(idle, createdMs);
+        assert.lengthOf(atThreshold.storedEvents, 0, "activity exactly at the threshold");
+        assert.isNull(yield* archivedAt(idle));
+        const past = yield* autoArchive(idle, createdMs + 1);
+        assert.deepEqual(
+          past.storedEvents.map((stored) => stored.event.type),
+          ["thread.archived"],
+        );
+        assert.isNotNull(yield* archivedAt(idle));
+        assert.lengthOf(
+          (yield* autoArchive(idle, createdMs + 1)).storedEvents,
+          0,
+          "already archived",
+        );
+
+        const busy = yield* create("busy");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("auto-archive-busy-message"),
+          threadId: busy,
+          messageId: MessageId.make("auto-archive-busy-message"),
+          text: "Work",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        assert.lengthOf(
+          (yield* autoArchive(busy, createdMs + 24 * 60 * 60 * 1_000)).storedEvents,
+          0,
+          "a run started after the scan",
+        );
+        assert.isNull(yield* archivedAt(busy));
+
+        const pinned = yield* create("pinned");
+        yield* orchestrator.dispatch({
+          type: "thread.pin",
+          commandId: CommandId.make("auto-archive-pin"),
+          threadId: pinned,
+        });
+        assert.lengthOf(
+          (yield* autoArchive(pinned, createdMs + 24 * 60 * 60 * 1_000)).storedEvents,
+          0,
+          "pinned",
+        );
+
+        const returned = yield* create("returned");
+        yield* autoArchive(returned, createdMs + 1);
+        yield* TestClock.adjust("1 minute");
+        yield* orchestrator.dispatch({
+          type: "thread.unarchive",
+          commandId: CommandId.make("auto-archive-unarchive"),
+          threadId: returned,
+        });
+        const unarchivedMs = DateTime.toEpochMillis(yield* DateTime.now);
+        assert.equal(
+          DateTime.toEpochMillis(
+            (yield* orchestrator.getThreadProjection(returned)).thread.unarchivedAt!,
+          ),
+          unarchivedMs,
+        );
+        assert.lengthOf(
+          (yield* autoArchive(returned, unarchivedMs)).storedEvents,
+          0,
+          "the clock starts over at unarchive",
+        );
+        assert.isNull(yield* archivedAt(returned));
+        assert.lengthOf((yield* autoArchive(returned, unarchivedMs + 1)).storedEvents, 1);
+        assert.isNotNull(yield* archivedAt(returned));
+      }),
+  );
+
   it.effect.each([
     { reason: "failed", activityFails: false },
     { reason: "not-found", activityFails: false },

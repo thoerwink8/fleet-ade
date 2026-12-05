@@ -549,6 +549,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   archivedAt: Schema.NullOr(Schema.DateTimeUtc),
+  /** When the thread last left the archive. Starts the idle clock over for automatic archiving. */
+  unarchivedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   settledOverride: Schema.NullOr(Schema.Literals(["settled", "active"])).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2784,6 +2786,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
   archivedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  unarchivedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   settledAt: Schema.NullOr(Schema.DateTimeUtcFromString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -4093,6 +4096,18 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  /**
+   * Archives a thread, as `thread.archive` does, once it has been idle since before `idleBefore`.
+   * Checked again when the command runs; a thread that became active, pinned, snoozed, or is
+   * waiting on an answer, or is already archived, is left as it is and the command succeeds
+   * without an event.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.auto-archive"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    idleBefore: Schema.DateTimeUtc,
+  }),
   /**
    * Moves an idle thread to another project. `worktreePath` is the thread's own or null, never a
    * new one: a worktree stays only when the destination is the same repository. Rejected, with no
