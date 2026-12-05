@@ -22,6 +22,42 @@ function Panel({ defaultWidth }: { defaultWidth: number }) {
 }
 
 describe("useResizableWidth", () => {
+  it.each(["-300", "0", '"wide"', "{not json", "null"])(
+    "uses the default width when the stored value is %s",
+    async (stored) => {
+      const previous = localStorage.getItem(STORAGE_KEY);
+      localStorage.setItem(STORAGE_KEY, stored);
+      try {
+        await using screen = await render(<Panel defaultWidth={240} />, { router: false });
+        expect(screen.container.textContent).toBe("240");
+      } finally {
+        if (previous === null) localStorage.removeItem(STORAGE_KEY);
+        else localStorage.setItem(STORAGE_KEY, previous);
+      }
+    },
+  );
+
+  it("clamps a stored width larger than the available range", async () => {
+    const previous = localStorage.getItem(STORAGE_KEY);
+    localStorage.setItem(STORAGE_KEY, "5000");
+    try {
+      await using screen = await render(<Panel defaultWidth={240} />, { router: false });
+      expect(screen.container.textContent).toBe("560");
+    } finally {
+      if (previous === null) localStorage.removeItem(STORAGE_KEY);
+      else localStorage.setItem(STORAGE_KEY, previous);
+    }
+  });
+
+  it("uses the default width when reading storage throws", async () => {
+    using _read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    using _log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await using screen = await render(<Panel defaultWidth={240} />, { router: false });
+    expect(screen.container.textContent).toBe("240");
+  });
+
   it("follows a responsive default until the user saves a width", async () => {
     const previous = localStorage.getItem(STORAGE_KEY);
     localStorage.removeItem(STORAGE_KEY);

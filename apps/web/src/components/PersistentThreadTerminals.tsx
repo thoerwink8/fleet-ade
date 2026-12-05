@@ -152,7 +152,8 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
   const serverOrderedTerminalIds = drawerTerminalSessions.map(
     (session) => session.target.terminalId,
   );
-  const storeSetTerminalHeight = useTerminalUiStateStore((state) => state.setTerminalHeight);
+  const terminalDrawerHeight = useTerminalUiStateStore((state) => state.terminalDrawerHeight);
+  const setTerminalDrawerHeight = useTerminalUiStateStore((state) => state.setTerminalDrawerHeight);
   const storeSplitTerminal = useTerminalUiStateStore((state) => state.splitTerminal);
   const storeSplitTerminalVertical = useTerminalUiStateStore(
     (state) => state.splitTerminalVertical,
@@ -190,10 +191,6 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
         worktreePath: effectiveWorktreePath,
       })
     : {};
-
-  const setTerminalHeight = (height: number) => {
-    storeSetTerminalHeight(threadRef, height);
-  };
 
   const launchDrawerTerminal = (place: (terminalId: string) => void) => {
     if (!cwd) return;
@@ -253,7 +250,7 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
           worktreePath={effectiveWorktreePath}
           runtimeEnv={runtimeEnv}
           visible={visible}
-          height={terminalUiState.terminalHeight}
+          height={terminalDrawerHeight}
           composerHeight={composerHeight}
           // Known-session order is MRU and changes on focus; persisted store order keeps sidebar labels stable.
           terminalIds={canOperateTerminal ? terminalUiState.terminalIds : serverOrderedTerminalIds}
@@ -270,7 +267,7 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
           keybindings={keybindings}
           onActiveTerminalChange={activateTerminal}
           onCloseTerminal={closeTerminal}
-          onHeightChange={setTerminalHeight}
+          onHeightChange={setTerminalDrawerHeight}
           onAddTerminalContext={handleAddTerminalContext}
           terminalLabelsById={terminalLabelsById}
           terminalLaunchLocationsById={terminalLaunchLocationsById}

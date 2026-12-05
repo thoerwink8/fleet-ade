@@ -2,7 +2,8 @@ import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/e
 import { type ScopedThreadRef } from "@t3tools/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { resolveStorage } from "./lib/storage";
+import { readStoredPanelSize } from "./lib/panelSize.logic";
+import { resolveStorage, type StateStorage } from "./lib/storage";
 import {
   DEFAULT_THREAD_TERMINAL_HEIGHT,
   DEFAULT_THREAD_TERMINAL_ID,
@@ -12,7 +13,6 @@ import {
 
 interface ThreadTerminalUiState {
   terminalOpen: boolean;
-  terminalHeight: number;
   terminalIds: string[];
   activeTerminalId: string;
   terminalGroups: ThreadTerminalGroup[];
@@ -24,6 +24,26 @@ const TERMINAL_UI_STATE_STORAGE_KEY = "t3code:terminal-state:v1";
 interface PersistedTerminalUiStateStoreState {
   terminalUiStateByThreadKey?: Record<string, ThreadTerminalUiState>;
   terminalStateByThreadKey?: Record<string, ThreadTerminalUiState>;
+  terminalDrawerHeight?: unknown;
+}
+
+/** One drawer height per client, not per thread. Bad stored values fall back to the default. */
+export function mergePersistedTerminalUiStateStoreState<T extends { terminalDrawerHeight: number }>(
+  persistedState: unknown,
+  currentState: T,
+): T {
+  const persisted =
+    persistedState && typeof persistedState === "object"
+      ? (persistedState as PersistedTerminalUiStateStoreState)
+      : {};
+  return {
+    ...currentState,
+    ...(persisted.terminalUiStateByThreadKey
+      ? { terminalUiStateByThreadKey: persisted.terminalUiStateByThreadKey }
+      : {}),
+    terminalDrawerHeight:
+      readStoredPanelSize(persisted.terminalDrawerHeight) ?? DEFAULT_THREAD_TERMINAL_HEIGHT,
+  };
 }
 
 export function migratePersistedTerminalUiStateStoreState(
@@ -46,8 +66,36 @@ export function migratePersistedTerminalUiStateStoreState(
   return { terminalUiStateByThreadKey };
 }
 
-function createTerminalUiStateStorage() {
-  return resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined);
+/** Storage that throws (blocked, quota, private mode) degrades to an in-session store. */
+export function createTerminalUiStateStorage(
+  storage: Partial<StateStorage> | undefined = typeof window !== "undefined"
+    ? window.localStorage
+    : undefined,
+): StateStorage {
+  const resolved = resolveStorage(storage);
+  return {
+    getItem: (name) => {
+      try {
+        return resolved.getItem(name);
+      } catch {
+        return null;
+      }
+    },
+    setItem: (name, value) => {
+      try {
+        resolved.setItem(name, value);
+      } catch {
+        // The height stays in memory for this session.
+      }
+    },
+    removeItem: (name) => {
+      try {
+        resolved.removeItem(name);
+      } catch {
+        // Nothing to clear when storage is unavailable.
+      }
+    },
+  };
 }
 
 function normalizeTerminalIds(terminalIds: string[]): string[] {
@@ -164,7 +212,6 @@ function threadTerminalUiStateEqual(
 ): boolean {
   return (
     left.terminalOpen === right.terminalOpen &&
-    left.terminalHeight === right.terminalHeight &&
     left.activeTerminalId === right.activeTerminalId &&
     left.activeTerminalGroupId === right.activeTerminalGroupId &&
     arraysEqual(left.terminalIds, right.terminalIds) &&
@@ -174,7 +221,6 @@ function threadTerminalUiStateEqual(
 
 const DEFAULT_THREAD_TERMINAL_UI_STATE: ThreadTerminalUiState = Object.freeze({
   terminalOpen: false,
-  terminalHeight: DEFAULT_THREAD_TERMINAL_HEIGHT,
   terminalIds: [],
   activeTerminalId: "",
   terminalGroups: [],
@@ -209,10 +255,6 @@ function normalizeThreadTerminalUiState(state: ThreadTerminalUiState): ThreadTer
 
   const normalized: ThreadTerminalUiState = {
     terminalOpen: state.terminalOpen,
-    terminalHeight:
-      Number.isFinite(state.terminalHeight) && state.terminalHeight > 0
-        ? state.terminalHeight
-        : DEFAULT_THREAD_TERMINAL_HEIGHT,
     terminalIds: nextTerminalIds,
     activeTerminalId,
     terminalGroups,
@@ -348,17 +390,6 @@ function setThreadTerminalOpen(state: ThreadTerminalUiState, open: boolean): Thr
   return { ...normalized, terminalOpen: open };
 }
 
-function setThreadTerminalHeight(
-  state: ThreadTerminalUiState,
-  height: number,
-): ThreadTerminalUiState {
-  const normalized = normalizeThreadTerminalUiState(state);
-  if (!Number.isFinite(height) || height <= 0 || normalized.terminalHeight === height) {
-    return normalized;
-  }
-  return { ...normalized, terminalHeight: height };
-}
-
 function splitThreadTerminal(
   state: ThreadTerminalUiState,
   terminalId: string,
@@ -441,7 +472,6 @@ function closeThreadTerminal(
 
   return normalizeThreadTerminalUiState({
     terminalOpen: normalized.terminalOpen,
-    terminalHeight: normalized.terminalHeight,
     terminalIds: remainingTerminalIds,
     activeTerminalId: nextActiveTerminalId,
     terminalGroups,
@@ -561,8 +591,9 @@ function removeRecordEntry<T>(record: Record<string, T>, key: string): Record<st
 interface TerminalUiStateStoreState {
   terminalUiStateByThreadKey: Record<string, ThreadTerminalUiState>;
   suppressedTerminalIdsByThreadKey: Record<string, string[]>;
+  terminalDrawerHeight: number;
   setTerminalOpen: (threadRef: ScopedThreadRef, open: boolean) => void;
-  setTerminalHeight: (threadRef: ScopedThreadRef, height: number) => void;
+  setTerminalDrawerHeight: (height: number) => void;
   splitTerminal: (threadRef: ScopedThreadRef, terminalId: string) => void;
   splitTerminalVertical: (threadRef: ScopedThreadRef, terminalId: string) => void;
   newTerminal: (threadRef: ScopedThreadRef, terminalId: string) => void;
@@ -622,6 +653,7 @@ export const useTerminalUiStateStore = create<TerminalUiStateStoreState>()(
       return {
         terminalUiStateByThreadKey: {},
         suppressedTerminalIdsByThreadKey: {},
+        terminalDrawerHeight: DEFAULT_THREAD_TERMINAL_HEIGHT,
         setTerminalOpen: (threadRef, open) => {
           const terminalState = selectThreadTerminalUiState(
             get().terminalUiStateByThreadKey,
@@ -635,8 +667,12 @@ export const useTerminalUiStateStore = create<TerminalUiStateStoreState>()(
               : undefined,
           );
         },
-        setTerminalHeight: (threadRef, height) =>
-          updateTerminal(threadRef, (state) => setThreadTerminalHeight(state, height)),
+        setTerminalDrawerHeight: (height) => {
+          if (readStoredPanelSize(height) === null || get().terminalDrawerHeight === height) {
+            return;
+          }
+          set({ terminalDrawerHeight: height });
+        },
         splitTerminal: (threadRef, terminalId) =>
           updateTerminal(threadRef, (state) => splitThreadTerminal(state, terminalId), {
             terminalId,
@@ -770,8 +806,10 @@ export const useTerminalUiStateStore = create<TerminalUiStateStoreState>()(
       version: 4,
       storage: createJSONStorage(createTerminalUiStateStorage),
       migrate: migratePersistedTerminalUiStateStoreState,
+      merge: mergePersistedTerminalUiStateStoreState,
       partialize: (state) => ({
         terminalUiStateByThreadKey: state.terminalUiStateByThreadKey,
+        terminalDrawerHeight: state.terminalDrawerHeight,
       }),
     },
   ),
