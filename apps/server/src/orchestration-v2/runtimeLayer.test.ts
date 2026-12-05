@@ -10494,6 +10494,52 @@ it.layer(layerThreadProjectMoveTest)("moving a thread to another project", (it) 
     }),
   );
 
+  it.effect.each([
+    "working",
+    "archived destination",
+    "missing folder",
+    "stale expectation",
+  ] as const)("the orchestrator refuses a move of a thread with a %s on its own", (situation) =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const slug = situation.replaceAll(" ", "-");
+      const { sourceId, targetId, roots, idleThread, startRun, shellOf, eventCount } = yield* seed(
+        `direct-${slug}`,
+      );
+      const threadId = yield* idleThread("subject");
+      if (situation === "working") {
+        yield* startRun(threadId, `move-direct-${slug}-again`);
+      } else if (situation === "archived destination") {
+        yield* projects.update({
+          commandId: CommandId.make(`move-direct-${slug}-archive`),
+          projectId: targetId,
+          archived: true,
+        });
+      } else if (situation === "missing folder") {
+        yield* fileSystem.remove(roots.target, { recursive: true });
+      }
+      const before = yield* eventCount(threadId);
+
+      const error = yield* orchestrator
+        .dispatch({
+          type: "thread.project.move",
+          commandId: CommandId.make(`move-direct-${slug}`),
+          threadId,
+          projectId: targetId,
+          worktreePath: null,
+          expectedProjectId: situation === "stale expectation" ? targetId : sourceId,
+          expectedWorktreePath: null,
+        })
+        .pipe(Effect.flip);
+
+      assert.instanceOf(error, Orchestrator.OrchestratorDispatchError);
+      assert.equal(yield* eventCount(threadId), before);
+      assert.equal((yield* shellOf(threadId)).projectId, sourceId);
+    }),
+  );
+
   it.effect("keeps a worktree inside the same repository and drops it for another one", () =>
     Effect.gen(function* () {
       const move = yield* ThreadProjectMove.ThreadProjectMove;
