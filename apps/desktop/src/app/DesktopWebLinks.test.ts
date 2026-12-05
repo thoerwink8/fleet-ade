@@ -41,6 +41,27 @@ const makeWindow = () => {
 };
 
 describe("DesktopWebLinks", () => {
+  it.effect("builds the window for a link that arrives while none is open", () => {
+    let activations = 0;
+    const layer = DesktopWebLinks.layer.pipe(
+      Layer.provide(
+        Layer.succeed(DesktopWindow.DesktopWindow, {
+          activate: Effect.sync(() => void activations++),
+        } as unknown as DesktopWindow.DesktopWindow["Service"]),
+      ),
+      Layer.provide(
+        Layer.succeed(ElectronWindow.ElectronWindow, {
+          currentMainOrFirst: Effect.succeedNone,
+        } as unknown as ElectronWindow.ElectronWindow["Service"]),
+      ),
+    );
+    return Effect.gen(function* () {
+      const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
+      yield* webLinks.receive("https://example.com/first");
+      assert.strictEqual(activations, 1);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("holds links until the renderer listens, then delivers them in order", () => {
     const { sent, revealed, layer } = makeWindow();
     return Effect.gen(function* () {

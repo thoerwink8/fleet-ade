@@ -97,6 +97,17 @@ export const DesktopCliCommandStateSchema = Schema.Struct({
 });
 export type DesktopCliCommandState = typeof DesktopCliCommandStateSchema.Type;
 
+/**
+ * Whether the app starts when the user logs in to the computer. `enabled` is read from the
+ * operating system each time, so a login item the user switched off in system settings shows as off.
+ * `unavailable` says why the option cannot be changed here; Linux is "platform" and has no row.
+ */
+export const DesktopOpenAtLoginStateSchema = Schema.Struct({
+  enabled: Schema.Boolean,
+  unavailable: Schema.NullOr(Schema.Literals(["platform", "unpackaged", "portable"])),
+});
+export type DesktopOpenAtLoginState = typeof DesktopOpenAtLoginStateSchema.Type;
+
 export const PRIMARY_LOCAL_ENVIRONMENT_ID = "primary";
 
 export interface DesktopEnvironmentBootstrap {
@@ -566,6 +577,10 @@ export interface DesktopBridge {
     install: () => Promise<DesktopCliCommandState>;
     uninstall: () => Promise<DesktopCliCommandState>;
     addToPath: () => Promise<DesktopCliCommandState>;
+  };
+  openAtLogin: {
+    getState: () => Promise<DesktopOpenAtLoginState>;
+    setEnabled: (enabled: boolean) => Promise<DesktopOpenAtLoginState>;
   };
   webLinks: {
     setReady: (ready: boolean) => Promise<void>;
