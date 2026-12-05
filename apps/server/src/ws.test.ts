@@ -3025,6 +3025,7 @@ it.effect("server.subscribeClientPresence streams the policy answer for the aski
               Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
                 namedProjectsRoot: "/unused",
               }),
+              Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
               Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
               Layer.mock(ServerEnvironment.ServerEnvironment)({}),
               Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
