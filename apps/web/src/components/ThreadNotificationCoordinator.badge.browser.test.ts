@@ -19,6 +19,8 @@ const state = vi.hoisted(() => ({
   sound: vi.fn(),
   badge: vi.fn(),
   settingsListeners: new Set<() => void>(),
+  presenceEvents: [] as string[],
+  frame: 0,
 }));
 vi.mock(import("./ui/toast"), async (original) => {
   const actual = await original();
@@ -100,6 +102,8 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
+// A fixed instant far past any mount time, so a fresh frame always postdates the mount.
+const FRESH_FRAME_EPOCH = 4_000_000_000_000;
 const presenceAtom = Atom.family((_id: string) => Atom.make<unknown>(AsyncResult.initial()));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make(new Map());
@@ -208,6 +212,21 @@ function setup() {
   const stack = new AsyncDisposableStack();
   registry = AtomRegistry.make();
   const testRegistry = registry;
+  state.presenceEvents = [];
+  const subscribe = testRegistry.subscribe.bind(testRegistry);
+  // The presence atom is a plain atom, so mounts and unmounts are watched where the coordinator makes them.
+  stack.use(
+    vi.spyOn(testRegistry, "subscribe").mockImplementation(((atom: unknown, ...rest: never[]) => {
+      const id = ["one", "two"].find((candidate) => presenceAtom(candidate) === atom);
+      const unsubscribe = (subscribe as (...args: unknown[]) => () => void)(atom, ...rest);
+      if (id === undefined) return unsubscribe;
+      state.presenceEvents.push(`mount:${id}`);
+      return () => {
+        state.presenceEvents.push(`unmount:${id}`);
+        unsubscribe();
+      };
+    }) as never),
+  );
   stack.defer(() => testRegistry.dispose());
   state.mode = "notifications";
   state.inApp = false;
@@ -246,7 +265,9 @@ function setup() {
     setOthersInUse: (environmentId: string, othersInUse: boolean) =>
       testRegistry.set(
         presenceAtom(environmentId),
-        AsyncResult.waiting(AsyncResult.success({ othersInUse })),
+        AsyncResult.waiting(
+          AsyncResult.success({ othersInUse }, { timestamp: FRESH_FRAME_EPOCH + ++state.frame }),
+        ),
       ),
     setEnvironmentIds: (ids: ReadonlyArray<string>) => testRegistry.set(environmentIdsAtom, ids),
     openThread: (environmentId: string, threadId: string) => {
@@ -521,28 +542,46 @@ it("presents a completion again once the server says the other client left", asy
 const disconnected = { status: "reconnecting", snapshot: Option.none() };
 const runningShell = shell({ latestTurn: { turnId: "t1", state: "running", completedAt: null } });
 
-it("shows a completion that lands across a dropped connection until the new connection reports", async () => {
+it("mounts the presence subscription for a shell that is already live and never changes", async () => {
   await using app = setup();
   app.start();
-  app.setOthersInUse("one", true);
-  state.shells.set("one", runningShell);
-  state.shells.set("one", disconnected);
-  await vi.waitFor(() =>
-    expect(AsyncResult.isSuccess(registry.get(presenceAtom("one")) as never)).toBe(false),
-  );
-  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
-  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
-});
-
-it("holds back a completion again once the new connection's first frame says someone is in use", async () => {
-  await using app = setup();
-  app.start();
-  app.setOthersInUse("one", true);
-  state.shells.set("one", disconnected);
-  state.shells.set("one", runningShell);
+  expect(state.presenceEvents).toEqual(["mount:one", "mount:two"]);
   app.setOthersInUse("one", true);
   state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
   expect(TestNotification.sent).toEqual([]);
+});
+
+it("unmounts the presence subscription on disconnect and shows a completion until the new connection reports", async () => {
+  await using app = setup();
+  app.start();
+  app.setOthersInUse("one", true);
+  state.shells.set("one", runningShell);
+  state.shells.set("one", disconnected);
+  expect(state.presenceEvents).toEqual(["mount:one", "mount:two", "unmount:one"]);
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  expect(state.presenceEvents.at(-1)).toBe("mount:one");
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
+});
+
+it("ignores a frame older than the new mount, then holds back once a fresh frame says someone is in use", async () => {
+  await using app = setup();
+  app.start();
+  app.setOthersInUse("one", true);
+  state.shells.set("one", disconnected);
+  state.shells.set("one", runningShell);
+  registry.set(
+    presenceAtom("one"),
+    AsyncResult.waiting(AsyncResult.success({ othersInUse: true }, { timestamp: 1_000 })),
+  );
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
+  app.setOthersInUse("one", true);
+  state.shells.set(
+    "one",
+    shell({ latestTurn: { turnId: "t2", state: "running", completedAt: null } }),
+  );
+  state.shells.set("one", completedShell("2026-09-13T07:00:09.000Z"));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
 });
 
 const withChild = (child: Record<string, unknown>) => ({

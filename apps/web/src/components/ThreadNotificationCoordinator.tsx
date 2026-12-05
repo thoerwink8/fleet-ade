@@ -61,6 +61,8 @@ interface WatchedEnvironment {
   previous: Map<ThreadId, NotificationState>;
   reconnecting: boolean;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
+  /** What the server last said about other clients on this connection; null until it has. */
+  presence: boolean | null;
 }
 
 /**
@@ -134,19 +136,11 @@ export function startThreadNotifications(
     setNotificationBadge(0);
   };
 
-  // What the server last said about other clients on this connection; null until it has answered.
-  const othersInUse = (environmentId: EnvironmentId): boolean | null => {
-    const result = registry.get(
-      serverEnvironment.clientPresence({ environmentId, input: { clientId: getClientId() } }),
-    );
-    // An open stream reads as waiting between frames, so waiting alone does not mean unknown.
-    return AsyncResult.isSuccess(result) ? result.value.othersInUse : null;
-  };
-
   const present = (
     environmentId: EnvironmentId,
     state: NotificationState,
     kind: ThreadNotificationKind,
+    othersInUse: boolean | null,
   ) => {
     const { thread, status } = state;
     if (
@@ -221,7 +215,7 @@ export function startThreadNotifications(
       (document.visibilityState === "visible" && document.hasFocus()) ||
       typeof Notification === "undefined" ||
       Notification.permission !== "granted" ||
-      !shouldShowSystemNotification(kind, othersInUse(environmentId))
+      !shouldShowSystemNotification(kind, othersInUse)
     )
       return;
     try {
@@ -340,26 +334,34 @@ export function startThreadNotifications(
       previous: new Map(),
       reconnecting: false,
       unsubscribe: () => {},
+      presence: null,
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
-        if (state) present(environmentId, state, kind);
+        if (state) present(environmentId, state, kind, entry.presence);
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
-    // Mounted only while the connection is live. Its last value would otherwise outlive a dropped
-    // connection, so a client that left meanwhile would still count as in use; remounting starts
-    // from nothing (unknown) until the server's first frame on the new connection.
+    // Mounted only while the connection is live, and cleared when it drops: a client that left
+    // meanwhile must not stay in use. Frames older than the mount are ignored, so a value the
+    // atom kept from before cannot come back.
     let unsubscribePresence: (() => void) | null = null;
     const setPresenceMounted = (mounted: boolean) => {
       if (mounted === (unsubscribePresence !== null)) return;
       if (!mounted) {
         unsubscribePresence?.();
         unsubscribePresence = null;
+        entry.presence = null;
         return;
       }
+      const mountedAt = Date.now();
       unsubscribePresence = registry.subscribe(
         serverEnvironment.clientPresence({ environmentId, input: { clientId: getClientId() } }),
-        () => {},
+        (result) => {
+          // An open stream reads as waiting between frames, so waiting alone does not mean unknown.
+          if (AsyncResult.isSuccess(result) && result.timestamp >= mountedAt) {
+            entry.presence = result.value.othersInUse;
+          }
+        },
       );
     };
     const unsubscribeShell = registry.subscribe(
