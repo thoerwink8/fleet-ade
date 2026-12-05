@@ -20,7 +20,7 @@ function millis(value: DateTime.Utc | null): number | null {
 }
 
 /**
- * The latest sign the thread is in use: creation, the last unarchive, the last user-role message
+ * The latest sign the thread is in use: creation, the last unarchive, the end of a snooze, the last user-role message
  * and the last run request, start or completion. Idle-compaction turns are left out by the
  * projection read, so the server's own `/compact` never keeps a thread alive.
  */
@@ -29,6 +29,7 @@ export function autoArchiveActivityMs(facts: ProjectionAutoArchiveFacts): number
     DateTime.toEpochMillis(facts.createdAt),
     ...[
       facts.unarchivedAt,
+      facts.snoozedUntil,
       facts.latestUserMessageAt,
       facts.latestRunRequestedAt,
       facts.latestRunStartedAt,
