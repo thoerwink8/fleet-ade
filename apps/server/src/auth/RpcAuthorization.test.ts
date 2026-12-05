@@ -48,10 +48,10 @@ describe("RPC authorization scopes", () => {
     }
   });
 
-  it("reads thread turn usage through the orchestration read scope, not diagnostics", () => {
-    expect(requiredScopeForRpcMethod(WS_METHODS.serverGetThreadTurnUsage)).toBe(
-      AuthOrchestrationReadScope,
-    );
+  it("reads thread usage through the orchestration read scope, not diagnostics", () => {
+    for (const method of [WS_METHODS.serverGetThreadTurnUsage, WS_METHODS.serverGetThreadUsage]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
+    }
   });
 
   it("does not expose fleet claim heartbeat over WS", () => {

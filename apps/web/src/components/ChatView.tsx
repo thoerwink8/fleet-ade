@@ -293,12 +293,8 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { ThreadHeaderContext } from "./chat/ThreadHeaderMeta";
-import {
-  collectThreadUsageSessions,
-  formatHeaderContextPercent,
-  formatHeaderCostUsd,
-} from "./chat/threadHeaderMeta.logic";
-import { useThreadSessionUsage } from "../state/usage";
+import { formatHeaderContextPercent, formatHeaderCostUsd } from "./chat/threadHeaderMeta.logic";
+import { useThreadUsage } from "../state/usage";
 import { useSideChat } from "./chat/useSideChat";
 import { useRemoteOpenState } from "~/remoteOpen";
 import { shouldShowOpenInPicker } from "./chat/OpenInPicker.logic";
@@ -1610,17 +1606,17 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadLiveTokenUsage,
     activeProviderThread,
   );
-  const threadUsageQuery = collectThreadUsageSessions(serverProjection?.providerThreads);
-  const sessionUsageRefreshKey =
+  const lastProviderTurn = serverProjection?.providerTurns.at(-1);
+  const activeThreadUsage = useThreadUsage(
     isServerThread && activeThread
-      ? `${activeContextWindow?.updatedAt ?? ""}:${serverProjection?.providerTurns.length ?? 0}:${activeRuntime?.status ?? ""}`
-      : null;
-  const activeSessionUsage = useThreadSessionUsage(
-    isServerThread && activeThread ? activeThread.environmentId : null,
-    threadUsageQuery,
-    sessionUsageRefreshKey,
+      ? {
+          environmentId: activeThread.environmentId,
+          threadId: activeThread.id,
+          refreshKey: `${serverProjection?.providerTurns.length ?? 0}:${lastProviderTurn?.status ?? ""}:${activeRuntime?.status ?? ""}`,
+        }
+      : null,
   );
-  const headerCost = formatHeaderCostUsd(activeSessionUsage?.costUsd);
+  const headerCost = formatHeaderCostUsd(activeThreadUsage?.self.costUsd);
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(serverProjection);
   const derivedBackgroundWork = deriveBackgroundWorkIndex(serverProjection);
   const derivedBackgroundWorkKey = backgroundWorkIndexKey(derivedBackgroundWork);
@@ -4319,7 +4315,7 @@ export default function ChatView(props: ChatViewProps) {
                     sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
                     contextWindow: activeContextWindow,
                     promptCacheExpiresAt: activeThreadLiveTokenUsage?.promptCacheExpiresAt ?? null,
-                    sessionCostUsd: activeSessionUsage?.costUsd ?? null,
+                    threadUsage: activeThreadUsage,
                   }}
                 />
 

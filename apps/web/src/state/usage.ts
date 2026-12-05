@@ -1,10 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   AuthDiagnosticsReadScope,
+  AuthOrchestrationReadScope,
   USAGE_CONTRACT_VERSION,
   type EnvironmentId,
-  type SessionUsage,
-  type SessionUsageInput,
+  type ThreadId,
+  type ThreadUsage,
   type UsageBucket,
   type UsageSummary,
   type UsageProviderKind,
@@ -247,80 +248,56 @@ export function useUsage(
   };
 }
 
-const EMPTY_SESSION_USAGE_ATOM = Atom.make<SessionUsage | null>(null).pipe(
-  Atom.withLabel("web-usage:session:empty"),
+export interface ThreadUsageTarget {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  /** Changes when a turn ends; the totals are read again then, not on every token event. */
+  readonly refreshKey: string;
+}
+
+const EMPTY_THREAD_USAGE_ATOM = Atom.make<ThreadUsage | null>(null).pipe(
+  Atom.withLabel("web-usage:thread:empty"),
 );
 
-const sessionUsageByKeyAtom = Atom.family((requestKey: string) =>
-  Atom.make((get): SessionUsage | null => {
-    const [environmentId, input] = JSON.parse(requestKey) as readonly [
-      EnvironmentId,
-      SessionUsageInput,
-    ];
-    if (input.sessions.length === 0) return null;
+const threadUsageByKeyAtom = Atom.family((requestKey: string) =>
+  Atom.make((get): ThreadUsage | null => {
+    const [environmentId, threadId] = JSON.parse(requestKey) as readonly [EnvironmentId, ThreadId];
     const presentation = get(environmentPresentations.presentationsAtom).get(environmentId);
-    if (!presentation) return null;
-    const sessionResult = get(environmentSession.sessionStateAtom(environmentId));
-    const access = resolveUsageAccess({
-      connectionPhase: presentation.connection.phase,
-      session: AsyncResult.getOrElse(sessionResult, () => null),
-      hasSessionError: sessionResult._tag === "Failure",
-    });
-    if (!access.canReadDiagnostics) return null;
-    const result = get(serverEnvironment.sessionUsage({ environmentId, input }));
-    return AsyncResult.getOrElse(result, () => null);
-  }).pipe(Atom.withLabel(`web-usage:session:${requestKey}`)),
+    if (presentation?.connection.phase !== "connected") return null;
+    return AsyncResult.getOrElse(
+      get(serverEnvironment.threadUsage({ environmentId, input: { threadId } })),
+      () => null,
+    );
+  }).pipe(Atom.withLabel(`web-usage:thread:${requestKey}`)),
 );
 
-/**
- * Reads USD cost and token totals for the active thread's native provider sessions, keeping the
- * last value for the same session key while refreshes are in flight and refreshing on `refreshKey`
- * changes.
- */
-export function useThreadSessionUsage(
-  environmentId: EnvironmentId | null,
-  input: SessionUsageInput,
-  refreshKey: string | null,
-): SessionUsage | null {
-  const sessionKey =
-    environmentId === null || input.sessions.length === 0
-      ? null
-      : JSON.stringify([environmentId, input]);
-  const liveUsage = useAtomValue(
-    sessionKey === null ? EMPTY_SESSION_USAGE_ATOM : sessionUsageByKeyAtom(sessionKey),
+/** One thread's token and cost totals from the environment that owns it; null until answered. */
+export function useThreadUsage(target: ThreadUsageTarget | null): ThreadUsage | null {
+  const requestKey =
+    target === null ? null : JSON.stringify([target.environmentId, target.threadId]);
+  const usage = useAtomValue(
+    requestKey === null ? EMPTY_THREAD_USAGE_ATOM : threadUsageByKeyAtom(requestKey),
   );
-  const [retained, setRetained] = useState<{
-    readonly key: string | null;
-    readonly usage: SessionUsage | null;
-  }>({ key: sessionKey, usage: liveUsage });
-  if (retained.key !== sessionKey) {
-    setRetained({ key: sessionKey, usage: liveUsage });
-  } else if (liveUsage !== null && liveUsage !== retained.usage) {
-    setRetained({ key: sessionKey, usage: liveUsage });
-  }
-  const usage = retained.key === sessionKey ? (liveUsage ?? retained.usage) : liveUsage;
-
-  const previousRefreshRef = useRef<{
-    readonly sessionKey: string | null;
-    readonly refreshKey: string | null;
-  }>({ sessionKey, refreshKey });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes the sessionUsage registry atom when this thread's turn/context state advances
+  const refreshKey = target?.refreshKey ?? null;
+  const previousRef = useRef({ requestKey, refreshKey });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the environment again when a turn ends, outside React
   useEffect(() => {
-    const previous = previousRefreshRef.current;
-    previousRefreshRef.current = { sessionKey, refreshKey };
+    const previous = previousRef.current;
+    previousRef.current = { requestKey, refreshKey };
     if (
-      environmentId === null ||
-      sessionKey === null ||
-      previous.sessionKey !== sessionKey ||
+      target === null ||
+      previous.requestKey !== requestKey ||
       previous.refreshKey === refreshKey ||
-      refreshKey === null ||
-      !readEnvironmentScope(environmentId, AuthDiagnosticsReadScope)
+      !readEnvironmentScope(target.environmentId, AuthOrchestrationReadScope)
     ) {
       return;
     }
-    const [, parsedInput] = JSON.parse(sessionKey) as readonly [EnvironmentId, SessionUsageInput];
-    appAtomRegistry.refresh(serverEnvironment.sessionUsage({ environmentId, input: parsedInput }));
-  }, [environmentId, sessionKey, refreshKey]);
-
+    appAtomRegistry.refresh(
+      serverEnvironment.threadUsage({
+        environmentId: target.environmentId,
+        input: { threadId: target.threadId },
+      }),
+    );
+  }, [target, requestKey, refreshKey]);
   return usage;
 }

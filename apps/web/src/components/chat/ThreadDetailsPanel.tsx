@@ -249,7 +249,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             <ThreadDetailsContext
               usage={props.usage.contextWindow ?? null}
               promptCacheExpiresAt={props.usage.promptCacheExpiresAt ?? null}
-              sessionCostUsd={props.usage.sessionCostUsd ?? null}
+              threadUsage={props.usage.threadUsage ?? null}
             />
           ),
           machine: (

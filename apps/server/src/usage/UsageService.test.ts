@@ -2686,6 +2686,298 @@ describe("UsageService", () => {
         assert.closeTo(sessionUsage.costUsd!, summaryCost, 1e-6);
       }),
   );
+  describe("readThreadUsage", () => {
+    const THREAD_DAY = "2026-08-01";
+    const insertThread = (
+      sql: SqlClient.SqlClient,
+      id: string,
+      lineage: { readonly parent: string; readonly relationship: string } | null,
+    ) =>
+      sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          created_at, updated_at, payload_json
+        ) VALUES (
+          ${id}, 'project-1', 'thread', 'claudeAgent', 'full-access', 'default',
+          '2026-08-01T10:00:00.000Z', '2026-08-01T10:00:00.000Z',
+          ${JSON.stringify({
+            lineage:
+              lineage === null
+                ? { parentThreadId: null, relationshipToParent: null, rootThreadId: id }
+                : {
+                    parentThreadId: lineage.parent,
+                    relationshipToParent: lineage.relationship,
+                    rootThreadId: "thread-parent",
+                  },
+          })}
+        )
+      `;
+    const insertUsage = (
+      sql: SqlClient.SqlClient,
+      row: {
+        readonly threadId: string;
+        readonly turnId: string;
+        readonly model: string | null;
+        readonly uncached: number | null;
+        readonly output: number | null;
+        readonly reportedCostUsd?: number | null;
+      },
+    ) =>
+      sql`
+        INSERT INTO orchestration_v2_projection_turn_usage (
+          thread_id, provider_turn_id, driver, turn_ordinal, invocation_index, granularity,
+          native_invocation_id, model, uncached_input_tokens, cached_input_tokens,
+          cache_creation_tokens, output_tokens, reasoning_tokens, started_at, ended_at,
+          duration_ms, reported_cost_usd
+        ) VALUES (
+          ${row.threadId}, ${row.turnId}, 'claudeAgent', 1, 0, 'invocation', NULL, ${row.model},
+          ${row.uncached}, NULL, NULL, ${row.output}, NULL, NULL, '2026-08-01T10:00:05.000Z',
+          NULL, ${row.reportedCostUsd ?? null}
+        )
+      `;
+    const claudeLine = (id: string, sessionId: string, input: number, output: number) =>
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-08-01T10:00:00Z",
+        requestId: `req_${id}`,
+        sessionId,
+        message: {
+          id: `msg_${id}`,
+          model: "claude-fable-5",
+          usage: { input_tokens: input, output_tokens: output },
+        },
+      });
+    const cost = (input: number, output: number) => input * 1e-5 + output * 5e-5;
+
+    it.effect(
+      "sums subagent descendants into the parent total, leaves forks out, and matches the usage page",
+      () =>
+        Effect.gen(function* () {
+          const { home, settings, transcript } = yield* setup;
+          yield* TestClock.setTime(
+            DateTime.toEpochMillis(DateTime.makeUnsafe("2026-08-01T12:00:00Z")),
+          );
+          const usage = [
+            ["parent", 1_000, 100],
+            ["child", 2_000, 200],
+            ["grand", 4_000, 400],
+            ["fork", 8_000, 800],
+          ] as const;
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(
+              transcript,
+              `${usage
+                .map(([name, input, output]) => claudeLine(name, `session-${name}`, input, output))
+                .join("\n")}\n`,
+            ),
+          );
+          yield* Effect.gen(function* () {
+            const service = yield* UsageService.make;
+            const sql = yield* SqlClient.SqlClient;
+            yield* insertThread(sql, "thread-parent", null);
+            yield* insertThread(sql, "thread-child", {
+              parent: "thread-parent",
+              relationship: "subagent",
+            });
+            yield* insertThread(sql, "thread-grand", {
+              parent: "thread-child",
+              relationship: "subagent",
+            });
+            yield* insertThread(sql, "thread-fork", {
+              parent: "thread-parent",
+              relationship: "fork",
+            });
+            for (const [name, input, output] of usage) {
+              yield* insertUsage(sql, {
+                threadId: `thread-${name}`,
+                turnId: `turn-${name}`,
+                model: "claude-fable-5",
+                uncached: input,
+                output,
+              });
+            }
+
+            const read = (id: string) => service.readThreadUsage({ threadId: ThreadId.make(id) });
+            const parent = yield* read("thread-parent");
+            assert.strictEqual(parent.subagentCount, 2);
+            assert.deepStrictEqual(
+              [parent.self.inputTokens, parent.self.outputTokens],
+              [1_000, 100],
+            );
+            assert.deepStrictEqual(
+              [parent.subagents?.inputTokens, parent.subagents?.outputTokens],
+              [6_000, 600],
+            );
+            assert.deepStrictEqual(
+              [parent.total.inputTokens, parent.total.outputTokens],
+              [7_000, 700],
+            );
+            assert.closeTo(parent.self.costUsd!, cost(1_000, 100), 1e-9);
+            assert.closeTo(parent.subagents!.costUsd!, cost(6_000, 600), 1e-9);
+            assert.closeTo(parent.total.costUsd!, cost(7_000, 700), 1e-9);
+
+            const child = yield* read("thread-child");
+            assert.strictEqual(child.subagentCount, 1);
+            assert.deepStrictEqual(
+              [child.self.inputTokens, child.total.inputTokens],
+              [2_000, 6_000],
+            );
+
+            const grand = yield* read("thread-grand");
+            assert.strictEqual(grand.subagentCount, 0);
+            assert.isNull(grand.subagents);
+            assert.deepStrictEqual(grand.self, grand.total);
+
+            // The usage page's cost for this model and day is the sum of every thread's own cost.
+            const summary = yield* service.readSummary({
+              timeZone: "UTC",
+              sinceDay: UsageDay.make(THREAD_DAY),
+              untilDay: UsageDay.make(THREAD_DAY),
+            });
+            const pageCost = summary.buckets
+              .filter((bucket) => bucket.model === "claude-fable-5")
+              .reduce((sum, bucket) => sum + bucket.costUsd, 0);
+            const fork = yield* read("thread-fork");
+            assert.closeTo(
+              parent.self.costUsd! + child.self.costUsd! + grand.self.costUsd! + fork.self.costUsd!,
+              pageCost,
+              1e-9,
+            );
+            assert.closeTo(pageCost, cost(15_000, 1_500), 1e-9);
+          }).pipe(
+            Effect.provide(
+              layerService({
+                prefix: "usage-thread-usage-test",
+                home,
+                settings,
+                ratesDocument: COPY_RATES,
+              }),
+            ),
+          );
+        }),
+    );
+
+    it.effect(
+      "shows no price as unknown, resolves a missing model from the run, and never reads 0",
+      () =>
+        Effect.gen(function* () {
+          const { home, settings } = yield* setup;
+          yield* Effect.gen(function* () {
+            const service = yield* UsageService.make;
+            const sql = yield* SqlClient.SqlClient;
+            yield* insertUsage(sql, {
+              threadId: "thread-unknown",
+              turnId: "turn-u1",
+              model: "model-without-price",
+              uncached: 500,
+              output: 50,
+            });
+            yield* insertUsage(sql, {
+              threadId: "thread-unknown",
+              turnId: "turn-u2",
+              model: null,
+              uncached: 100,
+              output: 10,
+            });
+            yield* insertUsage(sql, {
+              threadId: "thread-mixed",
+              turnId: "turn-m1",
+              model: "claude-fable-5",
+              uncached: 1_000,
+              output: 100,
+            });
+            yield* insertUsage(sql, {
+              threadId: "thread-mixed",
+              turnId: "turn-m2",
+              model: "model-without-price",
+              uncached: 200,
+              output: 20,
+            });
+            // Codex-style row: no model on the usage row, the run knows it.
+            yield* insertUsage(sql, {
+              threadId: "thread-from-run",
+              turnId: "turn-r1",
+              model: null,
+              uncached: 1_000,
+              output: 100,
+            });
+            yield* sql`
+            INSERT INTO orchestration_v2_projection_runs (
+              run_id, thread_id, ordinal, provider, status, requested_at, payload_json
+            ) VALUES (
+              'run-r1', 'thread-from-run', 1, 'claudeAgent', 'completed',
+              '2026-08-01T10:00:00.000Z',
+              ${JSON.stringify({ modelSelection: { model: "claude-fable-5" } })}
+            )
+          `;
+            yield* sql`
+            INSERT INTO orchestration_v2_projection_run_attempts (
+              attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider,
+              provider_thread_id, status, payload_json
+            ) VALUES (
+              'attempt-r1', 'thread-from-run', 'run-r1', 1, 'node-1', 'claudeAgent', 'pt-1',
+              'completed', '{}'
+            )
+          `;
+            yield* sql`
+            INSERT INTO orchestration_v2_projection_provider_turns (
+              provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal,
+              status, payload_json
+            ) VALUES (
+              'turn-r1', 'thread-from-run', 'pt-1', 'node-1', 'attempt-r1', 1, 'completed', '{}'
+            )
+          `;
+            // A provider that reports its own cost prices a model the table does not know.
+            yield* insertUsage(sql, {
+              threadId: "thread-reported",
+              turnId: "turn-p1",
+              model: "model-without-price",
+              uncached: 10,
+              output: 5,
+              reportedCostUsd: 0.25,
+            });
+
+            const read = (id: string) => service.readThreadUsage({ threadId: ThreadId.make(id) });
+            const unknown = yield* read("thread-unknown");
+            assert.isNull(unknown.self.costUsd);
+            assert.deepStrictEqual(
+              [unknown.self.inputTokens, unknown.self.outputTokens, unknown.self.unpricedRecords],
+              [600, 60, 2],
+            );
+
+            const mixed = yield* read("thread-mixed");
+            assert.closeTo(mixed.self.costUsd!, cost(1_000, 100), 1e-9);
+            assert.deepStrictEqual([mixed.self.pricedRecords, mixed.self.unpricedRecords], [1, 1]);
+
+            const fromRun = yield* read("thread-from-run");
+            assert.closeTo(fromRun.self.costUsd!, cost(1_000, 100), 1e-9);
+
+            const reported = yield* read("thread-reported");
+            assert.closeTo(reported.self.costUsd!, 0.25, 1e-9);
+
+            const empty = yield* read("thread-none");
+            assert.deepStrictEqual(empty.self, {
+              inputTokens: null,
+              cachedInputTokens: null,
+              outputTokens: null,
+              costUsd: null,
+              pricedRecords: 0,
+              unpricedRecords: 0,
+            });
+          }).pipe(
+            Effect.provide(
+              layerService({
+                prefix: "usage-thread-unknown-test",
+                home,
+                settings,
+                ratesDocument: COPY_RATES,
+              }),
+            ),
+          );
+        }),
+    );
+  });
+
   describe("readThreadTurnUsage", () => {
     it.effect("returns rows ordered by turn and invocation with projected fields", () =>
       Effect.gen(function* () {

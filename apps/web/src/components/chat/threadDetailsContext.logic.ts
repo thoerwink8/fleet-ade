@@ -1,5 +1,7 @@
+import type { ThreadUsage, ThreadUsageTotals } from "@t3tools/contracts";
+import { formatUsd } from "@t3tools/shared/usageFormat";
+
 import { formatContextWindowTokens } from "../../lib/contextWindow";
-import { formatHeaderCostUsd } from "./threadHeaderMeta.logic";
 
 export interface ContextDetailUsage {
   readonly inputTokens?: number | null | undefined;
@@ -7,11 +9,18 @@ export interface ContextDetailUsage {
   readonly outputTokens?: number | null | undefined;
   readonly reasoningOutputTokens?: number | null | undefined;
   readonly promptCacheExpiresAt?: string | null | undefined;
-  readonly sessionCostUsd?: number | null | undefined;
+  readonly threadUsage?: ThreadUsage | null | undefined;
 }
 
 export interface ContextDetailRow {
-  readonly key: "cache-hit" | "turn-output" | "prompt-cache" | "session-cost";
+  readonly key:
+    | "cache-hit"
+    | "turn-output"
+    | "prompt-cache"
+    | "session-input"
+    | "session-output"
+    | "session-cost"
+    | "session-total";
   readonly label: string;
   readonly fill: number | null;
   readonly value: string;
@@ -171,16 +180,84 @@ export function buildContextDetailRows(
     }
   }
 
-  const sessionCost = formatHeaderCostUsd(usage.sessionCostUsd);
-  if (sessionCost !== null) {
-    rows.push({
+  rows.push(...buildThreadUsageRows(usage.threadUsage));
+
+  return rows;
+}
+
+const UNKNOWN = "未知";
+
+function tokenText(tokens: number | null): { value: string; line: string } {
+  return tokens === null
+    ? { value: UNKNOWN, line: UNKNOWN }
+    : { value: formatContextWindowTokens(tokens), line: `${tokens.toLocaleString("en-US")} 词元` };
+}
+
+/** A missing price reads as unknown, never $0; a partial one says it counts only priced calls. */
+export function formatThreadCostUsd(totals: ThreadUsageTotals): string {
+  const { costUsd } = totals;
+  if (costUsd === null || !Number.isFinite(costUsd)) return UNKNOWN;
+  const text = costUsd > 0 && costUsd < 0.01 ? "<$0.01" : formatUsd(costUsd);
+  return totals.unpricedRecords > 0 ? `至少 ${text}` : text;
+}
+
+function unpricedLines(totals: ThreadUsageTotals): readonly string[] {
+  if (totals.unpricedRecords === 0) return [];
+  return [
+    totals.costUsd === null
+      ? "这些模型没有价格表，花费未知"
+      : `有 ${totals.unpricedRecords} 次调用没有价格表，未计入花费`,
+  ];
+}
+
+/** Rows for one thread's token and cost totals; none until the environment has answered. */
+function buildThreadUsageRows(usage: ThreadUsage | null | undefined): readonly ContextDetailRow[] {
+  if (usage === null || usage === undefined) return [];
+  const { self } = usage;
+  const input = tokenText(self.inputTokens);
+  const output = tokenText(self.outputTokens);
+  const cost = formatThreadCostUsd(self);
+  const inputLines = [`本会话输入：${input.line}`];
+  if (self.cachedInputTokens !== null && self.inputTokens !== null) {
+    inputLines.push(`其中缓存命中 ${self.cachedInputTokens.toLocaleString("en-US")} 词元`);
+  }
+  const rows: ContextDetailRow[] = [
+    {
+      key: "session-input",
+      label: "本会话输入",
+      fill: null,
+      value: input.value,
+      tooltipLines: inputLines,
+    },
+    {
+      key: "session-output",
+      label: "本会话输出",
+      fill: null,
+      value: output.value,
+      tooltipLines: [`本会话输出：${output.line}`],
+    },
+    {
       key: "session-cost",
       label: "本会话花费",
       fill: null,
-      value: sessionCost,
-      tooltipLines: [`本会话花费：${sessionCost}`, "按用量页口径计费"],
+      value: cost,
+      tooltipLines: [`本会话花费：${cost}`, "估算值，按用量页的价格表计算", ...unpricedLines(self)],
+    },
+  ];
+  if (usage.subagents !== null) {
+    const { total } = usage;
+    const totalCost = formatThreadCostUsd(total);
+    rows.push({
+      key: "session-total",
+      label: "含子会话",
+      fill: null,
+      value: totalCost,
+      tooltipLines: [
+        `含 ${usage.subagentCount} 个子会话的合计：${totalCost}`,
+        `输入 ${tokenText(total.inputTokens).line}，输出 ${tokenText(total.outputTokens).line}`,
+        ...unpricedLines(total),
+      ],
     });
   }
-
   return rows;
 }

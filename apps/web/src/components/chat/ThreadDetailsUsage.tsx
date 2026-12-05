@@ -2,6 +2,7 @@ import type {
   ProviderInstanceId,
   ServerProvider,
   ServerProviderUsageWindow,
+  ThreadUsage,
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import {
@@ -42,7 +43,7 @@ export interface ThreadDetailsUsageInput {
   readonly sources: UsageLimitSourceSnapshots;
   readonly contextWindow: ContextWindowSnapshot | null;
   readonly promptCacheExpiresAt?: string | null;
-  readonly sessionCostUsd?: number | null;
+  readonly threadUsage?: ThreadUsage | null;
 }
 
 type UsageTone = "error" | "warning" | null;
@@ -94,11 +95,11 @@ export function ThreadDetailsUsage({
 export function ThreadDetailsContext({
   usage,
   promptCacheExpiresAt = null,
-  sessionCostUsd = null,
+  threadUsage = null,
 }: {
   readonly usage: ContextWindowSnapshot | null;
   readonly promptCacheExpiresAt?: string | null;
-  readonly sessionCostUsd?: number | null;
+  readonly threadUsage?: ThreadUsage | null;
 }) {
   const nowMinute = useNowMinute();
   const nowMs = Date.parse(`${nowMinute}:00Z`);
@@ -132,7 +133,7 @@ export function ThreadDetailsContext({
       outputTokens: usage?.outputTokens,
       reasoningOutputTokens: usage?.reasoningOutputTokens,
       promptCacheExpiresAt,
-      sessionCostUsd,
+      threadUsage,
     },
     nowMs,
   );

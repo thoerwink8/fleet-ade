@@ -1512,11 +1512,11 @@ export function createServerEnvironmentAtoms<R, E>(
         );
       },
     }),
-    sessionUsage: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:server:session-usage",
-      tag: WS_METHODS.serverGetSessionUsage,
-      staleTimeMs: 15_000,
-      refreshTrigger: ({ environmentId }) => usageScanSettingsAtom(environmentId),
+    threadUsage: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:thread-usage",
+      tag: WS_METHODS.serverGetThreadUsage,
+      // The overview reads it once on open; the caller refreshes when a turn ends.
+      staleTimeMs: 60_000,
     }),
     resourceTelemetry: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:resource-telemetry",
