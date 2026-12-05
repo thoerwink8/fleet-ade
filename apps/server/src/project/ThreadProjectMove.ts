@@ -9,6 +9,7 @@ import {
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -58,6 +59,7 @@ const make = Effect.gen(function* () {
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const identities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const fleet = yield* FleetSummaryReporter.FleetSummaryReporter;
+  const fileSystem = yield* FileSystem.FileSystem;
   const random = yield* SecureRandom.SecureRandom;
   const randomId = random.uuidV4();
 
@@ -164,6 +166,15 @@ const make = Effect.gen(function* () {
       );
       if (target === undefined || target.archivedAt != null) {
         return yield* new ThreadProjectMoveError({ reason: "目标项目不可用。" });
+      }
+      const isDirectory = yield* fileSystem.stat(target.workspaceRoot).pipe(
+        Effect.map((stat) => stat.type === "Directory"),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!isDirectory) {
+        return yield* new ThreadProjectMoveError({
+          reason: `目标项目的目录不存在：${target.workspaceRoot}`,
+        });
       }
 
       const attached = yield* attachedThreads(thread);

@@ -4910,13 +4910,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return yield* reject("目标项目不可用。");
     }
-    const isDirectory = yield* fileSystem.stat(target.value.workspaceRoot).pipe(
-      Effect.map((stat) => stat.type === "Directory"),
-      Effect.orElseSucceed(() => false),
-    );
-    if (!isDirectory) {
-      return yield* reject(`目标项目的目录不存在：${target.value.workspaceRoot}`);
-    }
     return records.runs.reduce((max, run) => Math.max(max, run.ordinal), 0);
   });
 

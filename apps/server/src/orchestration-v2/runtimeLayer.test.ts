@@ -10438,6 +10438,114 @@ it.layer(layerThreadProjectMoveTest)("moving a thread to another project", (it) 
       }),
   );
 
+  const delegate = Effect.fn(function* (parentId: ThreadId, label: string) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const parentRun = (yield* orchestrator.getThreadProjection(parentId)).runs[0]!;
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request",
+      createdBy: "agent",
+      creationSource: "mcp",
+      commandId: CommandId.make(`${label}-delegate`),
+      parentThreadId: parentId,
+      parentRunId: parentRun.id,
+      parentNodeId: parentRun.rootNodeId!,
+      task: "Look into it.",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      completionWake: "always",
+    });
+    return (yield* orchestrator.getThreadProjection(parentId)).subagents[0]!.childThreadId!;
+  });
+
+  it.effect("refuses to move a subagent thread on its own", () =>
+    Effect.gen(function* () {
+      const move = yield* ThreadProjectMove.ThreadProjectMove;
+      const { sourceId, targetId, createThread, startRun, finishRun, shellOf, eventCount } =
+        yield* seed("subagent");
+      const parentId = yield* createThread("parent");
+      yield* startRun(parentId, "move-subagent-parent");
+      const childId = yield* delegate(parentId, "move-subagent");
+      yield* finishRun(childId, "move-subagent-child");
+      yield* finishRun(parentId, "move-subagent-parent");
+      const before = yield* eventCount(childId);
+
+      const error = yield* move.move({ threadId: childId, projectId: targetId }).pipe(Effect.flip);
+
+      assert.equal(error.message, "子代理和侧聊会话跟着主会话走，不能单独移动。");
+      assert.equal(yield* eventCount(childId), before);
+      assert.equal((yield* shellOf(childId)).projectId, sourceId);
+    }),
+  );
+
+  it.effect("finishes only the threads left behind when a failed move is repeated", () =>
+    Effect.gen(function* () {
+      const move = yield* ThreadProjectMove.ThreadProjectMove;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const { targetId, createThread, startRun, finishRun, shellOf } = yield* seed("child-retry");
+      const parentId = yield* createThread("parent");
+      yield* startRun(parentId, "move-child-retry-parent");
+      const childId = yield* delegate(parentId, "move-child-retry");
+      yield* finishRun(childId, "move-child-retry-child");
+      yield* finishRun(parentId, "move-child-retry-parent");
+      const dispatch = threads.dispatch;
+      let failChild = true;
+      const spy = vi.spyOn(threads, "dispatch").mockImplementation((command) =>
+        failChild && command.type === "thread.project.move" && command.threadId === childId
+          ? Effect.fail(
+              new Orchestrator.OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+              }),
+            )
+          : dispatch(command),
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+      const moveCommands = (id: ThreadId) =>
+        spy.mock.calls.filter(
+          ([command]) => command.type === "thread.project.move" && command.threadId === id,
+        ).length;
+
+      const error = yield* move.move({ threadId: parentId, projectId: targetId }).pipe(Effect.flip);
+
+      assert.match(error.message, /请重试同一个移动/);
+      assert.equal((yield* shellOf(parentId)).projectId, targetId);
+      assert.notEqual((yield* shellOf(childId)).projectId, targetId);
+
+      failChild = false;
+      yield* move.move({ threadId: parentId, projectId: targetId });
+
+      assert.equal((yield* shellOf(childId)).projectId, targetId);
+      assert.equal(moveCommands(parentId), 1);
+      assert.equal(moveCommands(childId), 2);
+    }),
+  );
+
+  it.effect("refuses to stop a working moved thread and restore files from before the move", () =>
+    Effect.gen(function* () {
+      const move = yield* ThreadProjectMove.ThreadProjectMove;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { targetId, idleThread, startRun, eventCount } = yield* seed("stop-rewind");
+      const threadId = yield* idleThread("subject");
+      yield* move.move({ threadId, projectId: targetId });
+      yield* startRun(threadId, "move-stop-rewind-again");
+      const before = yield* eventCount(threadId);
+
+      const error = yield* orchestrator
+        .dispatch({
+          type: "thread.stop-and-rollback",
+          commandId: CommandId.make("move-stop-rewind"),
+          threadId,
+          turnCount: 0,
+          restoreFiles: true,
+        })
+        .pipe(Effect.flip);
+
+      assert.equal(dispatchErrorCode(error), "workspace-moved");
+      assert.equal(yield* eventCount(threadId), before);
+    }),
+  );
+
   it.effect.each([
     { name: "a thread still working", message: /仍在工作/ },
     { name: "a destination that does not exist", message: /目标项目不可用/ },
@@ -10494,50 +10602,44 @@ it.layer(layerThreadProjectMoveTest)("moving a thread to another project", (it) 
     }),
   );
 
-  it.effect.each([
-    "working",
-    "archived destination",
-    "missing folder",
-    "stale expectation",
-  ] as const)("the orchestrator refuses a move of a thread with a %s on its own", (situation) =>
-    Effect.gen(function* () {
-      const projects = yield* ProjectService.ProjectService;
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const fileSystem = yield* FileSystem.FileSystem;
-      const slug = situation.replaceAll(" ", "-");
-      const { sourceId, targetId, roots, idleThread, startRun, shellOf, eventCount } = yield* seed(
-        `direct-${slug}`,
-      );
-      const threadId = yield* idleThread("subject");
-      if (situation === "working") {
-        yield* startRun(threadId, `move-direct-${slug}-again`);
-      } else if (situation === "archived destination") {
-        yield* projects.update({
-          commandId: CommandId.make(`move-direct-${slug}-archive`),
-          projectId: targetId,
-          archived: true,
-        });
-      } else if (situation === "missing folder") {
-        yield* fileSystem.remove(roots.target, { recursive: true });
-      }
-      const before = yield* eventCount(threadId);
+  it.effect.each(["working", "archived destination", "stale expectation"] as const)(
+    "the orchestrator refuses a move of a thread with a %s on its own",
+    (situation) =>
+      Effect.gen(function* () {
+        const projects = yield* ProjectService.ProjectService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const slug = situation.replaceAll(" ", "-");
+        const { sourceId, targetId, idleThread, startRun, shellOf, eventCount } = yield* seed(
+          `direct-${slug}`,
+        );
+        const threadId = yield* idleThread("subject");
+        if (situation === "working") {
+          yield* startRun(threadId, `move-direct-${slug}-again`);
+        } else if (situation === "archived destination") {
+          yield* projects.update({
+            commandId: CommandId.make(`move-direct-${slug}-archive`),
+            projectId: targetId,
+            archived: true,
+          });
+        }
+        const before = yield* eventCount(threadId);
 
-      const error = yield* orchestrator
-        .dispatch({
-          type: "thread.project.move",
-          commandId: CommandId.make(`move-direct-${slug}`),
-          threadId,
-          projectId: targetId,
-          worktreePath: null,
-          expectedProjectId: situation === "stale expectation" ? targetId : sourceId,
-          expectedWorktreePath: null,
-        })
-        .pipe(Effect.flip);
+        const error = yield* orchestrator
+          .dispatch({
+            type: "thread.project.move",
+            commandId: CommandId.make(`move-direct-${slug}`),
+            threadId,
+            projectId: targetId,
+            worktreePath: null,
+            expectedProjectId: situation === "stale expectation" ? targetId : sourceId,
+            expectedWorktreePath: null,
+          })
+          .pipe(Effect.flip);
 
-      assert.instanceOf(error, Orchestrator.OrchestratorDispatchError);
-      assert.equal(yield* eventCount(threadId), before);
-      assert.equal((yield* shellOf(threadId)).projectId, sourceId);
-    }),
+        assert.instanceOf(error, Orchestrator.OrchestratorDispatchError);
+        assert.equal(yield* eventCount(threadId), before);
+        assert.equal((yield* shellOf(threadId)).projectId, sourceId);
+      }),
   );
 
   it.effect("keeps a worktree inside the same repository and drops it for another one", () =>
