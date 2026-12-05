@@ -1,10 +1,15 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import { EnvironmentId, type ServerConfig } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
-import { AVAILABLE_CONNECTION_STATE, PrimaryConnectionTarget } from "../connection/model.ts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  PrimaryConnectionTarget,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
+import { DISCONNECT_GRACE_MS } from "../connection/reachability.ts";
 import {
   createEnvironmentPresentationAtoms,
   createEnvironmentSummaryAtoms,
@@ -156,6 +161,101 @@ describe("connection presentation", () => {
     } finally {
       stop();
       h.registry.dispose();
+    }
+  });
+});
+
+describe("disconnected environment ids", () => {
+  const withPhase = (phase: SupervisorConnectionState["phase"]): SupervisorConnectionState => ({
+    ...AVAILABLE_CONNECTION_STATE,
+    desired: true,
+    phase,
+    attempt: phase === "connected" ? 0 : 2,
+  });
+  function reachabilityHarness() {
+    const catalog = Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      entries: new Map([
+        [FIRST, entry(FIRST)],
+        [SECOND, entry(SECOND)],
+      ]),
+    });
+    const states = Atom.family((_id: EnvironmentId) =>
+      Atom.make(AsyncResult.success(withPhase("connected"))),
+    );
+    const full = createEnvironmentPresentationAtoms({
+      catalogValueAtom: catalog,
+      stateAtom: states,
+      serverConfigValueAtom: () => Atom.make<ServerConfig | null>(null),
+    });
+    const summaries = createEnvironmentSummaryAtoms({
+      catalogValueAtom: catalog,
+      presentationAtom: full.presentationAtom,
+    });
+    const registry = AtomRegistry.make();
+    const seen: Array<ReadonlyArray<EnvironmentId>> = [];
+    const stop = registry.subscribe(summaries.disconnectedEnvironmentIdsAtom, (ids) =>
+      seen.push([...ids]),
+    );
+    const setPhase = (id: EnvironmentId, phase: SupervisorConnectionState["phase"]) =>
+      registry.set(states(id), AsyncResult.success(withPhase(phase)));
+    return {
+      ...summaries,
+      registry,
+      seen,
+      setPhase,
+      ids: () => [...registry.get(summaries.disconnectedEnvironmentIdsAtom)],
+      dispose: () => {
+        stop();
+        registry.dispose();
+      },
+    };
+  }
+
+  it("lists a dropped environment only after the grace window, and drops it again on reconnect", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const h = reachabilityHarness();
+    try {
+      h.setPhase(FIRST, "backoff");
+      vi.advanceTimersByTime(DISCONNECT_GRACE_MS - 1);
+      expect(h.ids()).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(h.ids()).toEqual([FIRST]);
+      h.setPhase(FIRST, "connected");
+      expect(h.ids()).toEqual([]);
+      expect(h.seen).toEqual([[FIRST], []]);
+    } finally {
+      h.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("never tells subscribers about a drop that reconnects inside the window", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const h = reachabilityHarness();
+    try {
+      h.setPhase(SECOND, "backoff");
+      vi.advanceTimersByTime(DISCONNECT_GRACE_MS - 1);
+      h.setPhase(SECOND, "connected");
+      vi.advanceTimersByTime(DISCONNECT_GRACE_MS * 3);
+      expect(h.seen).toEqual([]);
+      expect(h.ids()).toEqual([]);
+    } finally {
+      h.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists an environment that waits on the user at once, without a timer", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const h = reachabilityHarness();
+    try {
+      h.setPhase(FIRST, "blocked");
+      expect(h.ids()).toEqual([FIRST]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      h.dispose();
+      vi.useRealTimers();
     }
   });
 });

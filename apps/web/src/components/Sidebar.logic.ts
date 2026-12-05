@@ -22,8 +22,8 @@ import {
   isListedThreadLineage,
   isNestedSessionThread,
   isUserInputRequest,
+  EnvironmentId,
   type ContextMenuItem,
-  type EnvironmentId,
   type OrchestrationV2PendingRuntimeRequestSummary,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
@@ -210,7 +210,8 @@ export type SidebarSection =
   | "active"
   | "working"
   | "snoozed"
-  | "settled";
+  | "settled"
+  | "disconnected";
 
 export function resolveSidebarThreadSection(input: {
   readonly commander?: boolean;
@@ -236,7 +237,18 @@ export type SidebarListMarker =
   | "attention-more"
   | "working-header"
   | "snoozed-header"
-  | "settled-header";
+  | "settled-header"
+  | "disconnected-header"
+  | `disconnected-env:${string}`;
+
+export const DISCONNECTED_ENV_MARKER_PREFIX = "disconnected-env:";
+
+/** The environment a disconnected-group marker stands for. */
+export function disconnectedMarkerEnvironmentId(marker: SidebarListMarker): EnvironmentId | null {
+  return marker.startsWith(DISCONNECTED_ENV_MARKER_PREFIX)
+    ? EnvironmentId.make(marker.slice(DISCONNECTED_ENV_MARKER_PREFIX.length))
+    : null;
+}
 
 export function sidebarMarkerId(marker: SidebarListMarker): string {
   return `${SIDEBAR_MARKER_PREFIX}${marker}`;
@@ -263,6 +275,9 @@ export function buildSidebarListItems(input: {
   readonly snoozedCount: number;
   readonly renderedSettledKeys: readonly string[];
   readonly settledCount: number;
+  /** Rows of the disconnected column as shown, grouped by the computer they belong to. */
+  readonly disconnectedGroups: ReadonlyArray<SidebarDisconnectedGroup<string>>;
+  readonly disconnectedCount: number;
   readonly isDragging: boolean;
 }): SidebarListItem[] {
   const {
@@ -278,6 +293,8 @@ export function buildSidebarListItems(input: {
     snoozedCount,
     renderedSettledKeys,
     settledCount,
+    disconnectedGroups,
+    disconnectedCount,
     isDragging,
   } = input;
   if (
@@ -287,7 +304,8 @@ export function buildSidebarListItems(input: {
       activeKeys.length +
       workingCount +
       snoozedCount +
-      settledCount ===
+      settledCount +
+      disconnectedCount ===
     0
   ) {
     return [];
@@ -319,6 +337,16 @@ export function buildSidebarListItems(input: {
     items.push({ kind: "marker", marker: "settled-placeholder" });
     items.push(...rowsOf(renderedSettledKeys, "settled"));
   }
+  if (disconnectedCount > 0) {
+    items.push({ kind: "marker", marker: "disconnected-header" });
+    for (const group of disconnectedGroups) {
+      items.push({
+        kind: "marker",
+        marker: `${DISCONNECTED_ENV_MARKER_PREFIX}${group.environmentId}` as const,
+      });
+      items.push(...rowsOf(group.keys, "disconnected"));
+    }
+  }
   return items;
 }
 
@@ -332,6 +360,7 @@ export function shouldShowSidebarEmptyState(input: {
   readonly workingCount: number;
   readonly snoozedCount: number;
   readonly settledCount: number;
+  readonly disconnectedCount: number;
   readonly hasProjectScope: boolean;
   readonly settledShelfExpanded: boolean;
 }): boolean {
@@ -342,7 +371,8 @@ export function shouldShowSidebarEmptyState(input: {
     input.pinnedCount +
     input.activeCount +
     input.workingCount +
-    input.snoozedCount;
+    input.snoozedCount +
+    input.disconnectedCount;
   return (
     nonSettledCount === 0 &&
     (input.settledCount === 0 || (input.hasProjectScope && !input.settledShelfExpanded))
@@ -390,6 +420,11 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
     else if (item.marker === "attention-header") section = "attention";
     else if (item.marker === "snoozed-header") section = "snoozed";
     else if (item.marker === "settled-header") section = "settled";
+    else if (
+      item.marker === "disconnected-header" ||
+      disconnectedMarkerEnvironmentId(item.marker) !== null
+    )
+      section = "disconnected";
   }
   return section;
 }
@@ -408,7 +443,8 @@ export function resolveSidebarDropTarget(
   const activeIndex = items.findIndex((item) => sidebarListItemId(item) === activeKey);
   const overIndex = items.findIndex((item) => sidebarListItemId(item) === overId);
   if (activeIndex === -1 || overIndex === -1 || items[activeIndex]?.kind !== "thread") return null;
-  if (items[activeIndex].section === "commander") return null;
+  if (items[activeIndex].section === "commander" || items[activeIndex].section === "disconnected")
+    return null;
   const pinnedHeaderIndex = items.findIndex(
     (item) => item.kind === "marker" && item.marker === "pinned-header",
   );
@@ -424,7 +460,8 @@ export function resolveSidebarDropTarget(
     section === "commander" ||
     section === "working" ||
     section === "snoozed" ||
-    section === "attention"
+    section === "attention" ||
+    section === "disconnected"
   )
     return null;
   const pinnedOrder: string[] = [];
@@ -438,7 +475,8 @@ export function resolveSidebarDropTarget(
       else if (
         item.marker === "working-header" ||
         item.marker === "snoozed-header" ||
-        item.marker === "settled-header"
+        item.marker === "settled-header" ||
+        item.marker === "disconnected-header"
       )
         break;
     } else if (item.section === "commander") continue;
@@ -959,6 +997,63 @@ export function resolveSidebarNestedLayoutKey(
 }
 
 /**
+ * Splits the rows the sidebar lists by whether their computer is disconnected. The decision is
+ * made on the top-level row alone, so a parent that is out takes the sessions nested under it
+ * along, and one that is back takes them home. Rows that stay keep their identity.
+ */
+export function splitSidebarThreadsByConnection<
+  T extends Pick<SidebarThreadSummary, "environmentId">,
+>(
+  threads: readonly T[],
+  disconnectedEnvironmentIds: ReadonlySet<EnvironmentId>,
+): { readonly connected: readonly T[]; readonly disconnected: readonly T[] } {
+  if (disconnectedEnvironmentIds.size === 0) return { connected: threads, disconnected: [] };
+  const connected: T[] = [];
+  const disconnected: T[] = [];
+  for (const thread of threads) {
+    (disconnectedEnvironmentIds.has(thread.environmentId) ? disconnected : connected).push(thread);
+  }
+  return { connected, disconnected };
+}
+
+export interface SidebarDisconnectedGroup<TKey> {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly keys: readonly TKey[];
+}
+
+/** The disconnected column's rows by computer, computers in name order, rows in the usual order. */
+export function groupDisconnectedThreads<
+  T extends Pick<SidebarThreadSummary, "environmentId" | "id">,
+>(
+  threads: readonly T[],
+  labelById: ReadonlyMap<EnvironmentId, string>,
+  sortThreads: (threads: T[]) => readonly T[],
+): ReadonlyArray<{
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly threads: readonly T[];
+}> {
+  const byEnvironment = new Map<EnvironmentId, T[]>();
+  for (const thread of threads) {
+    const rows = byEnvironment.get(thread.environmentId);
+    if (rows === undefined) byEnvironment.set(thread.environmentId, [thread]);
+    else rows.push(thread);
+  }
+  return [...byEnvironment]
+    .map(([environmentId, rows]) => ({
+      environmentId,
+      label: labelById.get(environmentId) ?? environmentId,
+      threads: sortThreads(rows),
+    }))
+    .toSorted(
+      (left, right) =>
+        left.label.localeCompare(right.label) ||
+        left.environmentId.localeCompare(right.environmentId),
+    );
+}
+
+/**
  * `nestedUnderParent` holds, by thread key, the tasks linked environments run for a thread
  * the sidebar lists and the sessions agents created; they show under that thread.
  */
@@ -1425,23 +1520,10 @@ export function resolveThreadAttention(
   return null;
 }
 
-export function isThreadAttentionRowDisabled(input: {
-  readonly attention: ThreadAttention | undefined;
-  readonly attentionOffline: boolean | undefined;
-}): boolean {
-  return input.attention !== undefined && input.attentionOffline === true;
-}
-
 export function isThreadAttentionDismissible(input: {
   readonly attention: (ThreadAttention & { readonly demoted?: boolean }) | undefined;
-  readonly attentionOffline: boolean;
 }): boolean {
-  return (
-    input.attention !== undefined &&
-    !input.attention.blocking &&
-    !input.attention.demoted &&
-    !input.attentionOffline
-  );
+  return input.attention !== undefined && !input.attention.blocking && !input.attention.demoted;
 }
 
 /** What the status word cannot say: which action is held, or which error it was. Null when there is no more to tell. */
@@ -1536,6 +1618,7 @@ export function resolveSidebarRowPresentation(input: {
     section !== "settled" &&
     section !== "snoozed" &&
     section !== "working" &&
+    section !== "disconnected" &&
     status === "ready" &&
     (attention?.category === "completed" || hasUnseenCompletion({ ...thread, lastVisitedAt }));
 
@@ -1623,6 +1706,14 @@ export function resolveSidebarRowPresentation(input: {
         hoverDot = { variant: "dot-done", label: hasRun ? "空闲" : "新会话" };
       }
       break;
+  }
+
+  // What the row last knew of a thread on a computer it cannot reach is not live, so it shows
+  // no spinner or result mark.
+  if (section === "disconnected") {
+    rowMark = null;
+    statusLabel = "未连接";
+    hoverDot = { variant: "dot-waiting", label: "未连接" };
   }
 
   return { status, isUnread, heldLabel, attentionDetail, rowMark, statusLabel, hoverDot };
@@ -1722,17 +1813,20 @@ export function resolveSidebarThreadState(input: {
 
 export function resolveSidebarOfflineBanner(input: {
   readonly visibleThreads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId">>;
-  readonly connectedEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  readonly disconnectedEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly environmentLabelById: ReadonlyMap<EnvironmentId, string>;
 }): {
   readonly offlineEnvironmentIds: ReadonlyArray<EnvironmentId>;
   readonly message: string;
 } | null {
-  const connected = new Set(input.connectedEnvironmentIds);
   const offlineEnvironmentIds: EnvironmentId[] = [];
   const seen = new Set<EnvironmentId>();
   for (const thread of input.visibleThreads) {
-    if (connected.has(thread.environmentId) || seen.has(thread.environmentId)) continue;
+    if (
+      !input.disconnectedEnvironmentIds.has(thread.environmentId) ||
+      seen.has(thread.environmentId)
+    )
+      continue;
     seen.add(thread.environmentId);
     offlineEnvironmentIds.push(thread.environmentId);
   }

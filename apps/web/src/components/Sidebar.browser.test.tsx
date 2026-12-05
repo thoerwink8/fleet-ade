@@ -39,6 +39,7 @@ import {
   useThreadShell,
   useQuietThreadShells,
 } from "../state/entities";
+import { useDisconnectedEnvironmentIds } from "../state/environments";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -59,6 +60,7 @@ vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
 vi.mock("./sidebar/SidebarThreadRow", { spy: true });
 vi.mock("../state/session", { spy: true });
+vi.mock("../state/environments", { spy: true });
 vi.mock("../state/use-orchestration-command", { spy: true });
 vi.mock(import("../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
@@ -389,31 +391,38 @@ describe("sidebar settled pagination", () => {
   });
 });
 
-describe("sidebar attention offline rows", () => {
-  it("dims and blocks click and Enter on non-blocking failed attention rows when offline", async () => {
-    const activeProject = project("active");
-    const failedThread = makeThreadFixture({
-      environmentId: activeProject.environmentId,
-      projectId: activeProject.id,
-      id: ThreadId.make("failed-offline"),
-      title: "Offline failed thread",
+describe("sidebar disconnected column", () => {
+  const MAC = EnvironmentId.make("mac");
+  const failedRun = {
+    runId: RunId.make("run-failed"),
+    status: "failed" as const,
+    requestedAt: null,
+    startedAt: null,
+    completedAt: "2026-03-09T10:00:00.000Z",
+    assistantMessageId: null,
+  };
+  const macThread = (id: string, overrides = {}) =>
+    makeThreadFixture({
+      environmentId: MAC,
+      projectId: ProjectId.make("mac-project"),
+      id: ThreadId.make(id),
+      title: id,
       runtime: null,
-      latestRun: {
-        runId: RunId.make("run-failed"),
-        status: "failed",
-        requestedAt: null,
-        startedAt: null,
-        completedAt: "2026-03-09T10:00:00.000Z",
-        assistantMessageId: null,
-      },
+      turnCount: 1,
+      ...overrides,
     });
-    const otherThread = threadShell(activeProject.id, 1);
+  function mockSidebar(
+    threads: ReadonlyArray<EnvironmentThreadShell>,
+    openThread: EnvironmentThreadShell,
+  ) {
+    const activeProject = project("active");
+    const routeThreadRef: ScopedThreadRef = {
+      environmentId: openThread.environmentId,
+      threadId: openThread.id,
+    };
     vi.mocked(useProjects).mockReturnValue([activeProject]);
-    vi.mocked(useQuietThreadShells).mockReturnValue([failedThread, otherThread]);
-    vi.mocked(useThreadRouteTarget).mockReturnValue({
-      kind: "server",
-      threadRef: { environmentId: activeProject.environmentId, threadId: otherThread.id },
-    });
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: routeThreadRef });
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
       activeThread: null,
@@ -424,31 +433,103 @@ describe("sidebar attention offline rows", () => {
       defaultProjectFallbackReady: true,
       handleNewThread: vi.fn().mockResolvedValue(null),
       routeDraftId: null,
-      routeThreadRef: { environmentId: activeProject.environmentId, threadId: otherThread.id },
+      routeThreadRef,
     });
-    await using screen = await render(
-      <SidebarProvider>
-        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-      </SidebarProvider>,
-      { router: "/local/thread-1" },
-    );
+  }
+  const tree = () => (
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>
+  );
 
-    const failedRow = screen.container.querySelector<HTMLElement>(
-      `[data-sidebar-row="${activeProject.environmentId}:${failedThread.id}"]`,
-    )!;
-    expect(getComputedStyle(failedRow).opacity).toBe("1");
-    expect(failedRow.className).toContain("cursor-default");
-    expect(failedRow.getAttribute("aria-disabled")).toBe("true");
-    expect(failedRow.querySelector(".fa-dot")?.getAttribute("aria-label")).toBe("出错了");
-    expect(failedRow.textContent).not.toContain("电脑已断线，连上后处理");
-    expect(screen.getByTestId("sidebar-offline-banner").element().textContent).toContain(
-      "电脑已断线，连上后处理",
+  it("folds the 未连接 column, names the computer, and gives rows back on reconnect", async () => {
+    using stack = new DisposableStack();
+    stack.defer(() => localStorage.removeItem("t3code:sidebar:disconnected-expanded"));
+    localStorage.removeItem("t3code:sidebar:disconnected-expanded");
+    const activeProject = project("active");
+    const local = threadShell(activeProject.id, 1);
+    const failed = macThread("mac-failed", { latestRun: failedRun });
+    const idle = macThread("mac-idle");
+    mockSidebar([local, failed, idle], local);
+    vi.mocked(useDisconnectedEnvironmentIds).mockReturnValue(new Set([MAC]));
+    await using screen = await render(tree(), { router: "/local/thread-1" });
+
+    const row = (id: string) => screen.container.querySelector(`[data-sidebar-row="mac:${id}"]`);
+    const toggle = screen.getByTestId("sidebar-disconnected-shelf-toggle");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle.element().textContent).toBe("未连接2");
+    expect(row("mac-failed"), "a collapsed column lists no rows").toBeNull();
+    expect(
+      screen.container.querySelector('[data-testid="sidebar-attention-header"]'),
+      "its failed thread does not count under 等你处理",
+    ).toBeNull();
+
+    await userEvent.click(toggle);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    const computer = screen.getByTestId("sidebar-disconnected-env-header");
+    expect(computer.element().textContent).toContain("mac");
+    expect(row("mac-failed")).not.toBeNull();
+    expect(row("mac-idle")).not.toBeNull();
+    expect(
+      computer.element().compareDocumentPosition(row("mac-failed")!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      "rows follow the computer's name",
+    ).toBeTruthy();
+    expect(row("mac-failed")!.getAttribute("aria-disabled")).toBeNull();
+
+    await userEvent.click(toggle);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    await vi.waitFor(() => expect(row("mac-failed")).toBeNull());
+
+    vi.mocked(useDisconnectedEnvironmentIds).mockReturnValue(new Set());
+    await screen.rerender(tree());
+    expect(
+      screen.container.querySelector('[data-testid="sidebar-disconnected-header"]'),
+    ).toBeNull();
+    await expect.element(screen.getByTestId("sidebar-attention-header")).toBeInTheDocument();
+    expect(row("mac-failed")).not.toBeNull();
+    expect(row("mac-idle")).not.toBeNull();
+  });
+
+  it("re-renders no row of another computer when one computer drops or returns", async () => {
+    const activeProject = project("active");
+    const others = Array.from({ length: 150 }, (_, index) => threadShell(activeProject.id, index));
+    const mine = Array.from({ length: 3 }, (_, index) => macThread(`mac-${index}`));
+    mockSidebar([...others, ...mine], others[0]!);
+    vi.mocked(useDisconnectedEnvironmentIds).mockReturnValue(new Set());
+    await using screen = await render(tree(), { router: "/local/thread-0" });
+    await expect.element(screen.getByText("会话 149").first()).toBeInTheDocument();
+
+    const lastPropsById = (since: number) => {
+      const byId = new Map<string, Record<string, unknown>>();
+      for (const [props] of vi.mocked(SortableThreadRow).mock.calls.slice(since)) {
+        byId.set(props.sortableId, props);
+      }
+      return byId;
+    };
+    const before = lastPropsById(0);
+    const mark = vi.mocked(SortableThreadRow).mock.calls.length;
+    vi.mocked(useDisconnectedEnvironmentIds).mockReturnValue(new Set([MAC]));
+    await screen.rerender(tree());
+    const after = lastPropsById(mark);
+
+    const changedKeys = new Set<string>();
+    // The open row takes the sidebar's reveal callback, a new one per render, so it is left out.
+    for (const thread of others.slice(1)) {
+      const id = `${thread.environmentId}:${thread.id}`;
+      const was = before.get(id)!;
+      const now = after.get(id)!;
+      for (const key of Object.keys({ ...was, ...now })) {
+        if (!Object.is(was[key], now[key])) changedKeys.add(key);
+      }
+    }
+    expect(
+      [...changedKeys],
+      "props of rows on the connected computer changed, so their memoized rows re-render",
+    ).toEqual([]);
+    expect(screen.getByTestId("sidebar-disconnected-shelf-toggle").element().textContent).toBe(
+      "未连接3",
     );
-    await userEvent.click(failedRow, { force: true });
-    expect(screen.router?.state.location.pathname).toBe("/local/thread-1");
-    failedRow.focus();
-    await userEvent.keyboard("{Enter}");
-    expect(screen.router?.state.location.pathname).toBe("/local/thread-1");
   });
 });
 

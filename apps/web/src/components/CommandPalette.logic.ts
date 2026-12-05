@@ -34,7 +34,13 @@ import { type ReactNode } from "react";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 import { type Project, type SidebarThreadSummary, type Thread } from "../types";
 import { isEmptySidebarThread } from "./sidebar/SidebarThreadRow.logic";
-import { isSidebarHiddenThread } from "./Sidebar.logic";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  firstValidTimestampMs,
+  isSidebarHiddenThread,
+  resolveThreadAttention,
+} from "./Sidebar.logic";
 
 export const RECENT_THREAD_LIMIT = 12;
 export const ITEM_ICON_CLASS = "size-4 text-icon-muted";
@@ -960,4 +966,35 @@ export function newThreadNoProjectIndex(
   }
   const pinnedCount = projects.filter((entry) => entry.pinned).length;
   return Math.min(pinnedCount + 1, projects.length);
+}
+
+/**
+ * The thread 跳到下一个等你处理的会话 opens: blocked ones first, then the most recent. Threads on a
+ * disconnected computer are left out, as the sidebar leaves them out of 等你处理.
+ */
+export function resolveNextAttentionThread(input: {
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly disconnectedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly activeThreadKey: string | null;
+  readonly lastVisitedAtById: Readonly<Record<string, string | undefined>>;
+}): EnvironmentThreadShell | null {
+  const candidates = input.threads.flatMap((thread) => {
+    if (input.disconnectedEnvironmentIds.has(thread.environmentId)) return [];
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    const entry = resolveThreadAttention(
+      { ...thread, pendingRuntimeRequest: thread.source.pendingRuntimeRequest },
+      thread.lastVisitedAt ?? input.lastVisitedAtById[key],
+    );
+    if (entry === null || (!entry.blocking && !entry.unseen) || key === input.activeThreadKey) {
+      return [];
+    }
+    return [{ thread, blocking: entry.blocking }];
+  });
+  candidates.sort(
+    (left, right) =>
+      Number(right.blocking) - Number(left.blocking) ||
+      firstValidTimestampMs(right.thread.latestRun?.completedAt ?? null, right.thread.updatedAt) -
+        firstValidTimestampMs(left.thread.latestRun?.completedAt ?? null, left.thread.updatedAt),
+  );
+  return candidates[0]?.thread ?? null;
 }

@@ -78,7 +78,6 @@ export function SidebarRowShell({
   ariaLabel,
   ariaCurrent,
   selected,
-  disabled,
   busy,
   rowClassName,
   onClick,
@@ -110,7 +109,6 @@ export function SidebarRowShell({
   ariaLabel: string;
   ariaCurrent?: "page" | undefined;
   selected?: boolean | undefined;
-  disabled?: boolean | undefined;
   busy?: boolean | undefined;
   rowClassName?: string | undefined;
   onClick?: ((event: ReactMouseEvent) => void) | undefined;
@@ -154,7 +152,6 @@ export function SidebarRowShell({
               aria-label={ariaLabel}
               aria-current={ariaCurrent}
               aria-selected={selected || undefined}
-              aria-disabled={disabled || undefined}
               data-testid={testId}
               aria-busy={busy || undefined}
               className={cn("fa-trow fa-trow--1 w-full text-left select-none", rowClassName)}

@@ -1,3 +1,4 @@
+// @effect-diagnostics globalTimers:off globalDate:off - The disconnect grace window is a render-side atom timer, outside an Effect runtime.
 import {
   resolveEnvironmentMachineKind,
   type EnvironmentMachineKind,
@@ -17,6 +18,12 @@ import {
   type EnvironmentPresentation,
   type EnvironmentServerConfig,
 } from "../connection/presentation.ts";
+import {
+  INITIAL_ENVIRONMENT_REACHABILITY,
+  isEnvironmentConnected,
+  resolveEnvironmentReachability,
+  type EnvironmentReachability,
+} from "../connection/reachability.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 
 function mapsEqual<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>): boolean {
@@ -219,6 +226,7 @@ export function createEnvironmentSummaryAtoms(input: {
   readonly presentationAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<EnvironmentPresentation | null>;
+  readonly now?: () => number;
 }) {
   const environmentIdsAtom = Atom.make((get) => {
     const next = [...get(input.catalogValueAtom).entries.keys()];
@@ -281,8 +289,8 @@ export function createEnvironmentSummaryAtoms(input: {
       : next;
   }).pipe(Atom.withLabel("environment-connection-summaries"));
   const connectedEnvironmentIdsAtom = Atom.make((get) => {
-    const next = get(environmentIdsAtom).filter(
-      (id) => get(environmentAtom(id))?.connectionState === "connected",
+    const next = get(environmentIdsAtom).filter((id) =>
+      isEnvironmentConnected(get(environmentAtom(id))?.connectionState),
     );
     const previous = Option.getOrNull(get.self<ReadonlyArray<EnvironmentId>>());
     return previous !== null &&
@@ -291,6 +299,30 @@ export function createEnvironmentSummaryAtoms(input: {
       ? previous
       : next;
   });
+  // What thread lists read instead of the connected set: the same phases, held back for the
+  // grace window so a dropped socket that reconnects in seconds never moves a row.
+  const reachabilityAtom = Atom.make((get) => {
+    const phases = new Map<EnvironmentId, EnvironmentConnectionPhase>();
+    for (const id of get(environmentIdsAtom)) {
+      const environment = get(environmentAtom(id));
+      if (environment !== null) phases.set(id, environment.connectionState);
+    }
+    const now = input.now?.() ?? Date.now();
+    const { reachability, nextCheckAt } = resolveEnvironmentReachability({
+      phases,
+      previous:
+        Option.getOrNull(get.self<EnvironmentReachability>()) ?? INITIAL_ENVIRONMENT_REACHABILITY,
+      now,
+    });
+    if (nextCheckAt !== null) {
+      const timer = setTimeout(() => get.refreshSelf(), Math.max(0, nextCheckAt - now));
+      get.addFinalizer(() => clearTimeout(timer));
+    }
+    return reachability;
+  }).pipe(Atom.withLabel("environment-reachability"));
+  const disconnectedEnvironmentIdsAtom = Atom.make(
+    (get) => get(reachabilityAtom).disconnected,
+  ).pipe(Atom.withLabel("environment-disconnected-ids"));
   const machineByIdAtom = Atom.make((get) => {
     const next = new Map(
       get(environmentIdsAtom).map(
@@ -317,6 +349,7 @@ export function createEnvironmentSummaryAtoms(input: {
   return {
     environmentIdsAtom,
     connectedEnvironmentIdsAtom,
+    disconnectedEnvironmentIdsAtom,
     identitiesAtom,
     environmentsAtom,
     machineByIdAtom,

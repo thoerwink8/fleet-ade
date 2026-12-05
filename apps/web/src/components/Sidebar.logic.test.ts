@@ -42,7 +42,6 @@ import {
   countArchivedThreadsInScope,
   filterSidebarV2VisibleThreads,
   isThreadAttentionDismissible,
-  isThreadAttentionRowDisabled,
   resolveSidebarDropVerb,
   resolveSidebarOfflineBanner,
   resolveSidebarRowPresentation,
@@ -52,6 +51,8 @@ import {
   sidebarMarkerId,
   sidebarProjectScopeLabel,
   threadAttentionDetail,
+  groupDisconnectedThreads,
+  splitSidebarThreadsByConnection,
 } from "./Sidebar.logic";
 import { RELAY_FAILURE_TEXT } from "./chat/relayFailureText";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -2036,30 +2037,13 @@ describe("resolveThreadAttention", () => {
     expect(resolveThreadAttention(base)).toBeNull();
   });
 
-  it("disables offline attention rows and hides dismiss regardless of blocking", () => {
+  it("lets only non-blocking attention be dismissed", () => {
     const blocking = { category: "approval" as const, blocking: true, unseen: true };
     const failed = { category: "failed" as const, blocking: false, unseen: true };
-    const completed = { category: "completed" as const, blocking: false, unseen: true };
 
-    expect(isThreadAttentionRowDisabled({ attention: blocking, attentionOffline: true })).toBe(
-      true,
-    );
-    expect(isThreadAttentionRowDisabled({ attention: failed, attentionOffline: true })).toBe(true);
-    expect(isThreadAttentionRowDisabled({ attention: completed, attentionOffline: true })).toBe(
-      true,
-    );
-    expect(isThreadAttentionRowDisabled({ attention: failed, attentionOffline: false })).toBe(
-      false,
-    );
-    expect(isThreadAttentionRowDisabled({ attention: undefined, attentionOffline: true })).toBe(
-      false,
-    );
-
-    expect(isThreadAttentionDismissible({ attention: failed, attentionOffline: true })).toBe(false);
-    expect(isThreadAttentionDismissible({ attention: failed, attentionOffline: false })).toBe(true);
-    expect(isThreadAttentionDismissible({ attention: blocking, attentionOffline: false })).toBe(
-      false,
-    );
+    expect(isThreadAttentionDismissible({ attention: failed })).toBe(true);
+    expect(isThreadAttentionDismissible({ attention: blocking })).toBe(false);
+    expect(isThreadAttentionDismissible({ attention: undefined })).toBe(false);
   });
 
   it("adds to the status word only what it cannot say", () => {
@@ -2582,7 +2566,7 @@ describe("resolveSidebarOfflineBanner", () => {
     expect(
       resolveSidebarOfflineBanner({
         visibleThreads: [{ environmentId: localEnv }],
-        connectedEnvironmentIds: [localEnv],
+        disconnectedEnvironmentIds: new Set(),
         environmentLabelById: labelMap,
       }),
     ).toBeNull();
@@ -2592,7 +2576,7 @@ describe("resolveSidebarOfflineBanner", () => {
     expect(
       resolveSidebarOfflineBanner({
         visibleThreads: [{ environmentId: localEnv }],
-        connectedEnvironmentIds: [],
+        disconnectedEnvironmentIds: new Set([localEnv]),
         environmentLabelById: new Map([[localEnv, "本机"]]),
       }),
     ).toEqual({
@@ -2603,7 +2587,7 @@ describe("resolveSidebarOfflineBanner", () => {
     expect(
       resolveSidebarOfflineBanner({
         visibleThreads: [{ environmentId: localEnv }, { environmentId: macEnv }],
-        connectedEnvironmentIds: [localEnv],
+        disconnectedEnvironmentIds: new Set([macEnv]),
         environmentLabelById: labelMap,
       }),
     ).toEqual({
@@ -2614,7 +2598,7 @@ describe("resolveSidebarOfflineBanner", () => {
     expect(
       resolveSidebarOfflineBanner({
         visibleThreads: [{ environmentId: macEnv }, { environmentId: linuxEnv }],
-        connectedEnvironmentIds: [localEnv],
+        disconnectedEnvironmentIds: new Set([macEnv, linuxEnv]),
         environmentLabelById: labelMap,
       }),
     ).toEqual({
@@ -2638,6 +2622,8 @@ describe("buildSidebarListItems and shouldShowSidebarEmptyState", () => {
     snoozedCount: 0,
     renderedSettledKeys: [] as const,
     settledCount: 0,
+    disconnectedGroups: [] as const,
+    disconnectedCount: 0,
     isDragging: false,
   };
 
@@ -2683,6 +2669,7 @@ describe("buildSidebarListItems and shouldShowSidebarEmptyState", () => {
         workingCount: 0,
         snoozedCount: 0,
         settledCount: 0,
+        disconnectedCount: 0,
         hasProjectScope: false,
         settledShelfExpanded: true,
       }),
@@ -2699,6 +2686,7 @@ describe("buildSidebarListItems and shouldShowSidebarEmptyState", () => {
         workingCount: 0,
         snoozedCount: 0,
         settledCount: 0,
+        disconnectedCount: 0,
         hasProjectScope: false,
         settledShelfExpanded: true,
       }),
@@ -2715,6 +2703,7 @@ describe("buildSidebarListItems and shouldShowSidebarEmptyState", () => {
         workingCount: 0,
         snoozedCount: 0,
         settledCount: 2,
+        disconnectedCount: 0,
         hasProjectScope: true,
         settledShelfExpanded: false,
       }),
@@ -2908,5 +2897,157 @@ describe("filterSidebarV2VisibleThreads", () => {
     );
 
     expect(visible.map((thread) => thread.id)).toEqual([emptyRoute.id, messagedA.id, messagedB.id]);
+  });
+});
+
+describe("disconnected column", () => {
+  const mac = EnvironmentId.make("mac");
+  const linux = EnvironmentId.make("linux");
+  const local = EnvironmentId.make("local");
+  const row = (environmentId: EnvironmentId, id: string) => ({
+    environmentId,
+    id: ThreadId.make(id),
+  });
+  const labels = new Map<EnvironmentId, string>([
+    [mac, "MacBook"],
+    [linux, "Linux 台式机"],
+  ]);
+
+  it("splits rows by their computer and returns the same rows when nothing is out", () => {
+    const rows = [row(local, "a"), row(mac, "b"), row(linux, "c")];
+    const split = splitSidebarThreadsByConnection(rows, new Set([mac, linux]));
+    expect(split.connected).toEqual([rows[0]]);
+    expect(split.disconnected).toEqual([rows[1], rows[2]]);
+    expect(splitSidebarThreadsByConnection(rows, new Set()).connected).toBe(rows);
+  });
+
+  it("groups the column by computer in name order and sorts rows inside each group", () => {
+    const rows = [row(mac, "m2"), row(linux, "l1"), row(mac, "m1")];
+    const groups = groupDisconnectedThreads(rows, labels, (group) =>
+      group.toSorted((left, right) => left.id.localeCompare(right.id)),
+    );
+    expect(groups.map((group) => [group.label, group.threads.map((thread) => thread.id)])).toEqual([
+      ["Linux 台式机", ["l1"]],
+      ["MacBook", ["m1", "m2"]],
+    ]);
+  });
+
+  it("names a computer with no known label by its id", () => {
+    const [group] = groupDisconnectedThreads([row(mac, "m1")], new Map(), (group) => group);
+    expect(group!.label).toBe("mac");
+  });
+
+  const baseInput = {
+    commanderKeys: [],
+    visibleAttentionKeys: [],
+    attentionCount: 0,
+    hiddenAttentionCount: 0,
+    pinnedKeys: [],
+    activeKeys: ["local:a1"],
+    visibleWorkingKeys: [],
+    workingCount: 0,
+    visibleSnoozedKeys: [],
+    snoozedCount: 0,
+    renderedSettledKeys: [],
+    settledCount: 0,
+    isDragging: false,
+  };
+  const markerIndex = (items: readonly SidebarListItem[], marker: SidebarListMarker) =>
+    items.findIndex((item) => item.kind === "marker" && item.marker === marker);
+
+  it("lists the column last, a header then each computer's marker and rows", () => {
+    const items = buildSidebarListItems({
+      ...baseInput,
+      settledCount: 1,
+      renderedSettledKeys: ["local:s1"],
+      disconnectedCount: 2,
+      disconnectedGroups: [
+        { environmentId: linux, label: "Linux 台式机", keys: ["linux:l1"] },
+        { environmentId: mac, label: "MacBook", keys: ["mac:m1"] },
+      ],
+    });
+    expect(items.slice(-5)).toEqual([
+      { kind: "marker", marker: "disconnected-header" },
+      { kind: "marker", marker: "disconnected-env:linux" },
+      { kind: "thread", key: "linux:l1", section: "disconnected" },
+      { kind: "marker", marker: "disconnected-env:mac" },
+      { kind: "thread", key: "mac:m1", section: "disconnected" },
+    ]);
+    expect(markerIndex(items, "settled-header")).toBeLessThan(
+      markerIndex(items, "disconnected-header"),
+    );
+  });
+
+  it("keeps the header while collapsed and shows no column when nothing is out", () => {
+    const collapsed = buildSidebarListItems({
+      ...baseInput,
+      disconnectedCount: 3,
+      disconnectedGroups: [],
+    });
+    expect(collapsed.at(-1)).toEqual({ kind: "marker", marker: "disconnected-header" });
+    const none = buildSidebarListItems({
+      ...baseInput,
+      disconnectedCount: 0,
+      disconnectedGroups: [],
+    });
+    expect(markerIndex(none, "disconnected-header")).toBe(-1);
+  });
+
+  it("is not an empty sidebar when only the column has rows", () => {
+    const empty = {
+      isSearchingThreads: false,
+      visibleDraftSessionCount: 0,
+      commanderCount: 0,
+      attentionCount: 0,
+      pinnedCount: 0,
+      activeCount: 0,
+      workingCount: 0,
+      snoozedCount: 0,
+      settledCount: 0,
+      hasProjectScope: false,
+      settledShelfExpanded: true,
+    };
+    expect(shouldShowSidebarEmptyState({ ...empty, disconnectedCount: 0 })).toBe(true);
+    expect(shouldShowSidebarEmptyState({ ...empty, disconnectedCount: 1 })).toBe(false);
+  });
+
+  it("takes no drops: a row dragged over the column has no target, and none starts from it", () => {
+    const items = buildSidebarListItems({
+      ...baseInput,
+      activeKeys: ["local:a1", "local:a2"],
+      disconnectedCount: 1,
+      disconnectedGroups: [{ environmentId: mac, label: "MacBook", keys: ["mac:m1"] }],
+    });
+    expect(resolveSidebarDropTarget(items, "local:a1", "local:a2")).not.toBeNull();
+    expect(resolveSidebarDropTarget(items, "local:a1", "mac:m1")).toBeNull();
+    expect(
+      resolveSidebarDropTarget(items, "local:a1", sidebarMarkerId("disconnected-env:mac")),
+    ).toBeNull();
+    expect(resolveSidebarDropTarget(items, "mac:m1", "local:a1")).toBeNull();
+  });
+
+  it("shows a row in the column as not live: no spinner, no unread mark, a plain status", () => {
+    const running = makeThreadFixture({
+      environmentId: mac,
+      id: ThreadId.make("m-running"),
+      runtime: null,
+      latestRun: {
+        runId: RunId.make("run-running"),
+        status: "running",
+        requestedAt: null,
+        startedAt: "2026-03-09T10:00:00.000Z",
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    });
+    const presentation = resolveSidebarRowPresentation({
+      section: "disconnected",
+      thread: running,
+      attention: null,
+      lastVisitedAt: null,
+      isRoute: false,
+      isWoke: false,
+    });
+    expect(presentation).toMatchObject({ isUnread: false, rowMark: null, statusLabel: "未连接" });
   });
 });

@@ -104,6 +104,15 @@ export function useEnvironmentMachines() {
   return useAtomValue(environmentSummaries.machineByIdAtom);
 }
 
+/** Connected right now, for actions that need a live connection. */
 export function useConnectedEnvironmentIds() {
   return useAtomValue(environmentSummaries.connectedEnvironmentIdsAtom);
+}
+
+/**
+ * The environments whose threads lists show as disconnected: not connected for the whole grace
+ * window, or waiting on the user. Counts, sections and filters read this, not the connected set.
+ */
+export function useDisconnectedEnvironmentIds() {
+  return useAtomValue(environmentSummaries.disconnectedEnvironmentIdsAtom);
 }
