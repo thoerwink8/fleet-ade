@@ -16,6 +16,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
+  type ProjectId,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -28,6 +29,7 @@ import {
 } from "../components/Sidebar.snooze";
 import {
   buildThreadActionMenuItems,
+  MOVE_TO_PROJECT_PREFIX,
   threadActionRequiresOperate,
   type ThreadActionMenuId,
   type ThreadActionMenuState,
@@ -65,6 +67,7 @@ import {
 import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
+import { readThreadMoveTargets, useMoveThreadToProject } from "./useMoveThreadToProject";
 import { useClientSettings } from "./useSettings";
 import {
   canTurnThreadIntoProject,
@@ -153,6 +156,7 @@ export function useThreadActionMenu(input: {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
+  const moveThreadToProject = useMoveThreadToProject();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
@@ -235,6 +239,7 @@ export function useThreadActionMenu(input: {
         supports,
         snoozePresets,
         canTurnIntoProject: canTurnThreadIntoProject(targetRef),
+        moveTargets: readThreadMoveTargets(thread),
       });
       const clicked = await settlePromise(() => api.contextMenu.show(items, position));
       if (clicked._tag === "Failure" || clicked.value === null) return;
@@ -276,6 +281,14 @@ export function useThreadActionMenu(input: {
           failureToast(title, squashAtomCommandFailure(result));
         }
       };
+      if (action.startsWith(MOVE_TO_PROJECT_PREFIX)) {
+        await moveThreadToProject(
+          targetRef,
+          action.slice(MOVE_TO_PROJECT_PREFIX.length) as ProjectId,
+          thread,
+        );
+        return;
+      }
       switch (action) {
         case "find":
           onFind?.(targetRef);

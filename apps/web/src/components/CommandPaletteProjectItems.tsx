@@ -100,6 +100,26 @@ export function buildNewThreadInProjectItems(
   });
 }
 
+/** Projects as targets of "Move thread to...". */
+export function buildMoveThreadProjectItems(input: ProjectItemsInput) {
+  return buildProjectActionItems({
+    projects: input.projects,
+    valuePrefix: "move-thread-to",
+    searchTerms: (project) => {
+      const location = input.locationByEnvironmentId.get(project.environmentId);
+      return location ? [location.label] : [];
+    },
+    renderDescription: (project) => (
+      <ProjectLocationDescription
+        location={input.locationByEnvironmentId.get(project.environmentId)}
+        workspaceRoot={project.workspaceRoot}
+      />
+    ),
+    icon: projectFaviconIcon,
+    runProject: input.runProject,
+  });
+}
+
 function ProjectLocationDescription(props: {
   readonly location: CommandPaletteProjectLocation | undefined;
   readonly workspaceRoot: string;
