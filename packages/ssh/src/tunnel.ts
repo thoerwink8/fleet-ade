@@ -37,6 +37,7 @@ import {
   sshTargetLogFields,
   targetConnectionKey,
 } from "./command.ts";
+import { explainSshFailure } from "./failureGuidance.ts";
 import {
   SshCommandError,
   SshHttpBridgeError,
@@ -224,11 +225,6 @@ const remoteNodeEngineCheckMain = function remoteNodeEngineCheckMain() {
 function buildRemoteNodeEngineCheckScript(): string {
   return `${satisfiesSemverRange.toString()}
 (${remoteNodeEngineCheckMain.toString()})();`;
-}
-
-function normalizeSshErrorMessage(stderr: string, fallbackMessage: string): string {
-  const cleaned = stderr.trim();
-  return cleaned.length > 0 ? cleaned : fallbackMessage;
 }
 
 function stripTrailingNewlines(value: string): string {
@@ -1422,28 +1418,38 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
           cause,
         }),
     ),
-    Effect.flatMap(([, exitCode]) => {
-      const stderr = stderrTail;
-      const error = new SshCommandError({
-        command: tunnelCommand,
-        exitCode,
-        stderr,
-        message: normalizeSshErrorMessage(
+    Effect.flatMap(([, exitCode]) =>
+      Effect.gen(function* () {
+        const stderr = stderrTail;
+        const error = new SshCommandError({
+          command: tunnelCommand,
+          exitCode,
           stderr,
-          `SSH tunnel exited unexpectedly for ${input.resolvedTarget.alias} (exit ${exitCode}).`,
-        ),
-      });
-      return Effect.logWarning("ssh.tunnel.process.exited", {
-        ...sshTargetLogFields(input.resolvedTarget),
-        command: tunnelCommand,
-        pid: child.pid,
-        localPort: input.localPort,
-        remotePort: input.remotePort,
-        httpBaseUrl: input.httpBaseUrl,
-        exitCode,
-        stderr,
-      }).pipe(Effect.andThen(Effect.fail(error)));
-    }),
+          message: yield* explainSshFailure({
+            sshCommand,
+            sshArgs: args,
+            hostSpec,
+            port: input.resolvedTarget.port,
+            exitCode,
+            stderr,
+            stdout: "",
+            fallbackMessage: `SSH tunnel exited unexpectedly for ${input.resolvedTarget.alias} (exit ${exitCode}).`,
+            useStdoutFallback: false,
+          }),
+        });
+        yield* Effect.logWarning("ssh.tunnel.process.exited", {
+          ...sshTargetLogFields(input.resolvedTarget),
+          command: tunnelCommand,
+          pid: child.pid,
+          localPort: input.localPort,
+          remotePort: input.remotePort,
+          httpBaseUrl: input.httpBaseUrl,
+          exitCode,
+          stderr,
+        });
+        return yield* error;
+      }),
+    ),
   );
   yield* Effect.raceFirst(
     waitForTunnelForward({ target: input.resolvedTarget, localPort: input.localPort }).pipe(
