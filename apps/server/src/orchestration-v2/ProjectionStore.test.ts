@@ -3682,6 +3682,8 @@ it.effect("SQL shells count delegated tasks and agent-created sessions a list ne
       parent: "none",
       kind: "side-chat",
     });
+    // A subagent child naming a creator, with no task row: not counted as a created session.
+    yield* lifecycle("thread.created", { name: "subagent", creator: "none", parent: "root" });
     assert.deepEqual(yield* counts, {
       snapshot: [1, 1, 2, undefined],
       single: [1, 1, 2, undefined],
