@@ -149,6 +149,23 @@ describe("searchSettings", () => {
     }
   });
 
+  it.each([
+    ["Win32", true],
+    ["MacIntel", true],
+    ["Linux x86_64", false],
+  ])("offers the start at login row on %s only where it is shown", (platform, shown) => {
+    desktop.enabled = true;
+    vi.stubGlobal("navigator", { platform });
+    try {
+      const items = settingsForThisPlatform(SETTINGS_SEARCH_ITEMS);
+      expect(items.some((item) => item.id === "open-at-login")).toBe(shown);
+      expect(searchSettings("开机自启", items).length > 0).toBe(shown);
+    } finally {
+      vi.unstubAllGlobals();
+      desktop.enabled = false;
+    }
+  });
+
   it("does not offer the removed desktop update track in settings search", () => {
     desktop.enabled = true;
     try {

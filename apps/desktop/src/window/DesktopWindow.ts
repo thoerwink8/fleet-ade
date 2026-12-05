@@ -976,6 +976,8 @@ export const make = Effect.gen(function* () {
   const createMain = Effect.gen(function* () {
     const window = yield* createWindow();
     if (Option.isSome(window)) {
+      // Any window that does open ends the hidden start, so later backend restarts behave as usual.
+      yield* Ref.set(desktopState.startHidden, false);
       mainClosedDuringStartup = false;
       yield* logWindowInfo("main window created");
     }
@@ -1010,12 +1012,15 @@ export const make = Effect.gen(function* () {
 
   const createMainIfBackendReady = Effect.gen(function* () {
     if (yield* Ref.get(desktopState.quitting)) return;
+    // A launch by the login item has no window until the tray, Dock, or an app link asks for one.
+    if (yield* Ref.get(desktopState.startHidden)) return;
     if (yield* waitingForBackend) return;
     yield* ensureMain;
   }).pipe(Effect.withSpan("desktop.window.createMainIfBackendReady"));
 
   const showConnectingSplash = Effect.gen(function* () {
     if (yield* Ref.get(desktopState.quitting)) return;
+    if (yield* Ref.get(desktopState.startHidden)) return;
     const existingSplash = yield* Ref.get(splashWindowRef);
     if (Option.isSome(existingSplash)) return;
     const existingWindow = yield* electronWindow.currentMainOrFirst;
@@ -1101,6 +1106,8 @@ export const make = Effect.gen(function* () {
         yield* revealMain(existingWindow.value);
         return;
       }
+      // Clicking the Dock icon is the user asking for the window.
+      yield* Ref.set(desktopState.startHidden, false);
       if (mainClosedDuringStartup) {
         yield* ensureMain;
         return;

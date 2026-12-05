@@ -94,6 +94,20 @@ status-icon area (a StatusNotifier host, for example KDE Plasma, or GNOME with
 the AppIndicator extension); without one, closing the window quits. macOS keeps
 its usual behavior: closing the window leaves the app running in the Dock.
 
+### Starting at login
+
+On Windows and macOS, turn on **Settings → General → Start at login** to have Fleet
+ADE start when you log in to the computer. It starts without opening a window, so it
+waits in the tray (Windows) or the Dock (macOS) while the server on that computer
+keeps listening for phones and other computers. Starting this way does not connect to
+other computers and does not start a new agent turn; click the tray or Dock icon to
+open the window. If a Windows computer has no tray icon, the window opens as usual.
+
+The switch shows what the system's startup list says: if you turn Fleet ADE off in
+Windows Settings (Apps → Startup), Task Manager, or macOS System Settings (General →
+Login Items), it shows as off here. It is not offered on Linux, in development
+builds, or in the portable build, which can be moved or deleted.
+
 ### Nix (nixpkgs)
 
 Fleet ADE is maintained in [nixpkgs](https://github.com/NixOS/nixpkgs/tree/nixos-unstable/pkgs/by-name/t3/t3code).

@@ -50,6 +50,7 @@ export interface SettingsSearchItem {
   readonly desktopOnly?: boolean;
   readonly windowsOnly?: boolean;
   readonly notMacOnly?: boolean;
+  readonly windowsOrMacOnly?: boolean;
   readonly secretsFeatureOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
@@ -705,6 +706,19 @@ export const SETTINGS_SEARCH_ITEMS = [
     notMacOnly: true,
   },
   {
+    id: "open-at-login",
+    title: "开机时启动",
+    to: "/settings/general",
+    searchTerms: [
+      "login startup autostart boot launch tray background system",
+      "开机自启",
+      "自动启动",
+      "登录时启动",
+    ],
+    desktopOnly: true,
+    windowsOrMacOnly: true,
+  },
+  {
     id: "text-generation-model",
     title: "文本生成模型",
     to: "/settings/threads",
@@ -1192,7 +1206,8 @@ export function settingsForThisPlatform(
       (isElectron || item.desktopOnly !== true) &&
       (!item.secretsFeatureOnly || isSecretsFeatureEnabled) &&
       (!item.windowsOnly || isWindowsPlatform(platform)) &&
-      (!item.notMacOnly || !isMacPlatform(platform)),
+      (!item.notMacOnly || !isMacPlatform(platform)) &&
+      (!item.windowsOrMacOnly || isWindowsPlatform(platform) || isMacPlatform(platform)),
   );
 }
 

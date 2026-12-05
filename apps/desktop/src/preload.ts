@@ -258,6 +258,10 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     uninstall: () => ipcRenderer.invoke(IpcChannels.CLI_COMMAND_UNINSTALL_CHANNEL),
     addToPath: () => ipcRenderer.invoke(IpcChannels.CLI_COMMAND_ADD_TO_PATH_CHANNEL),
   },
+  openAtLogin: {
+    getState: () => ipcRenderer.invoke(IpcChannels.OPEN_AT_LOGIN_GET_STATE_CHANNEL),
+    setEnabled: (enabled) => ipcRenderer.invoke(IpcChannels.OPEN_AT_LOGIN_SET_CHANNEL, enabled),
+  },
   webLinks: {
     setReady: (ready) => ipcRenderer.invoke(IpcChannels.WEB_LINK_READY_CHANNEL, ready),
     onOpen: (listener) => {

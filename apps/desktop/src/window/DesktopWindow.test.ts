@@ -531,6 +531,33 @@ describe("DesktopWindow", () => {
       }),
   );
 
+  it.effect.each(["activate", "tray", "menu action"] as const)(
+    "opens no window for a launch by the login item until the user asks for one: %s",
+    (ask) =>
+      Effect.gen(function* () {
+        const fake = makeFakeBrowserWindow();
+        const createCount = yield* Ref.make(0);
+        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+        yield* Effect.gen(function* () {
+          const windows = yield* DesktopWindow.DesktopWindow;
+          const state = yield* DesktopState.DesktopState;
+          yield* Ref.set(state.startHidden, true);
+
+          yield* windows.showConnectingSplash;
+          yield* windows.createMainIfBackendReady;
+          yield* windows.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          assert.equal(yield* Ref.get(createCount), 0, "nothing opens by itself");
+          assert.isTrue(yield* Ref.get(state.startHidden));
+
+          if (ask === "activate") yield* windows.activate;
+          else if (ask === "tray") yield* windows.revealOrCreateMain;
+          else yield* windows.dispatchMenuAction("open-settings");
+          assert.equal(yield* Ref.get(createCount), 1, "the user's request opens it");
+          assert.isFalse(yield* Ref.get(state.startHidden));
+        }).pipe(Effect.provide(layerTest({ window: fake.window, createCount, mainWindow })));
+      }),
+  );
+
   it.effect.each(["before", "after"] as const)(
     "keeps a closed startup window closed until activation %s backend readiness",
     (activation) =>
