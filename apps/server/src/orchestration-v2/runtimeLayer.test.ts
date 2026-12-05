@@ -4237,6 +4237,24 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         assert.isNull(yield* archivedAt(returned));
         assert.lengthOf((yield* autoArchive(returned, unarchivedMs + 1)).storedEvents, 1);
         assert.isNotNull(yield* archivedAt(returned));
+
+        const woken = yield* create("woken");
+        yield* TestClock.adjust("20 days");
+        const wakeMs = DateTime.toEpochMillis(yield* DateTime.now);
+        yield* orchestrator.dispatch({
+          type: "thread.snooze",
+          commandId: CommandId.make("auto-archive-snooze"),
+          threadId: woken,
+          snoozedUntil: DateTime.makeUnsafe(wakeMs + 86400000),
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.unsnooze",
+          commandId: CommandId.make("auto-archive-unsnooze"),
+          threadId: woken,
+        });
+        assert.lengthOf((yield* autoArchive(woken, wakeMs - 14 * 86400000)).storedEvents, 0);
+        assert.lengthOf((yield* autoArchive(woken, wakeMs)).storedEvents, 0);
+        assert.lengthOf((yield* autoArchive(woken, wakeMs + 1)).storedEvents, 1);
       }),
   );
 
@@ -7059,6 +7077,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.equal(task.origin, "app_owned");
       assert.equal(task.status, "running");
       assert.isNotNull(task.childThreadId);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      assert.isTrue((yield* store.getAutoArchiveFacts(threadId))[0]!.hasActiveDelegatedTask);
+      const autoResult = yield* orchestrator.dispatch({
+        type: "thread.auto-archive",
+        commandId: CommandId.make("archive-delegated-auto-blocked"),
+        threadId,
+        idleBefore: DateTime.makeUnsafe(DateTime.toEpochMillis(now) + 1),
+      });
+      assert.deepEqual(autoResult.storedEvents, []);
 
       // Archive must preserve the idle parent's path for receiving this child's result.
       const error = yield* orchestrator
@@ -7097,6 +7124,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           },
         ],
       });
+      assert.isFalse((yield* store.getAutoArchiveFacts(threadId))[0]!.hasActiveDelegatedTask);
       yield* orchestrator.dispatch({
         type: "thread.archive",
         commandId: CommandId.make("archive-delegated-allowed"),

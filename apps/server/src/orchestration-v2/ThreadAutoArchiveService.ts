@@ -60,7 +60,6 @@ export const make = Effect.gen(function* () {
           Effect.catchCauseIf(
             (cause) => !Cause.hasInterruptsOnly(cause),
             (cause) =>
-              // A refusal, such as running delegated tasks, leaves the thread for a later sweep.
               Effect.logWarning("automatic thread archive skipped", {
                 threadId,
                 cause: Cause.pretty(cause),

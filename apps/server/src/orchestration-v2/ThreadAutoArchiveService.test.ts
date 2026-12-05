@@ -32,11 +32,13 @@ const stale = (
   unarchivedAt: null,
   pinnedAt: null,
   snoozedUntil: null,
+  lastSnoozeWakeAt: null,
   latestUserMessageAt: null,
   latestRunRequestedAt: null,
   latestRunStartedAt: null,
   latestRunCompletedAt: null,
   hasLiveRun: false,
+  hasActiveDelegatedTask: false,
   hasPendingRuntimeRequest: false,
 });
 
@@ -180,6 +182,17 @@ describe("ThreadAutoArchiveService", () => {
           [thread(0), thread(1), thread(1)],
         );
       }),
+  );
+
+  it.effect("does not dispatch for a parent with an active delegated child", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        autoArchiveAfterDays: 14,
+        facts: [{ ...stale(thread(0), 30), hasActiveDelegatedTask: true }],
+      });
+      assert.equal(yield* harness.service.sweep(), 0);
+      assert.deepEqual(yield* Ref.get(harness.commands), []);
+    }),
   );
 
   it.effect("sweeps on a timer and reads the setting each time, so a change needs no restart", () =>

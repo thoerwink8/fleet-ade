@@ -20,8 +20,8 @@ function millis(value: DateTime.Utc | null): number | null {
 }
 
 /**
- * The latest sign the thread is in use: creation, the last unarchive, the end of a snooze, the last user-role message
- * and the last run request, start or completion. Idle-compaction turns are left out by the
+ * The latest sign the thread is in use: creation, the last unarchive or explicit snooze wake,
+ * the last user-role message and the last run request, start or completion. Idle-compaction turns are left out by the
  * projection read, so the server's own `/compact` never keeps a thread alive.
  */
 export function autoArchiveActivityMs(facts: ProjectionAutoArchiveFacts): number {
@@ -29,7 +29,7 @@ export function autoArchiveActivityMs(facts: ProjectionAutoArchiveFacts): number
     DateTime.toEpochMillis(facts.createdAt),
     ...[
       facts.unarchivedAt,
-      facts.snoozedUntil,
+      facts.lastSnoozeWakeAt,
       facts.latestUserMessageAt,
       facts.latestRunRequestedAt,
       facts.latestRunStartedAt,
@@ -48,7 +48,8 @@ export function isAutoArchiveEligible(
   idleBeforeMs: number,
 ): boolean {
   if (facts.pinnedAt !== null) return false;
-  if (facts.hasLiveRun || facts.hasPendingRuntimeRequest) return false;
+  if (facts.hasLiveRun || facts.hasPendingRuntimeRequest || facts.hasActiveDelegatedTask)
+    return false;
   const snoozedUntilMs = millis(facts.snoozedUntil);
   if (snoozedUntilMs !== null && snoozedUntilMs > nowMs) return false;
   return autoArchiveActivityMs(facts) < idleBeforeMs;

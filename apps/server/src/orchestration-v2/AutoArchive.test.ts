@@ -38,11 +38,13 @@ const facts = (
   unarchivedAt: null,
   pinnedAt: null,
   snoozedUntil: null,
+  lastSnoozeWakeAt: null,
   latestUserMessageAt: null,
   latestRunRequestedAt: null,
   latestRunStartedAt: null,
   latestRunCompletedAt: null,
   hasLiveRun: false,
+  hasActiveDelegatedTask: false,
   hasPendingRuntimeRequest: false,
   ...overrides,
 });
@@ -87,6 +89,7 @@ describe("isAutoArchiveEligible", () => {
     assert.isFalse(eligible({ createdAt: ms(IDLE_BEFORE_MS + 1) }));
     for (const field of [
       "unarchivedAt",
+      "lastSnoozeWakeAt",
       "latestUserMessageAt",
       "latestRunRequestedAt",
       "latestRunStartedAt",
@@ -110,6 +113,10 @@ describe("isAutoArchiveEligible", () => {
     assert.isFalse(eligible({ hasLiveRun: true }));
   });
 
+  it("leaves a thread with an active delegated child alone", () => {
+    assert.isFalse(eligible({ hasActiveDelegatedTask: true }));
+  });
+
   it("leaves a thread waiting on an answer alone", () => {
     assert.isFalse(eligible({ hasPendingRuntimeRequest: true }));
   });
@@ -123,13 +130,9 @@ describe("isAutoArchiveEligible", () => {
     assert.isFalse(eligible({ snoozedUntil: ms(NOW_MS + 1), createdAt: LONG_AGO }));
   });
 
-  it("counts the end of a snooze as activity, so the thread waits the full period again", () => {
-    // Snooze ended recently: not yet.
-    assert.isFalse(eligible({ snoozedUntil: ms(NOW_MS) }));
-    assert.isFalse(eligible({ snoozedUntil: ms(NOW_MS - 1) }));
-    // Ended exactly at the threshold: still not; one millisecond earlier: archived.
-    assert.isFalse(eligible({ snoozedUntil: ms(IDLE_BEFORE_MS) }));
-    assert.isTrue(eligible({ snoozedUntil: ms(IDLE_BEFORE_MS - 1) }));
+  it("uses the original activity after a snooze expires", () => {
+    assert.isTrue(eligible({ snoozedUntil: ms(NOW_MS) }));
+    assert.isTrue(eligible({ snoozedUntil: ms(NOW_MS - 1) }));
   });
 });
 
@@ -294,15 +297,18 @@ describe("getAutoArchiveFacts", () => {
       const threadId = yield* createThread("fields", {
         pinnedAt: NOW,
         snoozedUntil: NOW,
+        lastSnoozeWakeAt: NOW,
         unarchivedAt: NOW,
       });
       const row = yield* readFacts(threadId);
       assert.equal(iso(row.pinnedAt), DateTime.formatIso(NOW));
       assert.equal(iso(row.snoozedUntil), DateTime.formatIso(NOW));
+      assert.equal(iso(row.lastSnoozeWakeAt), DateTime.formatIso(NOW));
       assert.equal(iso(row.unarchivedAt), DateTime.formatIso(NOW));
       assert.equal(iso(row.createdAt), DateTime.formatIso(LONG_AGO));
       const bare = yield* readFacts(yield* createThread("bare"));
       assert.isNull(bare.pinnedAt);
+      assert.isNull(bare.lastSnoozeWakeAt);
       assert.isNull(bare.unarchivedAt);
     }).pipe(Effect.provide(layerSql)),
   );

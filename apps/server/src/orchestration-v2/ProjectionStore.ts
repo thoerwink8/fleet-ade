@@ -262,12 +262,14 @@ export interface ProjectionAutoArchiveFacts {
   readonly unarchivedAt: DateTime.Utc | null;
   readonly pinnedAt: DateTime.Utc | null;
   readonly snoozedUntil: DateTime.Utc | null;
+  readonly lastSnoozeWakeAt: DateTime.Utc | null;
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestRunRequestedAt: DateTime.Utc | null;
   readonly latestRunStartedAt: DateTime.Utc | null;
   readonly latestRunCompletedAt: DateTime.Utc | null;
   /** A run that is queued, preparing, starting, running or waiting, silent ones included. */
   readonly hasLiveRun: boolean;
+  readonly hasActiveDelegatedTask: boolean;
   /** A runtime request (approval, question) still pending an answer. */
   readonly hasPendingRuntimeRequest: boolean;
 }
@@ -8904,6 +8906,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         readonly latest_run_completed_at: string | null;
         readonly has_live_run: number;
         readonly has_pending_runtime_request: number;
+        readonly has_active_delegated_task: number;
       }>`
         SELECT t.thread_id, t.payload_json,
           (
@@ -8935,7 +8938,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           EXISTS (
             SELECT 1 FROM orchestration_v2_projection_runtime_requests request
             WHERE request.thread_id = t.thread_id AND request.status = 'pending'
-          ) AS has_pending_runtime_request
+          ) AS has_pending_runtime_request,
+          EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_subagents task
+            WHERE task.thread_id = t.thread_id AND task.origin = 'app_owned'
+              AND task.child_thread_id IS NOT NULL
+              AND task.status IN ('pending', 'running', 'waiting')
+          ) AS has_active_delegated_task
         FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}
           AND t.archived_at IS NULL
@@ -8954,12 +8963,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   unarchivedAt: thread.unarchivedAt ?? null,
                   pinnedAt: thread.pinnedAt ?? null,
                   snoozedUntil: thread.snoozedUntil ?? null,
+                  lastSnoozeWakeAt: thread.lastSnoozeWakeAt ?? null,
                   latestUserMessageAt: at(row.latest_user_message_at),
                   latestRunRequestedAt: at(row.latest_run_requested_at),
                   latestRunStartedAt: at(row.latest_run_started_at),
                   latestRunCompletedAt: at(row.latest_run_completed_at),
                   hasLiveRun: row.has_live_run === 1,
                   hasPendingRuntimeRequest: row.has_pending_runtime_request === 1,
+                  hasActiveDelegatedTask: row.has_active_delegated_task === 1,
                 };
               }),
             ),
