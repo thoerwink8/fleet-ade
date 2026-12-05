@@ -15,6 +15,7 @@ import {
   movedSettingsRedirect,
   movedSettingsPath,
   searchSettings,
+  settingsForThisPlatform,
   SETTINGS_NAV_GROUPS,
   SETTINGS_SEARCH_ITEMS,
   sourceControlHostSearchItems,
@@ -128,6 +129,24 @@ describe("searchSettings", () => {
     expect(searchSettings("hold to quit")).toEqual([]);
     expect(searchSettings("wsl")).toEqual([]);
     expect(searchSettings("update track")).toEqual([]);
+  });
+
+  it.each([
+    ["Win32", true],
+    ["MacIntel", false],
+  ])("offers the close window row on %s only where it is shown", (platform, shown) => {
+    desktop.enabled = true;
+    vi.stubGlobal("navigator", { platform });
+    try {
+      const ids = settingsForThisPlatform(SETTINGS_SEARCH_ITEMS).map((item) => item.id);
+      expect(ids.includes("close-window-behavior")).toBe(shown);
+      expect(
+        searchSettings("托盘", settingsForThisPlatform(SETTINGS_SEARCH_ITEMS)).length > 0,
+      ).toBe(shown);
+    } finally {
+      vi.unstubAllGlobals();
+      desktop.enabled = false;
+    }
   });
 
   it("does not offer the removed desktop update track in settings search", () => {

@@ -1,4 +1,5 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, OrchestrationV2DispatchCommandResult, ThreadId } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import * as Cause from "effect/Cause";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -7,6 +8,7 @@ import { threadEnvironment } from "../state/threads";
 import { toastManager } from "../components/ui/toast";
 import { useThreadUndoNotice } from "./showThreadUndoNotice";
 import { announce } from "../lib/announce";
+import { useClosedViewStore } from "../closedViewStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 
 const commands = vi.hoisted(() => ({
@@ -132,6 +134,7 @@ beforeEach(() => {
   for (const command of Object.values(commands)) {
     command.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
   }
+  useClosedViewStore.setState({ entries: [] });
   router.navigate.mockClear();
   router.state.location.href = "/";
   router.state.matches[0]!.params = {};
@@ -240,6 +243,9 @@ describe("archive Undo", () => {
     };
     const actions = useThreadActions();
     await actions.archiveThread(target);
+    expect(useClosedViewStore.getState().entries).toMatchObject([
+      { kind: "thread", threadRef: target, title: "会话" },
+    ]);
     expect(useThreadUndoNotice.getState().notice).toMatchObject({ action: "Archived", count: 1 });
     expect(add).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -249,6 +255,7 @@ describe("archive Undo", () => {
       }),
     );
     await currentUndo()();
+    expect(useClosedViewStore.getState().entries).toEqual([]);
     expect(commands.unarchive).toHaveBeenCalledExactlyOnceWith({
       environmentId: target.environmentId,
       input: { threadId: target.threadId },
@@ -363,6 +370,11 @@ describe("archive Undo", () => {
       `${envId}:${ids[2]}`,
     ]);
     expect(fullOutcome.failures).toEqual([]);
+    expect(useClosedViewStore.getState().entries.map((entry) => entry.threadRef.threadId)).toEqual([
+      ids[2],
+      ids[1],
+      ids[0],
+    ]);
     expect(add).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "success",
@@ -676,4 +688,45 @@ describe("archive and delete Undo expiry", () => {
       expect(commands.unarchive).not.toHaveBeenCalled();
     },
   );
+});
+
+const encodeDispatchResult = Schema.encodeSync(OrchestrationV2DispatchCommandResult);
+const decodeDispatchResult = Schema.decodeUnknownSync(OrchestrationV2DispatchCommandResult);
+
+describe("reopenArchivedThread", () => {
+  const roundTrip = (status: string) =>
+    decodeDispatchResult(
+      encodeDispatchResult({
+        sequence: 1,
+        batch: {
+          operation: "unarchive",
+          items: [{ threadId: target.threadId, status: status as "applied" }],
+          appliedCount: status === "applied" ? 1 : 0,
+          rejectedCount: 0,
+        },
+      }),
+    );
+
+  it.each([
+    ["applied", "reopened", true],
+    ["already_target", "reopened", true],
+    ["not_found", "gone", false],
+    ["deleted", "gone", false],
+    ["rejected", "unavailable", false],
+    ["running", "unavailable", false],
+  ] as const)("maps the server status %s to %s", async (status, expected, forgets) => {
+    useClosedViewStore.getState().remember({ kind: "thread", threadRef: target, title: "会话" });
+    commands.batch.mockResolvedValue({ _tag: "Success", value: roundTrip(status) });
+    expect(await useThreadActions().reopenArchivedThread(target)).toBe(expected);
+    expect(commands.batch).toHaveBeenCalledExactlyOnceWith({
+      environmentId: target.environmentId,
+      input: { operation: "unarchive", threadIds: [target.threadId] },
+    });
+    expect(useClosedViewStore.getState().entries.length).toBe(forgets ? 0 : 1);
+  });
+
+  it("treats a failed command as unavailable, never as gone", async () => {
+    commands.batch.mockResolvedValue({ _tag: "Failure", cause: Cause.fail(new Error("timeout")) });
+    expect(await useThreadActions().reopenArchivedThread(target)).toBe("unavailable");
+  });
 });

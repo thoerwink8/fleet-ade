@@ -133,6 +133,7 @@ import { reportProjectFailure, useProjectPin } from "../hooks/useProjectGroupUpd
 import { useThreadActions } from "../hooks/useThreadActions";
 import {
   useEnvironmentProviders,
+  useDisconnectedEnvironmentIds,
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../state/environments";
@@ -225,14 +226,11 @@ import {
   remoteProjectInputPlaceholder,
   reduceCommandPaletteSearchState,
   type SearchOverlayMode,
+  resolveNextAttentionThread,
 } from "./CommandPalette.logic";
 import { batchDeleteConfirmCopy } from "../lib/threadConfirmCopy";
 import { resolveEnvironmentOptionLabel } from "./BranchToolbar.logic";
-import {
-  isSidebarHiddenThread,
-  firstValidTimestampMs,
-  resolveThreadAttention,
-} from "./Sidebar.logic";
+import { isSidebarHiddenThread } from "./Sidebar.logic";
 import { useUiStateStore } from "../uiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { CommandPaletteContent, type PendingInputSelection } from "./CommandPaletteContent";
@@ -495,6 +493,7 @@ function OpenCommandPaletteDialog(props: {
     reportFailure: false,
   });
   const { environments } = useEnvironments();
+  const disconnectedEnvironmentIds = useDisconnectedEnvironmentIds();
   const desktopLocalBootstraps = useDesktopLocalBootstraps();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const availableSettingsSearchItems = useAvailableSettingsSearchItems();
@@ -709,26 +708,12 @@ function OpenCommandPaletteDialog(props: {
     ? scopedThreadKey(scopeThreadRef(activeThread.environmentId, activeThread.id))
     : null;
   const lastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
-  const nextAttentionThread = (() => {
-    const candidates = threads.flatMap((thread) => {
-      const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-      const entry = resolveThreadAttention(
-        { ...thread, pendingRuntimeRequest: thread.source.pendingRuntimeRequest },
-        thread.lastVisitedAt ?? lastVisitedAtById[key],
-      );
-      if (entry === null || (!entry.blocking && !entry.unseen) || key === activeThreadKey) {
-        return [];
-      }
-      return [{ thread, blocking: entry.blocking }];
-    });
-    candidates.sort(
-      (left, right) =>
-        Number(right.blocking) - Number(left.blocking) ||
-        firstValidTimestampMs(right.thread.latestRun?.completedAt ?? null, right.thread.updatedAt) -
-          firstValidTimestampMs(left.thread.latestRun?.completedAt ?? null, left.thread.updatedAt),
-    );
-    return candidates[0]?.thread ?? null;
-  })();
+  const nextAttentionThread = resolveNextAttentionThread({
+    threads,
+    disconnectedEnvironmentIds,
+    activeThreadKey,
+    lastVisitedAtById,
+  });
   const supportsThreadFind =
     environments.find((environment) => environment.environmentId === activeThread?.environmentId)
       ?.serverConfig?.threadFind === true;
@@ -1579,8 +1564,21 @@ function OpenCommandPaletteDialog(props: {
   actionItems.push({
     kind: "action",
     value: "action:reopen-closed-view",
-    searchTerms: ["reopen", "closed", "tab", "view", "重新打开"],
-    title: "重新打开已关闭的标签页",
+    searchTerms: [
+      "reopen",
+      "closed",
+      "thread",
+      "session",
+      "tab",
+      "view",
+      "重新打开",
+      "已关闭",
+      "已关闭的标签页",
+      "标签页",
+      "会话",
+      "归档",
+    ],
+    title: "重新打开最近关闭的会话或标签页",
     icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "view.reopenClosed",
     run: async () => {

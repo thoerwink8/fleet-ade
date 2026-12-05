@@ -540,6 +540,43 @@ describe("sidebar drag projection", () => {
     expect(result.get(sidebarMarkerId("settled-placeholder"))).toEqual({ ...stationary, y: -83 });
   });
 
+  describe("with the disconnected column", () => {
+    const items = [
+      pinnedHeader,
+      thread("p", "pinned"),
+      divider,
+      thread("a1", "active"),
+      thread("a2", "active"),
+      settledHeader,
+      thread("s", "settled"),
+      marker("disconnected-header"),
+      marker("disconnected-env:mac"),
+      thread("d1", "disconnected"),
+    ];
+    const columnIds = [
+      sidebarMarkerId("disconnected-header"),
+      sidebarMarkerId("disconnected-env:mac"),
+      "d1",
+    ];
+
+    it("keeps the column in place, shifted with the rows above it, while another row moves", () => {
+      const result = preview({ items, settledOrder: [], settledExpanded: true }, "a1", "p");
+      const settledShift = result.get(sidebarMarkerId("settled-header"))!.y;
+      for (const id of columnIds) {
+        expect(result.get(id)?.scaleY, id).toBe(1);
+        expect(result.get(id)?.y, id).toBe(result.get("s")!.y);
+      }
+      expect(Number.isFinite(settledShift)).toBe(true);
+    });
+
+    it("gives a row dragged onto the column nowhere to land, so nothing moves", () => {
+      expect(resolveSidebarDropTarget(items, "a1", "d1")).toBeNull();
+      const result = preview({ items, settledOrder: [], settledExpanded: true }, "a1", "d1");
+      for (const id of columnIds) expect(result.get(id)?.scaleY ?? 1, id).toBe(1);
+      expect(result.get("a2")?.y ?? 0).toBe(0);
+    });
+  });
+
   it("previews a time-ordered inbox drop at its time slot, above the Working shelf", () => {
     const items = [
       pinnedHeader,

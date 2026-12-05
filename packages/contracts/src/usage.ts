@@ -246,6 +246,36 @@ export const ThreadTurnUsage = Schema.Struct({
 });
 export type ThreadTurnUsage = typeof ThreadTurnUsage.Type;
 
+/**
+ * One thread's token and cost totals. A token channel is null when no record reported it, never
+ * zero-filled. `costUsd` is null when no record could be priced; with `unpricedRecords > 0` a
+ * non-null cost covers only the priced records.
+ */
+export const ThreadUsageTotals = Schema.Struct({
+  inputTokens: Schema.NullOr(NonNegativeInt),
+  cachedInputTokens: Schema.NullOr(NonNegativeInt),
+  outputTokens: Schema.NullOr(NonNegativeInt),
+  costUsd: Schema.NullOr(Schema.Number),
+  pricedRecords: NonNegativeInt,
+  unpricedRecords: NonNegativeInt,
+});
+export type ThreadUsageTotals = typeof ThreadUsageTotals.Type;
+
+export const ThreadUsageInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type ThreadUsageInput = typeof ThreadUsageInput.Type;
+
+/** `subagents` sums every descendant subagent thread; null when the thread has none. */
+export const ThreadUsage = Schema.Struct({
+  threadId: ThreadId,
+  self: ThreadUsageTotals,
+  subagents: Schema.NullOr(ThreadUsageTotals),
+  subagentCount: NonNegativeInt,
+  total: ThreadUsageTotals,
+});
+export type ThreadUsage = typeof ThreadUsage.Type;
+
 export class TurnUsageReadError extends Schema.TaggedError<TurnUsageReadError>()(
   "TurnUsageReadError",
   {

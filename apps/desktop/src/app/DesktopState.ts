@@ -17,6 +17,10 @@ export class DesktopState extends Context.Service<
   {
     readonly backendReady: Ref.Ref<boolean>;
     readonly quitting: Ref.Ref<boolean>;
+    /** True while a tray icon is up, so closing the window can hide it instead of quitting. */
+    readonly trayActive: Ref.Ref<boolean>;
+    /** Titles of the sessions with a turn in progress, as last reported by the renderer. */
+    readonly runningTurns: Ref.Ref<ReadonlyArray<string>>;
     readonly primaryBackendStartup: SubscriptionRef.SubscriptionRef<PrimaryBackendStartup>;
   }
 >()("@t3tools/desktop/app/DesktopState") {}
@@ -24,6 +28,8 @@ export class DesktopState extends Context.Service<
 const make = Effect.all({
   backendReady: Ref.make(false),
   quitting: Ref.make(false),
+  trayActive: Ref.make(false),
+  runningTurns: Ref.make<ReadonlyArray<string>>([]),
   primaryBackendStartup: SubscriptionRef.make<PrimaryBackendStartup>({ _tag: "Starting" }),
 });
 

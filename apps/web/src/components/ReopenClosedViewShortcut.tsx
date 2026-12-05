@@ -8,8 +8,9 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useRef } from "react";
 
+import { useThreadActions } from "../hooks/useThreadActions";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
-import { useClosedViewStore } from "../closedViewStore";
+import { useClosedViewStore, type ClosedThread } from "../closedViewStore";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentCatalog } from "../connection/catalog";
 import { resolveShortcutCommand } from "../keybindings";
@@ -20,6 +21,7 @@ import { isModelPickerOpen } from "../modelPickerVisibility";
 import {
   planNextReopen,
   pullRequestsSearchForRestore,
+  reopenClosedThread,
   reopenClosedView,
 } from "../reopenClosedView";
 import {
@@ -62,6 +64,40 @@ export function ReopenClosedViewShortcut() {
   );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const pending = useRef(Promise.resolve());
+  const { reopenArchivedThread } = useThreadActions();
+
+  const reopenThread = useEffectEvent(async (entry: ClosedThread & { id: string }) => {
+    const ref = entry.threadRef;
+    const outcome = await reopenClosedThread({
+      isEnvironmentLive: () =>
+        appAtomRegistry.get(environmentShell.stateValueAtom(ref.environmentId)).status === "live",
+      readShell: () => readThreadShell(ref),
+      unarchive: () => reopenArchivedThread(ref),
+      navigate: async () => {
+        await navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
+      },
+    });
+    if (outcome === "offline" || outcome === "unavailable") {
+      useClosedViewStore.getState().defer(entry.id);
+      toastManager.add({
+        type: "warning",
+        title: "暂时打不开这个会话",
+        description:
+          outcome === "offline"
+            ? `「${entry.title}」所在的电脑当前离线，连上后再试一次。`
+            : `「${entry.title}」暂时打不开，稍后再试。`,
+      });
+      return;
+    }
+    useClosedViewStore.getState().remove(entry.id);
+    if (outcome === "gone") {
+      toastManager.add({
+        type: "warning",
+        title: "找不回这个会话",
+        description: `「${entry.title}」已被删除，无法重新打开。`,
+      });
+    }
+  });
 
   const reopenNext = useEffectEvent(async () => {
     const catalog = appAtomRegistry.get(environmentCatalog.catalogValueAtom);
@@ -94,7 +130,21 @@ export function ReopenClosedViewShortcut() {
       };
     });
     for (const entry of drop) useClosedViewStore.getState().remove(entry.id);
-    if (!restore) return;
+    if (!restore) {
+      const lost = drop.find((entry) => entry.kind === "thread");
+      if (lost?.kind === "thread") {
+        toastManager.add({
+          type: "warning",
+          title: "找不回这个会话",
+          description: `「${lost.title}」所在的电脑已移除，无法重新打开。`,
+        });
+      }
+      return;
+    }
+    if (restore.kind === "thread") {
+      await reopenThread(restore);
+      return;
+    }
 
     const ref = restore.threadRef;
     const globalPullRequests = isGlobalPullRequests(ref);
