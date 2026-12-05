@@ -586,7 +586,11 @@ function nestedSessionParentId(event: OrchestrationV2StoredEvent["event"]): Thre
     case "thread.unarchived":
     case "thread.deleted":
     case "thread.restored":
-      return isNestedSessionThread(event.payload) ? event.payload.lineage.parentThreadId : null;
+      if (isNestedSessionThread(event.payload)) return event.payload.lineage.parentThreadId;
+      // A session an agent created is counted by its creator's shell too.
+      return isListedThreadLineage(event.payload.lineage)
+        ? (event.payload.creatorThreadId ?? null)
+        : null;
     default:
       return null;
   }
