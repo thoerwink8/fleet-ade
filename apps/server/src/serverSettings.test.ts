@@ -309,6 +309,26 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(persisted.includes("browserProfiles"), false);
     }).pipe(Effect.provide(layerServerSettings())),
   );
+  it.effect("reads automatic archiving as off from a file without it or with a bad value", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.writeFileString(
+        config.settingsPath,
+        `{ "continueThreadsAfterServerUpdate": false }`,
+      );
+      assert.isNull((yield* service.getSettings).autoArchiveAfterDays);
+      yield* fs.writeFileString(
+        config.settingsPath,
+        `{ "continueThreadsAfterServerUpdate": false, "autoArchiveAfterDays": 0.5 }`,
+      );
+      const settings = yield* service.getSettings;
+      assert.isNull(settings.autoArchiveAfterDays);
+      // A bad value does not cost the rest of the file.
+      assert.equal(settings.continueThreadsAfterServerUpdate, false);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect("ignores retired guest, Clerk, and hosted keys from an older settings file", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

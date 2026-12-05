@@ -698,6 +698,35 @@ describe("ServerSettings.sourceControlWritingStyle", () => {
   });
 });
 
+describe("ServerSettings autoArchiveAfterDays", () => {
+  it("is off when absent, and a stored value out of range or of the wrong kind reads as off", () => {
+    expect(decodeServerSettings({}).autoArchiveAfterDays).toBeNull();
+    expect(DEFAULT_SERVER_SETTINGS.autoArchiveAfterDays).toBeNull();
+    for (const stored of [1, 14, 365]) {
+      expect(decodeServerSettings({ autoArchiveAfterDays: stored }).autoArchiveAfterDays).toBe(
+        stored,
+      );
+    }
+    for (const stored of [0, -1, 0.5, 14.5, 366, 1e9, "14", true, {}, []]) {
+      expect(
+        decodeServerSettings({ autoArchiveAfterDays: stored }).autoArchiveAfterDays,
+      ).toBeNull();
+    }
+  });
+
+  it("refuses a bad value in a patch and accepts null to turn it off", () => {
+    expect(decodeServerSettingsPatch({ autoArchiveAfterDays: 14 })).toEqual({
+      autoArchiveAfterDays: 14,
+    });
+    expect(decodeServerSettingsPatch({ autoArchiveAfterDays: null })).toEqual({
+      autoArchiveAfterDays: null,
+    });
+    for (const bad of [0, 14.5, 366]) {
+      expect(() => decodeServerSettingsPatch({ autoArchiveAfterDays: bad })).toThrow();
+    }
+  });
+});
+
 describe("ServerSettings environment icon", () => {
   it("decodes a kind from a newer server as null instead of failing the snapshot", () => {
     expect(decodeServerSettings({ environmentIcon: "toaster" }).environmentIcon).toBeNull();
