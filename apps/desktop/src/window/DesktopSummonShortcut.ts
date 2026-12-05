@@ -111,16 +111,16 @@ const make = Effect.gen(function* () {
         }),
       );
     }),
-    restore: Effect.gen(function* () {
-      yield* gate.withPermits(1)(
+    restore: gate
+      .withPermits(1)(
         Effect.gen(function* () {
           const { summonShortcut } = yield* desktopSettings.get;
           if (summonShortcut === null) return;
           const result = yield* apply(summonShortcut);
           if (!result.ok) yield* logWarning("summon shortcut restore refused", result);
         }),
-      );
-    }).pipe(Effect.withSpan("desktop.summonShortcut.restore")),
+      )
+      .pipe(Effect.withSpan("desktop.summonShortcut.restore")),
   });
 });
 
