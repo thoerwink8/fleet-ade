@@ -193,7 +193,7 @@ function AssistantMessageMeta({
       {projectedItem && projectedItem.item.status !== "completed" ? (
         <AssistantStatusBadge status={projectedItem.item.status} />
       ) : null}
-      <div className="ade-touch-row ade-touch-row--gap-4 flex items-center gap-2 pointer-coarse:gap-4">
+      <div className="fa-touch-row fa-touch-row--gap-4 flex items-center gap-2 pointer-coarse:gap-4">
         <AssistantCopyButton
           message={message}
           showCopyButton={showCopyButton}

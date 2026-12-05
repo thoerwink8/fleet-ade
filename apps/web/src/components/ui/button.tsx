@@ -24,10 +24,10 @@ const buttonExtensionVariants = cva("", {
       xs: "",
     },
     multiline: {
-      true: "ade-btn--multiline",
+      true: "fa-btn--multiline",
     },
     touchTarget: {
-      compact: "ade-btn--touch-compact",
+      compact: "fa-btn--touch-compact",
     },
     variant: {
       danger: "",
@@ -35,7 +35,7 @@ const buttonExtensionVariants = cva("", {
       "danger-secondary": "",
       ghost: "",
       glass: "ade-btn--glass",
-      link: "ade-btn--link",
+      link: "fa-btn--link",
       "media-close": "ade-btn--media-close",
       "media-navigation": "absolute top-1/2 z-20 -translate-y-1/2 ade-btn--media-navigation",
       muted: "",
@@ -189,7 +189,7 @@ const inlineButtonVariants = cva(
       touchTarget: {
         compact:
           "justify-center max-md:-my-1.5 max-md:min-h-8 max-md:min-w-8 pointer-coarse:-my-1.5 pointer-coarse:min-h-8 pointer-coarse:min-w-8",
-        expand: "ade-touch-target",
+        expand: "fa-touch",
         padded: "pointer-coarse:min-h-11 pointer-coarse:px-1.5",
       },
       tone: {

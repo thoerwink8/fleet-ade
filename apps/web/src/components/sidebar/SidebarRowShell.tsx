@@ -26,7 +26,7 @@ export function SidebarRelativeTimeLabel(props: { timestamp: string | null }) {
 
 /**
  * Compact 24px row icon button styled by `.fa-icon-btn` and expanded to an accessible
- * coarse-pointer hit area by `.ade-touch-target` inside `.ade-touch-row`.
+ * coarse-pointer hit area by `.fa-touch` inside `.fa-touch-row`.
  */
 export function SidebarRowIconButton(props: {
   label: string;
@@ -47,7 +47,7 @@ export function SidebarRowIconButton(props: {
             onClick={props.onClick}
             onDoubleClick={(event) => event.stopPropagation()}
             onPointerDown={props.onPointerDown}
-            className={cn("fa-icon-btn ade-touch-target", props.className)}
+            className={cn("fa-icon-btn fa-touch", props.className)}
           />
         }
       >
@@ -174,13 +174,13 @@ export function SidebarRowShell({
               <>
                 {endPrefix}
                 <span className="tm">{meta}</span>
-                <span className="acts ade-touch-row ade-touch-row--gap-2 pointer-coarse:gap-2">
+                <span className="acts fa-touch-row fa-touch-row--gap-2 pointer-coarse:gap-2">
                   {actions}
                   <button
                     type="button"
                     tabIndex={-1}
                     aria-label={detailsLabel}
-                    className="fa-icon-btn ade-trow-details ade-touch-target"
+                    className="fa-icon-btn ade-trow-details fa-touch"
                     onClick={(event) => {
                       event.preventDefault();
                       event.stopPropagation();

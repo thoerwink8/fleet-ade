@@ -177,7 +177,7 @@ export function SidebarProviderUpdatePill() {
               <button
                 type="button"
                 aria-label="忽略智能体更新提示"
-                className="fa-icon-btn ade-touch-target relative z-[1] mr-1"
+                className="fa-icon-btn fa-touch relative z-[1] mr-1"
                 onClick={() => startExit(displayedView.key, null, displayedView.key)}
               >
                 <XIcon className="size-4 shrink-0" />

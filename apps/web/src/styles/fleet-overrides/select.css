@@ -1,47 +1,17 @@
-[data-slot="select-trigger"] {
-  user-select: none;
-}
-
-[data-slot="select-trigger"]:not(.fa-select--ghost) {
-  color: var(--fa-fg);
-}
-
+/* The library's select rules key off .fa-select, which the trigger has, except the
+   focus ring offset: the library leaves the default and this app pushes the ring out
+   by its own width so it clears the border. */
 [data-slot="select-trigger"]:focus-visible {
   outline: var(--fa-bw-focus) solid var(--fa-focus-ring);
   outline-offset: var(--fa-bw-focus);
 }
 
+/* Disabled triggers keep full opacity. The library only recolours them. */
 [data-slot="select-trigger"]:is([data-disabled], [aria-disabled="true"]) {
   opacity: 1;
-  color: var(--fa-fg-muted);
-  cursor: not-allowed;
-  pointer-events: none;
 }
 
-/* The library paints an accent border on every open select; ghost stays borderless. */
-[data-slot="select-trigger"].fa-select--ghost[aria-expanded="true"] {
-  border-color: transparent;
-}
-
+/* A select row's tick is not the library's radio tick, so it needs its own hide. */
 [data-slot="select-item"]:not([data-selected]) .tick {
   visibility: hidden;
-}
-
-/* The highlight fill marks the row. An outside ring is clipped by the popup scroller. */
-[data-slot="select-item"]:focus-visible {
-  outline: none;
-}
-
-@media (pointer: coarse) {
-  [data-slot="select-trigger"] {
-    position: relative;
-  }
-
-  /* Ghost is 28px, so the inset follows the trigger. --fa-ctrl would stop it at 40px. */
-  [data-slot="select-trigger"]::after {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    inset-block: calc((100% - 44px) / 2);
-  }
 }

@@ -203,7 +203,7 @@ export function MarkdownCodeBlock({
   if (diagram) {
     return (
       <div className="my-[0.65rem] border border-transparent" data-language={language}>
-        <div className="ade-touch-row ade-touch-row--gap-5 flex items-center justify-end gap-0.5 pointer-coarse:gap-5 pt-1.5 pr-1.5 select-none">
+        <div className="fa-touch-row fa-touch-row--gap-5 flex items-center justify-end gap-0.5 pointer-coarse:gap-5 pt-1.5 pr-1.5 select-none">
           {viewToggle}
           {copyButton}
         </div>
@@ -221,7 +221,7 @@ export function MarkdownCodeBlock({
       headerProps={THREAD_FIND_IGNORE_PROPS}
       actions={
         <span
-          className="ade-touch-row ade-touch-row--gap-5 flex items-center gap-0.5 pointer-coarse:gap-5"
+          className="fa-touch-row fa-touch-row--gap-5 flex items-center gap-0.5 pointer-coarse:gap-5"
           role="toolbar"
           aria-label="代码块操作"
         >

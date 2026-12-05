@@ -25,7 +25,12 @@ function ToggleGroup({
   const isSegmented = variant === "segmented";
   return (
     <ToggleGroupPrimitive
-      className={cn(isSegmented ? "fa-seg" : "ade-toggle-group", className)}
+      className={cn(
+        isSegmented
+          ? "fa-seg"
+          : "inline-flex max-w-full flex-wrap items-center gap-[var(--fa-space-1)]",
+        className,
+      )}
       data-size={size}
       data-slot="toggle-group"
       data-variant={variant}
@@ -51,7 +56,16 @@ function Toggle({
 
   return (
     <TogglePrimitive
-      className={cn(resolvedVariant !== "segmented" && "ade-toggle-item", className)}
+      className={cn(
+        resolvedVariant !== "segmented" && [
+          "fa-toggle",
+          (resolvedSize === "sm" || resolvedSize === "compact") && "fa-toggle--sm",
+          resolvedSize === "xs" && "fa-toggle--xs",
+          resolvedVariant === "outline" && "fa-toggle--outline",
+          resolvedVariant === "ghost" && "fa-toggle--ghost",
+        ],
+        className,
+      )}
       data-size={resolvedSize}
       data-slot="toggle"
       data-variant={resolvedVariant}

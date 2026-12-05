@@ -1,45 +1,7 @@
-/* Menu — @fleet/design overrides.
-   Base UI puts data-slot/data-* state on the primitives; keep overrides scoped
-   to menu slots so .fa-* stays usable verbatim elsewhere. */
+/* What menu.css in the library does not reach.
+   Leading icons here are raw svg, not .fa-ic, so the library's .fa-ic rules miss them.
+   A non-floating menu (data-side=none) sizes its rows to the trigger; the library has no such rule. */
 
-/* Touch: rows keep their 32px look; ::after stretches the hit area to at least 44px. */
-@media (pointer: coarse) {
-  :is(
-    [data-slot="menu-item"],
-    [data-slot="menu-checkbox-item"],
-    [data-slot="menu-radio-item"],
-    [data-slot="menu-sub-trigger"]
-  ) {
-    position: relative;
-  }
-  :is(
-    [data-slot="menu-item"],
-    [data-slot="menu-checkbox-item"],
-    [data-slot="menu-radio-item"],
-    [data-slot="menu-sub-trigger"]
-  )::after {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    inset-block: calc((var(--fa-ctrl) - 44px) / 2);
-  }
-}
-
-/* Rows are not selectable text. */
-:is(
-  [data-slot="menu-item"],
-  [data-slot="menu-checkbox-item"],
-  [data-slot="menu-radio-item"],
-  [data-slot="menu-sub-trigger"]
-) {
-  user-select: none;
-}
-
-:is([data-slot="menu-item"], [data-slot="menu-sub-trigger"])[data-density="touch"] {
-  --fa-ctrl: var(--fa-ctrl-lg);
-}
-
-/* Non-floating menus (data-side="none") size to their trigger anchor. */
 [data-side="none"]
   :is(
     [data-slot="menu-item"],
@@ -50,32 +12,11 @@
   min-width: calc(var(--anchor-width, 0px) + var(--fa-space-5));
 }
 
-/* The highlight background marks the focused row. fleet-design's focus ring sits 2px outside
-   the row and the popup's scroll container clips it to a line along the bottom edge. */
-:is(
-  [data-slot="menu-item"],
-  [data-slot="menu-checkbox-item"],
-  [data-slot="menu-radio-item"],
-  [data-slot="menu-sub-trigger"]
-):focus-visible {
-  outline: none;
+/* Touch rows are 40. The library's .fa-item--touch never matches: the component writes data-density. */
+:is([data-slot="menu-item"], [data-slot="menu-sub-trigger"])[data-density="touch"] {
+  --fa-ctrl: var(--fa-ctrl-lg);
 }
 
-/* Base UI still lets pointer events hit disabled rows; suppress like before. */
-:is(
-  [data-slot="menu-item"],
-  [data-slot="menu-checkbox-item"],
-  [data-slot="menu-radio-item"],
-  [data-slot="menu-sub-trigger"]
-)[data-disabled] {
-  pointer-events: none;
-}
-
-:is([data-slot="menu-item"], [data-slot="menu-sub-trigger"], [data-slot="menu-label"])[data-inset] {
-  padding-inline-start: var(--fa-space-8);
-}
-
-/* Leading icons read muted at 16px unless they set their own color/size. */
 .fa-item > svg:first-child:not(.end, .tick) {
   flex: none;
   pointer-events: none;
@@ -89,65 +30,4 @@
 }
 .fa-item--danger > svg:first-child:not([class*="text-"]) {
   color: var(--fa-danger);
-}
-
-/* Grove and Ember paint muted text and icons at 3.4 to 4.4 on their popup surface, and the library's
-   neutral highlight lowers that to 2.6 to 3.7 (the accent highlight left 3.0 to 4.1). The highlighted
-   row takes the full foreground for them, as a muted button does on hover. */
-:is(html[data-theme-id="grove"], html[data-theme-id="ember"])
-  .fa-item:is([data-highlighted], [data-active="true"], .fa-item--selected) {
-  --fa-fg-muted: var(--fa-fg);
-}
-
-/* Radio items without an explicit indicator still show the checked state. */
-[data-slot="menu-radio-item"][data-checked] {
-  background-color: var(--fa-selected);
-}
-
-/* .end trailing content (shortcut, detail, submenu chevron) hugs the right edge. */
-.fa-item .end {
-  margin-inline-start: auto;
-}
-
-/* Switch indicator on MenuCheckboxItem variant="switch" (no @fleet/design switch). */
-.ade-menu-switch {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  width: 28px;
-  height: 16px;
-  margin-inline-start: auto;
-  padding: 2px;
-  border-radius: var(--fa-radius-full);
-  background: var(--fa-border);
-  transition: background-color var(--fa-dur-fast) var(--fa-ease-out);
-}
-
-[data-slot="menu-checkbox-item"][data-checked] .ade-menu-switch {
-  background: var(--fa-accent);
-}
-
-[data-slot="menu-checkbox-item"][data-disabled] .ade-menu-switch {
-  background: var(--fa-border);
-}
-
-.ade-menu-switch__thumb {
-  display: block;
-  width: 12px;
-  height: 12px;
-  border-radius: var(--fa-radius-full);
-  /* Off: a muted thumb so it reads against the track in light and dark. */
-  background: var(--fa-fg-muted);
-  transition: translate var(--fa-dur-fast) var(--fa-ease-out);
-}
-
-[data-slot="menu-checkbox-item"][data-checked] .ade-menu-switch__thumb {
-  translate: 12px 0;
-  background: var(--fa-bg);
-}
-
-:is(html[data-theme-id="grove"], html[data-theme-id="ember"])
-  [data-slot="menu-checkbox-item"]:not([data-disabled]):not([aria-disabled="true"])[data-checked]
-  .ade-menu-switch {
-  background: var(--primary);
 }

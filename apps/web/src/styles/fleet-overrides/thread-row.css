@@ -1,42 +1,19 @@
-/* Sidebar thread rows use @fleet/design's .fa-trow. Rules here are only what that file does not
-   cover: the status gutter, the rename field, the always-visible woke button, touch hit areas,
-   and the details surface. */
-
-/* A row is its title. The lead holds only a status dot, so the gutter is the dot's width. */
+/* What thread-row.css in the library does not cover. The library's one-line gutter is
+   8px but its column gap is the icon gap (12px); the sidebar row uses 8px for both. */
 .fa-trow {
   grid-template-columns: 8px minmax(0, 1fr) auto;
   column-gap: var(--fa-space-2);
 }
 
-.fa-trow .ade-trow-rename {
-  width: 100%;
-  min-width: 0;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: inherit;
-  font: 400 14px/20px var(--fa-font-sans);
-  outline: none;
-}
-
-/* iOS Safari zooms the page on focus when a field's type is under 16px. */
+/* The rename field is not .fa-input, so the library's 16px input rule misses it.
+   iOS zooms a focused field under 16px. */
 @media (max-width: 639.98px) {
-  .fa-trow .ade-trow-rename {
+  .fa-trow .rename {
     font-size: 16px;
   }
 }
 
-.fa-trow .t.ade-trow-title-pending {
-  opacity: 0.55;
-}
-
-/* .fa-icon-btn is 28px. thread-row.css sizes it to 24px only inside .acts. */
-.fa-trow .end > .fa-icon-btn {
-  width: var(--fa-ctrl-xs);
-  height: var(--fa-ctrl-xs);
-}
-
-/* The PR marker, and how many sessions a row nests with the control that shows them. */
+/* The count control and the PR marker are 16, not the library's 24. */
 .fa-trow .pr .ade-trow-pr,
 .fa-trow .pr .ade-trow-nest-toggle {
   width: auto;
@@ -49,34 +26,15 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Hover swaps the time for the wider actions, so a control ahead of them would slide from under
-   the pointer and leave an action in its place. The count sits after them, at the row's edge.
-   Touch shows the time and the actions side by side, and nothing moves. */
+/* The library moves .pr when it holds .fa-count-btn. The nest toggle is that button plus
+   an app class, and the rule has to name the class or a PR marker would move too. */
 @media (pointer: fine) {
   .fa-trow .end > .pr:has(.ade-trow-nest-toggle) {
     order: 1;
   }
-
-  /* A nested row has no actions to swap in, so its time stays where it is. */
-  .ade-trow-nest .fa-trow:is(:hover, :focus-within) .tm {
-    display: inline;
-  }
-
-  .ade-trow-nest .fa-trow:is(:hover, :focus-within) .acts {
-    display: none;
-  }
 }
 
-/* Nested sessions step in by one status gutter, so their dots line up under the parent's title.
-   They stack above the parent row, whose 44px touch zones reach past its own 32px. */
-.ade-trow-nest {
-  position: relative;
-  z-index: 1;
-  margin: 0;
-  padding: 0 0 0 calc(8px + var(--fa-space-icon-gap));
-  list-style: none;
-}
-
+/* Dropping a file on a row, and dragging the row itself. The library has neither. */
 .fa-trow.ade-trow--file {
   outline: var(--fa-bw-1) solid var(--fa-accent);
   outline-offset: -1px;
@@ -86,7 +44,8 @@
   background-color: var(--fa-selected);
 }
 
-/* Details card. .fa-tip is the 4px hint; this is the solid 12px overlay. */
+/* Details card. .fa-tip is the 4px hint; this is the solid 12px overlay, and it is not
+   .fa-pop, so .fa-pop--pad does not reach it. */
 .ade-pop-panel.fa-tip {
   display: flex;
   flex-direction: column;
@@ -119,67 +78,22 @@
 }
 
 @media (pointer: coarse) {
-  .fa-trow .acts {
-    display: inline-flex;
-  }
-
-  .fa-trow:hover .tm,
-  .fa-trow:focus-within .tm {
-    display: inline;
-  }
-
   .fa-trow .ade-trow-details {
     display: inline-flex;
   }
 }
 
-/* Interactive collapsible group headers extend .fa-ghead without altering its 32px density. */
-.fa-ghead.ade-ghead-toggle {
-  width: 100%;
-  border: 0;
-  border-radius: var(--fa-radius-md);
-  background-color: transparent;
-  text-align: left;
-  cursor: pointer;
-  --fa-hv: linear-gradient(var(--fa-hover), var(--fa-hover));
-}
-
-.fa-ghead.ade-ghead-toggle:hover,
-.fa-ghead.ade-ghead-toggle:focus-visible {
-  background-image: var(--fa-hv);
+/* Dragging a shelf. The button look itself is the library's .fa-ghead--btn. */
+.fa-ghead.fa-ghead--btn[data-drag-state="dragging"] {
   color: var(--fa-fg);
 }
 
-.fa-ghead.ade-ghead-toggle[data-drag-state="dragging"] {
-  color: var(--fa-fg);
-}
-
-.fa-ghead.ade-ghead-toggle[data-drag-state="drop-target"] {
+.fa-ghead.fa-ghead--btn[data-drag-state="drop-target"] {
   background-color: var(--fa-selected);
   color: var(--fa-accent);
 }
 
-/* composer.css is not imported; mirror its default hidden state for .fa-batch__more and wrap
-   overflow/danger buttons so components/ui/button stays un-restyled. */
+/* The library hides .is-overflow inside the container query but never shows it outside one. */
 .fa-batch .is-overflow {
   display: inline-flex;
-}
-
-/* The "..." menu stays at every width: it holds every batch action, so spreading the bar out
-   only adds shortcuts and never removes a way to reach one. */
-.fa-batch .fa-batch__more {
-  display: inline-flex;
-}
-
-/* The container query measures the bar's content box: the sidebar minus the bar wrapper's 8px
-   inset on each side, the bar's own 12px and 4px padding, and the sidebar edge (about 33px in
-   all). 286px of content is a 319px sidebar, so a 320px sidebar spreads out. */
-@container batch (max-width: 286px) {
-  .fa-batch .is-overflow {
-    display: none;
-  }
-}
-
-.fa-batch .ade-batch-danger .fa-btn:not([disabled], [aria-disabled="true"], [data-disabled]) {
-  color: var(--fa-danger);
 }

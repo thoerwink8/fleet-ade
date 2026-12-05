@@ -149,7 +149,7 @@ export default function SideChatPane(props: {
             </TooltipPopup>
           </Tooltip>
         ) : null}
-        <span className="ade-touch-row ade-touch-row--gap-3 flex items-center gap-1 pointer-coarse:gap-3">
+        <span className="fa-touch-row fa-touch-row--gap-3 flex items-center gap-1 pointer-coarse:gap-3">
           {isSideChat ? (
             <Button
               variant="ghost"

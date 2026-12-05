@@ -35,11 +35,6 @@
   z-index: 60;
 }
 
-.ade-sheet-viewport[data-side="top"] {
-  flex-direction: column;
-  padding-bottom: var(--fa-space-12);
-}
-
 .ade-sheet-viewport[data-side="bottom"] {
   flex-direction: column;
   justify-content: flex-end;
@@ -52,12 +47,6 @@
 
 .ade-sheet-viewport[data-side="right"] {
   justify-content: flex-end;
-}
-
-@media (min-width: 640px) {
-  .ade-sheet-viewport[data-variant="inset"] {
-    padding: var(--fa-space-4);
-  }
 }
 
 .fa-drawer.ade-sheet-popup {
@@ -100,10 +89,6 @@
   border-inline-start-width: var(--fa-bw-1);
 }
 
-.fa-drawer.ade-sheet-popup[data-side="top"] {
-  border-bottom-width: var(--fa-bw-1);
-}
-
 .fa-drawer.ade-sheet-popup[data-side="bottom"] {
   border-top-width: var(--fa-bw-1);
 }
@@ -122,19 +107,8 @@
   translate: var(--fa-space-8) 0;
 }
 
-.fa-drawer.ade-sheet-popup[data-side="top"]:is([data-starting-style], [data-ending-style]) {
-  translate: 0 calc(-1 * var(--fa-space-8));
-}
-
 .fa-drawer.ade-sheet-popup[data-side="bottom"]:is([data-starting-style], [data-ending-style]) {
   translate: 0 var(--fa-space-8);
-}
-
-@media (min-width: 640px) {
-  .fa-drawer.ade-sheet-popup[data-variant="inset"] {
-    border-radius: var(--fa-radius-lg);
-    border-width: var(--fa-bw-1);
-  }
 }
 
 /* transitionDurationMs=0 callers (sidebar, right panel) skip the slide entirely. */
@@ -169,12 +143,6 @@
 
 .ade-sheet-title {
   color: var(--fa-fg);
-}
-
-/* Muted-on-overlay is under 4.5:1 in Grove/Ember; blend toward fg so description
-   text reaches WCAG 4.5 in every theme. */
-.ade-sheet-description {
-  color: color-mix(in oklab, var(--fa-fg-muted) 65%, var(--fa-fg));
 }
 
 .fa-drawer.ade-sheet-popup[data-mobile="true"] {

@@ -20,7 +20,7 @@ const badgeVariants = cva(
       variant: {
         secondary: "fa-tag",
         outline: "fa-tag",
-        chip: "fa-tag ade-badge--chip",
+        chip: "fa-tag fa-tag--num",
         label: "fa-tag",
         destructive: "fa-status",
         error: "fa-status",
@@ -40,7 +40,7 @@ const badgeVariants = cva(
 type BadgeVariant = NonNullable<VariantProps<typeof badgeVariants>["variant"]>;
 
 const badgeDotClass: Partial<Record<BadgeVariant, string>> = {
-  label: "ade-badge__dot--label",
+  label: "fa-dot--label",
   destructive: "fa-dot--error",
   error: "fa-dot--error",
   info: "fa-dot--needs",

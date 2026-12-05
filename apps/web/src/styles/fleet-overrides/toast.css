@@ -22,8 +22,3 @@
 html[data-theme-id]:not([data-theme-id=""]) .fa-toast .m-danger {
   color: var(--error-foreground);
 }
-
-html[data-theme-id="grove"]:not([data-theme-id=""]) .fa-toast .m-danger,
-html[data-theme-id="ember"]:not([data-theme-id=""]) .fa-toast .m-danger {
-  color: var(--fa-danger);
-}

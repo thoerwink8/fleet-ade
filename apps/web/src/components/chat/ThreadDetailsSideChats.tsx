@@ -140,7 +140,7 @@ export function ThreadDetailsSideChats(props: {
               <li>
                 <button
                   type="button"
-                  className="note ade-touch-target"
+                  className="note fa-touch"
                   data-side-chats-closed-toggle
                   aria-expanded={closedOpen}
                   onClick={() => setClosedOpen((value) => !value)}

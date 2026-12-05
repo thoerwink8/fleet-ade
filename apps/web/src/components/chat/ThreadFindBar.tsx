@@ -101,7 +101,7 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
               重试
             </Button>
           ) : null}
-          <span className="ade-touch-row ade-touch-row--gap-1 flex items-center gap-0.5 pointer-coarse:gap-1">
+          <span className="fa-touch-row fa-touch-row--gap-1 flex items-center gap-0.5 pointer-coarse:gap-1">
             <Button
               size="xs"
               icon

@@ -280,7 +280,7 @@ describe("popup surfaces", () => {
       .getByText("Flush body")
       .element()
       .closest<HTMLElement>("[data-slot=popover-popup]")!;
-    expectLibrarySurface(flush, "fa-pop ade-pop--flush", 0);
+    expectLibrarySurface(flush, "fa-pop fa-pop--flush", 0);
 
     await userEvent.click(page.getByRole("button", { name: "Panel" }));
     const panel = page

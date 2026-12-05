@@ -94,7 +94,7 @@ function PopoverPopup({
             // popup padding (8), the same inset as a menu.
             variant !== "panel" &&
               (padding === "none"
-                ? "ade-pop--flush"
+                ? "fa-pop--flush"
                 : padding === "default" && !tooltipStyle && "fa-pop--pad"),
             // Electron drag hit-testing ignores z-index; popups over a drag region would swallow hover.
             "[-webkit-app-region:no-drag]",

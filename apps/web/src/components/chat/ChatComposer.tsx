@@ -3923,7 +3923,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   type="button"
                   data-chat-composer-transition-prompt="true"
                   className={cn(
-                    "ade-touch-target ade-touch-target--y min-w-0 flex-1 bg-transparent p-0 text-left text-sm focus:outline-none",
+                    "fa-touch fa-touch--y min-w-0 flex-1 bg-transparent p-0 text-left text-sm focus:outline-none",
                     prompt.trim() ? "text-foreground" : "text-placeholder",
                   )}
                   onPointerDown={(event) => event.preventDefault()}
@@ -3958,7 +3958,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   <button
                     type="button"
                     data-chat-composer-transition-actions="true"
-                    className="ade-touch-target flex size-8 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground hover:bg-message-action-hover disabled:opacity-64"
+                    className="fa-touch flex size-8 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground hover:bg-message-action-hover disabled:opacity-64"
                     disabled={collapsedComposerPrimaryActionDisabled}
                     aria-describedby={showInlineReadinessBar ? composerReadinessId : undefined}
                     aria-label={sendDisabledReason ?? collapsedComposerPrimaryActionLabel}
@@ -4318,7 +4318,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     ref={attachExpandedComposerControls}
                     data-chat-composer-controls="footer"
                     data-chat-composer-footer-controls="true"
-                    className="ade-touch-row ade-touch-row--gap-1 relative flex min-w-0 flex-1 items-center justify-start gap-1"
+                    className="fa-touch-row fa-touch-row--gap-1 relative flex min-w-0 flex-1 items-center justify-start gap-1"
                   >
                     {composerControls}
                   </div>
@@ -4371,7 +4371,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     aria-hidden={restingControlsVisible ? undefined : true}
                     inert={restingControlsVisible ? undefined : true}
                     className={cn(
-                      "ade-touch-row ade-touch-row--gap-1 relative flex w-max min-w-0 max-w-full items-center gap-1 text-muted-foreground/70 [&_button]:text-xs!",
+                      "fa-touch-row fa-touch-row--gap-1 relative flex w-max min-w-0 max-w-full items-center gap-1 text-muted-foreground/70 [&_button]:text-xs!",
                       !restingControlsVisible && "invisible",
                     )}
                   >
