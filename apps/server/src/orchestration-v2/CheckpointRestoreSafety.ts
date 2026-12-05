@@ -9,6 +9,18 @@ import type * as ProjectStore from "./ProjectStore.ts";
 export const SHARED_WORKSPACE_RESTORE_MESSAGE =
   "File restore requires an isolated worktree. This workspace may contain changes from another thread or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
 
+export const WORKSPACE_MOVED_RESTORE_MESSAGE =
+  "This thread moved to another project after this checkpoint, so its files cannot be restored. Rewind the conversation without restoring files instead.";
+
+/** Checkpoints up to the thread's last move hold another workspace's files, maybe another repository's. */
+export const checkpointPredatesWorkspaceMove = (
+  thread: Pick<OrchestrationV2AppThread, "workspaceMove">,
+  appRunOrdinal: number | null,
+): boolean =>
+  thread.workspaceMove !== undefined &&
+  thread.workspaceMove.afterRunOrdinal > 0 &&
+  (appRunOrdinal ?? 0) <= thread.workspaceMove.afterRunOrdinal;
+
 // Check isolation at admission and rollback; checkpoints restore whole checkouts, which may become shared.
 export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpointRestoreIsolated")(
   function* (

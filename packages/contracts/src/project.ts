@@ -548,6 +548,26 @@ export const ProjectCreateFromThreadResult = Schema.Struct({
 });
 export type ProjectCreateFromThreadResult = typeof ProjectCreateFromThreadResult.Type;
 
+/**
+ * Moves a thread, with its subagents, side chats and scheduled tasks, to another project of this
+ * environment. The optional expectations make the move fail, with nothing written, when the thread
+ * changed since the client read it.
+ */
+export const ThreadMoveProjectInput = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  expectedProjectId: Schema.optionalKey(ProjectId),
+  expectedWorktreePath: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+});
+export type ThreadMoveProjectInput = typeof ThreadMoveProjectInput.Type;
+
+export const ThreadMoveProjectResult = Schema.Struct({
+  projectId: ProjectId,
+  /** Where the thread's next turn opens its session. */
+  cwd: TrimmedNonEmptyString,
+});
+export type ThreadMoveProjectResult = typeof ThreadMoveProjectResult.Type;
+
 export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileError>()(
   "ProjectWriteFileError",
   {

@@ -30,8 +30,10 @@ import {
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
 import {
+  checkpointPredatesWorkspaceMove,
   isCheckpointRestoreIsolated,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
+  WORKSPACE_MOVED_RESTORE_MESSAGE,
 } from "./CheckpointRestoreSafety.ts";
 import { CheckpointRestoreError, CheckpointServiceV2 } from "./CheckpointService.ts";
 import { EventSinkV2 } from "./EventSink.ts";
@@ -56,6 +58,7 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
       "provider-turn-unavailable",
       "unexpected-failure",
       "shared-workspace",
+      "workspace-moved",
       "provider-turn-active",
     ]),
     threadId: ThreadId,
@@ -74,6 +77,8 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
         return `Provider turn for rollback target ${this.checkpointId} is unavailable on provider thread ${this.providerThreadId}.`;
       case "shared-workspace":
         return SHARED_WORKSPACE_RESTORE_MESSAGE;
+      case "workspace-moved":
+        return WORKSPACE_MOVED_RESTORE_MESSAGE;
       case "provider-turn-active":
         return "The turn is still winding down. Try the rewind again.";
       case "unexpected-failure":
@@ -133,6 +138,7 @@ const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
   if (error.reason === "shared-workspace") return SHARED_WORKSPACE_RESTORE_MESSAGE;
+  if (error.reason === "workspace-moved") return WORKSPACE_MOVED_RESTORE_MESSAGE;
   if (error.reason === "provider-turn-active") return error.message;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
@@ -146,6 +152,8 @@ export function rollbackFailureCode(
   switch (error.reason) {
     case "shared-workspace":
       return "shared-workspace";
+    case "workspace-moved":
+      return "workspace-moved";
     case "provider-turn-active":
       return "provider-turn-active";
     case "rollback-target-invalid":
@@ -297,6 +305,17 @@ export const layer: Layer.Layer<
             });
 
       const restoreFiles = input.restoreFiles !== false;
+      if (
+        restoreFiles &&
+        checkpointPredatesWorkspaceMove(context.thread, checkpoint.appRunOrdinal)
+      ) {
+        return yield* new CheckpointRollbackExecutionError({
+          reason: "workspace-moved",
+          threadId: input.threadId,
+          providerThreadId: input.providerThreadId,
+          checkpointId: input.checkpointId,
+        });
+      }
       const isolated = isCheckpointRestoreIsolated(context.thread, scope, {
         fileSystem,
         projections,
@@ -548,6 +567,13 @@ export const layer: Layer.Layer<
           return {
             canRestoreFiles: false as const,
             reason: "checkpoint-missing" as const,
+            removedTurnCount,
+          };
+        }
+        if (checkpointPredatesWorkspaceMove(thread, checkpoint.appRunOrdinal)) {
+          return {
+            canRestoreFiles: false as const,
+            reason: "workspace-moved" as const,
             removedTurnCount,
           };
         }

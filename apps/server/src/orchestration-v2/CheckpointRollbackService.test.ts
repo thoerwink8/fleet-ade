@@ -909,3 +909,52 @@ it.layer(ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMe
     );
   },
 );
+
+it.effect("refuses to restore files from before the thread moved to another project", () => {
+  const threadId = ThreadId.make("thread:rollback-moved");
+  const providerThreadId = ProviderThreadId.make("provider-thread:rollback-moved");
+  const providerSessionId = ProviderSessionId.make("provider-session:rollback-moved");
+  const checkpointId = CheckpointId.make("checkpoint:rollback-moved");
+  const scopeId = CheckpointScopeId.make("checkpoint-scope:rollback-moved");
+  const providerInstanceId = ProviderInstanceId.make("provider_rollback_moved");
+  const restore = vi.fn(() => Effect.die("checkpoint restore must not run"));
+  const open = vi.fn(() => Effect.die("provider session open must not run"));
+  const projection = {
+    thread: {
+      worktreePath: process.cwd(),
+      activeProviderThreadId: providerThreadId,
+      modelSelection: { instanceId: providerInstanceId, model: "test-model" },
+      workspaceMove: { afterRunOrdinal: 2, movedAt: DateTime.makeUnsafe(0) },
+    },
+    providerThread: { id: providerThreadId, providerSessionId, providerInstanceId },
+    checkpoint: { id: checkpointId, scopeId, status: "ready", appRunOrdinal: 0 },
+    scope: { id: scopeId, cwd: process.cwd() },
+  } as unknown as ProjectionStore.ProjectionCheckpointRollbackContext;
+  const testLayer = layerCheckpointRollbackService.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ThreadCommandExecutor.layer,
+        Layer.mock(CheckpointService.CheckpointServiceV2)({ restore }),
+        Layer.mock(EventSink.EventSinkV2)({}),
+        IdAllocator.layer,
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThread: () => Effect.succeed(projection.thread),
+          getCheckpointRollbackContext: () => Effect.succeed(projection),
+        }),
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ open }),
+        Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
+      ),
+    ),
+  );
+
+  return Effect.gen(function* () {
+    const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+    const error = yield* service
+      .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles: true })
+      .pipe(Effect.flip);
+    assert.equal(error._tag, "CheckpointRollbackExecutionError");
+    assert.equal(error.reason, "workspace-moved");
+    assert.equal(restore.mock.calls.length, 0);
+    assert.equal(open.mock.calls.length, 0);
+  }).pipe(Effect.provide(testLayer));
+});
