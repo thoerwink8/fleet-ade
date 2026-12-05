@@ -6,6 +6,7 @@ import { AdvertisedEndpoint } from "./remoteAccess.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import type { ClientSettings, QuitConfirmationMode } from "./settings.ts";
 import type { EditorId } from "./editor.ts";
+import type { KeybindingShortcut } from "./keybindings.ts";
 
 import type {
   DesktopAppActivationRequest,
@@ -488,6 +489,19 @@ export const DesktopMediaReadSchema = Schema.Struct({
 });
 export type DesktopMediaRead = typeof DesktopMediaReadSchema.Type;
 
+/**
+ * What registering the system-wide "bring the window forward" key came to. A failure keeps the
+ * previous key when `restored`, otherwise nothing is registered.
+ */
+export type DesktopSummonShortcutResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      /** `unsupported`: the key cannot be a global shortcut. `in-use`: another app holds it. */
+      readonly reason: "unsupported" | "in-use";
+      readonly restored: boolean;
+    };
+
 export interface DesktopBridge {
   capturePage?(): Promise<string | null>;
   getAppBranding: () => DesktopAppBranding | null;
@@ -496,6 +510,8 @@ export interface DesktopBridge {
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   /** Titles of the sessions with a turn in progress, so quitting can say what it interrupts. */
   setRunningTurns: (titles: ReadonlyArray<string>) => Promise<void>;
+  /** Registers (or with null, clears) the system-wide key that brings the window forward. */
+  setSummonShortcut: (shortcut: KeybindingShortcut | null) => Promise<DesktopSummonShortcutResult>;
   onNotificationBadgeClear: (listener: () => void) => () => void;
   onTrackpadScrollBegin: (listener: () => void) => () => void;
   onTrackpadScrollEnd: (listener: () => void) => () => void;
