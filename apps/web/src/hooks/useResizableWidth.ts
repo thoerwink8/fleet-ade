@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { type PointerEvent as ReactPointerEvent, useLayoutEffect, useState } from "react";
 
+import { readStoredPanelSize } from "../lib/panelSize.logic";
 import { getLocalStorageItem, setLocalStorageItem } from "./useLocalStorage";
 import { useResizeDrag } from "./useResizeDrag";
 import { useStableCallback } from "./useStableCallback";
@@ -43,7 +44,7 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
   const readWidth = (): number | null => {
     if (typeof window === "undefined") return null;
     try {
-      const stored = getLocalStorageItem(storageKey, WidthSchema);
+      const stored = readStoredPanelSize(getLocalStorageItem(storageKey, WidthSchema));
       return stored === null ? null : clamp(stored);
     } catch (error) {
       console.error("Could not read persisted panel width.", error);

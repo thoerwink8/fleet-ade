@@ -1,9 +1,19 @@
 import { DEFAULT_CLIENT_SETTINGS, type ScopedThreadRef } from "@t3tools/contracts";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { type ClosedViewEntry, useClosedViewStore } from "./closedViewStore";
+import {
+  type ClosedViewEntry,
+  migrateClosedViewState,
+  useClosedViewStore,
+} from "./closedViewStore";
 import { __setClientSettingsForTests } from "./hooks/useSettings";
-import { planNextReopen, type ReopenOwnerState, reopenClosedView } from "./reopenClosedView";
+import {
+  planNextReopen,
+  type ReopenOwnerState,
+  type ReopenThreadDeps,
+  reopenClosedThread,
+  reopenClosedView,
+} from "./reopenClosedView";
 import {
   hostRightPanel,
   selectThreadRightPanelState,
@@ -15,6 +25,11 @@ const threadRef = {
   environmentId: "local" as ScopedThreadRef["environmentId"],
   threadId: "thread-1" as ScopedThreadRef["threadId"],
 };
+
+function panelTab(entry: ClosedViewEntry | null | undefined) {
+  if (entry?.kind !== "panel-tab") throw new Error("expected a panel tab entry");
+  return entry;
+}
 
 beforeEach(() => {
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -60,7 +75,7 @@ describe("reopenClosedView", () => {
       expect(entries).toEqual([
         { id: expect.any(String), kind: "panel-tab", threadRef, surface: expected },
       ]);
-      const reopened = await reopenClosedView(entries[0]!, { workspaceAvailable: true });
+      const reopened = await reopenClosedView(panelTab(entries[0]), { workspaceAvailable: true });
       expect(reopened).toBe(true);
       const state = selectThreadRightPanelState(
         useRightPanelStore.getState().byThreadKey,
@@ -110,7 +125,9 @@ describe("reopenClosedView", () => {
           panel: before,
         }));
         expect(plan.restore).toBe(entry);
-        expect(await reopenClosedView(plan.restore!, { workspaceAvailable: true })).toBe(true);
+        expect(await reopenClosedView(panelTab(plan.restore), { workspaceAvailable: true })).toBe(
+          true,
+        );
         const after = selectThreadRightPanelState(
           useRightPanelStore.getState().byThreadKey,
           hostRef,
@@ -227,5 +244,138 @@ describe("planNextReopen", () => {
     );
     expect(plan.drop.map((e) => e.id)).toEqual(dropped);
     expect(plan.restore?.id ?? null).toBe(restored);
+  });
+});
+
+describe("closed thread history", () => {
+  const other = { environmentId: "local", threadId: "thread-2" } as ScopedThreadRef;
+  const known: ReopenOwnerState = {
+    environmentKnown: true,
+    catalogReady: true,
+    ownerExists: false,
+    sideChatExists: true,
+    shellLive: true,
+    panel: { isOpen: false, activeSurfaceId: null, surfaces: [] },
+  };
+
+  it("records threads and panel tabs in one newest-first order", () => {
+    const store = useClosedViewStore.getState();
+    store.remember({ kind: "thread", threadRef, title: "first" });
+    store.remember({ kind: "panel-tab", threadRef, surface: { kind: "diff", id: "diff" } });
+    store.remember({ kind: "thread", threadRef: other, title: "second" });
+    expect(useClosedViewStore.getState().entries.map((e) => e.kind)).toEqual([
+      "thread",
+      "panel-tab",
+      "thread",
+    ]);
+  });
+
+  it("keeps one entry when the same thread is closed twice, moved to the front", () => {
+    const store = useClosedViewStore.getState();
+    store.remember({ kind: "thread", threadRef, title: "old title" });
+    store.remember({ kind: "thread", threadRef: other, title: "other" });
+    store.remember({ kind: "thread", threadRef, title: "new title" });
+    expect(
+      useClosedViewStore.getState().entries.map((e) => (e.kind === "thread" ? e.title : "")),
+    ).toEqual(["new title", "other"]);
+  });
+
+  it("forgets a thread that was unarchived another way, and only that thread", () => {
+    const store = useClosedViewStore.getState();
+    store.remember({ kind: "thread", threadRef, title: "a" });
+    store.remember({ kind: "thread", threadRef: other, title: "b" });
+    store.remember({ kind: "panel-tab", threadRef, surface: { kind: "diff", id: "diff" } });
+    store.forgetThread(threadRef);
+    expect(useClosedViewStore.getState().entries.map((e) => e.kind)).toEqual([
+      "panel-tab",
+      "thread",
+    ]);
+  });
+
+  it("restores a thread entry without needing it in the live shell", () => {
+    const entries: ClosedViewEntry[] = [
+      { id: "t", kind: "thread", threadRef, title: "a" },
+      { id: "p", kind: "panel-tab", threadRef, surface: { kind: "diff", id: "diff" } },
+    ];
+    expect(planNextReopen(entries, () => known).restore?.id).toBe("t");
+  });
+
+  it("drops a thread whose environment was removed and moves on", () => {
+    const entries: ClosedViewEntry[] = [
+      { id: "t", kind: "thread", threadRef, title: "a" },
+      { id: "t2", kind: "thread", threadRef: other, title: "b" },
+    ];
+    const plan = planNextReopen(entries, (e) => ({
+      ...known,
+      environmentKnown: e.id === "t2",
+    }));
+    expect(plan.drop.map((e) => e.id)).toEqual(["t"]);
+    expect(plan.restore?.id).toBe("t2");
+  });
+
+  it("keeps v2 entries when the stored data moves to v3 and drops unreadable ones", () => {
+    const v2Tab = { id: "p", kind: "panel-tab", threadRef, surface: { kind: "diff", id: "diff" } };
+    const v3Thread = { id: "t", kind: "thread", threadRef, title: "a" };
+    expect(
+      migrateClosedViewState({ entries: [v2Tab, v3Thread, { id: "x", kind: "thread" }, null] })
+        .entries,
+    ).toEqual([v2Tab, v3Thread]);
+    expect(migrateClosedViewState(null).entries).toEqual([]);
+  });
+
+  describe("reopenClosedThread", () => {
+    const deps = (overrides: Partial<ReopenThreadDeps> = {}) => ({
+      isEnvironmentLive: vi.fn(() => true),
+      readShell: vi.fn(() => null),
+      unarchive: vi.fn(async (): Promise<"reopened" | "gone" | "unavailable"> => "reopened"),
+      navigate: vi.fn(async () => {}),
+      ...overrides,
+    });
+
+    it("unarchives an archived thread, then navigates to it", async () => {
+      const d = deps();
+      expect(await reopenClosedThread(d)).toBe("reopened");
+      expect(d.unarchive).toHaveBeenCalledOnce();
+      expect(d.navigate).toHaveBeenCalledOnce();
+    });
+
+    it("only navigates when the thread is already active", async () => {
+      const d = deps({ readShell: () => ({ archivedAt: null, deletedAt: null }) });
+      expect(await reopenClosedThread(d)).toBe("reopened");
+      expect(d.unarchive).not.toHaveBeenCalled();
+      expect(d.navigate).toHaveBeenCalledOnce();
+    });
+
+    it("reports offline without calling the server or navigating", async () => {
+      const d = deps({ isEnvironmentLive: () => false });
+      expect(await reopenClosedThread(d)).toBe("offline");
+      expect(d.unarchive).not.toHaveBeenCalled();
+      expect(d.navigate).not.toHaveBeenCalled();
+    });
+
+    it("reports a deleted thread as gone without creating anything", async () => {
+      const d = deps({ readShell: () => ({ archivedAt: "t", deletedAt: "t" }) });
+      expect(await reopenClosedThread(d)).toBe("gone");
+      expect(d.unarchive).not.toHaveBeenCalled();
+      expect(d.navigate).not.toHaveBeenCalled();
+    });
+
+    it("reports gone only when the server confirms the thread is missing", async () => {
+      const d = deps({ unarchive: async () => "gone" });
+      expect(await reopenClosedThread(d)).toBe("gone");
+      expect(d.navigate).not.toHaveBeenCalled();
+    });
+
+    it("keeps the entry retryable when the server could not answer", async () => {
+      const d = deps({ unarchive: async () => "unavailable" });
+      expect(await reopenClosedThread(d)).toBe("unavailable");
+      expect(d.navigate).not.toHaveBeenCalled();
+    });
+
+    it("does not unarchive blind while the thread list has not loaded", async () => {
+      const d = deps({ isEnvironmentLive: () => false, readShell: () => null });
+      expect(await reopenClosedThread(d)).toBe("offline");
+      expect(d.unarchive).not.toHaveBeenCalled();
+    });
   });
 });

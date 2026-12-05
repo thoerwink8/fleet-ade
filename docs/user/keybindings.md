@@ -179,9 +179,12 @@ tab. When nothing remains to close, it does nothing; it never closes the window.
 closes the browser tab; rebind `rightPanel.close` and `terminal.close` to an available
 shortcut such as `alt+w`.
 
-`mod+shift+t` reopens the last closed tab across the app, including files,
-diffs, and PRs, in the order you closed them. This shortcut does not
-undo deleted work. Browsers also use it to reopen their own tabs; choose another
+`mod+shift+t` reopens the last thing you closed on this device, newest first: a
+thread you archived, or a tab such as a file, diff, or PR. Threads and tabs share one
+order. A thread comes back by being unarchived, then opens. If its environment is
+offline or the thread was deleted, you get a notice and nothing new is created. The list
+lives on this device only, and the command palette has the same action. This shortcut
+does not undo deleted work. Browsers also use it to reopen their own tabs; choose another
 binding in Settings if the browser takes it first.
 
 Many defaults include `!terminalFocus` so they do not intercept terminal input.

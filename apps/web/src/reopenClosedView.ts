@@ -1,6 +1,6 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 
-import type { ClosedView, ClosedViewEntry } from "./closedViewStore";
+import type { ClosedPanelTab, ClosedViewEntry } from "./closedViewStore";
 import type { PullRequestListPreferences } from "./components/pullRequest/pullRequestListPreferences";
 import {
   rightPanelHostRef,
@@ -32,6 +32,9 @@ export function planNextReopen(
       drop.push(entry);
       continue;
     }
+    // An archived thread is not in the live shell, so only the reopen itself can tell
+    // whether it still exists; see reopenClosedThread.
+    if (entry.kind === "thread") return { drop, restore: entry };
     if (!owner.ownerExists || !owner.sideChatExists) {
       if (owner.shellLive) continue;
       break;
@@ -85,8 +88,43 @@ export function pullRequestsSearchForRestore<S extends PullRequestsSearchLike>(
   } as S & PullRequestListPreferences;
 }
 
+export type ReopenThreadOutcome =
+  /** Back on the thread: unarchived, or it was already active. */
+  | "reopened"
+  /** The computer is not connected right now; the entry stays for a retry. */
+  | "offline"
+  /** The server could not do it this time (timeout, network, internal error); the entry stays. */
+  | "unavailable"
+  /** The server confirmed the thread does not exist or was deleted; the entry is useless. */
+  | "gone";
+
+export interface ReopenThreadDeps {
+  /** True only once the computer's thread list has loaded and is live. */
+  isEnvironmentLive: () => boolean;
+  /** The live shell entry; archived threads are absent from it once the list is live. */
+  readShell: () => { archivedAt: string | null; deletedAt: string | null } | null;
+  /** Unarchives on the server. "gone" only when the server says the thread is missing or deleted. */
+  unarchive: () => Promise<"reopened" | "gone" | "unavailable">;
+  navigate: () => Promise<void>;
+}
+
+/** Unarchives the thread the user closed and navigates back to it. Never creates a thread. */
+export async function reopenClosedThread(deps: ReopenThreadDeps): Promise<ReopenThreadOutcome> {
+  // A null shell means "archived or gone" only while the list is live; before that it means
+  // "not loaded yet", so wait as if offline instead of unarchiving blind.
+  if (!deps.isEnvironmentLive()) return "offline";
+  const shell = deps.readShell();
+  if (shell !== null && shell.deletedAt !== null) return "gone";
+  if (shell === null || shell.archivedAt !== null) {
+    const result = await deps.unarchive();
+    if (result !== "reopened") return result;
+  }
+  await deps.navigate();
+  return "reopened";
+}
+
 export async function reopenClosedView(
-  view: ClosedView,
+  view: ClosedPanelTab,
   options: {
     workspaceAvailable: boolean;
   },

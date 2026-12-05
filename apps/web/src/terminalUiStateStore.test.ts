@@ -3,11 +3,13 @@ import { ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
+  createTerminalUiStateStorage,
+  mergePersistedTerminalUiStateStoreState,
   migratePersistedTerminalUiStateStoreState,
   selectThreadTerminalUiState,
   useTerminalUiStateStore,
 } from "./terminalUiStateStore";
-import { DEFAULT_THREAD_TERMINAL_ID } from "./types";
+import { DEFAULT_THREAD_TERMINAL_HEIGHT, DEFAULT_THREAD_TERMINAL_ID } from "./types";
 
 const THREAD_ID = ThreadId.make("thread-1");
 const THREAD_REF = scopeThreadRef("environment-a" as never, THREAD_ID);
@@ -181,5 +183,97 @@ describe("terminalUiStateStore actions", () => {
         THREAD_REF,
       ).terminalIds,
     ).toEqual(["term-2", "term-1"]);
+  });
+});
+
+describe("terminal drawer height preference", () => {
+  const SAME_ENV_OTHER_THREAD_REF = scopeThreadRef("environment-a" as never, ThreadId.make("t-2"));
+
+  beforeEach(() => {
+    useTerminalUiStateStore.persist.clearStorage();
+    useTerminalUiStateStore.setState({
+      terminalUiStateByThreadKey: {},
+      suppressedTerminalIdsByThreadKey: {},
+      terminalDrawerHeight: DEFAULT_THREAD_TERMINAL_HEIGHT,
+    });
+  });
+
+  it("is one height for every thread and survives a reload", async () => {
+    useTerminalUiStateStore.getState().setTerminalDrawerHeight(412);
+    useTerminalUiStateStore.getState().newTerminal(THREAD_REF, "term-9");
+    useTerminalUiStateStore.getState().newTerminal(SAME_ENV_OTHER_THREAD_REF, "term-9");
+    expect(useTerminalUiStateStore.getState().terminalDrawerHeight).toBe(412);
+
+    const storage = useTerminalUiStateStore.persist.getOptions().storage;
+    const saved = await storage?.getItem("t3code:terminal-state:v1");
+    useTerminalUiStateStore.setState({ terminalDrawerHeight: DEFAULT_THREAD_TERMINAL_HEIGHT });
+    // A reload starts from what was last written, so restore it after the reset above.
+    storage?.setItem("t3code:terminal-state:v1", saved!);
+    await useTerminalUiStateStore.persist.rehydrate();
+    expect(useTerminalUiStateStore.getState().terminalDrawerHeight).toBe(412);
+  });
+
+  it("ignores heights that are not positive finite numbers", () => {
+    const store = useTerminalUiStateStore.getState();
+    store.setTerminalDrawerHeight(412);
+    store.setTerminalDrawerHeight(-3);
+    store.setTerminalDrawerHeight(Number.NaN);
+    store.setTerminalDrawerHeight(0);
+    expect(useTerminalUiStateStore.getState().terminalDrawerHeight).toBe(412);
+  });
+
+  it.each([
+    ["negative", -40],
+    ["zero", 0],
+    ["a string", "320"],
+    ["null", null],
+    ["missing, as in state saved before this setting existed", undefined],
+  ])("falls back to the default when the stored height is %s", async (_label, stored) => {
+    useTerminalUiStateStore.setState({ terminalDrawerHeight: 999 });
+    useTerminalUiStateStore.persist.getOptions().storage?.setItem("t3code:terminal-state:v1", {
+      state: { terminalUiStateByThreadKey: {}, terminalDrawerHeight: stored },
+      version: 4,
+    });
+    await useTerminalUiStateStore.persist.rehydrate();
+    expect(useTerminalUiStateStore.getState().terminalDrawerHeight).toBe(
+      DEFAULT_THREAD_TERMINAL_HEIGHT,
+    );
+  });
+
+  it("falls back to the default when the whole stored state is not an object", () => {
+    expect(
+      mergePersistedTerminalUiStateStoreState("junk", { terminalDrawerHeight: 999 })
+        .terminalDrawerHeight,
+    ).toBe(DEFAULT_THREAD_TERMINAL_HEIGHT);
+  });
+});
+
+describe("createTerminalUiStateStorage", () => {
+  const throwing = (): never => {
+    throw new Error("storage unavailable");
+  };
+
+  it("treats a throwing storage as empty and drops writes", () => {
+    const storage = createTerminalUiStateStorage({
+      getItem: throwing,
+      setItem: throwing,
+      removeItem: throwing,
+    });
+    expect(storage.getItem("k")).toBeNull();
+    expect(() => storage.setItem("k", "v")).not.toThrow();
+    expect(() => storage.removeItem("k")).not.toThrow();
+  });
+
+  it("passes through to a working storage", () => {
+    const values = new Map<string, string>();
+    const storage = createTerminalUiStateStorage({
+      getItem: (name) => values.get(name) ?? null,
+      setItem: (name, value) => void values.set(name, value),
+      removeItem: (name) => void values.delete(name),
+    });
+    storage.setItem("k", "v");
+    expect(storage.getItem("k")).toBe("v");
+    storage.removeItem("k");
+    expect(storage.getItem("k")).toBeNull();
   });
 });
