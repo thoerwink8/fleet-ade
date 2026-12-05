@@ -251,6 +251,26 @@ export type ProjectionSettlementCandidate = Pick<
   Pick<OrchestrationV2AppThread, "lastSnoozeWakeAt"> & {
     readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   };
+/**
+ * What automatic archiving reads for one unarchived, listed thread. Projection fields only: no
+ * message text is read. `latestUserMessageAt` and the run times skip idle-compaction turns, which
+ * the server sends on its own.
+ */
+export interface ProjectionAutoArchiveFacts {
+  readonly threadId: ThreadId;
+  readonly createdAt: DateTime.Utc;
+  readonly unarchivedAt: DateTime.Utc | null;
+  readonly pinnedAt: DateTime.Utc | null;
+  readonly snoozedUntil: DateTime.Utc | null;
+  readonly latestUserMessageAt: DateTime.Utc | null;
+  readonly latestRunRequestedAt: DateTime.Utc | null;
+  readonly latestRunStartedAt: DateTime.Utc | null;
+  readonly latestRunCompletedAt: DateTime.Utc | null;
+  /** A run that is queued, preparing, starting, running or waiting, silent ones included. */
+  readonly hasLiveRun: boolean;
+  /** A runtime request (approval, question) still pending an answer. */
+  readonly hasPendingRuntimeRequest: boolean;
+}
 export interface ProjectionThreadTrash {
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
@@ -679,6 +699,10 @@ export interface ProjectionStoreV2Shape {
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
+  /** Unarchived, undeleted, listed threads (no subagents or side chats), or just `threadId` when it is one. */
+  readonly getAutoArchiveFacts: (
+    threadId?: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<ProjectionAutoArchiveFacts>, ProjectionStoreV2Error>;
   readonly getThreadsWithPullRequests: (
     threadId?: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ProjectionThreadPullRequests>, ProjectionStoreV2Error>;
@@ -8853,6 +8877,80 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         )
         .pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
 
+    const getAutoArchiveFacts: ProjectionStoreV2Shape["getAutoArchiveFacts"] = (threadId) =>
+      sql<{
+        readonly thread_id: string;
+        readonly payload_json: string;
+        readonly latest_user_message_at: string | null;
+        readonly latest_run_requested_at: string | null;
+        readonly latest_run_started_at: string | null;
+        readonly latest_run_completed_at: string | null;
+        readonly has_live_run: number;
+        readonly has_pending_runtime_request: number;
+      }>`
+        SELECT t.thread_id, t.payload_json,
+          (
+            SELECT message.updated_at
+            FROM orchestration_v2_projection_messages message
+            WHERE message.thread_id = t.thread_id AND message.role = 'user'
+              AND NOT ${isIdleCompactionMessage("message")}
+            ORDER BY message.updated_at DESC, message.message_id DESC
+            LIMIT 1
+          ) AS latest_user_message_at,
+          (
+            SELECT MAX(r.requested_at) FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = t.thread_id AND NOT ${isSilentShellRun("r")}
+          ) AS latest_run_requested_at,
+          (
+            SELECT MAX(json_extract(r.payload_json, '$.startedAt'))
+            FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = t.thread_id AND NOT ${isSilentShellRun("r")}
+          ) AS latest_run_started_at,
+          (
+            SELECT MAX(r.completed_at) FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = t.thread_id AND NOT ${isSilentShellRun("r")}
+          ) AS latest_run_completed_at,
+          EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs live
+            WHERE live.thread_id = t.thread_id
+              AND live.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+          ) AS has_live_run,
+          EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runtime_requests request
+            WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+          ) AS has_pending_runtime_request
+        FROM orchestration_v2_projection_threads t
+        WHERE t.deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}
+          AND t.archived_at IS NULL
+          AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+          AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
+      `.pipe(
+        Effect.flatMap((rows) =>
+          Effect.forEach(rows, (row) =>
+            decodeThreadPayload(row.payload_json).pipe(
+              Effect.map((thread): ProjectionAutoArchiveFacts => {
+                const at = (value: string | null) =>
+                  value === null ? null : DateTime.makeUnsafe(value);
+                return {
+                  threadId: thread.id,
+                  createdAt: thread.createdAt,
+                  unarchivedAt: thread.unarchivedAt ?? null,
+                  pinnedAt: thread.pinnedAt ?? null,
+                  snoozedUntil: thread.snoozedUntil ?? null,
+                  latestUserMessageAt: at(row.latest_user_message_at),
+                  latestRunRequestedAt: at(row.latest_run_requested_at),
+                  latestRunStartedAt: at(row.latest_run_started_at),
+                  latestRunCompletedAt: at(row.latest_run_completed_at),
+                  hasLiveRun: row.has_live_run === 1,
+                  hasPendingRuntimeRequest: row.has_pending_runtime_request === 1,
+                };
+              }),
+            ),
+          ),
+        ),
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
+
     const getOpenRemoteDelegatedTasks: ProjectionStoreV2Shape["getOpenRemoteDelegatedTasks"] = sql<{
       readonly thread_id: string;
       readonly subagent_id: string;
@@ -9988,6 +10086,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getThreadShell: readOnReader(getThreadShell),
       getThread: readOnReader(getThread),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
+      getAutoArchiveFacts: readOnReader(getAutoArchiveFacts),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
