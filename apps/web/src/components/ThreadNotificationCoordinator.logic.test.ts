@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   createThreadNotificationGate,
   RELEASED_COMPLETION_GRACE_MS,
+  shouldShowSystemNotification,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
 
@@ -193,5 +194,35 @@ describe("createThreadNotificationGate", () => {
       vi.advanceTimersByTime(RELEASED_COMPLETION_GRACE_MS);
       expect(notify).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe("shouldShowSystemNotification", () => {
+  it.each([
+    ["completion", true, false],
+    ["completion", false, true],
+    ["completion", null, true],
+    ["input", true, true],
+    ["input", false, true],
+    ["input", null, true],
+  ] as const)("%s while others in use is %s shows: %s", (kind, othersInUse, shown) => {
+    expect(shouldShowSystemNotification(kind, othersInUse)).toBe(shown);
+  });
+});
+
+describe("a thread that only changed its title", () => {
+  it("notifies nothing, whether it is working, waiting, or done", () => {
+    const { notify, observe } = harness();
+    observe(working);
+    observe({ ...working });
+    const attention = { ...working, attention: "run-1:approval:a", requestId: "a" };
+    observe(attention);
+    observe({ ...attention });
+    observe(completed(1));
+    observe({ ...completed(1) });
+    expect(notify.mock.calls).toEqual([
+      ["thread", "input"],
+      ["thread", "completion"],
+    ]);
   });
 });

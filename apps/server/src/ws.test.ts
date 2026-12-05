@@ -2999,6 +2999,55 @@ it.effect("server.getConfig sets devMode only when devUrl is configured", () =>
   }),
 );
 
+it.effect("server.subscribeClientPresence streams the policy answer for the asking client", () =>
+  Effect.gen(function* () {
+    const asked: Array<string> = [];
+    const client = yield* RpcTest.makeClient(WsRpcGroup).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("presence-test"),
+            subject: "presence-test",
+            method: "browser-session-cookie",
+            scopes: [],
+          },
+          { secretReferences: true },
+        ).pipe(
+          Layer.merge(RpcAuthorization.layer([AuthOrchestrationReadScope])),
+          Layer.provide(
+            Layer.mergeAll(
+              layerUnusedConfigRpcServices,
+              Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+              Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+              Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+              Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+              Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+              Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                namedProjectsRoot: "/unused",
+              }),
+              Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
+              Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+              Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+              Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+              Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+                watchOthersInUse: (clientId) => {
+                  asked.push(clientId);
+                  return Stream.make(true, false);
+                },
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    const frames = yield* client[WS_METHODS.serverSubscribeClientPresence]({
+      clientId: "phone",
+    }).pipe(Stream.runCollect);
+    assert.deepEqual(frames, [{ othersInUse: true }, { othersInUse: false }]);
+    assert.deepEqual(asked, ["phone"]);
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
 it.effect("fleetCoordinator.subscribe streams through the ambient-read fleet services", () =>
   Effect.gen(function* () {
     const responses = yield* Queue.unbounded<unknown>();

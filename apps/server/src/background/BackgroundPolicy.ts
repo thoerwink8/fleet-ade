@@ -1,5 +1,6 @@
 import {
   type AuthSessionId,
+  type ClientActivityClientId,
   type BackgroundPolicySnapshot,
   type BackgroundScope,
   type ClientActivityLease,
@@ -12,11 +13,14 @@ import {
   resolveServerBackgroundActivitySettings,
   type ResolvedBackgroundActivitySettings,
 } from "@t3tools/shared/backgroundActivitySettings";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
+import * as Stream from "effect/Stream";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as HostPowerMonitor from "./HostPowerMonitor.ts";
@@ -33,6 +37,10 @@ export class BackgroundPolicy extends Context.Service<
       sessionId: AuthSessionId,
       rpcClientId: RpcClientId,
     ) => Effect.Effect<void>;
+    /** Whether a client other than `clientId` was in use within `CLIENT_IN_USE_HOLD_MS`. */
+    readonly othersInUse: (clientId: ClientActivityClientId) => Effect.Effect<boolean>;
+    /** `othersInUse` now, then again whenever it changes. */
+    readonly watchOthersInUse: (clientId: ClientActivityClientId) => Stream.Stream<boolean>;
     readonly snapshot: Effect.Effect<BackgroundPolicySnapshot>;
     readonly shouldRunScopeWork: (scope: BackgroundScope) => Effect.Effect<boolean>;
     readonly shouldRunOpportunisticWork: Effect.Effect<boolean>;
@@ -42,6 +50,11 @@ export class BackgroundPolicy extends Context.Service<
 const DEFAULT_LEASE_TTL_MS = 45_000;
 const MAX_LEASE_TTL_MS = 120_000;
 export const MAX_CLIENT_ACTIVITY_LEASES_PER_RPC_CLIENT = 16;
+// A client counts as in use for this long after it last reported a visible page with a recent
+// interaction. Clients report every 25s, so this survives about a dozen lost or slow reports over
+// Tailscale or SSH, and a person reading output without touching the mouse is not judged gone.
+export const CLIENT_IN_USE_HOLD_MS = 300_000;
+const PRESENCE_POLL_INTERVAL = "5 seconds";
 
 function scopeKey(scope: BackgroundScope): string {
   switch (scope.type) {
@@ -196,6 +209,9 @@ export const make = Effect.fn("background.policy.make")(function* () {
   const hostPowerMonitor = yield* HostPowerMonitor.HostPowerMonitor;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const leasesRef = yield* Ref.make(new Map<string, ClientActivityLease>());
+  // Last time each client reported a visible page with a recent interaction. It outlives the lease
+  // and the connection: a dropped connection is not a person leaving. A restart starts it empty.
+  const lastInUseRef = yield* Ref.make(new Map<string, number>());
 
   const backgroundActivitySettings = serverSettings.getSettings.pipe(
     Effect.map(resolveServerBackgroundActivitySettings),
@@ -233,7 +249,26 @@ export const make = Effect.fn("background.policy.make")(function* () {
       expiresAt,
     };
     yield* Ref.update(leasesRef, (leases) => upsertClientActivityLease(leases, lease, now));
+    if (input.visible && input.recentlyInteracted) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      yield* Ref.update(lastInUseRef, (inUse) => new Map(inUse).set(input.clientId, nowMs));
+    }
   });
+
+  const othersInUse: BackgroundPolicy["Service"]["othersInUse"] = Effect.fn(
+    "BackgroundPolicy.othersInUse",
+  )(function* (clientId) {
+    const [inUse, nowMs] = yield* Effect.all([Ref.get(lastInUseRef), Clock.currentTimeMillis]);
+    for (const [otherId, at] of inUse) {
+      if (otherId !== clientId && nowMs - at <= CLIENT_IN_USE_HOLD_MS) return true;
+    }
+    return false;
+  });
+
+  const watchOthersInUse: BackgroundPolicy["Service"]["watchOthersInUse"] = (clientId) =>
+    Stream.fromEffectSchedule(othersInUse(clientId), Schedule.spaced(PRESENCE_POLL_INTERVAL)).pipe(
+      Stream.changes,
+    );
 
   const removeRpcClient: BackgroundPolicy["Service"]["removeRpcClient"] = (
     sessionId,
@@ -271,6 +306,14 @@ export const make = Effect.fn("background.policy.make")(function* () {
       Effect.andThen(
         Effect.gen(function* () {
           const now = yield* DateTime.now;
+          const nowMs = yield* Clock.currentTimeMillis;
+          yield* Ref.update(lastInUseRef, (inUse) => {
+            const next = new Map(inUse);
+            for (const [clientId, at] of next) {
+              if (nowMs - at > CLIENT_IN_USE_HOLD_MS) next.delete(clientId);
+            }
+            return next;
+          });
           yield* Ref.update(leasesRef, (leases) => {
             const next = new Map(leases);
             for (const [key, lease] of next) {
@@ -288,6 +331,8 @@ export const make = Effect.fn("background.policy.make")(function* () {
   return BackgroundPolicy.of({
     reportClientActivity,
     removeRpcClient,
+    othersInUse,
+    watchOthersInUse,
     snapshot,
     shouldRunScopeWork,
     shouldRunOpportunisticWork,

@@ -2700,6 +2700,10 @@ export const layerWsRpc = (
               ),
             ),
           ),
+        [WS_METHODS.serverSubscribeClientPresence]: (input) =>
+          backgroundPolicy
+            .watchOthersInUse(input.clientId)
+            .pipe(Stream.map((othersInUse) => ({ othersInUse }))),
         [WS_METHODS.pullRequestsList]: (input) => pullRequests.list(input),
         [WS_METHODS.pullRequestsListStats]: (input) => pullRequests.listStats(input),
         [WS_METHODS.pullRequestsFilterOptions]: (input) => pullRequests.filterOptions(input),

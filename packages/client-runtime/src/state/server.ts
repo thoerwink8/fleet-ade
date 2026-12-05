@@ -1465,6 +1465,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-task:webhook-delivery",
       tag: WS_METHODS.scheduledTasksGetWebhookDelivery,
     }),
+    // Whether another client is in use, as the server judges it. An older server lacks the method,
+    // so the subscription parks quietly and the value stays unknown.
+    clientPresence: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:client-presence",
+      tag: WS_METHODS.serverSubscribeClientPresence,
+      idleTtlMs: 0,
+      quietOnRpcDefect: true,
+    }),
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,

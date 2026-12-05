@@ -97,7 +97,7 @@ import {
   EnvironmentAuthorizationError,
 } from "./auth.ts";
 import { PipelineRunList, PipelineRunsError } from "./pipeline.ts";
-import { ClientActivityReportInput } from "./background.ts";
+import { ClientActivityReportInput, ClientPresence, ClientPresenceInput } from "./background.ts";
 import {
   FilesystemGetMetadataInput,
   FilesystemGetMetadataResult,
@@ -510,6 +510,7 @@ export const WS_METHODS = {
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
+  serverSubscribeClientPresence: "server.subscribeClientPresence",
   serverGetUsageSummary: "server.getUsageSummary",
   serverGetSessionUsage: "server.getSessionUsage",
   serverGetThreadTurnUsage: "server.getThreadTurnUsage",
@@ -1030,6 +1031,13 @@ const WsServerSignalProcessRpc = Rpc.make(WS_METHODS.serverSignalProcess, {
 const WsServerReportClientActivityRpc = Rpc.make(WS_METHODS.serverReportClientActivity, {
   payload: ClientActivityReportInput,
   error: EnvironmentAuthorizationError,
+});
+
+const WsServerSubscribeClientPresenceRpc = Rpc.make(WS_METHODS.serverSubscribeClientPresence, {
+  payload: ClientPresenceInput,
+  success: ClientPresence,
+  error: EnvironmentAuthorizationError,
+  stream: true,
 });
 
 const PullRequestRpcError = Schema.Union([
@@ -2078,6 +2086,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsPipelineRunsListRpc,
   WsServerReportClientActivityRpc,
+  WsServerSubscribeClientPresenceRpc,
   WsPullRequestsListRpc,
   WsPullRequestsListStatsRpc,
   WsPullRequestsFilterOptionsRpc,
