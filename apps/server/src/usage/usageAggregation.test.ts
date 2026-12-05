@@ -1,6 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { aggregateSessionUsage, resolveModelAliases, UsageAggregator } from "./usageAggregation.ts";
+import {
+  aggregateSessionUsage,
+  aggregateThreadUsage,
+  resolveModelAliases,
+  type ThreadUsageRow,
+  UsageAggregator,
+} from "./usageAggregation.ts";
 import type { RateTable } from "./usagePricing.ts";
 import type { UsageRecord } from "@t3tools/provider-core/server/usage";
 
@@ -365,5 +371,92 @@ describe("aggregateSessionUsage", () => {
       aggregateSessionUsage([record({ model: "unknown-model" })], { rates }).costUsd,
     ).toBeNull();
     expect(aggregateSessionUsage([record({ reportedCostUsd: 0 })], { rates }).costUsd).toBeNull();
+  });
+});
+
+describe("aggregateThreadUsage", () => {
+  const row = (overrides: Partial<ThreadUsageRow> = {}): ThreadUsageRow => ({
+    providerTurnId: "turn-1",
+    granularity: "invocation",
+    model: "claude-fable-5",
+    uncachedInputTokens: 100,
+    cachedInputTokens: 1000,
+    cacheCreationTokens: 10,
+    outputTokens: 50,
+    reasoningTokens: null,
+    reportedCostUsd: null,
+    ...overrides,
+  });
+
+  it("prices like the usage page for the same tokens", () => {
+    const thread = aggregateThreadUsage([row(), row({ providerTurnId: "turn-2" })], { rates });
+    const page = new UsageAggregator({
+      timeZone: "UTC",
+      sinceDay: "2026-08-07",
+      untilDay: "2026-08-07",
+      rates,
+    });
+    page.add(record());
+    page.add(record({ sessionId: "session-b" }));
+    const pageCost = page.finish().buckets.reduce((total, bucket) => total + bucket.costUsd, 0);
+    expect(thread.costUsd).toBeCloseTo(pageCost, 12);
+    expect(thread.inputTokens).toBe(2_220);
+    expect(thread.cachedInputTokens).toBe(2_000);
+    expect(thread.outputTokens).toBe(100);
+  });
+
+  it("counts a turn row once when invocation rows exist for that turn", () => {
+    const totals = aggregateThreadUsage(
+      [
+        row({ providerTurnId: "turn-1", granularity: "invocation" }),
+        row({ providerTurnId: "turn-1", granularity: "turn", uncachedInputTokens: 999 }),
+        row({ providerTurnId: "turn-2", granularity: "turn" }),
+      ],
+      { rates },
+    );
+    expect(totals.pricedRecords).toBe(2);
+    expect(totals.inputTokens).toBe(2_220);
+  });
+
+  it("reports unknown, not zero, when nothing was reported or priced", () => {
+    const none = aggregateThreadUsage(
+      [
+        row({
+          uncachedInputTokens: null,
+          cachedInputTokens: null,
+          cacheCreationTokens: null,
+          outputTokens: null,
+        }),
+      ],
+      { rates },
+    );
+    expect(none).toEqual({
+      inputTokens: null,
+      cachedInputTokens: null,
+      outputTokens: null,
+      costUsd: null,
+      pricedRecords: 0,
+      unpricedRecords: 0,
+    });
+    const unpriced = aggregateThreadUsage([row({ model: "unknown-model" }), row({ model: null })], {
+      rates,
+    });
+    expect(unpriced.costUsd).toBeNull();
+    expect(unpriced.unpricedRecords).toBe(2);
+    expect(unpriced.outputTokens).toBe(100);
+    // A provider-reported cost prices a model the table lacks.
+    expect(
+      aggregateThreadUsage([row({ model: "unknown-model", reportedCostUsd: 0.5 })], { rates })
+        .costUsd,
+    ).toBe(0.5);
+  });
+
+  it("applies model aliases like the usage page", () => {
+    const totals = aggregateThreadUsage([row({ model: "alias-fable" })], {
+      rates,
+      modelAliases: resolveModelAliases({ "alias-fable": "claude-fable-5" }),
+    });
+    expect(totals.pricedRecords).toBe(1);
+    expect(totals.costUsd).toBeCloseTo(100 * 1e-5 + 1000 * 1e-6 + 10 * 1.25e-5 + 50 * 5e-5, 12);
   });
 });

@@ -299,9 +299,11 @@ import { ThreadHeaderContext } from "./chat/ThreadHeaderMeta";
 import {
   collectThreadUsageSessions,
   formatHeaderContextPercent,
-  formatHeaderCostUsd,
+  formatHeaderThreadCost,
+  hasThreadUsageRecords,
+  threadUsageFromSession,
 } from "./chat/threadHeaderMeta.logic";
-import { useThreadSessionUsage } from "../state/usage";
+import { useThreadSessionUsage, useThreadUsage } from "../state/usage";
 import { useSideChat } from "./chat/useSideChat";
 import { useRemoteOpenState } from "~/remoteOpen";
 import { shouldShowOpenInPicker } from "./chat/OpenInPicker.logic";
@@ -1613,17 +1615,34 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadLiveTokenUsage,
     activeProviderThread,
   );
-  const threadUsageQuery = collectThreadUsageSessions(serverProjection?.providerThreads);
-  const sessionUsageRefreshKey =
+  const lastProviderTurn = serverProjection?.providerTurns.at(-1);
+  const usageRefreshKey = `${serverProjection?.providerTurns.length ?? 0}:${lastProviderTurn?.status ?? ""}:${activeRuntime?.status ?? ""}`;
+  const projectedThreadUsage = useThreadUsage(
     isServerThread && activeThread
-      ? `${activeContextWindow?.updatedAt ?? ""}:${serverProjection?.providerTurns.length ?? 0}:${activeRuntime?.status ?? ""}`
-      : null;
-  const activeSessionUsage = useThreadSessionUsage(
-    isServerThread && activeThread ? activeThread.environmentId : null,
-    threadUsageQuery,
-    sessionUsageRefreshKey,
+      ? {
+          environmentId: activeThread.environmentId,
+          threadId: activeThread.id,
+          refreshKey: usageRefreshKey,
+        }
+      : null,
   );
-  const headerCost = formatHeaderCostUsd(activeSessionUsage?.costUsd);
+  // Turns recorded before the usage projection existed have no rows; only those threads fall back
+  // to scanning the provider's transcript, so a thread with rows never pays for the scan.
+  const needsTranscriptUsage =
+    isServerThread &&
+    activeThread !== undefined &&
+    projectedThreadUsage !== null &&
+    !hasThreadUsageRecords(projectedThreadUsage);
+  const transcriptUsage = useThreadSessionUsage(
+    needsTranscriptUsage ? activeThread.environmentId : null,
+    collectThreadUsageSessions(needsTranscriptUsage ? serverProjection?.providerThreads : null),
+    needsTranscriptUsage ? usageRefreshKey : null,
+  );
+  const activeThreadUsage =
+    needsTranscriptUsage && transcriptUsage !== null
+      ? threadUsageFromSession(activeThread.id, transcriptUsage)
+      : projectedThreadUsage;
+  const headerCost = formatHeaderThreadCost(activeThreadUsage?.self);
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(serverProjection);
   const derivedBackgroundWork = deriveBackgroundWorkIndex(serverProjection);
   const derivedBackgroundWorkKey = backgroundWorkIndexKey(derivedBackgroundWork);
@@ -4322,7 +4341,7 @@ export default function ChatView(props: ChatViewProps) {
                     sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
                     contextWindow: activeContextWindow,
                     promptCacheExpiresAt: activeThreadLiveTokenUsage?.promptCacheExpiresAt ?? null,
-                    sessionCostUsd: activeSessionUsage?.costUsd ?? null,
+                    threadUsage: activeThreadUsage,
                   }}
                 />
 

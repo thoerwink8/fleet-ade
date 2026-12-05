@@ -2,6 +2,7 @@ import { expect, it } from "vite-plus/test";
 
 import "~/index.css";
 
+import { ThreadId } from "@t3tools/contracts";
 import { render } from "../../../test/render";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { ThreadDetailsContext } from "./ThreadDetailsUsage";
@@ -40,10 +41,34 @@ async function mount(
   usage: ContextWindowSnapshot | null,
   cost: number | null = null,
 ) {
+  const threadUsage =
+    cost === null
+      ? null
+      : {
+          threadId: ThreadId.make("thread-1"),
+          self: {
+            inputTokens: 1_000,
+            cachedInputTokens: null,
+            outputTokens: 100,
+            costUsd: cost,
+            pricedRecords: 1,
+            unpricedRecords: 0,
+          },
+          subagents: null,
+          subagentCount: 0,
+          total: {
+            inputTokens: 1_000,
+            cachedInputTokens: null,
+            outputTokens: 100,
+            costUsd: cost,
+            pricedRecords: 1,
+            unpricedRecords: 0,
+          },
+        };
   const container = document.createElement("div");
   container.style.width = `${width}px`;
   document.body.append(container);
-  return render(<ThreadDetailsContext usage={usage} sessionCostUsd={cost} />, { container });
+  return render(<ThreadDetailsContext usage={usage} threadUsage={threadUsage} />, { container });
 }
 
 // The card is 280px inline and at most 296px as a popover.

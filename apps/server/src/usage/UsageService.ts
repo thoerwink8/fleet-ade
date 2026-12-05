@@ -15,6 +15,8 @@ import {
   TurnUsageReadError,
   type ThreadTurnUsage,
   type ThreadTurnUsageInput,
+  type ThreadUsage,
+  type ThreadUsageInput,
   type ThreadId,
   type ProviderTurnId,
   type ProviderDriverKind,
@@ -52,6 +54,8 @@ import type {
 import { readAgyQuota, readMagpieQuotas, readMagpieUsage } from "./externalQuotas.ts";
 import {
   aggregateSessionUsage,
+  aggregateThreadUsage,
+  type ThreadUsageRow,
   canonicalModelFilter,
   EMPTY_SESSION_USAGE,
   resolveModelAliases,
@@ -172,6 +176,9 @@ export class UsageService extends Context.Service<
     readonly readThreadTurnUsage: (
       input: ThreadTurnUsageInput,
     ) => Effect.Effect<ThreadTurnUsage, TurnUsageReadError>;
+    readonly readThreadUsage: (
+      input: ThreadUsageInput,
+    ) => Effect.Effect<ThreadUsage, TurnUsageReadError>;
   }
 >()("t3/usage/UsageService") {}
 
@@ -1409,6 +1416,98 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  // Reads the indexed turn-usage projection: no events and no message bodies. Subagent threads
+  // come from the thread projection's lineage, one pass over that table.
+  const readThreadUsage = Effect.fn("UsageService.readThreadUsage")(function* (
+    input: ThreadUsageInput,
+  ) {
+    const queryFailed = () =>
+      new TurnUsageReadError({
+        threadId: input.threadId,
+        reason: "queryFailed",
+        detail: "无法读取该会话的用量",
+      });
+    const settings = yield* settingsService.getSettings.pipe(Effect.mapError(queryFailed));
+    // A saved price table answers at once. A server with none fetches it in the background (the
+    // fetch can take 10s per source): this read answers unknown rather than wait for it.
+    yield* loadSavedRates;
+    if (rates.size === 0) yield* Effect.forkDetach(ensureRates(false));
+    const subagentIds = yield* sql<{ readonly thread_id: string }>`
+      WITH RECURSIVE subagents(thread_id, parent_id) AS (
+        SELECT thread_id, json_extract(payload_json, '$.lineage.parentThreadId')
+        FROM orchestration_v2_projection_threads
+        WHERE json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
+          AND deleted_at IS NULL
+      ),
+      tree(thread_id) AS (
+        SELECT thread_id FROM subagents WHERE parent_id = ${input.threadId}
+        UNION
+        SELECT s.thread_id FROM subagents s JOIN tree t ON s.parent_id = t.thread_id
+      )
+      SELECT thread_id FROM tree
+    `.pipe(Effect.mapError(queryFailed));
+    const threadIds = [input.threadId, ...subagentIds.map((row) => row.thread_id)];
+    const rows = yield* sql<{
+      readonly thread_id: string;
+      readonly provider_turn_id: string;
+      readonly granularity: string;
+      readonly model: string | null;
+      readonly uncached_input_tokens: number | null;
+      readonly cached_input_tokens: number | null;
+      readonly cache_creation_tokens: number | null;
+      readonly output_tokens: number | null;
+      readonly reasoning_tokens: number | null;
+      readonly reported_cost_usd: number | null;
+    }>`
+      SELECT
+        u.thread_id,
+        u.provider_turn_id,
+        u.granularity,
+        COALESCE(
+          u.model,
+          json_extract(pt.payload_json, '$.model'),
+          json_extract(r.payload_json, '$.modelSelection.model')
+        ) AS model,
+        u.uncached_input_tokens,
+        u.cached_input_tokens,
+        u.cache_creation_tokens,
+        u.output_tokens,
+        u.reasoning_tokens,
+        u.reported_cost_usd
+      FROM orchestration_v2_projection_turn_usage u
+      LEFT JOIN orchestration_v2_projection_provider_turns pt
+        ON pt.provider_turn_id = u.provider_turn_id
+      LEFT JOIN orchestration_v2_projection_run_attempts ra ON ra.attempt_id = pt.run_attempt_id
+      LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = ra.run_id
+      WHERE u.thread_id IN ${sql.in(threadIds)}
+    `.pipe(Effect.mapError(queryFailed));
+    const options = {
+      rates,
+      priceOverrides: createOverrideRateTable(settings.usagePriceOverrides),
+      modelAliases: resolveModelAliases(settings.usageModelAliases),
+    };
+    const toRow = (row: (typeof rows)[number]): ThreadUsageRow => ({
+      providerTurnId: row.provider_turn_id,
+      granularity: row.granularity === "invocation" ? "invocation" : "turn",
+      model: row.model,
+      uncachedInputTokens: row.uncached_input_tokens,
+      cachedInputTokens: row.cached_input_tokens,
+      cacheCreationTokens: row.cache_creation_tokens,
+      outputTokens: row.output_tokens,
+      reasoningTokens: row.reasoning_tokens,
+      reportedCostUsd: row.reported_cost_usd,
+    });
+    const own = rows.filter((row) => row.thread_id === input.threadId).map(toRow);
+    const children = rows.filter((row) => row.thread_id !== input.threadId).map(toRow);
+    return {
+      threadId: input.threadId,
+      self: aggregateThreadUsage(own, options),
+      subagents: subagentIds.length === 0 ? null : aggregateThreadUsage(children, options),
+      subagentCount: subagentIds.length,
+      total: aggregateThreadUsage([...own, ...children], options),
+    } satisfies ThreadUsage;
+  });
+
   return {
     readSummary,
     readSessionUsage,
@@ -1416,6 +1515,7 @@ export const make = Effect.gen(function* () {
     refreshRates,
     awaitPersisted,
     readThreadTurnUsage,
+    readThreadUsage,
   } as const;
 });
 
