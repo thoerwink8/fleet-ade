@@ -533,6 +533,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   /** The thread here whose agent created this one as a session of its own, when one did. */
   creatorThreadId: Schema.optional(ThreadId),
+  /** Its creator asked to be told when a run that creator started here stops. */
+  reportsToCreator: Schema.optional(Schema.Boolean),
   lineage: OrchestrationV2AppThreadLineage,
   forkedFrom: Schema.NullOr(
     Schema.Union([
@@ -1609,6 +1611,8 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       /** The other pull requests one wake covers; outdated ones leave it before it starts. */
       otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
     }),
+    /** Threads this thread's agent started, telling it that runs it started there stopped. */
+    Schema.Struct({ kind: Schema.Literal("thread_report"), threadIds: Schema.Array(ThreadId) }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
     Schema.Struct({ kind: Schema.Literal("system") }),
   ],
@@ -3544,6 +3548,8 @@ export const OrchestrationV2Command = Schema.Union([
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Only the server sets this, for a thread an agent's tool call created. */
     creatorThreadId: Schema.optional(ThreadId),
+    /** Only the server sets this, with `creatorThreadId`. */
+    reportsToCreator: Schema.optional(Schema.Boolean),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({
