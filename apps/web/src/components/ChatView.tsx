@@ -2976,7 +2976,10 @@ export default function ChatView(props: ChatViewProps) {
       "terminal.toggle",
       toggleTerminalVisibilityStable,
     );
+    // The desktop shell sends this when the global summon shortcut brings the window forward.
+    const unregisterComposerFocus = registerMenuAction("composer.focus", focusComposerStable);
     return () => {
+      unregisterComposerFocus();
       unregisterRightPanel();
       unregisterRightPanelMaximized();
       unregisterTerminal();
@@ -2987,6 +2990,7 @@ export default function ChatView(props: ChatViewProps) {
     toggleRightPanelStable,
     toggleRightPanelMaximizedStable,
     toggleTerminalVisibilityStable,
+    focusComposerStable,
   ]);
 
   usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);

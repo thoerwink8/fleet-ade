@@ -101,6 +101,7 @@ function makeFakeBrowserWindow() {
     getBounds: vi.fn(() => ({ x: 0, y: 0, width: 1100, height: 780 })),
     getNormalBounds: vi.fn(() => ({ x: 0, y: 0, width: 1100, height: 780 })),
     isDestroyed: vi.fn(() => false),
+    isFocused: vi.fn(() => false),
     isFullScreen: vi.fn(() => false),
     isMaximized: vi.fn(() => false),
     isMinimized: vi.fn(() => false),
@@ -130,9 +131,11 @@ function makeFakeBrowserWindow() {
     getBounds: window.getBounds,
     getNormalBounds: window.getNormalBounds,
     isDestroyed: window.isDestroyed,
+    isFocused: window.isFocused,
     isFullScreen: window.isFullScreen,
     isMaximized: window.isMaximized,
     isMinimized: window.isMinimized,
+    isVisible: window.isVisible,
     loadURL: window.loadURL,
     maximize: window.maximize,
     openDevTools: webContents.openDevTools,
@@ -1418,6 +1421,79 @@ describe("DesktopWindow", () => {
           [MENU_ACTION_CHANNEL, "new-thread"],
           [MENU_ACTION_CHANNEL, "paste-as-text"],
         ]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect.each([
+    { name: "a minimized window", minimized: true, visible: true, focused: false },
+    { name: "a window hidden in the tray", minimized: false, visible: false, focused: false },
+    { name: "a visible window without focus", minimized: false, visible: true, focused: false },
+  ])("summons $name: reveals it and asks the renderer to focus the composer", (state) =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const onReveal = vi.fn();
+      const layer = layerTest({ window: fakeWindow.window, createCount, mainWindow, onReveal });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        fakeWindow.windowListeners.get("ready-to-show")?.();
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        onReveal.mockClear();
+        fakeWindow.send.mockClear();
+        fakeWindow.isMinimized.mockReturnValue(state.minimized);
+        fakeWindow.isVisible.mockReturnValue(state.visible);
+        fakeWindow.isFocused.mockReturnValue(state.focused);
+        yield* desktopWindow.summonMain;
+
+        assert.deepEqual(fakeWindow.send.mock.calls, [[MENU_ACTION_CHANNEL, "composer.focus"]]);
+        assert.equal(onReveal.mock.calls.length, 1);
+        assert.equal(yield* Ref.get(createCount), 1);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("leaves a window that is already in front with focus alone", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const onReveal = vi.fn();
+      const layer = layerTest({ window: fakeWindow.window, createCount, mainWindow, onReveal });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        fakeWindow.windowListeners.get("ready-to-show")?.();
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        onReveal.mockClear();
+        fakeWindow.send.mockClear();
+        fakeWindow.isFocused.mockReturnValue(true);
+        yield* desktopWindow.summonMain;
+
+        assert.equal(fakeWindow.send.mock.calls.length, 0);
+        assert.equal(onReveal.mock.calls.length, 0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("brings the window back when it was closed to the tray", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const layer = layerTest({ window: fakeWindow.window, createCount, mainWindow });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        yield* Ref.set(mainWindow, Option.none());
+        yield* desktopWindow.summonMain;
+
+        assert.equal(yield* Ref.get(createCount), 2);
       }).pipe(Effect.provide(layer));
     }),
   );

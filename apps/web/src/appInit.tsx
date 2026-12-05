@@ -19,6 +19,7 @@ import { startPermissionUpdateNotices } from "./components/PermissionUpdateNotic
 import { startMainAppLocationTracking } from "./components/sidebar/mainAppLocation";
 import { restoreUpdateRunOnLaunch } from "./components/sidebar/updateEverythingRun";
 import { startDesktopRunningTurnsReport } from "./desktopRunningTurns";
+import { startDesktopSummonShortcutSync } from "./desktopSummonShortcut";
 import { startThreadNotifications } from "./components/ThreadNotificationCoordinator";
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "./branding";
 import { resolveServerBackedAppDisplayName, resolveWindowTitle } from "./branding.logic";
@@ -236,6 +237,7 @@ export function startAppServices(): AppRouter {
   startPermissionUpdateNotices(router);
   startThreadNotifications(appAtomRegistry, router);
   if (isElectron) startDesktopRunningTurnsReport(appAtomRegistry);
+  if (isElectron) startDesktopSummonShortcutSync(appAtomRegistry);
   if (isElectron) restoreUpdateRunOnLaunch();
 
   return router;

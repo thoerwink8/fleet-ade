@@ -15,6 +15,7 @@ import {
 
 import { shortcutConflictKey, shortcutKeyFromEvent, formatShortcutLabel } from "../../keybindings";
 import { isMacPlatform } from "../../lib/utils";
+import { isDesktopOnlyCommand } from "../../desktopSummonShortcut.logic";
 import { METRIC_OPTIONS, WINDOW_OPTIONS } from "../usage/usageShortcuts";
 
 // Rank every usage command; mixing rank and alphabetical comparisons makes order input-dependent.
@@ -277,6 +278,7 @@ const KEYBINDING_GROUPS = [
   { id: "diff", title: "差异", prefixes: ["diff"] },
   { id: "appearance", title: "外观", prefixes: ["theme", "appearance"] },
   { id: "scripts", title: "项目脚本", prefixes: ["script"] },
+  { id: "window", title: "窗口", prefixes: ["window"] },
 ] as const;
 const OTHER_KEYBINDING_GROUP = { id: "other", title: "其他" } as const;
 
@@ -417,10 +419,16 @@ export function buildWhenVariableOptions(): ReadonlyArray<WhenVariableOption> {
 
 export function buildKeybindingCommandOptions(
   keybindings: ResolvedKeybindingsConfig,
+  options: { readonly desktop: boolean } = { desktop: true },
 ): ReadonlyArray<KeybindingCommandOption> {
   const commands = new Set<KeybindingCommand>(STATIC_KEYBINDING_COMMANDS);
   for (const binding of keybindings) {
     commands.add(binding.command);
+  }
+  if (!options.desktop) {
+    for (const command of commands) {
+      if (isDesktopOnlyCommand(command)) commands.delete(command);
+    }
   }
   return [...commands].toSorted((left, right) => compareCommands(left, right, commandLabel));
 }
@@ -442,6 +450,7 @@ const COMMAND_LABELS: Readonly<Record<string, string>> = {
   "rightPanel.toggleMaximized": "右侧面板：最大化或还原",
   "rightPanel.close": "右侧面板：关闭",
   "view.reopenClosed": "重新打开最近关闭的会话或标签页",
+  "window.summon": "窗口：唤起到前台（全局快捷键）",
   "pullRequest.copyNumber": "PR：复制编号",
   "diff.toggle": "差异：开关",
   "commandPalette.toggle": "命令面板：开关",

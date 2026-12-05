@@ -73,6 +73,8 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "rightPanel.toggleMaximized",
   "rightPanel.close",
   "view.reopenClosed",
+  // A system-wide shortcut, desktop only. It has no default, so no global key is taken until one is set.
+  "window.summon",
   "pullRequest.copyNumber",
   "diff.toggle",
   "commandPalette.toggle",
