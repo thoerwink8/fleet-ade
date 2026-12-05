@@ -17,6 +17,7 @@ import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopInstance from "./DesktopInstance.ts";
 import * as DesktopCliCommand from "./DesktopCliCommand.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
+import * as DesktopOpenAtLogin from "./DesktopOpenAtLogin.ts";
 import * as DesktopTray from "../window/DesktopTray.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopBackendManager from "../backend/DesktopBackendManager.ts";
@@ -281,7 +282,8 @@ const bootstrap = Effect.gen(function* () {
       !environment.isDevelopment &&
       !settings.wslOnly &&
       Option.isSome(config) &&
-      Option.isNone(config.value.preflightFailure)
+      Option.isNone(config.value.preflightFailure) &&
+      !(yield* Ref.get(state.startHidden))
     ) {
       yield* desktopWindow.ensureMain;
     }
@@ -298,6 +300,7 @@ const startup = Effect.gen(function* () {
   const launch = yield* DesktopInstance.DesktopInstance;
   const applicationMenu = yield* DesktopApplicationMenu.DesktopApplicationMenu;
   const tray = yield* DesktopTray.DesktopTray;
+  const openAtLogin = yield* DesktopOpenAtLogin.DesktopOpenAtLogin;
   const electronApp = yield* ElectronApp.ElectronApp;
   const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
   const linuxUrlHandler = yield* DesktopLinuxUrlHandler.DesktopLinuxUrlHandler;
@@ -364,6 +367,8 @@ const startup = Effect.gen(function* () {
   yield* appIdentity.configure;
   yield* applicationMenu.configure;
   yield* tray.install;
+  // After the tray, which decides whether a launch by the login item can open without a window.
+  yield* openAtLogin.applyLaunchMode;
   yield* DesktopStartupRecovery.listen;
   // Portal identity is prepared pre-ready; MIME helpers must not gate the backend or window.
   yield* linuxUrlHandler.register.pipe(Effect.forkScoped);

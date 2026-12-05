@@ -67,6 +67,10 @@ export class ElectronApp extends Context.Service<
       path?: string,
       args?: readonly string[],
     ) => Effect.Effect<boolean>;
+    readonly getLoginItemSettings: (
+      options?: Electron.LoginItemSettingsOptions,
+    ) => Effect.Effect<Electron.LoginItemSettings>;
+    readonly setLoginItemSettings: (settings: Electron.Settings) => Effect.Effect<void>;
     readonly setDesktopName: (desktopName: string) => Effect.Effect<void>;
     readonly setDockIcon: (iconPath: string) => Effect.Effect<void>;
     readonly appendCommandLineSwitch: (switchName: string, value?: string) => Effect.Effect<void>;
@@ -206,6 +210,14 @@ export const make = ElectronApp.of({
       });
     },
   ),
+  getLoginItemSettings: Effect.fn("ElectronApp.getLoginItemSettings")(function (options) {
+    return Effect.sync(() => Electron.app.getLoginItemSettings(options));
+  }),
+  setLoginItemSettings: Effect.fn("ElectronApp.setLoginItemSettings")(function (settings) {
+    return Effect.sync(() => {
+      Electron.app.setLoginItemSettings(settings);
+    });
+  }),
   setDesktopName: Effect.fn("ElectronApp.setDesktopName")(function (desktopName) {
     return Effect.sync(() => {
       const linuxApp = Electron.app as Electron.App & {
