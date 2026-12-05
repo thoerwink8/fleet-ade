@@ -189,6 +189,10 @@ When multiple values differ across selected computers, **Multiple values differ*
 and older background services keep their previous values. Changing a rule does not reopen
 already completed threads.
 
+## Archive idle threads
+
+By default, a computer archives a thread that has sat idle for 14 days. Pinned threads, threads that are still snoozed, and threads with a turn in progress, a delegated task still running, or waiting for an answer or an approval stay; turn this off or change the number of days in **Settings → Threads**, and the next check uses the new value without a restart.
+
 ## Link a PR
 
 The server finds the PR for each incomplete thread's saved branch, even when your
