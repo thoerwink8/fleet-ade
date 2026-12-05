@@ -1,4 +1,10 @@
-import type { SessionUsageTarget, UsageProviderKind } from "@t3tools/contracts";
+import type {
+  SessionUsage,
+  SessionUsageTarget,
+  ThreadId,
+  ThreadUsage,
+  UsageProviderKind,
+} from "@t3tools/contracts";
 import { formatUsd } from "@t3tools/shared/usageFormat";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -93,6 +99,38 @@ export function collectThreadUsageSessions(
   );
 
   return earliestIso === undefined ? { sessions } : { sessions, sinceTime: earliestIso };
+}
+
+/** The header cost of one thread; a partly priced total says it is a lower bound. */
+export function formatHeaderThreadCost(
+  totals: { readonly costUsd: number | null; readonly unpricedRecords: number } | undefined,
+): string | null {
+  const cost = formatHeaderCostUsd(totals?.costUsd);
+  return cost !== null && totals !== undefined && totals.unpricedRecords > 0
+    ? `至少 ${cost}`
+    : cost;
+}
+
+/** Whether the projection holds any usage row for the thread; older threads may hold none. */
+export function hasThreadUsageRecords(usage: ThreadUsage | null): boolean {
+  return usage !== null && usage.self.pricedRecords + usage.self.unpricedRecords > 0;
+}
+
+/**
+ * Totals for a thread whose turns pre-date the usage projection, from the transcript scan.
+ * Subagents are not separated there, so they stay out of the totals.
+ */
+export function threadUsageFromSession(threadId: ThreadId, session: SessionUsage): ThreadUsage {
+  const { totals } = session;
+  const self = {
+    inputTokens: totals.uncachedInputTokens + totals.cachedInputTokens + totals.cacheCreationTokens,
+    cachedInputTokens: totals.cachedInputTokens,
+    outputTokens: totals.outputTokens,
+    costUsd: session.costUsd,
+    pricedRecords: session.records - session.unpricedRecords,
+    unpricedRecords: session.unpricedRecords,
+  };
+  return { threadId, self, subagents: null, subagentCount: 0, total: self };
 }
 
 /** Formats positive session USD cost for the header and details card; hides zero or unknown cost. */

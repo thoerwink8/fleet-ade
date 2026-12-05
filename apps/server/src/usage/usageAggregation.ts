@@ -7,6 +7,7 @@ import type {
   UsageModelFilter,
   UsageModelSelector,
   UsageResolution,
+  ThreadUsageTotals,
   UsageTokenTotals,
 } from "@t3tools/contracts";
 
@@ -483,6 +484,100 @@ export function aggregateSessionUsage(
         : roundUsd(costUsd),
     totals,
     records: recordCount,
+    unpricedRecords,
+  };
+}
+
+/** One stored usage row of a thread, with the model already resolved; null when unknown. */
+export interface ThreadUsageRow {
+  readonly providerTurnId: string;
+  readonly granularity: "invocation" | "turn";
+  readonly model: string | null;
+  readonly uncachedInputTokens: number | null;
+  readonly cachedInputTokens: number | null;
+  readonly cacheCreationTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly reasoningTokens: number | null;
+  readonly reportedCostUsd: number | null;
+}
+
+const addReported = (sum: number | null, value: number | null) =>
+  value === null ? sum : (sum ?? 0) + value;
+
+/**
+ * Totals for one thread's usage rows. Prices through `priceUsage` with the usage page's rates,
+ * overrides and aliases, so both views agree on the same records. A provider turn that has
+ * invocation rows ignores its turn rows, which carry the same tokens. A row nothing was
+ * reported on is skipped; a row without a price adds tokens but no cost.
+ */
+export function aggregateThreadUsage(
+  rows: readonly ThreadUsageRow[],
+  options: SessionUsageOptions,
+): ThreadUsageTotals {
+  const turnsWithInvocations = new Set<string>();
+  for (const row of rows) {
+    if (row.granularity === "invocation") turnsWithInvocations.add(row.providerTurnId);
+  }
+  let uncached: number | null = null;
+  let cached: number | null = null;
+  let created: number | null = null;
+  let output: number | null = null;
+  let costUsd = 0;
+  let pricedRecords = 0;
+  let unpricedRecords = 0;
+  for (const row of rows) {
+    if (row.granularity === "turn" && turnsWithInvocations.has(row.providerTurnId)) continue;
+    const reportedCost =
+      row.reportedCostUsd !== null && Number.isFinite(row.reportedCostUsd)
+        ? row.reportedCostUsd
+        : null;
+    if (
+      row.uncachedInputTokens === null &&
+      row.cachedInputTokens === null &&
+      row.cacheCreationTokens === null &&
+      row.outputTokens === null &&
+      reportedCost === null
+    ) {
+      continue;
+    }
+    uncached = addReported(uncached, row.uncachedInputTokens);
+    cached = addReported(cached, row.cachedInputTokens);
+    created = addReported(created, row.cacheCreationTokens);
+    output = addReported(output, row.outputTokens);
+    const model = row.model?.trim() ?? "";
+    const priced = priceUsage(
+      options.rates,
+      {
+        model: options.modelAliases?.get(model) ?? model,
+        totals: {
+          uncachedInputTokens: row.uncachedInputTokens ?? 0,
+          cachedInputTokens: row.cachedInputTokens ?? 0,
+          cacheCreationTokens: row.cacheCreationTokens ?? 0,
+          outputTokens: row.outputTokens ?? 0,
+          reasoningTokens: row.reasoningTokens ?? 0,
+        },
+        speed: "standard",
+        reportedCostUsd: reportedCost,
+      },
+      options.priceOverrides,
+    );
+    if (priced.costSource === "unpriced") {
+      unpricedRecords += 1;
+    } else {
+      pricedRecords += 1;
+      costUsd += priced.costUsd;
+    }
+  }
+  const inputTokens =
+    uncached === null && cached === null && created === null
+      ? null
+      : (uncached ?? 0) + (cached ?? 0) + (created ?? 0);
+  return {
+    inputTokens,
+    cachedInputTokens: cached,
+    outputTokens: output,
+    costUsd: pricedRecords === 0 || !Number.isFinite(costUsd) ? null : costUsd,
+    pricedRecords,
     unpricedRecords,
   };
 }

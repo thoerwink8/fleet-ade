@@ -1,10 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   AuthDiagnosticsReadScope,
+  AuthOrchestrationReadScope,
   USAGE_CONTRACT_VERSION,
   type EnvironmentId,
   type SessionUsage,
   type SessionUsageInput,
+  type ThreadId,
+  type ThreadUsage,
   type UsageBucket,
   type UsageSummary,
   type UsageProviderKind,
@@ -322,5 +325,59 @@ export function useThreadSessionUsage(
     appAtomRegistry.refresh(serverEnvironment.sessionUsage({ environmentId, input: parsedInput }));
   }, [environmentId, sessionKey, refreshKey]);
 
+  return usage;
+}
+
+export interface ThreadUsageTarget {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  /** Changes when a turn ends; the totals are read again then, not on every token event. */
+  readonly refreshKey: string;
+}
+
+const EMPTY_THREAD_USAGE_ATOM = Atom.make<ThreadUsage | null>(null).pipe(
+  Atom.withLabel("web-usage:thread:empty"),
+);
+
+const threadUsageByKeyAtom = Atom.family((requestKey: string) =>
+  Atom.make((get): ThreadUsage | null => {
+    const [environmentId, threadId] = JSON.parse(requestKey) as readonly [EnvironmentId, ThreadId];
+    const presentation = get(environmentPresentations.presentationsAtom).get(environmentId);
+    if (presentation?.connection.phase !== "connected") return null;
+    return AsyncResult.getOrElse(
+      get(serverEnvironment.threadUsage({ environmentId, input: { threadId } })),
+      () => null,
+    );
+  }).pipe(Atom.withLabel(`web-usage:thread:${requestKey}`)),
+);
+
+/** One thread's token and cost totals from the environment that owns it; null until answered. */
+export function useThreadUsage(target: ThreadUsageTarget | null): ThreadUsage | null {
+  const requestKey =
+    target === null ? null : JSON.stringify([target.environmentId, target.threadId]);
+  const usage = useAtomValue(
+    requestKey === null ? EMPTY_THREAD_USAGE_ATOM : threadUsageByKeyAtom(requestKey),
+  );
+  const refreshKey = target?.refreshKey ?? null;
+  const previousRef = useRef({ requestKey, refreshKey });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the environment again when a turn ends, outside React
+  useEffect(() => {
+    const previous = previousRef.current;
+    previousRef.current = { requestKey, refreshKey };
+    if (
+      target === null ||
+      previous.requestKey !== requestKey ||
+      previous.refreshKey === refreshKey ||
+      !readEnvironmentScope(target.environmentId, AuthOrchestrationReadScope)
+    ) {
+      return;
+    }
+    appAtomRegistry.refresh(
+      serverEnvironment.threadUsage({
+        environmentId: target.environmentId,
+        input: { threadId: target.threadId },
+      }),
+    );
+  }, [target, requestKey, refreshKey]);
   return usage;
 }

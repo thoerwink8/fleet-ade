@@ -54,6 +54,12 @@ describe("RPC authorization scopes", () => {
     );
   });
 
+  it("reads per-thread usage totals through the orchestration read scope, not diagnostics", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverGetThreadUsage)).toBe(
+      AuthOrchestrationReadScope,
+    );
+  });
+
   it("does not expose fleet claim heartbeat over WS", () => {
     const heartbeatMethod = "fleetClaims.heartbeat";
     expect(WsRpcGroup.requests.has(heartbeatMethod)).toBe(false);

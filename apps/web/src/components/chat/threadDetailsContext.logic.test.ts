@@ -1,3 +1,4 @@
+import { ThreadId, type ThreadUsage, type ThreadUsageTotals } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -8,6 +9,29 @@ import {
 } from "./threadDetailsContext.logic";
 
 const NOW_MS = Date.parse("2026-11-21T10:00:00.000Z");
+
+const totals = (patch: Partial<ThreadUsageTotals> = {}): ThreadUsageTotals => ({
+  inputTokens: 0,
+  cachedInputTokens: null,
+  outputTokens: 0,
+  costUsd: 0,
+  pricedRecords: 1,
+  unpricedRecords: 0,
+  ...patch,
+});
+
+const threadUsage = (patch: {
+  readonly self: ThreadUsageTotals;
+  readonly subagents?: ThreadUsageTotals;
+  readonly subagentCount?: number;
+  readonly total?: ThreadUsageTotals;
+}): ThreadUsage => ({
+  threadId: ThreadId.make("thread-1"),
+  self: patch.self,
+  subagents: patch.subagents ?? null,
+  subagentCount: patch.subagentCount ?? 0,
+  total: patch.total ?? patch.self,
+});
 
 describe("buildContextDetailRows", () => {
   it.each<{
@@ -137,38 +161,139 @@ describe("buildContextDetailRows", () => {
       ],
     },
     {
-      name: "includes session cost row when positive and hides zero/null cost",
+      name: "shows no rows while the thread's usage has not been answered",
+      usage: { threadUsage: null },
+      nowMs: NOW_MS,
+      expected: [],
+    },
+    {
+      name: "shows tokens and cost for a priced thread without a subagent row",
       usage: {
-        inputTokens: null,
-        cachedInputTokens: null,
-        outputTokens: null,
-        reasoningOutputTokens: null,
-        promptCacheExpiresAt: null,
-        sessionCostUsd: 0.38,
+        threadUsage: threadUsage({
+          self: totals({
+            inputTokens: 12_400,
+            cachedInputTokens: 9_000,
+            outputTokens: 800,
+            costUsd: 0.38,
+          }),
+        }),
       },
       nowMs: NOW_MS,
       expected: [
+        {
+          key: "session-input",
+          label: "本会话输入",
+          fill: null,
+          value: "12k",
+          tooltipLines: ["本会话输入：12,400 词元", "其中缓存命中 9,000 词元"],
+        },
+        {
+          key: "session-output",
+          label: "本会话输出",
+          fill: null,
+          value: "800",
+          tooltipLines: ["本会话输出：800 词元"],
+        },
         {
           key: "session-cost",
           label: "本会话花费",
           fill: null,
           value: "$0.38",
-          tooltipLines: ["本会话花费：$0.38", "按用量页口径计费"],
+          tooltipLines: ["本会话花费：$0.38", "估算值，按用量页的价格表计算"],
         },
       ],
     },
     {
-      name: "omits session cost row when cost is zero",
+      name: "reads unknown, not zero, when the provider reported nothing and no price exists",
       usage: {
-        inputTokens: null,
-        cachedInputTokens: null,
-        outputTokens: null,
-        reasoningOutputTokens: null,
-        promptCacheExpiresAt: null,
-        sessionCostUsd: 0,
+        threadUsage: threadUsage({
+          self: totals({
+            inputTokens: null,
+            outputTokens: null,
+            costUsd: null,
+            unpricedRecords: 1,
+          }),
+        }),
       },
       nowMs: NOW_MS,
-      expected: [],
+      expected: [
+        {
+          key: "session-input",
+          label: "本会话输入",
+          fill: null,
+          value: "未知",
+          tooltipLines: ["本会话输入：未知"],
+        },
+        {
+          key: "session-output",
+          label: "本会话输出",
+          fill: null,
+          value: "未知",
+          tooltipLines: ["本会话输出：未知"],
+        },
+        {
+          key: "session-cost",
+          label: "本会话花费",
+          fill: null,
+          value: "未知",
+          tooltipLines: [
+            "本会话花费：未知",
+            "估算值，按用量页的价格表计算",
+            "这些模型没有价格表，花费未知",
+          ],
+        },
+      ],
+    },
+    {
+      name: "adds the subagent total, and marks a partly priced cost as a lower bound",
+      usage: {
+        threadUsage: threadUsage({
+          self: totals({ inputTokens: 100, outputTokens: 10, costUsd: 0.004 }),
+          subagents: totals({ inputTokens: 900, outputTokens: 90, costUsd: 1, unpricedRecords: 2 }),
+          subagentCount: 3,
+          total: totals({
+            inputTokens: 1_000,
+            outputTokens: 100,
+            costUsd: 1.004,
+            unpricedRecords: 2,
+          }),
+        }),
+      },
+      nowMs: NOW_MS,
+      expected: [
+        {
+          key: "session-input",
+          label: "本会话输入",
+          fill: null,
+          value: "100",
+          tooltipLines: ["本会话输入：100 词元"],
+        },
+        {
+          key: "session-output",
+          label: "本会话输出",
+          fill: null,
+          value: "10",
+          tooltipLines: ["本会话输出：10 词元"],
+        },
+        {
+          key: "session-cost",
+          label: "本会话花费",
+          fill: null,
+          value: "<$0.01",
+          tooltipLines: ["本会话花费：<$0.01", "估算值，按用量页的价格表计算"],
+        },
+        {
+          key: "session-total",
+          label: "含子会话",
+          fill: null,
+          value: "至少 $1.00",
+          tooltipLines: [
+            "含 3 个子会话的合计：至少 $1.00",
+            "输入 1,000 词元，输出 100 词元",
+            "有 2 次调用没有价格表，未计入花费",
+          ],
+        },
+      ],
     },
   ])("$name", ({ usage, nowMs, expected }) => {
     expect(buildContextDetailRows(usage, nowMs)).toEqual(expected);
