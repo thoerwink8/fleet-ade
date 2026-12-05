@@ -548,6 +548,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["notification sound alert completion input approval desktop"],
   },
   {
+    id: "notification-sound",
+    title: "通知声音",
+    to: "/settings/general",
+    searchTerms: ["mute silent alert ding", "静音"],
+  },
+  {
     id: "in-app-notifications",
     title: "应用内通知",
     to: "/settings/general",

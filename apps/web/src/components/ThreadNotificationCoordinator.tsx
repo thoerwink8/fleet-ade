@@ -27,7 +27,7 @@ import { serverEnvironment } from "../state/server";
 import { environmentThreadShells } from "../state/threads";
 import {
   hasDesktopNotifications,
-  hasNotificationSound,
+  notificationAlert,
   playNotificationSound,
   setNotificationBadge,
   threadNotificationTag,
@@ -149,7 +149,11 @@ export function startThreadNotifications(
         .has(threadKey({ environmentId, threadId: thread.id }))
     )
       return;
-    const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
+    const {
+      notificationMode: mode,
+      inAppNotificationsEnabled,
+      notificationSoundEnabled,
+    } = getClientSettings();
     const active = activeThread();
     const title =
       kind === "completion"
@@ -161,10 +165,13 @@ export function startThreadNotifications(
             : status === "failed"
               ? "出错了"
               : "等你回答";
-    if (hasNotificationSound(mode)) {
-      void playNotificationSound(kind, () =>
-        hasNotificationSound(getClientSettings().notificationMode),
-      );
+    const alert = notificationAlert(mode, notificationSoundEnabled);
+    if (alert.playSound) {
+      void playNotificationSound(kind, () => {
+        const current = getClientSettings();
+        return notificationAlert(current.notificationMode, current.notificationSoundEnabled)
+          .playSound;
+      });
     }
     if (
       inAppNotificationsEnabled &&
@@ -222,7 +229,7 @@ export function startThreadNotifications(
       const notification = new Notification(title, {
         body: thread.title,
         tag: threadNotificationTag(environmentId, thread.id),
-        silent: true,
+        silent: alert.silent,
         // Windows drops clicks after a toast moves into Notification Center.
         requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
       });
@@ -429,36 +436,49 @@ export function startThreadNotifications(
     if (count !== pending.size) setNotificationBadge(pending.size);
   };
 
-  // Listeners that only exist for some notification modes, rebuilt when the mode changes.
+  // Badge listeners follow the mode. Sound listeners also follow the mute switch,
+  // and that switch must not clear the banner or the badge.
   let appliedMode: ClientSettings["notificationMode"] | null = null;
+  let appliedSound: boolean | null = null;
   let stopModeListeners = () => {};
+  let stopSoundListeners = () => {};
   const applyMode = () => {
-    const nextMode = getClientSettings().notificationMode;
-    if (nextMode === appliedMode) return;
-    appliedMode = nextMode;
-    stopModeListeners();
-    clearPending();
-    const stops: Array<() => void> = [];
-    if (hasDesktopNotifications(nextMode)) {
-      const unsubscribeBadgeClear = window.desktopBridge?.onNotificationBadgeClear(clearPending);
-      window.addEventListener("focus", clearPending);
-      stops.push(() => {
-        unsubscribeBadgeClear?.();
-        window.removeEventListener("focus", clearPending);
-        clearPending();
-      });
+    const settings = getClientSettings();
+    const nextMode = settings.notificationMode;
+    const soundOn = settings.notificationSoundEnabled;
+    const modeChanged = nextMode !== appliedMode;
+    const soundChanged = soundOn !== appliedSound;
+    if (!modeChanged && !soundChanged) return;
+    appliedSound = soundOn;
+    if (modeChanged) {
+      appliedMode = nextMode;
+      stopModeListeners();
+      clearPending();
+      const stops: Array<() => void> = [];
+      if (hasDesktopNotifications(nextMode)) {
+        const unsubscribeBadgeClear = window.desktopBridge?.onNotificationBadgeClear(clearPending);
+        window.addEventListener("focus", clearPending);
+        stops.push(() => {
+          unsubscribeBadgeClear?.();
+          window.removeEventListener("focus", clearPending);
+          clearPending();
+        });
+      }
+      stopModeListeners = () => {
+        for (const stop of stops) stop();
+      };
     }
-    if (hasNotificationSound(nextMode)) {
+    stopSoundListeners();
+    if (notificationAlert(nextMode, soundOn).playSound) {
       document.addEventListener("pointerdown", unlockNotificationAudio);
       document.addEventListener("keydown", unlockNotificationAudio);
-      stops.push(() => {
+      stopSoundListeners = () => {
         document.removeEventListener("pointerdown", unlockNotificationAudio);
         document.removeEventListener("keydown", unlockNotificationAudio);
-      });
+      };
+    } else {
+      stopSoundListeners = () => {};
     }
-    stopModeListeners = () => {
-      for (const stop of stops) stop();
-    };
   };
 
   const onSettings = () => {
@@ -489,6 +509,7 @@ export function startThreadNotifications(
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
     stopModeListeners();
+    stopSoundListeners();
     closeToasts(() => true);
   };
 }
