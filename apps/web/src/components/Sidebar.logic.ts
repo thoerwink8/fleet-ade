@@ -1,6 +1,7 @@
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
+import { threadKey as nestedThreadKey } from "@t3tools/client-runtime/state/entities";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
@@ -892,7 +893,7 @@ function resolveSidebarRowChain(
     isSidebarHiddenThread(thread)
       ? thread.lineage.parentThreadId
       : thread.source.creatorThreadId !== undefined &&
-          nestedUnderParent.has(scopedThreadKey(scopeThreadRef(environmentId, thread.id)))
+          nestedUnderParent.has(nestedThreadKey({ environmentId, threadId: thread.id }))
         ? thread.source.creatorThreadId
         : undefined;
   const below: ThreadId[] = [];
@@ -981,7 +982,9 @@ export function resolveSidebarNestedLayoutKey(
     if (thread.archivedAt !== null) continue;
     const parentId = isNestedSessionThread(thread.source)
       ? thread.source.lineage.parentThreadId
-      : nestedUnderParent.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)))
+      : nestedUnderParent.has(
+            nestedThreadKey({ environmentId: thread.environmentId, threadId: thread.id }),
+          )
         ? (thread.source.creatorThreadId ?? null)
         : null;
     if (parentId === null) continue;

@@ -1,3 +1,4 @@
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isThreadWorking as isSidebarThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import * as DateTime from "effect/DateTime";
@@ -251,7 +252,7 @@ describe("sidebar thread lineage helpers", () => {
     const session = createdBy("thread-session", root.id);
     const sessionChild = subagentOf("thread-session-child", session.id);
     const withSession = [...threads, session, sessionChild];
-    const under = new Set([key(session)]);
+    const under = new Set([threadKey({ environmentId, threadId: session.id })]);
     expect(resolveSidebarRowThreadId(sessionChild.id, environmentId, withSession, under)).toBe(
       root.id,
     );
@@ -332,9 +333,13 @@ describe("sidebar thread lineage helpers", () => {
       resolveSidebarRouteNestExpansion(key(root), [key(task), key(session)], withSession),
     ).toEqual([key(root), key(task)]);
     const expanded = { [key(root)]: true, [key(task)]: true };
-    expect(resolveSidebarNestedLayoutKey(withSession, expanded, new Set([key(session)]))).toBe(
-      [`${key(root)}:1`, `${key(task)}:2`].toSorted().join("|"),
-    );
+    expect(
+      resolveSidebarNestedLayoutKey(
+        withSession,
+        expanded,
+        new Set([threadKey({ environmentId, threadId: session.id })]),
+      ),
+    ).toBe([`${key(root)}:1`, `${key(task)}:2`].toSorted().join("|"));
     expect(resolveSidebarNestedLayoutKey(withSession, expanded, none)).toBe(
       [`${key(root)}:1`, `${key(task)}:1`].toSorted().join("|"),
     );
