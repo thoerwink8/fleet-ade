@@ -245,4 +245,50 @@ describe("DesktopOpenAtLogin", () => {
       assert.equal(yield* Ref.get(state.startHidden), options.hidden);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect.each([
+    {
+      name: "macOS login launch",
+      platform: "darwin",
+      system: { wasOpenedAtLogin: true },
+      ignored: true,
+    },
+    {
+      name: "macOS manual launch",
+      platform: "darwin",
+      system: { wasOpenedAtLogin: false },
+      ignored: false,
+    },
+    {
+      name: "macOS launch with the argument only",
+      platform: "darwin",
+      system: { wasOpenedAtLogin: false },
+      argv: ["app", "--hidden"],
+      ignored: false,
+    },
+    {
+      name: "Windows login launch",
+      platform: "win32",
+      system: { openAtLogin: true },
+      argv: ["a.exe", "--hidden"],
+      ignored: false,
+    },
+  ] as const)("ignores activate right after the launch: $ignored ($name)", (options) => {
+    const { layer, withTray } = setup({
+      platform: options.platform,
+      argv: "argv" in options ? options.argv : ["app"],
+      system: options.system,
+      trayActive: true,
+    });
+    return Effect.gen(function* () {
+      yield* withTray;
+      const openAtLogin = yield* DesktopOpenAtLogin.DesktopOpenAtLogin;
+      const state = yield* DesktopState.DesktopState;
+      yield* openAtLogin.applyLaunchMode;
+      assert.equal(
+        yield* Ref.get(state.ignoreActivateUntil),
+        options.ignored ? DesktopOpenAtLogin.LOGIN_ACTIVATE_GRACE_MS : 0,
+      );
+    }).pipe(Effect.provide(layer));
+  });
 });

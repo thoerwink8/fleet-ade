@@ -558,6 +558,32 @@ describe("DesktopWindow", () => {
       }),
   );
 
+  it.effect(
+    "ignores the activate macOS sends while a login launch starts, but not a later Dock click",
+    () =>
+      Effect.gen(function* () {
+        const fake = makeFakeBrowserWindow();
+        const createCount = yield* Ref.make(0);
+        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+        yield* Effect.gen(function* () {
+          const windows = yield* DesktopWindow.DesktopWindow;
+          const state = yield* DesktopState.DesktopState;
+          yield* Ref.set(state.startHidden, true);
+          yield* Ref.set(state.ignoreActivateUntil, 10_000);
+          yield* windows.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+          yield* windows.activate;
+          assert.equal(yield* Ref.get(createCount), 0, "the launch's own activate opens nothing");
+          assert.isTrue(yield* Ref.get(state.startHidden));
+
+          yield* TestClock.adjust("10 seconds");
+          yield* windows.activate;
+          assert.equal(yield* Ref.get(createCount), 1, "a Dock click after the grace opens it");
+          assert.isFalse(yield* Ref.get(state.startHidden));
+        }).pipe(Effect.provide(layerTest({ window: fake.window, createCount, mainWindow })));
+      }),
+  );
+
   it.effect.each(["before", "after"] as const)(
     "keeps a closed startup window closed until activation %s backend readiness",
     (activation) =>

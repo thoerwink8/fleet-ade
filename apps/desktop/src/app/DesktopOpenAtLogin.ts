@@ -1,5 +1,6 @@
 import type { DesktopOpenAtLoginState } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -13,6 +14,13 @@ import { makeComponentLogger } from "./DesktopObservability.ts";
 import * as DesktopState from "./DesktopState.ts";
 
 const { logInfo, logWarning } = makeComponentLogger("desktop-open-at-login");
+
+/**
+ * macOS may send an activate event while a login launch is still starting, which would build the
+ * window the launch meant to leave closed. Activates in this window after such a launch are
+ * ignored; a Dock click after it opens the window.
+ */
+export const LOGIN_ACTIVATE_GRACE_MS = 10_000;
 
 /** The login item starts the app with this argument; a manual launch never carries it. */
 const LOGIN_LAUNCH_ARG = "--hidden";
@@ -123,19 +131,25 @@ export const make = Effect.gen(function* () {
       return yield* state;
     }),
     applyLaunchMode: Effect.gen(function* () {
-      const openedByLoginItem =
-        platform === "darwin"
-          ? (yield* electronApp.getLoginItemSettings().pipe(
-              Effect.map((item) => item.wasOpenedAtLogin === true),
-              Effect.catchCause(() => Effect.succeed(false)),
-            )) || processArguments.includes(LOGIN_LAUNCH_ARG)
-          : processArguments.includes(LOGIN_LAUNCH_ARG);
+      const openedByMacLoginItem =
+        platform === "darwin" &&
+        (yield* electronApp.getLoginItemSettings().pipe(
+          Effect.map((item) => item.wasOpenedAtLogin === true),
+          Effect.catchCause(() => Effect.succeed(false)),
+        ));
+      const openedByLoginItem = openedByMacLoginItem || processArguments.includes(LOGIN_LAUNCH_ARG);
       const startHidden = resolveStartHidden({
         launchedAtLogin: openedByLoginItem,
         platform,
         trayActive: yield* Ref.get(desktopState.trayActive),
       });
       yield* Ref.set(desktopState.startHidden, startHidden);
+      if (startHidden && openedByMacLoginItem) {
+        yield* Ref.set(
+          desktopState.ignoreActivateUntil,
+          (yield* Clock.currentTimeMillis) + LOGIN_ACTIVATE_GRACE_MS,
+        );
+      }
       if (openedByLoginItem) {
         yield* logInfo(
           startHidden

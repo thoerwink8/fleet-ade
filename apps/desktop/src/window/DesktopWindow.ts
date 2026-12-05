@@ -1106,6 +1106,13 @@ export const make = Effect.gen(function* () {
         yield* revealMain(existingWindow.value);
         return;
       }
+      // The activate macOS may send while a login launch starts is not the user asking.
+      if (
+        (yield* Ref.get(desktopState.startHidden)) &&
+        (yield* Clock.currentTimeMillis) < (yield* Ref.get(desktopState.ignoreActivateUntil))
+      ) {
+        return;
+      }
       // Clicking the Dock icon is the user asking for the window.
       yield* Ref.set(desktopState.startHidden, false);
       if (mainClosedDuringStartup) {

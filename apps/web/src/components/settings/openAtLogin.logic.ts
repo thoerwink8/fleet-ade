@@ -23,3 +23,23 @@ export function openAtLoginChangeFailed(
 export function showsOpenAtLoginRow(state: DesktopOpenAtLoginState | undefined): boolean {
   return state !== undefined && state.unavailable !== "platform";
 }
+
+/** Window focus and visibility fire together; one read serves both. */
+export function coalesceCalls(run: () => void, delayMs: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    call: () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        run();
+      }, delayMs);
+    },
+    cancel: () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+    },
+  };
+}
+
+export const OPEN_AT_LOGIN_REFRESH_DELAY_MS = 150;

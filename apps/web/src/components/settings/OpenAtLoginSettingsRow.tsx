@@ -6,6 +6,8 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SettingsRow } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
 import {
+  coalesceCalls,
+  OPEN_AT_LOGIN_REFRESH_DELAY_MS,
   openAtLoginChangeFailed,
   openAtLoginDescription,
   showsOpenAtLoginRow,
@@ -36,15 +38,16 @@ function useDesktopOpenAtLogin() {
   // Keeps the row in step with the operating system's login items, which change outside the app.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window focus listeners and the first read of a native setting
   useEffect(() => {
-    const refresh = () => loadState(setState);
-    refresh();
+    loadState(setState);
+    const refreshSoon = coalesceCalls(() => loadState(setState), OPEN_AT_LOGIN_REFRESH_DELAY_MS);
     const onVisible = () => {
-      if (document.visibilityState === "visible") refresh();
+      if (document.visibilityState === "visible") refreshSoon.call();
     };
-    window.addEventListener("focus", refresh);
+    window.addEventListener("focus", refreshSoon.call);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
-      window.removeEventListener("focus", refresh);
+      refreshSoon.cancel();
+      window.removeEventListener("focus", refreshSoon.call);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);

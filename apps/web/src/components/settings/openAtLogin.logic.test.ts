@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  coalesceCalls,
   openAtLoginChangeFailed,
   openAtLoginDescription,
   showsOpenAtLoginRow,
@@ -27,5 +28,26 @@ describe("open at login row", () => {
     expect(openAtLoginChangeFailed(true, { enabled: true, unavailable: null })).toBe(false);
     expect(openAtLoginChangeFailed(true, { enabled: false, unavailable: null })).toBe(true);
     expect(openAtLoginChangeFailed(false, { enabled: true, unavailable: null })).toBe(true);
+  });
+
+  it("serves a burst of focus and visibility events with one read", () => {
+    vi.useFakeTimers();
+    try {
+      const run = vi.fn();
+      const refreshSoon = coalesceCalls(run, 150);
+      refreshSoon.call();
+      vi.advanceTimersByTime(40);
+      refreshSoon.call();
+      vi.advanceTimersByTime(149);
+      expect(run).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(run).toHaveBeenCalledTimes(1);
+      refreshSoon.call();
+      refreshSoon.cancel();
+      vi.advanceTimersByTime(1000);
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
