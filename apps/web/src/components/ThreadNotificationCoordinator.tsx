@@ -10,7 +10,7 @@ import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3too
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
-import type { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import {
   CircleAlertIcon,
   CircleCheckIcon,
@@ -18,10 +18,12 @@ import {
   ShieldQuestionIcon,
 } from "lucide-react";
 
+import { getClientId } from "../lib/backgroundActivityReporter";
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
+import { serverEnvironment } from "../state/server";
 import { environmentThreadShells } from "../state/threads";
 import {
   hasDesktopNotifications,
@@ -39,6 +41,7 @@ import {
 } from "./Sidebar.logic";
 import {
   createThreadNotificationGate,
+  shouldShowSystemNotification,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -58,6 +61,8 @@ interface WatchedEnvironment {
   previous: Map<ThreadId, NotificationState>;
   reconnecting: boolean;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
+  /** What the server last said about other clients on this connection; null until it has. */
+  presence: boolean | null;
 }
 
 /**
@@ -135,6 +140,7 @@ export function startThreadNotifications(
     environmentId: EnvironmentId,
     state: NotificationState,
     kind: ThreadNotificationKind,
+    othersInUse: boolean | null,
   ) => {
     const { thread, status } = state;
     if (
@@ -208,7 +214,8 @@ export function startThreadNotifications(
       !hasDesktopNotifications(mode) ||
       (document.visibilityState === "visible" && document.hasFocus()) ||
       typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
+      Notification.permission !== "granted" ||
+      !shouldShowSystemNotification(kind, othersInUse)
     )
       return;
     try {
@@ -327,12 +334,36 @@ export function startThreadNotifications(
       previous: new Map(),
       reconnecting: false,
       unsubscribe: () => {},
+      presence: null,
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
-        if (state) present(environmentId, state, kind);
+        if (state) present(environmentId, state, kind, entry.presence);
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
+    // Mounted only while the connection is live, and cleared when it drops: a client that left
+    // meanwhile must not stay in use. Frames older than the mount are ignored, so a value the
+    // atom kept from before cannot come back.
+    let unsubscribePresence: (() => void) | null = null;
+    const setPresenceMounted = (mounted: boolean) => {
+      if (mounted === (unsubscribePresence !== null)) return;
+      if (!mounted) {
+        unsubscribePresence?.();
+        unsubscribePresence = null;
+        entry.presence = null;
+        return;
+      }
+      const mountedAt = Date.now();
+      unsubscribePresence = registry.subscribe(
+        serverEnvironment.clientPresence({ environmentId, input: { clientId: getClientId() } }),
+        (result) => {
+          // An open stream reads as waiting between frames, so waiting alone does not mean unknown.
+          if (AsyncResult.isSuccess(result) && result.timestamp >= mountedAt) {
+            entry.presence = result.value.othersInUse;
+          }
+        },
+      );
+    };
     const unsubscribeShell = registry.subscribe(
       environmentShell.stateValueAtom(environmentId),
       (shell) => {
@@ -340,6 +371,7 @@ export function startThreadNotifications(
           shell.status === "live" && Option.isSome(shell.snapshot)
             ? shell.snapshot.value.threads
             : null;
+        setPresenceMounted(threads !== null);
         if (threads !== null) {
           observeThreads(environmentId, entry, threads);
           return;
@@ -362,6 +394,7 @@ export function startThreadNotifications(
     );
     entry.unsubscribe = () => {
       unsubscribeShell();
+      setPresenceMounted(false);
       unsubscribeRequests();
       unsubscribeDelegated();
       entry.gate.clear();

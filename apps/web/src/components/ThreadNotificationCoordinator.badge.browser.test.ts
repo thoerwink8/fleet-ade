@@ -1,8 +1,9 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId } from "@t3tools/contracts";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
@@ -18,6 +19,8 @@ const state = vi.hoisted(() => ({
   sound: vi.fn(),
   badge: vi.fn(),
   settingsListeners: new Set<() => void>(),
+  presenceEvents: [] as string[],
+  frame: 0,
 }));
 vi.mock(import("./ui/toast"), async (original) => {
   const actual = await original();
@@ -50,6 +53,17 @@ vi.mock(import("../state/presentation"), async (original) => {
       get environmentIdsAtom() {
         return environmentIdsAtom as never;
       },
+    },
+  };
+});
+vi.mock(import("../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      clientPresence: ((target: { environmentId: string }) =>
+        presenceAtom(target.environmentId)) as never,
     },
   };
 });
@@ -88,6 +102,9 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
+// A fixed instant far past any mount time, so a fresh frame always postdates the mount.
+const FRESH_FRAME_EPOCH = 4_000_000_000_000;
+const presenceAtom = Atom.family((_id: string) => Atom.make<unknown>(AsyncResult.initial()));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
@@ -195,11 +212,28 @@ function setup() {
   const stack = new AsyncDisposableStack();
   registry = AtomRegistry.make();
   const testRegistry = registry;
+  state.presenceEvents = [];
+  const subscribe = testRegistry.subscribe.bind(testRegistry);
+  // The presence atom is a plain atom, so mounts and unmounts are watched where the coordinator makes them.
+  stack.use(
+    vi.spyOn(testRegistry, "subscribe").mockImplementation(((atom: unknown, ...rest: never[]) => {
+      const id = ["one", "two"].find((candidate) => presenceAtom(candidate) === atom);
+      const unsubscribe = (subscribe as (...args: unknown[]) => () => void)(atom, ...rest);
+      if (id === undefined) return unsubscribe;
+      state.presenceEvents.push(`mount:${id}`);
+      return () => {
+        state.presenceEvents.push(`unmount:${id}`);
+        unsubscribe();
+      };
+    }) as never),
+  );
   stack.defer(() => testRegistry.dispose());
   state.mode = "notifications";
   state.inApp = false;
   state.settingsListeners.clear();
   registry.set(environmentIdsAtom, ["one", "two"]);
+  registry.set(presenceAtom("one"), AsyncResult.initial());
+  registry.set(presenceAtom("two"), AsyncResult.initial());
   state.shells.set("one", shell());
   state.shells.set("two", shell());
   focused = false;
@@ -228,6 +262,13 @@ function setup() {
     start: () => {
       stack.defer(startThreadNotifications(testRegistry, router));
     },
+    setOthersInUse: (environmentId: string, othersInUse: boolean) =>
+      testRegistry.set(
+        presenceAtom(environmentId),
+        AsyncResult.waiting(
+          AsyncResult.success({ othersInUse }, { timestamp: FRESH_FRAME_EPOCH + ++state.frame }),
+        ),
+      ),
     setEnvironmentIds: (ids: ReadonlyArray<string>) => testRegistry.set(environmentIdsAtom, ids),
     openThread: (environmentId: string, threadId: string) => {
       route.params = { environmentId, threadId };
@@ -452,4 +493,161 @@ it("opening a thread closes only its in-app toasts, and disabling notifications 
     "one-other",
     "two-completed",
   ]);
+});
+
+const completedShell = (completedAt: string) =>
+  shell({ latestTurn: { turnId: "turn", state: "completed", completedAt } });
+
+it("holds back a completion while the server says another client is in use, but not a request for the person", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  app.start();
+  app.setOthersInUse("one", true);
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  expect(TestNotification.sent).toEqual([]);
+  expect(state.sound).toHaveBeenCalledWith("completion", expect.any(Function));
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["等你批准"]);
+});
+
+it.each([
+  ["nobody else is in use", (app: ReturnType<typeof setup>) => app.setOthersInUse("one", false)],
+  ["the server has not answered", () => undefined],
+  [
+    "only another environment has someone in use",
+    (app: ReturnType<typeof setup>) => app.setOthersInUse("two", true),
+  ],
+])("still presents a completion when %s", async (_name, arrange) => {
+  await using app = setup();
+  app.start();
+  arrange(app);
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
+});
+
+it("presents a completion again once the server says the other client left", async () => {
+  await using app = setup();
+  app.start();
+  app.setOthersInUse("one", true);
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  app.setOthersInUse("one", false);
+  state.shells.set(
+    "one",
+    shell({ latestTurn: { turnId: "t2", state: "running", completedAt: null } }),
+  );
+  state.shells.set("one", completedShell("2026-09-13T07:00:09.000Z"));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
+});
+
+const disconnected = { status: "reconnecting", snapshot: Option.none() };
+const runningShell = shell({ latestTurn: { turnId: "t1", state: "running", completedAt: null } });
+
+it("mounts the presence subscription for a shell that is already live and never changes", async () => {
+  await using app = setup();
+  app.start();
+  expect(state.presenceEvents).toEqual(["mount:one", "mount:two"]);
+  app.setOthersInUse("one", true);
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  expect(TestNotification.sent).toEqual([]);
+});
+
+it("unmounts the presence subscription on disconnect and shows a completion until the new connection reports", async () => {
+  await using app = setup();
+  app.start();
+  app.setOthersInUse("one", true);
+  state.shells.set("one", runningShell);
+  state.shells.set("one", disconnected);
+  expect(state.presenceEvents).toEqual(["mount:one", "mount:two", "unmount:one"]);
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  expect(state.presenceEvents.at(-1)).toBe("mount:one");
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
+});
+
+it("ignores a frame older than the new mount, then holds back once a fresh frame says someone is in use", async () => {
+  await using app = setup();
+  app.start();
+  app.setOthersInUse("one", true);
+  state.shells.set("one", disconnected);
+  state.shells.set("one", runningShell);
+  registry.set(
+    presenceAtom("one"),
+    AsyncResult.waiting(AsyncResult.success({ othersInUse: true }, { timestamp: 1_000 })),
+  );
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
+  app.setOthersInUse("one", true);
+  state.shells.set(
+    "one",
+    shell({ latestTurn: { turnId: "t2", state: "running", completedAt: null } }),
+  );
+  state.shells.set("one", completedShell("2026-09-13T07:00:09.000Z"));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
+});
+
+const withChild = (child: Record<string, unknown>) => ({
+  status: "live",
+  snapshot: Option.some({
+    threads: [
+      toV2ThreadShell({
+        ...thread,
+        latestTurn: { turnId: "parent-turn", state: "running", completedAt: null },
+      }),
+      child,
+    ],
+  }),
+});
+const childThread = (completedAt: string | null, lineage: Record<string, unknown>) => ({
+  ...toV2ThreadShell({
+    ...thread,
+    id: "child",
+    title: "Child",
+    latestTurn: {
+      turnId: "child-turn",
+      state: completedAt ? "completed" : "running",
+      completedAt,
+    },
+  }),
+  lineage,
+});
+
+it.each([
+  [
+    "a subagent",
+    { rootThreadId: "thread", parentThreadId: "thread", relationshipToParent: "subagent" },
+    new Set<string>(),
+  ],
+  [
+    "a delegated task",
+    { rootThreadId: "child", parentThreadId: null, relationshipToParent: null },
+    new Set([
+      threadKey({ environmentId: EnvironmentId.make("one"), threadId: ThreadId.make("child") }),
+    ]),
+  ],
+])(
+  "does not announce %s finishing while its parent is still running",
+  async (_name, lineage, underParent) => {
+    await using app = setup();
+    app.start();
+    registry.set(noDelegatedAtom, underParent);
+    state.shells.set("one", withChild(childThread(null, lineage)));
+    state.shells.set("one", withChild(childThread("2026-09-13T07:00:01.000Z", lineage)));
+    expect(TestNotification.sent).toEqual([]);
+  },
+);
+
+it("announces nothing when a thread only gets a new title, while running, waiting, or done", async () => {
+  await using app = setup();
+  app.start();
+  const titled = (title: string, overrides: Partial<typeof thread> = {}) =>
+    shell({ title, ...overrides });
+  state.shells.set("one", titled("Old"));
+  state.shells.set("one", titled("New"));
+  expect(TestNotification.sent).toEqual([]);
+  state.shells.set("one", titled("New", { hasPendingApprovals: true }));
+  state.shells.set("one", titled("Newer", { hasPendingApprovals: true }));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["等你批准"]);
+  const done = { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" };
+  state.shells.set("one", titled("Newer", { latestTurn: done }));
+  state.shells.set("one", titled("Renamed", { latestTurn: done }));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["等你批准", "会话已完成"]);
 });

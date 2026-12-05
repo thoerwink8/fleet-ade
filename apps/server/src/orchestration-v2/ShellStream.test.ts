@@ -820,6 +820,52 @@ describe("nested session parent refreshes", () => {
     }
   });
 
+  it("refreshes the creator when a session an agent created is made, put away or brought back", () => {
+    const created = {
+      creationSource: "mcp",
+      creatorThreadId: "creator",
+      lineage: lineage({ parentThreadId: null, relationshipToParent: null, rootThreadId: "made" }),
+    };
+    const expanded = withNestedSessionParentRefreshes([
+      threadEvent(1, "made", "thread.created", created),
+      threadEvent(2, "made", "thread.archived", created),
+      threadEvent(3, "made", "thread.unarchived", created),
+      threadEvent(4, "made", "thread.deleted", created),
+      threadEvent(5, "made", "thread.restored", created),
+      threadEvent(6, "made", "thread.metadata-updated", created),
+      // Not listed, so not counted: a side chat naming a creator.
+      threadEvent(7, "side", "thread.created", {
+        ...created,
+        lineage: lineage({ sideChat: true }),
+      }),
+      threadEvent(8, "plain", "thread.created", {
+        creationSource: "web",
+        lineage: lineage({ parentThreadId: null, relationshipToParent: null }),
+      }),
+    ]);
+    expect(
+      expanded.map((stored) =>
+        "aggregateKind" in stored
+          ? null
+          : `${stored.sequence} ${stored.event.threadId}${stored.refresh ? " refresh" : ""}`,
+      ),
+    ).toEqual([
+      "1 creator refresh",
+      "1 made",
+      "2 creator refresh",
+      "2 made",
+      "3 creator refresh",
+      "3 made",
+      "4 creator refresh",
+      "4 made",
+      "5 creator refresh",
+      "5 made",
+      "6 made",
+      "7 side",
+      "8 plain",
+    ]);
+  });
+
   it("sends a refresh only for a thread that is still listed", () => {
     const [refresh] = withNestedSessionParentRefreshes([
       threadEvent(5, "task", "thread.archived", task),

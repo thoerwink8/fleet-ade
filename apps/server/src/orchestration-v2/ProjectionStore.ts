@@ -8567,22 +8567,39 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         GROUP BY r.thread_id
       `;
 
-    // Mirrors isNestedSessionThread. A follow-up adds a task row for the same child. Candidates
-    // come through the task index, so only the children's payloads are parsed.
+    // Mirrors the lists' nesting: delegated tasks, and listed sessions an agent created from the
+    // parent in the same project. The created branch reads them through the creator index
+    // (migration 118), so its cost follows the ids asked for, not the thread count.
     const selectShellNestedSessionCounts = (threadIds: ReadonlyArray<ThreadId>) =>
       sql<ShellNestedSessionCountRow>`
-        SELECT task.thread_id, COUNT(DISTINCT task.child_thread_id) AS nested_session_count
-        FROM orchestration_v2_projection_subagents task
-        JOIN orchestration_v2_projection_threads child ON child.thread_id = task.child_thread_id
-        WHERE task.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
-          AND task.origin = 'app_owned'
-          AND child.deleted_at IS NULL
-          AND child.archived_at IS NULL
-          AND json_extract(child.payload_json, '$.lineage.parentThreadId') = task.thread_id
-          AND json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-          AND json_extract(child.payload_json, '$.lineage.sideChat') IS NOT 1
-          AND json_extract(child.payload_json, '$.creationSource') IS NOT 'provider'
-        GROUP BY task.thread_id
+        SELECT parent_id AS thread_id, COUNT(DISTINCT child_id) AS nested_session_count
+        FROM (
+          SELECT task.thread_id AS parent_id, task.child_thread_id AS child_id
+          FROM orchestration_v2_projection_subagents task
+          JOIN orchestration_v2_projection_threads child ON child.thread_id = task.child_thread_id
+          WHERE task.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
+            AND task.origin = 'app_owned'
+            AND child.deleted_at IS NULL
+            AND child.archived_at IS NULL
+            AND json_extract(child.payload_json, '$.lineage.parentThreadId') = task.thread_id
+            AND json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+            AND json_extract(child.payload_json, '$.lineage.sideChat') IS NOT 1
+            AND json_extract(child.payload_json, '$.creationSource') IS NOT 'provider'
+          UNION
+          SELECT parent.thread_id AS parent_id, child.thread_id AS child_id
+          FROM orchestration_v2_projection_threads child
+          JOIN orchestration_v2_projection_threads parent
+            ON parent.thread_id = json_extract(child.payload_json, '$.creatorThreadId')
+          WHERE json_valid(child.payload_json)
+            AND json_extract(child.payload_json, '$.creatorThreadId')
+              IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
+            AND child.project_id = parent.project_id
+            AND child.deleted_at IS NULL
+            AND child.archived_at IS NULL
+            AND json_extract(child.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+            AND json_extract(child.payload_json, '$.lineage.sideChat') IS NOT 1
+        )
+        GROUP BY parent_id
       `;
 
     const selectShellProviderThreadRows = (threadIds?: ReadonlyArray<ThreadId>) =>

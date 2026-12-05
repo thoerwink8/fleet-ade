@@ -13,6 +13,19 @@ export interface ThreadNotificationObservation {
   readonly backgroundWake: boolean;
 }
 
+/**
+ * Whether a system notification may show. Progress ("completion") yields while the server says
+ * another client is in use; anything that needs the person always shows. `null` means the
+ * server never said (an older server, or a connection that has not answered yet), which acts
+ * as before: show it.
+ */
+export function shouldShowSystemNotification(
+  kind: ThreadNotificationKind,
+  othersInUse: boolean | null,
+): boolean {
+  return kind === "input" || othersInUse !== true;
+}
+
 /** Matches the push relay's completion confirmation: a final wake can start right after a progress wake. */
 export const RELEASED_COMPLETION_GRACE_MS = 5_000;
 

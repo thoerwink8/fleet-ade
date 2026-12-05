@@ -3555,6 +3555,151 @@ it.effect("SQL shells count the unarchived delegated tasks a list nests under a 
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("SQL shells count delegated tasks and agent-created sessions a list nests", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const id = (name: string) => ThreadId.make(`thread:created-count:${name}`);
+    const payloadOf = (input: {
+      readonly name: string;
+      readonly project?: string;
+      readonly creator?: string;
+      readonly parent?: string;
+      readonly kind?: "side-chat";
+    }) =>
+      ({
+        createdBy: "user",
+        creationSource: input.creator === undefined && input.parent === undefined ? "web" : "mcp",
+        id: id(input.name),
+        projectId: ProjectId.make(input.project ?? "project:created-count"),
+        title: input.name,
+        providerInstanceId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        ...(input.creator === undefined ? {} : { creatorThreadId: id(input.creator) }),
+        lineage: {
+          parentThreadId: input.parent === undefined ? null : id(input.parent),
+          relationshipToParent: input.parent === undefined ? null : "subagent",
+          rootThreadId: id("root"),
+          ...(input.kind === "side-chat" ? { sideChat: true } : {}),
+        },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      }) as const;
+    const lifecycle = (
+      type: "thread.created" | "thread.archived" | "thread.unarchived" | "thread.deleted",
+      input: Parameters<typeof payloadOf>[0],
+    ) =>
+      store.apply({
+        id: EventId.make(`event:created-count:${input.name}:${type}`),
+        type,
+        threadId: id(input.name),
+        occurredAt: now,
+        payload: {
+          ...payloadOf(input),
+          archivedAt: type === "thread.archived" ? now : null,
+          deletedAt: type === "thread.deleted" ? now : null,
+        },
+      });
+    const delegate = (parent: string, child: string) =>
+      store.apply({
+        id: EventId.make(`event:created-count:task:${child}`),
+        type: "subagent.updated",
+        threadId: id(parent),
+        runId: RunId.make(`run:created-count:${parent}`),
+        nodeId: NodeId.make(`node:created-count:${child}`),
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: NodeId.make(`node:created-count:${child}`),
+          threadId: id(parent),
+          runId: RunId.make(`run:created-count:${parent}`),
+          parentNodeId: NodeId.make(`node:created-count:${parent}`),
+          origin: "app_owned",
+          createdBy: "agent",
+          driver,
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId: id(child),
+          nativeTaskRef: null,
+          prompt: "Do the work",
+          title: child,
+          model: null,
+          status: "completed",
+          result: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      });
+    const counts = Effect.gen(function* () {
+      const snapshot = yield* store.getShellSnapshot({ location: "active" });
+      const names = ["only-tasks", "only-created", "both", "none"];
+      const single = yield* Effect.forEach(names, (name) =>
+        store.getThreadShell(id(name)).pipe(Effect.map((shell) => shell?.nestedSessionCount)),
+      );
+      return {
+        snapshot: names.map(
+          (name) => snapshot.threads.find((thread) => thread.id === id(name))?.nestedSessionCount,
+        ),
+        single,
+      };
+    });
+
+    for (const name of ["root", "only-tasks", "only-created", "both", "none"]) {
+      yield* lifecycle("thread.created", { name });
+    }
+    yield* lifecycle("thread.created", { name: "task-a", parent: "only-tasks" });
+    yield* delegate("only-tasks", "task-a");
+    yield* lifecycle("thread.created", { name: "created-a", creator: "only-created" });
+    yield* lifecycle("thread.created", { name: "task-b", parent: "both" });
+    yield* delegate("both", "task-b");
+    yield* lifecycle("thread.created", { name: "created-b", creator: "both" });
+    // Not counted: another project, an archived or deleted one, a side chat.
+    yield* lifecycle("thread.created", {
+      name: "elsewhere",
+      creator: "none",
+      project: "project:other",
+    });
+    yield* lifecycle("thread.created", { name: "gone", creator: "none" });
+    yield* lifecycle("thread.archived", { name: "gone", creator: "none" });
+    yield* lifecycle("thread.created", { name: "removed", creator: "none" });
+    yield* lifecycle("thread.deleted", { name: "removed", creator: "none" });
+    yield* lifecycle("thread.created", {
+      name: "side",
+      creator: "none",
+      parent: "none",
+      kind: "side-chat",
+    });
+    // A subagent child naming a creator, with no task row: not counted as a created session.
+    yield* lifecycle("thread.created", { name: "subagent", creator: "none", parent: "root" });
+    assert.deepEqual(yield* counts, {
+      snapshot: [1, 1, 2, undefined],
+      single: [1, 1, 2, undefined],
+    });
+
+    yield* lifecycle("thread.archived", { name: "created-b", creator: "both" });
+    yield* lifecycle("thread.archived", { name: "task-a", parent: "only-tasks" });
+    assert.deepEqual(yield* counts, {
+      snapshot: [undefined, 1, 1, undefined],
+      single: [undefined, 1, 1, undefined],
+    });
+    yield* lifecycle("thread.unarchived", { name: "created-b", creator: "both" });
+    assert.deepEqual((yield* counts).snapshot, [undefined, 1, 2, undefined]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("SQL list older settled threads below a cursor", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
