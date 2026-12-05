@@ -26,6 +26,7 @@ import {
   type ChatAttachment,
   CommandId,
   isCompactionCommandMessage,
+  isListedThreadLineage,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   MessageId,
@@ -114,8 +115,10 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import {
+  checkpointPredatesWorkspaceMove,
   isCheckpointRestoreIsolated,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
+  WORKSPACE_MOVED_RESTORE_MESSAGE,
 } from "./CheckpointRestoreSafety.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
 import { CheckpointServiceV2 } from "./CheckpointService.ts";
@@ -445,6 +448,8 @@ function rollbackCodeMessage(code: OrchestrationV2RollbackFailureCode): string {
       return ROLLBACK_FAILED_MESSAGE;
     case "shared-workspace":
       return SHARED_WORKSPACE_RESTORE_MESSAGE;
+    case "workspace-moved":
+      return WORKSPACE_MOVED_RESTORE_MESSAGE;
     case "provider-cannot-rollback":
       return "This provider cannot roll back the conversation.";
     case "provider-cannot-interrupt":
@@ -816,6 +821,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.pull-request.sync":
     case "thread.title.regeneration.complete":
     case "thread.project.adopt-folder":
+    case "thread.project.move":
     case "thread.runtime-mode.set":
     case "thread.interaction-mode.set":
     case "thread.model-selection.set":
@@ -4836,6 +4842,84 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return cancelOpeningTurnStarts;
   });
 
+  /** A stopped run's checkpoint is captured after the run ends, and the capture still reads the thread's folders. */
+  const awaitsCheckpointCapture = Effect.fn("orchestrationV2.awaitsCheckpointCapture")(function* (
+    runs: ReadonlyArray<OrchestrationV2Run>,
+  ) {
+    for (const run of runs) {
+      if (run.checkpointId !== null) continue;
+      const effect = yield* effectOutbox.get(`effect:checkpoint.capture:${run.id}`);
+      if (
+        Option.isSome(effect) &&
+        (effect.value.status === "pending" || effect.value.status === "running")
+      ) {
+        return true;
+      }
+    }
+    return false;
+  });
+
+  /**
+   * What a project move needs under the thread's lock; nothing is written until all of it holds.
+   * Returns the thread's last run ordinal: its checkpoints stay in the workspace it moved from.
+   */
+  const refuseProjectMove = Effect.fn("orchestrationV2.dispatch.refuseProjectMove")(function* (
+    command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.project.move" }>,
+    thread: OrchestrationV2AppThread,
+  ) {
+    const reject = (cause: string) =>
+      new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      });
+    if (
+      thread.projectId !== command.expectedProjectId ||
+      thread.worktreePath !== command.expectedWorktreePath
+    ) {
+      return yield* reject("会话的项目或工作树在此期间变了。请重试。");
+    }
+    // Subagents and side chats move with their parent, archived or not.
+    if (thread.archivedAt !== null && isListedThreadLineage(thread.lineage)) {
+      return yield* reject("已归档的会话不能移到其他项目。");
+    }
+    if (thread.projectId === command.projectId && thread.worktreePath === command.worktreePath) {
+      return yield* reject("会话已经在这个项目里。");
+    }
+    if (command.worktreePath !== null && command.worktreePath !== thread.worktreePath) {
+      return yield* reject("会话只能保留自己的工作树，不能换成别的。");
+    }
+    // A rewind that is waiting or running still reads this thread's checkpoints and folders.
+    if (thread.pendingRollback != null || thread.rollbackInProgressRequestId != null) {
+      return yield* reject("会话正在回退。请等回退结束再移动。");
+    }
+    const records = yield* loadProjectionForCommand(command, ["runs", "runtimeRequests"], {
+      turnItemTypes: [],
+    });
+    if (
+      threadHasUnfinishedWork(records) ||
+      (yield* awaitsCheckpointCapture(records.runs).pipe(mapDispatchError(command)))
+    ) {
+      return yield* reject("会话仍在工作，或还在保存检查点。请等它结束或先停止它。");
+    }
+    const target = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
+    if (
+      Option.isNone(target) ||
+      target.value.deletedAt !== null ||
+      target.value.archivedAt != null
+    ) {
+      return yield* reject("目标项目不可用。");
+    }
+    const isDirectory = yield* fileSystem.stat(target.value.workspaceRoot).pipe(
+      Effect.map((stat) => stat.type === "Directory"),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!isDirectory) {
+      return yield* reject(`目标项目的目录不存在：${target.value.workspaceRoot}`);
+    }
+    return records.runs.reduce((max, run) => Math.max(max, run.ordinal), 0);
+  });
+
   const dispatchThreadMutation = Effect.fn("orchestrationV2.dispatch.threadMutation")(function* (
     command: Extract<
       OrchestrationV2ServerCommand,
@@ -4855,6 +4939,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.active.reorder"
           | "thread.mark-unread"
           | "thread.metadata.update"
+          | "thread.project.move"
           | "thread.pull-request.link"
           | "thread.pull-request.unlink"
           | "thread.pull-request-link.sync"
@@ -4976,6 +5061,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: `Thread ${command.threadId} is no longer empty.`,
         });
+    }
+    let projectMoveRunOrdinal = 0;
+    if (command.type === "thread.project.move") {
+      projectMoveRunOrdinal = yield* refuseProjectMove(command, thread);
     }
     if (command.type === "thread.archive" && thread.archivedAt !== null) {
       return yield* new OrchestratorDispatchError({
@@ -5175,6 +5264,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.type === "provider.switch" ||
       command.type === "thread.archive" ||
       command.type === "thread.settle" ||
+      command.type === "thread.project.move" ||
       (command.type === "thread.metadata.update" &&
         command.worktreePath !== undefined &&
         command.worktreePath !== thread.worktreePath);
@@ -5227,9 +5317,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const detachSessionIds = new Set(
       command.type === "thread.archive" || command.type === "thread.settle"
         ? (providerContext?.providerSessions ?? []).map((session) => session.id)
-        : command.type === "thread.metadata.update" &&
-            command.worktreePath !== undefined &&
-            command.worktreePath !== thread.worktreePath
+        : command.type === "thread.project.move" ||
+            (command.type === "thread.metadata.update" &&
+              command.worktreePath !== undefined &&
+              command.worktreePath !== thread.worktreePath)
           ? (providerContext?.providerSessions ?? []).map((session) => session.id)
           : command.type === "thread.runtime-mode.set"
             ? (providerContext?.providerSessions ?? [])
@@ -5498,6 +5589,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(snoozeExpired
               ? { snoozedUntil: null, snoozedAt: null, lastSnoozeWakeAt: thread.snoozedUntil }
               : {}),
+          };
+        }
+        case "thread.project.move": {
+          const keepsWorktree = command.worktreePath !== null;
+          return {
+            ...thread,
+            projectId: command.projectId,
+            worktreePath: command.worktreePath,
+            ...(keepsWorktree ? {} : { branch: null, branchPullRequest: null }),
+            workspaceMove: { afterRunOrdinal: projectMoveRunOrdinal, movedAt: now },
+            updatedAt: now,
           };
         }
         case "thread.metadata.update": {
@@ -5909,6 +6011,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.mark-unread":
           return "thread.marked-unread" as const;
         case "thread.metadata.update":
+        case "thread.project.move":
         case "thread.title.regeneration.complete":
           return "thread.metadata-updated" as const;
         case "thread.pull-request.link":
@@ -6108,7 +6211,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     ? "会话已归档。"
                     : command.type === "thread.settle"
                       ? "会话已结束。"
-                      : command.type === "thread.metadata.update"
+                      : command.type === "thread.metadata.update" ||
+                          command.type === "thread.project.move"
                         ? "工作区已更改。"
                         : command.type === "thread.runtime-mode.set"
                           ? "运行模式已更改。"
@@ -6127,7 +6231,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     ? "会话已归档。"
                     : command.type === "thread.settle"
                       ? "会话已结束。"
-                      : command.type === "thread.metadata.update"
+                      : command.type === "thread.metadata.update" ||
+                          command.type === "thread.project.move"
                         ? "工作区已更改。"
                         : command.type === "thread.runtime-mode.set"
                           ? "运行模式已更改。"
@@ -12430,7 +12535,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
 
   const loadProjectionForCommand = <K extends ProjectionRecordField>(
-    command: OrchestrationV2Command,
+    command: OrchestrationV2ServerCommand,
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) =>
@@ -14544,6 +14649,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       if (command.restoreFiles !== false) {
+        if (checkpointPredatesWorkspaceMove(projection.thread, targetCheckpoint.appRunOrdinal)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            code: "workspace-moved",
+            cause: WORKSPACE_MOVED_RESTORE_MESSAGE,
+          });
+        }
         const isolated = yield* isCheckpointRestoreIsolated(projection.thread, targetScope, {
           projects,
           path,
@@ -14820,6 +14933,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         yield* ensureProviderCanRollback(command, projection.thread, { mustInterrupt: true });
         if (command.restoreFiles !== false) {
+          if (checkpointPredatesWorkspaceMove(projection.thread, command.turnCount)) {
+            return yield* new OrchestratorRollbackRejectedError({
+              commandId: command.commandId,
+              threadId: command.threadId,
+              code: "workspace-moved",
+            });
+          }
           const root = projection.nodes.find((node) => node.id === activeRun.rootNodeId);
           const scope = projection.checkpointScopes.find(
             (candidate) => candidate.id === root?.checkpointScopeId,
@@ -16425,6 +16545,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.tag.set":
       case "thread.mark-unread":
       case "thread.metadata.update":
+      case "thread.project.move":
       case "thread.pull-request.link":
       case "thread.pull-request.unlink":
       case "thread.pull-request-link.sync":

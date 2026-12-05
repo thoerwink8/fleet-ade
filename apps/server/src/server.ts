@@ -158,6 +158,7 @@ import * as FleetCoordinatorSessions from "./ledger/FleetCoordinatorSessions.ts"
 import * as FleetTaskControl from "./ledger/FleetTaskControl.ts";
 import * as FleetHeartbeat from "./ledger/FleetHeartbeat.ts";
 import * as FleetTaskExecutor from "./ledger/FleetTaskExecutor.ts";
+import * as ThreadProjectMove from "./project/ThreadProjectMove.ts";
 import * as LedgerDb from "./ledger/LedgerDb.ts";
 import * as FleetSummaryReporter from "./ledger/FleetSummaryReporter.ts";
 import * as fleetSchedulerSources from "./ledger/fleetSchedulerSources.ts";
@@ -797,6 +798,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(FleetCoordinator.layer),
   Layer.provide(FleetCoordinatorSessions.layer),
   Layer.provide(FleetTaskControl.layer),
+  // Reads the dispatch leases the reporter tracks, so it is built where the reporter is.
+  Layer.provide(ThreadProjectMove.layer),
   Layer.provide(layerFleetSummaryReporter),
   Layer.provide(layerServerSettings),
   Layer.provide(PipelineSupervision.layer),

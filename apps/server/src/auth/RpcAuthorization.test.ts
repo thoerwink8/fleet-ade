@@ -5,6 +5,7 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   DEFAULT_SERVER_SETTINGS,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   SecretProviderId,
@@ -319,6 +320,42 @@ it.effect.each([WS_METHODS.fleetTaskStop, WS_METHODS.fleetTaskRedispatch] as con
       });
       expect(handled).toBe(1);
     }),
+);
+
+it.effect("requires operate permission to move a thread to another project", () =>
+  Effect.gen(function* () {
+    const method = WS_METHODS.threadsMoveProject;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+      ),
+    );
+    const input = { threadId: ThreadId.make("thread"), projectId: ProjectId.make("project") };
+    let handled = 0;
+    const handler = group.toLayerHandler(method, () =>
+      Effect.sync(() => {
+        handled++;
+        return { projectId: input.projectId, cwd: "/work" };
+      }),
+    );
+    expect(clientRpcRequiredScopes(method, input)).toEqual([AuthOrchestrationOperateScope]);
+
+    const readOnly = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.mergeAll(handler, RpcAuthorization.layer([AuthOrchestrationReadScope]))),
+    );
+    expect(yield* readOnly[method](input).pipe(Effect.flip)).toMatchObject({
+      requiredPermission: AuthOrchestrationOperateScope,
+    });
+    expect(handled).toBe(0);
+
+    const operating = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.mergeAll(handler, RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+      ),
+    );
+    expect(yield* operating[method](input)).toEqual({ projectId: input.projectId, cwd: "/work" });
+    expect(handled).toBe(1);
+  }),
 );
 
 it.effect("requires operate permission to mark child drift as a false positive", () =>

@@ -488,6 +488,7 @@ const OrchestrationV2LastTitleRegeneration = Schema.Struct({
  */
 export const OrchestrationV2RollbackFailureCode = Schema.Literals([
   "shared-workspace",
+  "workspace-moved",
   "checkpoint-unavailable",
   "git-index-locked",
   "rollback-failed",
@@ -627,6 +628,14 @@ export const OrchestrationV2AppThread = Schema.Struct({
    * fleet coordinator seals its previous sessions this way.
    */
   sealedAt: Schema.optional(Schema.DateTimeUtc),
+  /**
+   * Set when the thread last moved to another project. Checkpoints of runs up to `afterRunOrdinal`
+   * were taken in the earlier workspace, which may be another repository: their diffs stay readable,
+   * their files cannot be restored. Absent on a thread that never moved.
+   */
+  workspaceMove: Schema.optional(
+    Schema.Struct({ afterRunOrdinal: NonNegativeInt, movedAt: Schema.DateTimeUtc }),
+  ),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2AppThread = typeof OrchestrationV2AppThread.Type;
@@ -2819,6 +2828,9 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
     }),
   ),
   sealedAt: Schema.optional(Schema.DateTimeUtcFromString),
+  workspaceMove: Schema.optional(
+    Schema.Struct({ afterRunOrdinal: NonNegativeInt, movedAt: Schema.DateTimeUtcFromString }),
+  ),
   deletedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 }));
 export type OrchestrationV2AppThreadJson = typeof OrchestrationV2AppThreadJson.Type;
@@ -4081,6 +4093,20 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  /**
+   * Moves an idle thread to another project. `worktreePath` is the thread's own or null, never a
+   * new one: a worktree stays only when the destination is the same repository. Rejected, with no
+   * event, when the expected project or worktree no longer match.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.project.move"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    projectId: ProjectId,
+    worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    expectedProjectId: ProjectId,
+    expectedWorktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  }),
   /** Moves a thread to a project rooted at the folder it already works in, so its cwd never changes. */
   Schema.Struct({
     type: Schema.Literal("thread.project.adopt-folder"),
@@ -5080,6 +5106,7 @@ export class OrchestrationV2SearchThreadError extends Schema.TaggedError<Orchest
 export const OrchestrationV2CheckpointRestoreBlockedReason = Schema.Literals([
   "checkpoint-missing",
   "shared-workspace",
+  "workspace-moved",
 ]);
 export type OrchestrationV2CheckpointRestoreBlockedReason =
   typeof OrchestrationV2CheckpointRestoreBlockedReason.Type;

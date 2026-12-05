@@ -37,6 +37,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  ScheduledTaskError,
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -91,6 +92,11 @@ import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ScratchThreadPromotion from "../project/ScratchThreadPromotion.ts";
+import * as ThreadProjectMove from "../project/ThreadProjectMove.ts";
+import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
+import { dispatchErrorCode } from "./UserFacingErrors.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as FleetSummaryReporter from "../ledger/FleetSummaryReporter.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -410,6 +416,7 @@ const layerProjectDeletionTest = Layer.mergeAll(
   RuntimeLayer.layerProjectService,
   RuntimeLayer.layerEventSink,
   ThreadCommandExecutor.layer,
+  EffectOutbox.layer,
 ).pipe(
   Layer.provide(
     Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({
@@ -10132,6 +10139,606 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
 
       assert.equal(error.message, "只有拥有独立目录的「无项目」会话才能变成项目。");
     }),
+  );
+});
+
+const MOVE_LEASED_THREAD = ThreadId.make("move-thread-leased");
+const MOVE_LOST_LEASE_THREAD = ThreadId.make("move-thread-lost-lease");
+const layerThreadProjectMoveTest = ThreadProjectMove.layer.pipe(
+  Layer.provide(
+    Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+      // Roots whose folder name says so are checkouts of one repository.
+      resolve: (cwd) =>
+        Effect.succeed(
+          cwd.includes("t3-move-same-repo")
+            ? {
+                canonicalKey: "github.com/acme/app",
+                locator: {
+                  source: "git-remote" as const,
+                  remoteName: "origin",
+                  remoteUrl: "https://github.com/acme/app.git",
+                },
+              }
+            : null,
+        ),
+    }),
+  ),
+  Layer.provide(
+    Layer.mock(FleetSummaryReporter.FleetSummaryReporter)({
+      subtaskLeases: () =>
+        Effect.succeed(
+          [
+            { threadId: MOVE_LEASED_THREAD, lost: false },
+            { threadId: MOVE_LOST_LEASE_THREAD, lost: true },
+          ].map((lease) => ({
+            ...lease,
+            coordinator: EnvironmentId.make("move-coordinator"),
+            repo: "acme/app",
+            issue: 7,
+            taskId: "c1",
+            attempt: 1,
+          })),
+        ),
+    }),
+  ),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provideMerge(layerProjectDeletionTest),
+);
+
+it.layer(layerThreadProjectMoveTest)("moving a thread to another project", (it) => {
+  const seed = Effect.fn(function* (name: string, options: { readonly sameRepo?: boolean } = {}) {
+    const projects = yield* ProjectService.ProjectService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const prefix = options.sameRepo === true ? "t3-move-same-repo" : "t3-move";
+    const roots = {
+      source: yield* fileSystem.makeTempDirectoryScoped({ prefix: `${prefix}-a-` }),
+      target: yield* fileSystem.makeTempDirectoryScoped({ prefix: `${prefix}-b-` }),
+    };
+    const sourceId = ProjectId.make(`move-${name}-source`);
+    const targetId = ProjectId.make(`move-${name}-target`);
+    for (const [id, workspaceRoot] of [
+      [sourceId, roots.source],
+      [targetId, roots.target],
+    ] as const) {
+      yield* projects.create({
+        commandId: CommandId.make(`${id}-create`),
+        projectId: id,
+        title: id,
+        workspaceRoot,
+      });
+    }
+    const createThread = (
+      suffix: string,
+      input: { readonly worktreePath?: string; readonly branch?: string } = {},
+    ) =>
+      orchestrator
+        .dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`move-${name}-${suffix}-create`),
+          threadId: ThreadId.make(`move-${name}-${suffix}`),
+          projectId: sourceId,
+          title: `${name} ${suffix}`,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: input.branch ?? null,
+          worktreePath: input.worktreePath ?? null,
+        })
+        .pipe(Effect.as(ThreadId.make(`move-${name}-${suffix}`)));
+    const startRun = (threadId: ThreadId, label: string) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${label}-message`),
+        threadId,
+        messageId: MessageId.make(`${label}-message`),
+        text: "Work in this folder.",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+    const finishRun = (threadId: ThreadId, label: string) =>
+      Effect.gen(function* () {
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(`${label}-run-completed`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        return run;
+      });
+    /** One finished turn, so the thread is idle with something to rewind to. */
+    const idleThread = (
+      suffix: string,
+      input: { readonly worktreePath?: string; readonly branch?: string } = {},
+    ) =>
+      Effect.gen(function* () {
+        const threadId = yield* createThread(suffix, input);
+        yield* startRun(threadId, `move-${name}-${suffix}`);
+        yield* finishRun(threadId, `move-${name}-${suffix}`);
+        return threadId;
+      });
+    const shellOf = (threadId: ThreadId) =>
+      orchestrator.getThreadShell(threadId).pipe(Effect.map((shell) => shell!));
+    const eventCount = (threadId: ThreadId) => sink.latestSequence({ threadId });
+    return {
+      sourceId,
+      targetId,
+      roots,
+      createThread,
+      startRun,
+      finishRun,
+      idleThread,
+      shellOf,
+      eventCount,
+    };
+  });
+
+  it.effect(
+    "moves a thread with its subagent, side chat and schedule; a fork stays; the next turn opens in the destination",
+    () =>
+      Effect.gen(function* () {
+        const move = yield* ThreadProjectMove.ThreadProjectMove;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const tasks = yield* ScheduledTaskService.ScheduledTaskService;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const { sourceId, targetId, roots, createThread, startRun, finishRun, shellOf } =
+          yield* seed("family");
+        const parentId = yield* createThread("parent");
+        const forkId = ThreadId.make("move-family-fork");
+        const sideChatId = ThreadId.make("move-family-side-chat");
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make(`${sideChatId}-fork`),
+          sourceThreadId: parentId,
+          targetThreadId: sideChatId,
+          sourcePoint: { type: "latest_stable" },
+          sideChat: true,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* startRun(parentId, "move-family-parent");
+        const parentRun = (yield* orchestrator.getThreadProjection(parentId)).runs[0]!;
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("move-family-delegate"),
+          parentThreadId: parentId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "Look into it.",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          completionWake: "always",
+        });
+        const childId = (yield* orchestrator.getThreadProjection(parentId)).subagents[0]!
+          .childThreadId!;
+        yield* finishRun(childId, "move-family-child");
+        const finishedRun = yield* finishRun(parentId, "move-family-parent");
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make(`${forkId}-fork`),
+          sourceThreadId: parentId,
+          targetThreadId: forkId,
+          sourcePoint: { type: "run", runId: finishedRun.id },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const { task } = yield* tasks.upsert({
+          id: ScheduledTaskId.make("move-family-bound"),
+          title: "Bound",
+          prompt: "Check in",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: sourceId,
+          threadId: parentId,
+          workspaceStrategy: { type: "root" },
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const providerSessionId = ProviderSessionId.make("move-family-session");
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          commandId: CommandId.make("move-family-session-seed"),
+          events: [
+            {
+              id: EventId.make("move-family-session-event"),
+              type: "provider-session.attached",
+              threadId: parentId,
+              driver,
+              occurredAt: now,
+              payload: {
+                id: providerSessionId,
+                driver,
+                providerInstanceId: modelSelection.instanceId,
+                status: "ready",
+                cwd: roots.source,
+                model: modelSelection.model,
+                capabilities: CodexProviderCapabilitiesV2,
+                createdAt: now,
+                updatedAt: now,
+                lastError: null,
+              },
+            },
+          ],
+        });
+
+        const moved = yield* move.move({ threadId: parentId, projectId: targetId });
+
+        assert.deepEqual(moved, { projectId: targetId, cwd: roots.target });
+        for (const id of [parentId, childId, sideChatId]) {
+          assert.equal((yield* shellOf(id)).projectId, targetId);
+        }
+        assert.equal((yield* shellOf(forkId)).projectId, sourceId);
+        const saved = (yield* tasks.list()).tasks.find((candidate) => candidate.id === task.id);
+        assert.equal(saved?.projectId, targetId);
+        assert.equal(saved?.threadId, parentId);
+        const sessions = (yield* orchestrator.getThreadProjection(parentId)).providerSessions;
+        assert.notEqual(
+          sessions.find((session) => session.id === providerSessionId)?.status,
+          "ready",
+        );
+
+        yield* startRun(parentId, "move-family-next");
+        const next = yield* orchestrator.getThreadProjection(parentId);
+        assert.equal(next.checkpointScopes.at(-1)?.cwd, roots.target);
+        const busy = yield* move
+          .move({ threadId: parentId, projectId: sourceId })
+          .pipe(Effect.flip);
+        assert.match(busy.message, /仍在工作/);
+      }),
+  );
+
+  it.effect(
+    "keeps a subagent or side chat with its parent and moves it only through the parent",
+    () =>
+      Effect.gen(function* () {
+        const move = yield* ThreadProjectMove.ThreadProjectMove;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { sourceId, targetId, createThread, shellOf, eventCount } = yield* seed("attached");
+        const parentId = yield* createThread("parent");
+        const sideChatId = ThreadId.make("move-attached-side-chat");
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("move-attached-side-chat-fork"),
+          sourceThreadId: parentId,
+          targetThreadId: sideChatId,
+          sourcePoint: { type: "latest_stable" },
+          sideChat: true,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const before = yield* eventCount(sideChatId);
+
+        const error = yield* move
+          .move({ threadId: sideChatId, projectId: targetId })
+          .pipe(Effect.flip);
+
+        assert.equal(error.message, "子代理和侧聊会话跟着主会话走，不能单独移动。");
+        assert.equal(yield* eventCount(sideChatId), before);
+        assert.equal((yield* shellOf(sideChatId)).projectId, sourceId);
+      }),
+  );
+
+  it.effect.each([
+    { name: "a thread still working", message: /仍在工作/ },
+    { name: "a destination that does not exist", message: /目标项目不可用/ },
+    { name: "an archived destination", message: /目标项目不可用/ },
+    { name: "a destination whose folder is gone", message: /目标项目的目录不存在/ },
+    { name: "a changed project expectation", message: /在此期间变了/ },
+    { name: "a changed worktree expectation", message: /在此期间变了/ },
+    { name: "an archived thread", message: /会话不可用/ },
+  ] as const)("writes nothing for $name", ({ name, message }) =>
+    Effect.gen(function* () {
+      const move = yield* ThreadProjectMove.ThreadProjectMove;
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const slug = name.replaceAll(" ", "-");
+      const { sourceId, targetId, roots, idleThread, startRun, shellOf, eventCount } = yield* seed(
+        `refuse-${slug}`,
+      );
+      const threadId = yield* idleThread("subject");
+      let destination = targetId;
+      let expected: { expectedProjectId?: ProjectId; expectedWorktreePath?: string } = {};
+      if (name === "a thread still working") {
+        yield* startRun(threadId, `move-refuse-${slug}-again`);
+      } else if (name === "a destination that does not exist") {
+        destination = ProjectId.make("move-no-such-project");
+      } else if (name === "an archived destination") {
+        yield* projects.update({
+          commandId: CommandId.make(`move-refuse-${slug}-archive`),
+          projectId: targetId,
+          archived: true,
+        });
+      } else if (name === "a destination whose folder is gone") {
+        yield* fileSystem.remove(roots.target, { recursive: true });
+      } else if (name === "a changed project expectation") {
+        expected = { expectedProjectId: ProjectId.make("move-some-other-project") };
+      } else if (name === "a changed worktree expectation") {
+        expected = { expectedWorktreePath: "/nowhere/worktree" };
+      } else {
+        yield* orchestrator.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make(`move-refuse-${slug}-archive`),
+          threadId,
+        });
+      }
+      const before = yield* eventCount(threadId);
+
+      const error = yield* move
+        .move({ threadId, projectId: destination, ...expected })
+        .pipe(Effect.flip);
+
+      assert.match(error.message, message);
+      assert.equal(yield* eventCount(threadId), before);
+      assert.equal((yield* shellOf(threadId)).projectId, sourceId);
+    }),
+  );
+
+  it.effect("keeps a worktree inside the same repository and drops it for another one", () =>
+    Effect.gen(function* () {
+      const move = yield* ThreadProjectMove.ThreadProjectMove;
+      const fileSystem = yield* FileSystem.FileSystem;
+      for (const sameRepo of [true, false]) {
+        const name = sameRepo ? "same-repo" : "other-repo";
+        const { targetId, roots, idleThread, shellOf } = yield* seed(`worktree-${name}`, {
+          sameRepo,
+        });
+        const worktree = `${roots.source}/checkout`;
+        yield* fileSystem.makeDirectory(worktree);
+        const threadId = yield* idleThread("subject", {
+          worktreePath: worktree,
+          branch: "feature/x",
+        });
+
+        const moved = yield* move.move({ threadId, projectId: targetId });
+
+        const shell = yield* shellOf(threadId);
+        assert.equal(shell.projectId, targetId);
+        assert.equal(shell.worktreePath, sameRepo ? worktree : null);
+        assert.equal(shell.branch, sameRepo ? "feature/x" : null);
+        assert.equal(moved.cwd, sameRepo ? worktree : roots.target);
+        // The folder is the user's: leaving it never deletes it.
+        assert.isTrue(yield* fileSystem.exists(worktree));
+      }
+    }),
+  );
+
+  it.effect("finishes a move whose schedule could not follow when the same move is repeated", () =>
+    Effect.gen(function* () {
+      const move = yield* ThreadProjectMove.ThreadProjectMove;
+      const tasks = yield* ScheduledTaskService.ScheduledTaskService;
+      const { sourceId, targetId, roots, idleThread, shellOf } = yield* seed("retry");
+      const threadId = yield* idleThread("subject");
+      const { task } = yield* tasks.upsert({
+        id: ScheduledTaskId.make("move-retry-bound"),
+        title: "Bound",
+        prompt: "Check in",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: sourceId,
+        threadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const spy = vi
+        .spyOn(tasks, "moveThreadTasks")
+        .mockImplementationOnce(() => Effect.fail(new ScheduledTaskError({ message: "locked" })));
+      yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+      const taskProject = () =>
+        tasks
+          .list()
+          .pipe(
+            Effect.map(
+              (listed) => listed.tasks.find((candidate) => candidate.id === task.id)?.projectId,
+            ),
+          );
+
+      const error = yield* move.move({ threadId, projectId: targetId }).pipe(Effect.flip);
+
+      assert.match(error.message, /会话已移动，但它的定时任务没能一起移动/);
+      assert.equal((yield* shellOf(threadId)).projectId, targetId);
+      assert.equal(yield* taskProject(), sourceId);
+
+      assert.deepEqual(yield* move.move({ threadId, projectId: targetId }), {
+        projectId: targetId,
+        cwd: roots.target,
+      });
+      assert.equal(yield* taskProject(), targetId);
+    }),
+  );
+
+  it.effect("refuses a thread whose dispatched task still holds its lease", () =>
+    Effect.gen(function* () {
+      const move = yield* ThreadProjectMove.ThreadProjectMove;
+      const { sourceId, targetId, idleThread, shellOf, eventCount } = yield* seed("thread");
+      const leased = yield* idleThread("leased");
+      const lost = yield* idleThread("lost-lease");
+      assert.equal(leased, MOVE_LEASED_THREAD);
+      assert.equal(lost, MOVE_LOST_LEASE_THREAD);
+      const before = yield* eventCount(leased);
+
+      const error = yield* move.move({ threadId: leased, projectId: targetId }).pipe(Effect.flip);
+
+      assert.match(error.message, /派发的任务/);
+      assert.equal(yield* eventCount(leased), before);
+      assert.equal((yield* shellOf(leased)).projectId, sourceId);
+      // A lost lease is stopped by the executor and no longer ties the thread to its repository.
+      yield* move.move({ threadId: lost, projectId: targetId });
+      assert.equal((yield* shellOf(lost)).projectId, targetId);
+    }),
+  );
+
+  it.effect("waits for a stopped run's checkpoint capture before moving", () =>
+    Effect.gen(function* () {
+      const move = yield* ThreadProjectMove.ThreadProjectMove;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const { sourceId, targetId, createThread, startRun, shellOf, eventCount } =
+        yield* seed("capture");
+      const threadId = yield* createThread("subject");
+      yield* startRun(threadId, "move-capture");
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-turn.start"],
+        reason: "not under test",
+      });
+      // What Stop writes: the run ends at once, its checkpoint is captured afterwards.
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const run = projection.runs[0]!;
+      const scopeId = projection.nodes.find(
+        (node) => node.id === run.rootNodeId,
+      )!.checkpointScopeId!;
+      const now = yield* DateTime.now;
+      yield* eventSink.writeWithEffects({
+        commandId: CommandId.make("move-capture-stop"),
+        events: [
+          {
+            id: EventId.make("move-capture-run-interrupted"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "interrupted", completedAt: now },
+          },
+        ],
+        effects: [
+          {
+            id: `effect:checkpoint.capture:${run.id}`,
+            commandId: CommandId.make(`command:effect:checkpoint.capture:${run.id}`),
+            threadId,
+            request: { type: "checkpoint.capture", runId: run.id, scopeId },
+          },
+        ],
+      });
+      const before = yield* eventCount(threadId);
+
+      const error = yield* move.move({ threadId, projectId: targetId }).pipe(Effect.flip);
+
+      assert.match(error.message, /检查点/);
+      assert.equal(yield* eventCount(threadId), before);
+      assert.equal((yield* shellOf(threadId)).projectId, sourceId);
+
+      yield* worker.drain();
+      yield* move.move({ threadId, projectId: targetId });
+      assert.equal((yield* shellOf(threadId)).projectId, targetId);
+    }),
+  );
+
+  it.effect(
+    "rewinds the conversation of a moved thread but never restores files from before the move",
+    () =>
+      Effect.gen(function* () {
+        const move = yield* ThreadProjectMove.ThreadProjectMove;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const rollback = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { targetId, roots, createThread, startRun, finishRun } = yield* seed("rewind", {
+          sameRepo: true,
+        });
+        const worktree = `${roots.source}/checkout`;
+        yield* fileSystem.makeDirectory(worktree);
+        const threadId = yield* createThread("subject", {
+          worktreePath: worktree,
+          branch: "feature/rewind",
+        });
+        yield* startRun(threadId, "move-rewind");
+        const scope = (yield* orchestrator.getThreadProjection(threadId)).checkpointScopes[0]!;
+        yield* finishRun(threadId, "move-rewind");
+        const checkpointId = CheckpointId.make("move-rewind-checkpoint");
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          commandId: CommandId.make("move-rewind-seed"),
+          events: [
+            {
+              id: EventId.make("move-rewind-checkpoint-event"),
+              type: "checkpoint.captured",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: checkpointId,
+                threadId,
+                scopeId: scope.id,
+                runId: null,
+                nodeId: scope.nodeId,
+                parentCheckpointId: null,
+                ordinalWithinScope: 0,
+                appRunOrdinal: null,
+                ref: CheckpointRef.make("refs/t3/move-rewind"),
+                status: "ready",
+                files: [],
+                capturedAt: now,
+              },
+            },
+          ],
+        });
+        const rewind = (name: string, restoreFiles: boolean) =>
+          orchestrator.dispatch({
+            type: "checkpoint.rollback",
+            commandId: CommandId.make(name),
+            threadId,
+            checkpointId,
+            scopeId: scope.id,
+            restoreFiles,
+          });
+        assert.deepEqual(yield* rollback.checkRestoreSafety({ threadId, turnCount: 0 }), {
+          canRestoreFiles: true,
+          removedTurnCount: 1,
+        });
+
+        yield* move.move({ threadId, projectId: targetId });
+
+        assert.deepEqual(yield* rollback.checkRestoreSafety({ threadId, turnCount: 0 }), {
+          canRestoreFiles: false,
+          reason: "workspace-moved",
+          removedTurnCount: 1,
+        });
+        const refused = yield* rewind("move-rewind-files", true).pipe(Effect.flip);
+        assert.equal(dispatchErrorCode(refused), "workspace-moved");
+        assert.deepEqual(yield* outbox.listByCommandId(CommandId.make("move-rewind-files")), []);
+        // What the diffs read stays where the checkpoint was taken.
+        const context = yield* orchestrator.getCheckpointContext(threadId);
+        assert.equal(context.checkpointScopes[0]?.cwd, scope.cwd);
+        assert.equal(
+          context.checkpoints.find((c) => c.ref === "refs/t3/move-rewind")?.status,
+          "ready",
+        );
+
+        yield* rewind("move-rewind-conversation", false);
+        assert.deepEqual(
+          (yield* outbox.listByCommandId(CommandId.make("move-rewind-conversation"))).map(
+            (effect) => effect.request.type,
+          ),
+          ["provider-thread.rollback"],
+        );
+      }),
   );
 });
 

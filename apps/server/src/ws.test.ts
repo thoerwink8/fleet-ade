@@ -84,6 +84,7 @@ import * as FleetCoordinator from "./ledger/FleetCoordinator.ts";
 import * as FleetCoordinatorSessions from "./ledger/FleetCoordinatorSessions.ts";
 import * as FleetTaskControl from "./ledger/FleetTaskControl.ts";
 import * as ScratchThreadPromotion from "./project/ScratchThreadPromotion.ts";
+import * as ThreadProjectMove from "./project/ThreadProjectMove.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
@@ -967,6 +968,7 @@ it.live("binds window control replies to the WebSocket that received the request
       layerUnusedConfigRpcServices,
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
       Layer.mock(UsageLimitSources.UsageLimitSources)({}),
@@ -1116,6 +1118,7 @@ it.effect.each([
           namedProjectsRoot: process.cwd(),
         }),
         Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+        Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
         Layer.mock(ServerEnvironment.ServerEnvironment)({
           getDescriptor: Effect.succeed({
             environmentId: EnvironmentId.make("config-test"),
@@ -1326,6 +1329,7 @@ it.effect("access changes made while the snapshot loads reach the client after i
                 namedProjectsRoot: "/unused",
               }),
               Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+              Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
               Layer.mock(ServerEnvironment.ServerEnvironment)({}),
               Layer.mock(EnvironmentAuth.EnvironmentAuth)({
                 listPairingLinks: () => Effect.succeed([]),
@@ -1462,6 +1466,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
         namedProjectsRoot: process.cwd(),
       }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getDescriptor: Effect.succeed({
           environmentId: EnvironmentId.make("config-test"),
@@ -1767,6 +1772,7 @@ const openSnapshotRefresh = (readProviders: () => ReadonlyArray<ServerProvider>)
         namedProjectsRoot: process.cwd(),
       }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getDescriptor: Effect.succeed({
           environmentId: EnvironmentId.make("snapshot-digest"),
@@ -2168,6 +2174,7 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
         namedProjectsRoot: process.cwd(),
       }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
     );
@@ -2243,6 +2250,7 @@ it.effect("a git action that fails partway still refreshes the repository status
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
     );
@@ -2312,6 +2320,7 @@ it.effect("a publish whose push fails still refreshes the new remote", () =>
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
     );
@@ -2761,6 +2770,7 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
       Layer.mock(ProjectService.ProjectService)({
@@ -2868,6 +2878,7 @@ it.effect("orchestration.getRecentlyDeleted returns items with server time and s
       Layer.fresh(layerConfigSources),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
       Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
       Layer.mock(UsageLimitSources.UsageLimitSources)({ current: Effect.succeed([]) }),
@@ -2926,6 +2937,7 @@ it.effect("server.getConfig sets devMode only when devUrl is configured", () =>
             namedProjectsRoot: "/unused",
           }),
           Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+          Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
           Layer.mock(ServerEnvironment.ServerEnvironment)({
             getDescriptor: Effect.succeed({
               environmentId: EnvironmentId.make("config-test"),
@@ -3024,6 +3036,7 @@ it.effect("fleetCoordinator.subscribe streams through the ambient-read fleet ser
                 namedProjectsRoot: "/unused",
               }),
               Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+              Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
               Layer.mock(ServerEnvironment.ServerEnvironment)({}),
               Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
               Layer.mock(FleetCoordinatorSessions.FleetCoordinatorSessions)({
@@ -3053,6 +3066,73 @@ it.effect("fleetCoordinator.subscribe streams through the ambient-read fleet ser
       sessionThreadId: "thread-fleet-plumbing",
     });
     yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
+it.effect("threads.moveProject hands the request to the service and reports its refusal", () =>
+  Effect.gen(function* () {
+    const calls: Array<unknown> = [];
+    const moved = { projectId: ProjectId.make("move-target"), cwd: "/work/target" };
+    const recording = Layer.succeed(ThreadProjectMove.ThreadProjectMove, {
+      move: (input) =>
+        Effect.sync(() => calls.push(input)).pipe(
+          Effect.andThen(
+            input.threadId === ThreadId.make("busy-thread")
+              ? Effect.fail(
+                  new ThreadProjectMove.ThreadProjectMoveError({ reason: "会话仍在工作。" }),
+                )
+              : Effect.succeed(moved),
+          ),
+        ),
+    });
+    const client = yield* RpcTest.makeClient(WsRpcGroup).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("thread-project-move"),
+            subject: "thread-project-move",
+            method: "browser-session-cookie",
+            scopes: [],
+          },
+          { secretReferences: true },
+        ).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerUnusedConfigRpcServices,
+              recording,
+              Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                namedProjectsRoot: "/unused",
+              }),
+              Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+              Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+              Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+              Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+              Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+              Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+              Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+              Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+            ),
+          ),
+          Layer.merge(
+            RpcAuthorization.layer([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+          ),
+        ),
+      ),
+    );
+    const input = {
+      threadId: ThreadId.make("idle-thread"),
+      projectId: ProjectId.make("move-target"),
+      expectedProjectId: ProjectId.make("move-source"),
+      expectedWorktreePath: null,
+    };
+    assert.deepEqual(yield* client[WS_METHODS.threadsMoveProject](input), moved);
+    const refused = yield* client[WS_METHODS.threadsMoveProject]({
+      ...input,
+      threadId: ThreadId.make("busy-thread"),
+    }).pipe(Effect.flip);
+    assert.equal(refused._tag, "OrchestrationDispatchCommandError");
+    assert.equal(refused.message, "会话仍在工作。");
+    assert.deepEqual(calls, [input, { ...input, threadId: ThreadId.make("busy-thread") }]);
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
@@ -3106,6 +3186,7 @@ it.effect("fleetTask.stop and fleetTask.redispatch pass the service result over 
                 namedProjectsRoot: "/unused",
               }),
               Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+              Layer.mock(ThreadProjectMove.ThreadProjectMove)({}),
               Layer.mock(ServerEnvironment.ServerEnvironment)({}),
               Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
               Layer.mock(UsageLimitSources.UsageLimitSources)({}),
