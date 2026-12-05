@@ -379,53 +379,86 @@ function resolvedColor(variable: string): string {
   }
 }
 
-type CdpNode = {
-  nodeId: number;
-  children?: CdpNode[];
-  contentDocument?: CdpNode;
-};
+type Pseudo = string | readonly string[];
 
-async function contrastNodeId(
-  session: ReturnType<typeof cdp>,
-  node: CdpNode,
-  selector: string,
-): Promise<number | null> {
-  if (node.contentDocument) {
-    const { nodeId } = await session.send("DOM.querySelector", {
-      nodeId: node.contentDocument.nodeId,
+function createPseudoForcer() {
+  const nodeIds = new WeakMap<Element, number>();
+  const documentIds = new WeakMap<Document, number>();
+  let domEnabled = false;
+  let frameMarker = 0;
+
+  async function contentDocumentId(iframeNodeId: number): Promise<number> {
+    const described = await cdp().send("DOM.describeNode", { nodeId: iframeNodeId, pierce: true });
+    const content = described.node?.contentDocument;
+    if (content?.nodeId) return content.nodeId;
+    const backendNodeId = content?.backendNodeId;
+    if (!backendNodeId) throw new Error("CDP iframe has no content document");
+    const pushed = await cdp().send("DOM.pushNodesByBackendIdsToFrontend", {
+      backendNodeIds: [backendNodeId],
+    });
+    const nodeId = pushed.nodeIds?.[0];
+    if (!nodeId) throw new Error("CDP iframe document was not resolved");
+    return nodeId;
+  }
+
+  async function documentNodeId(doc: Document): Promise<number> {
+    const cached = documentIds.get(doc);
+    if (cached) return cached;
+    if (!domEnabled) {
+      await cdp().send("DOM.enable");
+      await cdp().send("CSS.enable");
+      domEnabled = true;
+    }
+    const { root } = await cdp().send("DOM.getDocument", { depth: 0 });
+    const frame = doc.defaultView?.frameElement ?? null;
+    if (!frame) {
+      documentIds.set(doc, root.nodeId);
+      return root.nodeId;
+    }
+    const marker = `cdp-${++frameMarker}`;
+    frame.setAttribute("data-cdp-frame", marker);
+    try {
+      const { nodeId: iframeId } = await cdp().send("DOM.querySelector", {
+        nodeId: root.nodeId,
+        selector: `[data-cdp-frame="${marker}"]`,
+      });
+      if (!iframeId) throw new Error("CDP iframe not found");
+      const docId = await contentDocumentId(iframeId);
+      documentIds.set(doc, docId);
+      return docId;
+    } finally {
+      frame.removeAttribute("data-cdp-frame");
+    }
+  }
+
+  async function nodeIdFor(element: Element): Promise<number> {
+    const cached = nodeIds.get(element);
+    if (cached) return cached;
+    const selector = `[data-contrast="${element.getAttribute("data-contrast")}"]`;
+    const { nodeId } = await cdp().send("DOM.querySelector", {
+      nodeId: await documentNodeId(element.ownerDocument),
       selector,
     });
-    if (nodeId) return nodeId;
-    const nested = await contrastNodeId(session, node.contentDocument, selector);
-    if (nested) return nested;
+    if (!nodeId) throw new Error(`No DOM node for ${selector}`);
+    nodeIds.set(element, nodeId);
+    return nodeId;
   }
-  for (const child of node.children ?? []) {
-    const found = await contrastNodeId(session, child, selector);
-    if (found) return found;
-  }
-  return null;
-}
 
-async function forcePseudo(element: Element, pseudo: string | readonly string[] | null) {
-  const session = cdp();
-  await session.send("DOM.enable");
-  await session.send("CSS.enable");
-  const documentNode = await session.send("DOM.getDocument", { depth: -1, pierce: true });
-  const selector = `[data-contrast="${element.getAttribute("data-contrast")}"]`;
-  const nodeId = await contrastNodeId(session, documentNode.root, selector);
-  if (!nodeId) throw new Error(`No DOM node for ${selector}`);
-  await session.send("CSS.forcePseudoState", {
-    nodeId,
-    forcedPseudoClasses: pseudo === null ? [] : typeof pseudo === "string" ? [pseudo] : [...pseudo],
-  });
-  return async () => {
-    await session.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
+  return {
+    async force(element: Element, pseudo: Pseudo | null) {
+      await cdp().send("CSS.forcePseudoState", {
+        nodeId: await nodeIdFor(element),
+        forcedPseudoClasses:
+          pseudo === null ? [] : typeof pseudo === "string" ? [pseudo] : [...pseudo],
+      });
+    },
   };
 }
 
 describe("destructive contrast", () => {
   it("keeps danger label contrast at 4.5:1 and a 3:1 focus ring in every theme", async () => {
     resetConfirmDialogForTests();
+    const pseudo = createPseudoForcer();
     const root = document.documentElement;
     await using _screen = await render(
       <div className="flex flex-col gap-4 p-4">
@@ -484,14 +517,20 @@ describe("destructive contrast", () => {
     const menuItem = byContrast("menu");
     const badge = byContrast("badge");
     const toastMark = byContrast("toast-mark");
+
     const failures: string[] = [];
+    const themeIds = ["system", GROVE_THEME.id, EMBER_THEME.id] as const;
+    const modes = ["light", "dark"] as const;
+    const paintTheme = (themeId: (typeof themeIds)[number], mode: (typeof modes)[number]) => {
+      root.classList.toggle("dark", mode === "dark");
+      root.dataset.theme = mode;
+      applyThemePalette(themeId, mode);
+    };
 
     try {
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const mode of ["light", "dark"] as const) {
-          root.classList.toggle("dark", mode === "dark");
-          root.dataset.theme = mode;
-          applyThemePalette(themeId, mode);
+      for (const themeId of themeIds) {
+        for (const mode of modes) {
+          paintTheme(themeId, mode);
           const where = `${themeId} ${mode}`;
           const pageColor = paintedBackground(document.body);
 
@@ -513,8 +552,10 @@ describe("destructive contrast", () => {
           ] as const;
           for (const [label, element] of samples) {
             let previous = "";
+            // Force after paintTheme. A pseudo forced under the previous theme
+            // stays stale after the palette switches.
             for (const state of [null, "hover", ["hover", "active"], "focus-visible"] as const) {
-              const release = await forcePseudo(element, state);
+              await pseudo.force(element, state);
               const style = getComputedStyle(element);
               const background = paintedBackground(element);
               const foreground = readColor(style.color);
@@ -556,8 +597,8 @@ describe("destructive contrast", () => {
                 if (ringRatio < 3) failures.push(`${where} ${label} ring ${ringRatio.toFixed(2)}`);
               }
               previous = painted;
-              await release();
             }
+            await pseudo.force(element, null);
           }
 
           for (const [label, element, states] of [
@@ -566,7 +607,7 @@ describe("destructive contrast", () => {
             ["toast", toastMark, [null]],
           ] as const) {
             for (const state of states) {
-              const release = state === null ? null : await forcePseudo(element, state);
+              if (state !== null) await pseudo.force(element, state);
               const style = getComputedStyle(element);
               const background = paintedBackground(element);
               const foreground = readColor(style.color);
@@ -576,8 +617,8 @@ describe("destructive contrast", () => {
               if (label !== "badge" && ratio < 4.5) {
                 failures.push(`${where} ${label} ${state ?? "rest"} ${ratio.toFixed(2)}`);
               }
-              if (release) await release();
             }
+            if (states.some((state) => state !== null)) await pseudo.force(element, null);
           }
         }
       }
