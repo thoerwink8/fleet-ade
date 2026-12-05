@@ -595,6 +595,24 @@ describe("ClientSettings quit confirmation", () => {
   });
 });
 
+describe("ClientSettings close window behavior", () => {
+  it("keeps running in the tray when existing settings omit it", () => {
+    expect(decodeClientSettings({}).closeWindowBehavior).toBe("tray");
+    expect(decodeClientSettings({ confirmQuit: "hold" }).closeWindowBehavior).toBe("tray");
+    expect(decodeClientSettingsPatch({})).not.toHaveProperty("closeWindowBehavior");
+  });
+
+  it("round-trips the quit choice", () => {
+    const settings = decodeClientSettings({ closeWindowBehavior: "quit" });
+
+    expect(settings.closeWindowBehavior).toBe("quit");
+    expect(encodeClientSettings(settings).closeWindowBehavior).toBe("quit");
+    expect(decodeClientSettingsPatch({ closeWindowBehavior: "quit" }).closeWindowBehavior).toBe(
+      "quit",
+    );
+  });
+});
+
 describe("provider enabled defaults", () => {
   it("resolves instance enabled state with explicit false winning", () => {
     const grok = ProviderDriverKind.make("grok");

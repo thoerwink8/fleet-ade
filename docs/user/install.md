@@ -79,6 +79,21 @@ or use a package manager:
 | Windows (Scoop) | `scoop install extras/t3code`   |
 | macOS           | `brew install --cask t3-code`   |
 
+### Closing the window
+
+On Windows and Linux, closing the window keeps Fleet ADE running in the system
+tray. The server on that computer keeps listening and running turns carry on, so
+phones and other computers stay connected. Click the tray icon, or choose
+**Open** in its menu, to bring the window back. **Quit** in the tray menu, the
+application menu, or the quit shortcut ends the app; if turns are running, it
+lists the sessions it would interrupt and asks first.
+
+To make closing the window quit instead, set **Settings → General → Close
+window** to **Quit app**. Linux uses the tray only when the desktop has a
+status-icon area (a StatusNotifier host, for example KDE Plasma, or GNOME with
+the AppIndicator extension); without one, closing the window quits. macOS keeps
+its usual behavior: closing the window leaves the app running in the Dock.
+
 ### Nix (nixpkgs)
 
 Fleet ADE is maintained in [nixpkgs](https://github.com/NixOS/nixpkgs/tree/nixos-unstable/pkgs/by-name/t3/t3code).

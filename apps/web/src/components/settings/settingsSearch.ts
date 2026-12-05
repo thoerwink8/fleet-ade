@@ -696,6 +696,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     desktopOnly: true,
   },
   {
+    id: "close-window-behavior",
+    title: "关闭窗口时",
+    to: "/settings/general",
+    searchTerms: ["tray close window exit quit background minimize system"],
+    desktopOnly: true,
+  },
+  {
     id: "text-generation-model",
     title: "文本生成模型",
     to: "/settings/threads",
