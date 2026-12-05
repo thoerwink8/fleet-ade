@@ -80,7 +80,6 @@ import {
   type SidebarThreadHoverDot,
   type SidebarThreadStatus,
   resolveThreadLastVisitedAt,
-  isThreadAttentionRowDisabled,
   type ThreadAttention,
   resolveWorkingStartedAt,
   useRetainedValue,
@@ -701,8 +700,6 @@ type SidebarThreadRowProps = {
   onAcknowledgeWoke: (threadRef: ScopedThreadRef, visitedAt: string) => void;
   /** Set on rows inside the "等你处理" section. */
   attention?: (ThreadAttention & { readonly demoted?: boolean | undefined }) | undefined;
-  /** Attention rows on a disconnected environment cannot be acted on until reconnected. */
-  attentionOffline?: boolean | undefined;
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
 };
 
@@ -1082,12 +1079,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   const prStatus = prStatusIndicator(pr, linkedPullRequestStatus?.sourceControlProvider);
   const displayTitle = formatSidebarRowDisplayTitle(thread.title, props.titleSuffix ?? null);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const attentionDisabled = isThreadAttentionRowDisabled({
-    attention: props.attention,
-    attentionOffline: props.attentionOffline,
-  });
   const handleClick = (event: ReactMouseEvent) => {
-    if (attentionDisabled) return;
     onThreadClick(event, threadRef);
   };
   const handleAcknowledgeWokeClick = (event: ReactMouseEvent) => {
@@ -1113,7 +1105,6 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     }
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
-    if (attentionDisabled) return;
     onThreadActivate(threadRef);
   };
   const handleDoubleClick = (event: ReactMouseEvent) => {
@@ -1323,12 +1314,10 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       ariaLabel={accessibility.label}
       ariaCurrent={accessibility.current}
       selected={selected}
-      disabled={attentionDisabled}
       busy={isRegeneratingTitle}
       rowClassName={cn(
         isFileDragOver && "ade-trow--file",
         sortable?.isDragging && "ade-trow--drag",
-        attentionDisabled && "cursor-default",
       )}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}

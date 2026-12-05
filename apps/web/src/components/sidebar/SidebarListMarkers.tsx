@@ -8,6 +8,8 @@ import {
   sidebarMarkerId,
   type SidebarListMarker,
 } from "../Sidebar.logic";
+import type { EnvironmentMachineKind } from "@t3tools/contracts";
+import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "./SidebarThreadRow";
 
 function SortableSidebarMarker(props: {
@@ -111,7 +113,12 @@ export function SidebarDragBoundary(props: {
 }
 
 export function SidebarSectionHeader(props: {
-  marker: "attention-header" | "working-header" | "snoozed-header" | "settled-header";
+  marker:
+    | "attention-header"
+    | "working-header"
+    | "snoozed-header"
+    | "settled-header"
+    | "disconnected-header";
   label: string;
   /** A muted trailing count. */
   count: number;
@@ -127,7 +134,9 @@ export function SidebarSectionHeader(props: {
         ? "snoozed"
         : props.marker === "attention-header"
           ? "attention"
-          : "settled";
+          : props.marker === "disconnected-header"
+            ? "disconnected"
+            : "settled";
   const dragState = props.isDropTarget ? "drop-target" : props.dragging ? "dragging" : undefined;
   const count = <span className="fa-count fa-count--quiet">{props.count}</span>;
   return (
@@ -162,6 +171,31 @@ export function SidebarSectionHeader(props: {
           {count}
         </div>
       )}
+    </SortableSidebarMarker>
+  );
+}
+
+/** Names the computer the rows below it belong to, inside the disconnected column. */
+export function SidebarDisconnectedEnvironmentHeader(props: {
+  marker: `disconnected-env:${string}`;
+  label: string;
+  machine: EnvironmentMachineKind;
+  count: number;
+}) {
+  return (
+    <SortableSidebarMarker
+      marker={props.marker}
+      data-testid="sidebar-disconnected-env-header"
+      className="relative"
+    >
+      <div
+        data-sidebar-environment={props.marker}
+        className="flex h-7 items-center gap-1.5 px-2.5 text-xs text-sidebar-muted-foreground"
+      >
+        <EnvironmentMachineIcon kind={props.machine} className="size-3 shrink-0" />
+        <span className="min-w-0 truncate">{props.label}</span>
+        <span className="fa-count fa-count--quiet">{props.count}</span>
+      </div>
     </SortableSidebarMarker>
   );
 }

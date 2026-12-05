@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import type { Thread } from "../types";
 import { makeThreadFixture } from "../test-fixtures";
 import {
@@ -18,6 +18,7 @@ import {
   buildRootGroups,
   commandPaletteDisabledReason,
   commandPaletteItemLineCount,
+  resolveNextAttentionThread,
 } from "./CommandPalette.logic";
 
 describe("linked pull request thread navigation", () => {
@@ -1066,5 +1067,42 @@ describe("unavailable commands", () => {
     expect(
       commandPaletteDisabledReason({ disabled: false, disabledReason: "这个会话还没有 PR。" }),
     ).toBeNull();
+  });
+});
+
+describe("resolveNextAttentionThread", () => {
+  const local = EnvironmentId.make("local");
+  const mac = EnvironmentId.make("mac");
+  const failed = (environmentId: EnvironmentId, id: string, completedAt: string) =>
+    makeThreadFixture({
+      environmentId,
+      id: ThreadId.make(id),
+      runtime: null,
+      latestRun: {
+        runId: RunId.make(`run-${id}`),
+        status: "failed",
+        requestedAt: null,
+        startedAt: null,
+        completedAt,
+        assistantMessageId: null,
+      },
+    });
+  const threads = [
+    failed(mac, "mac-newer", "2026-03-09T12:00:00.000Z"),
+    failed(local, "local-older", "2026-03-09T10:00:00.000Z"),
+  ];
+  const pick = (disconnected: ReadonlyArray<EnvironmentId>) =>
+    resolveNextAttentionThread({
+      threads,
+      disconnectedEnvironmentIds: new Set(disconnected),
+      activeThreadKey: null,
+      lastVisitedAtById: {},
+    })?.id ?? null;
+
+  it("skips threads the sidebar lists under 未连接, and takes them again once reconnected", () => {
+    expect(pick([])).toBe("mac-newer");
+    expect(pick([mac])).toBe("local-older");
+    expect(pick([mac, local])).toBeNull();
+    expect(pick([])).toBe("mac-newer");
   });
 });

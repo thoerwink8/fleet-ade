@@ -1,6 +1,7 @@
 import { closestCenter, type CollisionDetection, type Modifier } from "@dnd-kit/core";
 import { verticalListSortingStrategy, type SortingStrategy } from "@dnd-kit/sortable";
 import {
+  disconnectedMarkerEnvironmentId,
   resolveSidebarDropTarget,
   sidebarListItemId,
   sidebarMarkerId,
@@ -17,7 +18,8 @@ const isShelfHeader = (item: SidebarListItem | undefined) =>
   item?.kind === "marker" &&
   (item.marker === "working-header" ||
     item.marker === "snoozed-header" ||
-    item.marker === "settled-header");
+    item.marker === "settled-header" ||
+    item.marker === "disconnected-header");
 
 export function restrictBelowSidebarLabel(
   { transform, containerNodeRect, draggingNodeRect }: Parameters<Modifier>[0],
@@ -122,6 +124,7 @@ export function createSidebarSortingStrategy(input: {
       working: [],
       snoozed: [],
       settled: [],
+      disconnected: [],
     };
     let cardHeight = input.cardHeight;
     let slimHeight = input.slimHeight;
@@ -210,6 +213,15 @@ export function createSidebarSortingStrategy(input: {
     }
     marker("settled-header");
     section("settled");
+    // The disconnected column takes no drops and does not move while another row is dragged.
+    projected.push(
+      ...items.filter((item) =>
+        item.kind === "thread"
+          ? item.section === "disconnected"
+          : item.marker === "disconnected-header" ||
+            disconnectedMarkerEnvironmentId(item.marker) !== null,
+      ),
+    );
     const heights = projected.map((item) => {
       const index = indices.get(sidebarListItemId(item));
       const rect = index === undefined ? undefined : rects[index];
