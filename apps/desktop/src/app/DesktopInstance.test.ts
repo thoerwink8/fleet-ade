@@ -18,11 +18,16 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopInstance from "./DesktopInstance.ts";
 import * as DesktopUserData from "./DesktopUserData.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
+import * as DesktopWindow from "../window/DesktopWindow.ts";
 
 const appDataDirectory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-instance-"));
 afterAll(() => {
   NodeFS.rmSync(appDataDirectory, { recursive: true, force: true });
 });
+
+const noDesktopWindow = {
+  activate: Effect.void,
+} as unknown as DesktopWindow.DesktopWindow["Service"];
 
 const ignoreWebLinks = DesktopWebLinks.DesktopWebLinks.of({
   receive: () => Effect.void,
@@ -78,8 +83,9 @@ const layerDesktopInstance = (
   );
 };
 
+// Built with the same posix join as the injected `NodePathLayer.layerPosix`; native join gives `\` on Windows.
 const userDataPath = (isDevelopment: boolean) =>
-  NodePath.join(appDataDirectory, isDevelopment ? "t3code-dev" : "t3code-v2");
+  NodePath.posix.join(appDataDirectory, isDevelopment ? "t3code-dev" : "t3code-v2");
 
 describe("DesktopInstance", () => {
   it.each([
@@ -127,9 +133,35 @@ describe("DesktopInstance", () => {
         Effect.provideService(HostProcess.Arguments, ["t3"]),
         Effect.provideService(ElectronWindow.ElectronWindow, electronWindow),
         Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
+        Effect.provideService(DesktopWindow.DesktopWindow, noDesktopWindow),
       );
     },
   );
+
+  it.effect("builds the window when a second instance launches and none is open", () => {
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const activated = Promise.withResolvers<void>();
+    const revealed: unknown[] = [];
+    return Effect.gen(function* () {
+      const launch = yield* DesktopInstance.DesktopInstance;
+      yield* launch.configure;
+      listeners.get("second-instance")!({}, ["t3"]);
+      yield* Effect.promise(() => activated.promise);
+      assert.deepEqual(revealed, []);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layerDesktopInstance(true, [], "darwin", true, listeners)),
+      Effect.provideService(HostProcess.Arguments, ["t3"]),
+      Effect.provideService(ElectronWindow.ElectronWindow, {
+        currentMainOrFirst: Effect.succeedNone,
+        reveal: (value: unknown) => Effect.sync(() => void revealed.push(value)),
+      } as unknown as ElectronWindow.ElectronWindow["Service"]),
+      Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
+      Effect.provideService(DesktopWindow.DesktopWindow, {
+        activate: Effect.sync(() => activated.resolve()),
+      } as unknown as DesktopWindow.DesktopWindow["Service"]),
+    );
+  });
 
   it.effect("delivers each queued startup link once, before later links", () => {
     const listeners = new Map<string, (...args: unknown[]) => void>();
@@ -160,6 +192,7 @@ describe("DesktopInstance", () => {
         ElectronWindow.ElectronWindow,
         {} as ElectronWindow.ElectronWindow["Service"],
       ),
+      Effect.provideService(DesktopWindow.DesktopWindow, noDesktopWindow),
       Effect.provideService(
         DesktopWebLinks.DesktopWebLinks,
         DesktopWebLinks.DesktopWebLinks.of({
@@ -228,6 +261,7 @@ it.effect.each(["startup", "open-url", "early-second-instance"] as const)(
         ElectronWindow.ElectronWindow,
         {} as ElectronWindow.ElectronWindow["Service"],
       ),
+      Effect.provideService(DesktopWindow.DesktopWindow, noDesktopWindow),
       Effect.provideService(
         DesktopWebLinks.DesktopWebLinks,
         DesktopWebLinks.DesktopWebLinks.of({
@@ -277,6 +311,7 @@ it.effect("hands app links to the renderer and leaves other links alone", () =>
         ElectronWindow.ElectronWindow,
         {} as ElectronWindow.ElectronWindow["Service"],
       ),
+      Effect.provideService(DesktopWindow.DesktopWindow, noDesktopWindow),
       Effect.provideService(
         DesktopWebLinks.DesktopWebLinks,
         DesktopWebLinks.DesktopWebLinks.of({

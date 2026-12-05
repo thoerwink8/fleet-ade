@@ -29,9 +29,14 @@ const make = Effect.gen(function* () {
   };
 
   const flush = Effect.gen(function* () {
-    if (listening === null || pending.length === 0) return;
+    if (pending.length === 0) return;
     const window = yield* electronWindow.currentMainOrFirst;
-    if (Option.isNone(window) || window.value.webContents !== listening) return;
+    if (Option.isNone(window)) {
+      // No window (hidden start, or closed to the tray): build one; its renderer then asks for the links.
+      yield* desktopWindow.activate.pipe(Effect.ignore);
+      return;
+    }
+    if (listening === null || window.value.webContents !== listening) return;
     if (listening.isDestroyed()) {
       stopListening();
       return;

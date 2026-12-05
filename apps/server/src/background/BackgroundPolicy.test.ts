@@ -9,7 +9,9 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as BackgroundPolicy from "./BackgroundPolicy.ts";
@@ -248,4 +250,75 @@ describe("BackgroundPolicy", () => {
       ),
     ),
   );
+
+  describe("othersInUse", () => {
+    const session = AuthSessionId.make("session-1");
+    const report = (
+      policy: BackgroundPolicy.BackgroundPolicy["Service"],
+      rpcClient: number,
+      overrides: Partial<ClientActivityReportInput>,
+    ) => policy.reportClientActivity(session, RpcClientId.make(rpcClient), makeReport(overrides));
+
+    it.effect("has no one in use before any report, as after a server restart", () =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        assert.equal(yield* policy.othersInUse("phone"), false);
+      }).pipe(Effect.provide(layerFor(nominalHostPower))),
+    );
+
+    it.effect("counts another client in use, never the asker itself", () =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        yield* report(policy, 1, { clientId: "desktop" });
+        assert.equal(yield* policy.othersInUse("phone"), true);
+        assert.equal(yield* policy.othersInUse("desktop"), false);
+        yield* report(policy, 2, { clientId: "phone" });
+        assert.equal(yield* policy.othersInUse("desktop"), true);
+      }).pipe(Effect.provide(layerFor(nominalHostPower))),
+    );
+
+    it.effect("ignores a hidden page and a page nobody has touched", () =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        yield* report(policy, 1, { clientId: "hidden", visible: false, focused: false });
+        yield* report(policy, 2, { clientId: "idle", recentlyInteracted: false });
+        assert.equal(yield* policy.othersInUse("phone"), false);
+      }).pipe(Effect.provide(layerFor(nominalHostPower))),
+    );
+
+    it.effect("keeps a client in use for the hold, across a dropped connection, then lets go", () =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        yield* report(policy, 1, { clientId: "desktop" });
+        yield* policy.removeRpcClient(session, RpcClientId.make(1));
+        yield* TestClock.adjust(BackgroundPolicy.CLIENT_IN_USE_HOLD_MS);
+        assert.equal(yield* policy.othersInUse("phone"), true);
+        yield* TestClock.adjust(1);
+        assert.equal(yield* policy.othersInUse("phone"), false);
+      }).pipe(Effect.provide(layerFor(nominalHostPower))),
+    );
+
+    it.effect("restarts the hold on every in-use report", () =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        yield* report(policy, 1, { clientId: "desktop" });
+        yield* TestClock.adjust(BackgroundPolicy.CLIENT_IN_USE_HOLD_MS - 25_000);
+        yield* report(policy, 1, { clientId: "desktop" });
+        yield* TestClock.adjust(BackgroundPolicy.CLIENT_IN_USE_HOLD_MS - 25_000);
+        assert.equal(yield* policy.othersInUse("phone"), true);
+      }).pipe(Effect.provide(layerFor(nominalHostPower))),
+    );
+
+    it.effect("streams the answer when it changes, not on every poll", () =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        yield* report(policy, 1, { clientId: "desktop" });
+        const seen = yield* policy
+          .watchOthersInUse("phone")
+          .pipe(Stream.take(2), Stream.runCollect, Effect.forkChild);
+        yield* TestClock.adjust(BackgroundPolicy.CLIENT_IN_USE_HOLD_MS + 10_000);
+        assert.deepStrictEqual(yield* Fiber.join(seen), [true, false]);
+      }).pipe(Effect.provide(layerFor(nominalHostPower))),
+    );
+  });
 });

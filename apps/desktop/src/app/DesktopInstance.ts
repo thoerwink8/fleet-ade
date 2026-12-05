@@ -13,6 +13,7 @@ import { promptLinkAppPath } from "@t3tools/shared/promptLinks";
 import { readPairingAppLink } from "@t3tools/shared/remote";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopUserData from "./DesktopUserData.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
@@ -84,7 +85,7 @@ export class DesktopInstance extends Context.Service<
     readonly configure: Effect.Effect<
       void,
       never,
-      ElectronWindow.ElectronWindow | DesktopWebLinks.DesktopWebLinks
+      ElectronWindow.ElectronWindow | DesktopWebLinks.DesktopWebLinks | DesktopWindow.DesktopWindow
     >;
   }
 >()("@t3tools/desktop/app/DesktopInstance") {}
@@ -140,6 +141,7 @@ export const make = Effect.gen(function* () {
     configure: Effect.gen(function* () {
       const electronWindow = yield* ElectronWindow.ElectronWindow;
       const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
+      const desktopWindow = yield* DesktopWindow.DesktopWindow;
       const context = yield* Effect.context<ElectronWindow.ElectronWindow>();
       const runPromise = Effect.runPromiseWith(context);
       const openAppLink = (value: string | undefined) => {
@@ -156,7 +158,9 @@ export const make = Effect.gen(function* () {
         void runPromise(
           Effect.gen(function* () {
             const mainWindow = yield* electronWindow.currentMainOrFirst;
+            // A tray or hidden start leaves no window to reveal; opening the app again builds one.
             if (Option.isSome(mainWindow)) yield* electronWindow.reveal(mainWindow.value);
+            else yield* desktopWindow.activate.pipe(Effect.ignore);
           }),
         );
       };

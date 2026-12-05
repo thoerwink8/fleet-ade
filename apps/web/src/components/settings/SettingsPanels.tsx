@@ -28,6 +28,7 @@ import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
+import { OpenAtLoginSettingsRow } from "./OpenAtLoginSettingsRow";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { isElectron } from "../../env";
@@ -652,6 +653,7 @@ export function GeneralSettingsPanel() {
             }
           />
         ) : null}
+        {isElectron ? <OpenAtLoginSettingsRow /> : null}
       </SettingsSection>
 
       <SettingsSection id="display" title={"显示"}>

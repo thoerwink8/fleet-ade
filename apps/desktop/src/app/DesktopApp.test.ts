@@ -42,6 +42,7 @@ import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
+import * as DesktopOpenAtLogin from "./DesktopOpenAtLogin.ts";
 import * as DesktopTray from "../window/DesktopTray.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
@@ -63,14 +64,19 @@ import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 
-it.effect.each([false, true])(
-  "stops backends together before flushing history and cancels Linux registration, stop defect=%s",
-  (stopDefect) =>
+it.effect.each([
+  { stopDefect: false, startHidden: false },
+  { stopDefect: true, startHidden: false },
+  { stopDefect: false, startHidden: true },
+])(
+  "stops backends together before flushing history and cancels Linux registration, stop defect=$stopDefect, start hidden=$startHidden",
+  ({ stopDefect, startHidden }) =>
     Effect.gen(function* () {
       const registrationStarted = yield* Deferred.make<void>();
       const releaseRegistration = yield* Deferred.make<void>();
       const registrationStopped = yield* Deferred.make<void>();
       const windowStarted = yield* Deferred.make<void>();
+      const bootstrapped = yield* Deferred.make<void>();
       const firstStopStarted = yield* Deferred.make<void>();
       const secondStopStarted = yield* Deferred.make<void>();
       const releaseStops = yield* Deferred.make<void>();
@@ -135,6 +141,11 @@ it.effect.each([false, true])(
             configure: Effect.void,
           }),
           Effect.provideService(DesktopTray.DesktopTray, { install: Effect.void }),
+          Effect.provideService(DesktopOpenAtLogin.DesktopOpenAtLogin, {
+            state: Effect.succeed({ enabled: false, unavailable: null }),
+            setEnabled: () => Effect.succeed({ enabled: false, unavailable: null }),
+            applyLaunchMode: Effect.void,
+          }),
           Effect.provideService(DesktopLinuxUrlHandler.DesktopLinuxUrlHandler, {
             register: Deferred.succeed(registrationStarted, undefined).pipe(
               Effect.andThen(Deferred.await(releaseRegistration)),
@@ -151,6 +162,7 @@ it.effect.each([false, true])(
           } as unknown as DesktopLegacyLocalStorage.DesktopLegacyLocalStorage["Service"]),
           Effect.provideService(DesktopState.DesktopState, {
             quitting,
+            startHidden: yield* Ref.make(startHidden),
           } as DesktopState.DesktopState["Service"]),
           Effect.provideService(DesktopWindow.DesktopWindow, {
             ensureMain: record("window").pipe(
@@ -183,7 +195,7 @@ it.effect.each([false, true])(
             backendConfig: Effect.succeed({ httpBaseUrl: new URL("http://127.0.0.1:3773") }),
           } as unknown as DesktopServerExposure.DesktopServerExposure["Service"]),
           Effect.provideService(DesktopWslBackend.DesktopWslBackend, {
-            reconcile: Effect.void,
+            reconcile: Deferred.succeed(bootstrapped, undefined).pipe(Effect.asVoid),
           } as DesktopWslBackend.DesktopWslBackend["Service"]),
           Effect.provideService(DesktopAppActivation.DesktopAppActivation, {
             start: Effect.void,
@@ -227,8 +239,14 @@ it.effect.each([false, true])(
         Effect.forkScoped,
       );
       yield* Deferred.await(registrationStarted);
-      yield* Deferred.await(windowStarted);
-      assert.deepEqual(events, ["identity", "ready", "identity", "backend", "window"]);
+      // A launch by the login item starts the backend but opens no window.
+      yield* Deferred.await(startHidden ? bootstrapped : windowStarted);
+      assert.deepEqual(
+        events,
+        startHidden
+          ? ["identity", "ready", "identity", "backend"]
+          : ["identity", "ready", "identity", "backend", "window"],
+      );
       assert.isFalse(yield* Deferred.isDone(registrationStopped));
       const shutdown = yield* DesktopShutdown.DesktopShutdown;
       yield* shutdown.request;

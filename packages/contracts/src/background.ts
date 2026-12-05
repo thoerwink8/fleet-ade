@@ -104,3 +104,10 @@ export const BackgroundPolicySnapshot = Schema.Struct({
   updatedAt: Schema.DateTimeUtc,
 });
 export type BackgroundPolicySnapshot = typeof BackgroundPolicySnapshot.Type;
+
+export const ClientPresenceInput = Schema.Struct({ clientId: ClientActivityClientId });
+export type ClientPresenceInput = typeof ClientPresenceInput.Type;
+
+/** Whether any client other than the subscriber has been in use lately, as the server judges it. */
+export const ClientPresence = Schema.Struct({ othersInUse: Schema.Boolean });
+export type ClientPresence = typeof ClientPresence.Type;

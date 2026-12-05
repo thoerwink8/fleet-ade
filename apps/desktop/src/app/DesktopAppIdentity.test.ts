@@ -61,6 +61,8 @@ const layerElectronApp = (calls: ElectronAppCalls) =>
     getAppMetrics: Effect.succeed([]),
     setAsDefaultProtocolClient: () => Effect.succeed(true),
     setDesktopName: () => Effect.void,
+    getLoginItemSettings: () => Effect.die("unexpected login item read"),
+    setLoginItemSettings: () => Effect.die("unexpected login item change"),
     setDockIcon: (iconPath) =>
       Effect.sync(() => {
         calls.setDockIcon.push(iconPath);

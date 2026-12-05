@@ -55,6 +55,8 @@ function layerElectronApp(
     getAppMetrics: Effect.succeed([]),
     setAsDefaultProtocolClient: () => Effect.succeed(true),
     setDesktopName: () => Effect.void,
+    getLoginItemSettings: () => Effect.die("unexpected login item read"),
+    setLoginItemSettings: () => Effect.die("unexpected login item change"),
     setDockIcon: () => Effect.void,
     appendCommandLineSwitch: () => Effect.void,
     removeCommandLineSwitch: () => Effect.void,
