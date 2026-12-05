@@ -1491,9 +1491,41 @@ describe("DesktopWindow", () => {
         const desktopWindow = yield* DesktopWindow.DesktopWindow;
         yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
         yield* Ref.set(mainWindow, Option.none());
+        fakeWindow.send.mockClear();
         yield* desktopWindow.summonMain;
 
         assert.equal(yield* Ref.get(createCount), 2);
+        assert.deepEqual(fakeWindow.send.mock.calls, [[MENU_ACTION_CHANNEL, "composer.focus"]]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("creates the window when it was closed during startup and never shown", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const layer = layerTest({ window: fakeWindow.window, createCount, mainWindow });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.ensureMain;
+        fakeWindow.windowListeners.get("ready-to-show")?.();
+        fakeWindow.isDestroyed.mockReturnValue(true);
+        fakeWindow.windowListeners.get("closed")?.();
+        assert.isTrue(Option.isNone(yield* Ref.get(mainWindow)));
+        fakeWindow.isDestroyed.mockReturnValue(false);
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        assert.equal(
+          yield* Ref.get(createCount),
+          1,
+          "a startup window the user closed stays closed",
+        );
+        fakeWindow.send.mockClear();
+        yield* desktopWindow.summonMain;
+
+        assert.equal(yield* Ref.get(createCount), 2);
+        assert.deepEqual(fakeWindow.send.mock.calls, [[MENU_ACTION_CHANNEL, "composer.focus"]]);
       }).pipe(Effect.provide(layer));
     }),
   );
