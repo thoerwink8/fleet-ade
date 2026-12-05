@@ -10,7 +10,7 @@ import { makeComponentLogger } from "../app/DesktopObservability.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronGlobalShortcut from "../electron/ElectronGlobalShortcut.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
-import { toGlobalAccelerator } from "./summonAccelerator.ts";
+import { toGlobalAccelerator } from "../electron/summonAccelerator.ts";
 
 const { logInfo, logWarning } = makeComponentLogger("desktop-summon-shortcut");
 
