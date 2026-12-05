@@ -30,6 +30,19 @@
   background-image: none;
 }
 
+/* v0.4 paints a pressed .fa-btn with --fa-selected; main (v0.3.3) shows the sidebar toggle's
+   pressed "open" state as --fa-hv on a transparent background, in the workspace bar and the
+   narrow-screen sidebar head. Kept before the media-navigation rules so their backdrop hover
+   still wins. Drop once the library exempts icon toggles (thoerwink8/fleet-design#11). */
+.fa-btn[data-sidebar="trigger"][aria-pressed="true"]:not(
+    [disabled],
+    [data-disabled],
+    [aria-disabled="true"]
+  ) {
+  background-color: transparent;
+  background-image: var(--fa-hv);
+}
+
 .fa-btn.ade-btn--media-navigation {
   color: rgb(255 255 255 / 90%);
 }
@@ -99,14 +112,4 @@ html[data-theme="dark"]
   .fa-touch-row > .fa-icon-btn.fa-touch {
     --fa-touch-border: 0px;
   }
-}
-
-/* The sidebar toggle's pressed state means "sidebar open", not a selected option. v0.4
-   styles/button.css paints every pressed .fa-btn with --fa-selected; v0.3.3 (what main ships)
-   gives the pressed fill as background-image: --fa-hv on a transparent background. This keeps
-   main's pressed look for this one control. Drop once the library exempts icon toggles. */
-[data-sidebar-control]
-  .fa-btn[aria-pressed="true"]:not([disabled], [data-disabled], [aria-disabled="true"]) {
-  background-color: transparent;
-  background-image: var(--fa-hv);
 }
