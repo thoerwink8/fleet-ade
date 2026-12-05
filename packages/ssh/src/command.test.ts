@@ -5,6 +5,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
@@ -15,6 +16,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { isSshAuthFailure } from "./auth.ts";
 import { parseSshResolveOutput, remoteStateKey, runSshCommand } from "./command.ts";
 import { SshCommandError } from "./errors.ts";
+import { sshFailureProbeTimeout } from "./failureGuidance.ts";
 
 const encoder = new TextEncoder();
 const isSshCommandError = Schema.is(SshCommandError);
@@ -520,7 +522,7 @@ describe("ssh command", () => {
       stderr: readOnlyStderr,
       exitCode: 1,
       sentence:
-        "SSH connected, but a remote command failed because the remote file system is read-only, so make the remote home directory writable and try again.",
+        "SSH connected, but a remote command failed because /tmp/ssh-repro-614/ro/newfile on the remote host is read-only, so make that path writable and try again.",
     },
   ])("explains $name without another connection", ({ stderr, exitCode, sentence }) =>
     Effect.gen(function* () {
@@ -551,6 +553,43 @@ describe("ssh command", () => {
       });
       assert.isFalse(isSshAuthFailure(error));
     }),
+  );
+
+  it.effect("does not name a home directory when the read-only path is absent", () =>
+    Effect.gen(function* () {
+      const stderr = "Read-only file system\n";
+      const { error, calls } = yield* runScriptedFailure({ stderr, exitCode: 1 });
+      assertReportedFailure({
+        error,
+        calls,
+        stderr,
+        exitCode: 1,
+        probes: 0,
+        message:
+          "SSH connected, but a remote command failed because a remote file system is read-only, so make the path reported below writable and try again.\n\n" +
+          stderr.trim(),
+      });
+      assert.notInclude(error.message, "home directory");
+    }),
+  );
+
+  it.effect(
+    "does not treat a file permission denial on ssh's own status as authentication failure",
+    () =>
+      Effect.gen(function* () {
+        const stderr = filePermissionStderr;
+        const { error, calls } = yield* runScriptedFailure({ stderr, exitCode: 255 });
+        assertReportedFailure({
+          error,
+          calls,
+          stderr,
+          exitCode: 255,
+          probes: 0,
+          message: stderr.trim(),
+        });
+        assert.isFalse(isSshAuthFailure(error));
+        assert.notInclude(error.message, "authentication was rejected");
+      }),
   );
 
   it.effect.each([
@@ -760,4 +799,122 @@ describe("ssh command", () => {
       );
     }),
   );
+
+  const changedHostProbe = [
+    "user ubuntu",
+    "hostname 127.0.0.1",
+    "port 2229",
+    "globalknownhostsfile /dev/null",
+    "userknownhostsfile /tmp/ssh-repro-614/known_hosts",
+    "",
+  ].join("\n");
+
+  const hangProcess = () =>
+    ChildProcessSpawner.makeHandle({
+      pid: ChildProcessSpawner.ProcessId(123),
+      stdout: Stream.never,
+      stderr: Stream.never,
+      all: Stream.never,
+      exitCode: Effect.never,
+      isRunning: Effect.succeed(true),
+      kill: () => Effect.void,
+      stdin: Sink.drain,
+      getInputFd: () => Sink.drain,
+      getOutputFd: () => Stream.empty,
+      unref: Effect.succeed(Effect.void),
+    });
+
+  it.effect("returns changed-host guidance when the local lookup hangs", () => {
+    const spawner = ChildProcessSpawner.make((command) => {
+      if (!ChildProcess.isStandardCommand(command))
+        return Effect.die("expected a standard command");
+      return Effect.succeed(
+        command.args.map(String).includes("-G")
+          ? hangProcess()
+          : makeFailedProcess({ stdout: "", stderr: changedHostStderr, exitCode: 255 }),
+      );
+    });
+    return Effect.gen(function* () {
+      const fiber = yield* runSshCommand({
+        alias: "devbox",
+        hostname: "devbox",
+        username: null,
+        port: null,
+      }).pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust(sshFailureProbeTimeout);
+      const error = yield* Fiber.join(fiber);
+      assert.instanceOf(error, SshCommandError);
+      assert.equal(error.exitCode, 255);
+      assert.equal(error.stderr, changedHostStderr);
+      assert.include(error.message, "The host key for devbox has changed");
+      assert.include(
+        error.message,
+        "the previous fingerprint was not looked up because the local lookup timed out",
+      );
+      assert.include(error.message, changedHostStderr.trim());
+      assert.notInclude(error.message, "could not be read from local ssh config");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        ),
+      ),
+    );
+  });
+
+  it.effect("keeps changed-host guidance when ssh-keygen cannot be started", () => {
+    const spawner = ChildProcessSpawner.make((command) => {
+      if (!ChildProcess.isStandardCommand(command))
+        return Effect.die("expected a standard command");
+      if (command.command === "ssh-keygen") {
+        return Effect.fail(
+          PlatformError.systemError({
+            _tag: "NotFound",
+            module: "ChildProcessSpawner",
+            method: "spawn",
+            description: "spawn ssh-keygen ENOENT",
+          }),
+        );
+      }
+      const args = command.args.map(String);
+      return Effect.succeed(
+        args.includes("-G")
+          ? makeFailedProcess({ stdout: changedHostProbe, stderr: "", exitCode: 0 })
+          : makeFailedProcess({ stdout: "", stderr: changedHostStderr, exitCode: 255 }),
+      );
+    });
+    return runSshCommand({
+      alias: "devbox",
+      hostname: "devbox",
+      username: null,
+      port: null,
+    }).pipe(
+      Effect.flip,
+      Effect.map((error) => {
+        assert.instanceOf(error, SshCommandError);
+        assert.equal(error.exitCode, 255);
+        assert.equal(error.stderr, changedHostStderr);
+        assert.include(error.message, "The host key for devbox has changed");
+        assert.include(
+          error.message,
+          "the new fingerprint is SHA256:U//wREyyNOdVYu7umSNdtHua5g6JktsCetn+e3ZhKko",
+        );
+        assert.include(
+          error.message,
+          "the previous fingerprint was not looked up because ssh-keygen is not available",
+        );
+        assert.include(error.message, changedHostStderr.trim());
+        assert.notInclude(error.message, "could not be read from local ssh config");
+      }),
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        ),
+      ),
+    );
+  });
 });

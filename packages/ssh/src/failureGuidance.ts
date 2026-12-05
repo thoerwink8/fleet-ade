@@ -1,4 +1,6 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -9,6 +11,8 @@ const SAFE_SHELL_ARG = /^[\w@%+=:,./-]+$/u;
 
 // OpenSSH's own failures are exit 255. Any other status belongs to the remote command.
 const SSH_FAILURE_EXIT_CODE = 255;
+// The failed ssh already waited up to its own budget. A hung local lookup must not keep that wait going.
+export const sshFailureProbeTimeout = Duration.seconds(3);
 
 const CONFIG_PARSE_PATTERN =
   /bad configuration options\b|Bad configuration option\b|Bad Match condition\b/u;
@@ -51,6 +55,17 @@ interface CapturedOutput {
   readonly stdout: string;
   readonly stderr: string;
 }
+
+type ProbeCapture =
+  | { readonly _tag: "Exited"; readonly output: CapturedOutput }
+  | { readonly _tag: "Unavailable" }
+  | { readonly _tag: "TimedOut" };
+
+type ConfigProbe =
+  | { readonly _tag: "Ready"; readonly values: Map<string, string> }
+  | { readonly _tag: "Unreadable" }
+  | { readonly _tag: "Unavailable"; readonly tool: "ssh" | "ssh-keygen" }
+  | { readonly _tag: "TimedOut" };
 
 interface KnownHostListing {
   readonly count: number;
@@ -176,7 +191,7 @@ const runCaptured = (
   command: string,
   args: ReadonlyArray<string>,
   stdin?: string,
-): Effect.Effect<CapturedOutput | null, never, ChildProcessSpawner.ChildProcessSpawner> =>
+): Effect.Effect<ProbeCapture, never, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.scoped(
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -214,17 +229,46 @@ const runCaptured = (
       );
       return { exitCode, stdout: stdout.join(""), stderr: stderr.join("") };
     }),
-  ).pipe(Effect.orElseSucceed(() => null));
+  ).pipe(
+    Effect.timeout(sshFailureProbeTimeout),
+    Effect.match({
+      onFailure: (error) =>
+        Cause.isTimeoutError(error)
+          ? { _tag: "TimedOut" as const }
+          : { _tag: "Unavailable" as const },
+      onSuccess: (output) => ({ _tag: "Exited" as const, output }),
+    }),
+  );
 
 const readConfigProbe = Effect.fn("ssh/failureGuidance.readConfigProbe")(function* (
   input: ExplainSshFailureInput,
-) {
+): Effect.fn.Return<ConfigProbe, never, ChildProcessSpawner.ChildProcessSpawner> {
   const args = configProbeArgs(input.sshArgs);
-  if (args === null) return null;
+  if (args === null) return { _tag: "Unreadable" };
   const captured = yield* runCaptured(input.sshCommand, args);
-  if (captured === null || captured.exitCode !== 0) return null;
-  return parseConfigValues(captured.stdout);
+  if (captured._tag === "TimedOut") return { _tag: "TimedOut" };
+  if (captured._tag === "Unavailable") return { _tag: "Unavailable", tool: "ssh" };
+  if (captured.output.exitCode !== 0) return { _tag: "Unreadable" };
+  return { _tag: "Ready", values: parseConfigValues(captured.output.stdout) };
 });
+
+function previousLookupClause(probe: Exclude<ConfigProbe, { _tag: "Ready" }>): string {
+  switch (probe._tag) {
+    case "TimedOut":
+      return "the previous fingerprint was not looked up because the local lookup timed out";
+    case "Unavailable":
+      return probe.tool === "ssh-keygen"
+        ? "the previous fingerprint was not looked up because ssh-keygen is not available"
+        : "the previous fingerprint was not looked up because the local ssh lookup tool is not available";
+    case "Unreadable":
+      return "the previous fingerprint was not looked up because the resolved host could not be read from local ssh config";
+  }
+}
+
+function readOnlyPath(stderr: string): string | null {
+  const match = /(?:^|[\s:])(\/[^\s:]+): Read-only file system/mu.exec(stderr);
+  return match?.[1] ?? null;
+}
 
 function changedHostKeySentence(hostSpec: string, stderr: string, previous: string): string {
   const fingerprint = newFingerprint(stderr);
@@ -238,18 +282,16 @@ function changedHostKeySentence(hostSpec: string, stderr: string, previous: stri
 const previousFingerprintClause = Effect.fn("ssh/failureGuidance.previousFingerprintClause")(
   function* (input: ExplainSshFailureInput) {
     const config = yield* readConfigProbe(input);
-    if (config === null) {
-      return "the previous fingerprint was not looked up because the resolved host could not be read from local ssh config";
-    }
-    const hostname = config.get("hostname");
-    const port = Number.parseInt(config.get("port") ?? "", 10);
+    if (config._tag !== "Ready") return previousLookupClause(config);
+    const hostname = config.values.get("hostname");
+    const port = Number.parseInt(config.values.get("port") ?? "", 10);
     if (hostname === undefined || hostname.length === 0 || !Number.isInteger(port)) {
-      return "the previous fingerprint was not looked up because the resolved host could not be read from local ssh config";
+      return previousLookupClause({ _tag: "Unreadable" });
     }
     const query = knownHostsQuery(hostname, port);
     const files = [
-      ...configList(config.get("userknownhostsfile")),
-      ...configList(config.get("globalknownhostsfile")),
+      ...configList(config.values.get("userknownhostsfile")),
+      ...configList(config.values.get("globalknownhostsfile")),
     ].filter((file) => file !== "/dev/null");
     const platform = yield* HostProcess.Platform;
     const keygen = sshKeygenCommand(platform);
@@ -257,10 +299,14 @@ const previousFingerprintClause = Effect.fn("ssh/failureGuidance.previousFingerp
     let soleKey: string | null = null;
     for (const file of files) {
       const listed = yield* runCaptured(keygen, ["-F", query, "-f", file]);
-      if (listed === null) {
-        return "the previous fingerprint was not looked up because the resolved host could not be read from local ssh config";
+      if (listed._tag !== "Exited") {
+        return previousLookupClause(
+          listed._tag === "TimedOut"
+            ? { _tag: "TimedOut" }
+            : { _tag: "Unavailable", tool: "ssh-keygen" },
+        );
       }
-      const parsed = parseKnownHostListing(listed.stdout);
+      const parsed = parseKnownHostListing(listed.output.stdout);
       if (parsed.count === 1 && total === 0) soleKey = parsed.keyLine;
       total += parsed.count;
     }
@@ -272,8 +318,15 @@ const previousFingerprintClause = Effect.fn("ssh/failureGuidance.previousFingerp
       return `a known_hosts entry for ${query} was found but its fingerprint could not be read`;
     }
     const fingerprinted = yield* runCaptured(keygen, ["-lf", "-"], `${soleKey}\n`);
-    const previous = fingerprinted === null ? null : /SHA256:\S+/u.exec(fingerprinted.stdout)?.[0];
-    if (fingerprinted === null || fingerprinted.exitCode !== 0 || previous === undefined) {
+    if (fingerprinted._tag !== "Exited") {
+      return previousLookupClause(
+        fingerprinted._tag === "TimedOut"
+          ? { _tag: "TimedOut" }
+          : { _tag: "Unavailable", tool: "ssh-keygen" },
+      );
+    }
+    const previous = /SHA256:\S+/u.exec(fingerprinted.output.stdout)?.[0];
+    if (fingerprinted.output.exitCode !== 0 || previous === undefined) {
       return `a known_hosts entry for ${query} was found but its fingerprint could not be read`;
     }
     return `the previously trusted fingerprint for ${query} is ${previous}`;
@@ -295,7 +348,8 @@ const explainClassified = Effect.fn("ssh/failureGuidance.explainClassified")(fun
     case "unknown": {
       // Same stderr as a normal unknown host. Only ssh -G shows /dev/null, and -G does not connect.
       const config = yield* readConfigProbe(input);
-      const files = configList(config?.get("userknownhostsfile"));
+      const files =
+        config._tag === "Ready" ? configList(config.values.get("userknownhostsfile")) : [];
       if (files.length > 0 && files.every((file) => file === "/dev/null")) {
         return `SSH treats ${input.hostSpec} as an unknown host on every connection because UserKnownHostsFile is /dev/null and accepted host keys are discarded, so point UserKnownHostsFile at a real known_hosts file and try again.`;
       }
@@ -314,8 +368,12 @@ const explainClassified = Effect.fn("ssh/failureGuidance.explainClassified")(fun
       return "SSH timed out before a connection was established, so check the network path and firewall to that host and try again.";
     case "disk":
       return "SSH connected, but a remote command failed because the remote disk is full, so free space on the remote host and try again.";
-    case "readonly":
-      return "SSH connected, but a remote command failed because the remote file system is read-only, so make the remote home directory writable and try again.";
+    case "readonly": {
+      const path = readOnlyPath(input.stderr);
+      return path === null
+        ? "SSH connected, but a remote command failed because a remote file system is read-only, so make the path reported below writable and try again."
+        : `SSH connected, but a remote command failed because ${path} on the remote host is read-only, so make that path writable and try again.`;
+    }
   }
 });
 
