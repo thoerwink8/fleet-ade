@@ -1,5 +1,6 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId } from "@t3tools/contracts";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -515,4 +516,99 @@ it("presents a completion again once the server says the other client left", asy
   );
   state.shells.set("one", completedShell("2026-09-13T07:00:09.000Z"));
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
+});
+
+const disconnected = { status: "reconnecting", snapshot: Option.none() };
+const runningShell = shell({ latestTurn: { turnId: "t1", state: "running", completedAt: null } });
+
+it("shows a completion that lands across a dropped connection until the new connection reports", async () => {
+  await using app = setup();
+  app.start();
+  app.setOthersInUse("one", true);
+  state.shells.set("one", runningShell);
+  state.shells.set("one", disconnected);
+  await vi.waitFor(() =>
+    expect(AsyncResult.isSuccess(registry.get(presenceAtom("one")) as never)).toBe(false),
+  );
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
+});
+
+it("holds back a completion again once the new connection's first frame says someone is in use", async () => {
+  await using app = setup();
+  app.start();
+  app.setOthersInUse("one", true);
+  state.shells.set("one", disconnected);
+  state.shells.set("one", runningShell);
+  app.setOthersInUse("one", true);
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  expect(TestNotification.sent).toEqual([]);
+});
+
+const withChild = (child: Record<string, unknown>) => ({
+  status: "live",
+  snapshot: Option.some({
+    threads: [
+      toV2ThreadShell({
+        ...thread,
+        latestTurn: { turnId: "parent-turn", state: "running", completedAt: null },
+      }),
+      child,
+    ],
+  }),
+});
+const childThread = (completedAt: string | null, lineage: Record<string, unknown>) => ({
+  ...toV2ThreadShell({
+    ...thread,
+    id: "child",
+    title: "Child",
+    latestTurn: {
+      turnId: "child-turn",
+      state: completedAt ? "completed" : "running",
+      completedAt,
+    },
+  }),
+  lineage,
+});
+
+it.each([
+  [
+    "a subagent",
+    { rootThreadId: "thread", parentThreadId: "thread", relationshipToParent: "subagent" },
+    new Set<string>(),
+  ],
+  [
+    "a delegated task",
+    { rootThreadId: "child", parentThreadId: null, relationshipToParent: null },
+    new Set([
+      threadKey({ environmentId: EnvironmentId.make("one"), threadId: ThreadId.make("child") }),
+    ]),
+  ],
+])(
+  "does not announce %s finishing while its parent is still running",
+  async (_name, lineage, underParent) => {
+    await using app = setup();
+    app.start();
+    registry.set(noDelegatedAtom, underParent);
+    state.shells.set("one", withChild(childThread(null, lineage)));
+    state.shells.set("one", withChild(childThread("2026-09-13T07:00:01.000Z", lineage)));
+    expect(TestNotification.sent).toEqual([]);
+  },
+);
+
+it("announces nothing when a thread only gets a new title, while running, waiting, or done", async () => {
+  await using app = setup();
+  app.start();
+  const titled = (title: string, overrides: Partial<typeof thread> = {}) =>
+    shell({ title, ...overrides });
+  state.shells.set("one", titled("Old"));
+  state.shells.set("one", titled("New"));
+  expect(TestNotification.sent).toEqual([]);
+  state.shells.set("one", titled("New", { hasPendingApprovals: true }));
+  state.shells.set("one", titled("Newer", { hasPendingApprovals: true }));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["等你批准"]);
+  const done = { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" };
+  state.shells.set("one", titled("Newer", { latestTurn: done }));
+  state.shells.set("one", titled("Renamed", { latestTurn: done }));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["等你批准", "会话已完成"]);
 });

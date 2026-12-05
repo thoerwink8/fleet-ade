@@ -134,12 +134,12 @@ export function startThreadNotifications(
     setNotificationBadge(0);
   };
 
-  // What the server last said about other clients; null until it has answered.
+  // What the server last said about other clients on this connection; null until it has answered.
   const othersInUse = (environmentId: EnvironmentId): boolean | null => {
     const result = registry.get(
       serverEnvironment.clientPresence({ environmentId, input: { clientId: getClientId() } }),
     );
-    // An open stream reads as waiting between frames, so only the absence of a value means unknown.
+    // An open stream reads as waiting between frames, so waiting alone does not mean unknown.
     return AsyncResult.isSuccess(result) ? result.value.othersInUse : null;
   };
 
@@ -346,6 +346,22 @@ export function startThreadNotifications(
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
+    // Mounted only while the connection is live. Its last value would otherwise outlive a dropped
+    // connection, so a client that left meanwhile would still count as in use; remounting starts
+    // from nothing (unknown) until the server's first frame on the new connection.
+    let unsubscribePresence: (() => void) | null = null;
+    const setPresenceMounted = (mounted: boolean) => {
+      if (mounted === (unsubscribePresence !== null)) return;
+      if (!mounted) {
+        unsubscribePresence?.();
+        unsubscribePresence = null;
+        return;
+      }
+      unsubscribePresence = registry.subscribe(
+        serverEnvironment.clientPresence({ environmentId, input: { clientId: getClientId() } }),
+        () => {},
+      );
+    };
     const unsubscribeShell = registry.subscribe(
       environmentShell.stateValueAtom(environmentId),
       (shell) => {
@@ -353,6 +369,7 @@ export function startThreadNotifications(
           shell.status === "live" && Option.isSome(shell.snapshot)
             ? shell.snapshot.value.threads
             : null;
+        setPresenceMounted(threads !== null);
         if (threads !== null) {
           observeThreads(environmentId, entry, threads);
           return;
@@ -365,10 +382,6 @@ export function startThreadNotifications(
     const reobserve = () => {
       if (threads !== null) observeThreads(environmentId, entry, threads);
     };
-    const unsubscribePresence = registry.subscribe(
-      serverEnvironment.clientPresence({ environmentId, input: { clientId: getClientId() } }),
-      () => {},
-    );
     const unsubscribeRequests = registry.subscribe(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
       reobserve,
@@ -379,7 +392,7 @@ export function startThreadNotifications(
     );
     entry.unsubscribe = () => {
       unsubscribeShell();
-      unsubscribePresence();
+      setPresenceMounted(false);
       unsubscribeRequests();
       unsubscribeDelegated();
       entry.gate.clear();
