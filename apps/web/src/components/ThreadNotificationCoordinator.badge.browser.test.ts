@@ -2,7 +2,7 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
@@ -53,6 +53,17 @@ vi.mock(import("../state/presentation"), async (original) => {
     },
   };
 });
+vi.mock(import("../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      clientPresence: ((target: { environmentId: string }) =>
+        presenceAtom(target.environmentId)) as never,
+    },
+  };
+});
 vi.mock(import("../state/threads"), async (original) => {
   const actual = await original();
   return {
@@ -88,6 +99,7 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
+const presenceAtom = Atom.family((_id: string) => Atom.make<unknown>(AsyncResult.initial()));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
@@ -200,6 +212,8 @@ function setup() {
   state.inApp = false;
   state.settingsListeners.clear();
   registry.set(environmentIdsAtom, ["one", "two"]);
+  registry.set(presenceAtom("one"), AsyncResult.initial());
+  registry.set(presenceAtom("two"), AsyncResult.initial());
   state.shells.set("one", shell());
   state.shells.set("two", shell());
   focused = false;
@@ -228,6 +242,13 @@ function setup() {
     start: () => {
       stack.defer(startThreadNotifications(testRegistry, router));
     },
+    setOthersInUse: (environmentId: string, othersInUse: boolean) =>
+      testRegistry.set(presenceAtom(environmentId), AsyncResult.success({ othersInUse })),
+    setPresenceReconnecting: (environmentId: string, othersInUse: boolean) =>
+      testRegistry.set(
+        presenceAtom(environmentId),
+        AsyncResult.waiting(AsyncResult.success({ othersInUse })),
+      ),
     setEnvironmentIds: (ids: ReadonlyArray<string>) => testRegistry.set(environmentIdsAtom, ids),
     openThread: (environmentId: string, threadId: string) => {
       route.params = { environmentId, threadId };
@@ -452,4 +473,52 @@ it("opening a thread closes only its in-app toasts, and disabling notifications 
     "one-other",
     "two-completed",
   ]);
+});
+
+const completedShell = (completedAt: string) =>
+  shell({ latestTurn: { turnId: "turn", state: "completed", completedAt } });
+
+it("holds back a completion while the server says another client is in use, but not a request for the person", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  app.start();
+  app.setOthersInUse("one", true);
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  expect(TestNotification.sent).toEqual([]);
+  expect(state.sound).toHaveBeenCalledWith("completion", expect.any(Function));
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["等你批准"]);
+});
+
+it.each([
+  ["nobody else is in use", (app: ReturnType<typeof setup>) => app.setOthersInUse("one", false)],
+  ["the server has not answered", () => undefined],
+  [
+    "the presence stream is reconnecting",
+    (app: ReturnType<typeof setup>) => app.setPresenceReconnecting("one", true),
+  ],
+  [
+    "only another environment has someone in use",
+    (app: ReturnType<typeof setup>) => app.setOthersInUse("two", true),
+  ],
+])("still presents a completion when %s", async (_name, arrange) => {
+  await using app = setup();
+  app.start();
+  arrange(app);
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
+});
+
+it("presents a completion again once the server says the other client left", async () => {
+  await using app = setup();
+  app.start();
+  app.setOthersInUse("one", true);
+  state.shells.set("one", completedShell("2026-09-13T07:00:01.000Z"));
+  app.setOthersInUse("one", false);
+  state.shells.set(
+    "one",
+    shell({ latestTurn: { turnId: "t2", state: "running", completedAt: null } }),
+  );
+  state.shells.set("one", completedShell("2026-09-13T07:00:09.000Z"));
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["会话已完成"]);
 });

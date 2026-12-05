@@ -10,7 +10,7 @@ import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3too
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
-import type { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import {
   CircleAlertIcon,
   CircleCheckIcon,
@@ -18,10 +18,12 @@ import {
   ShieldQuestionIcon,
 } from "lucide-react";
 
+import { getClientId } from "../lib/backgroundActivityReporter";
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
+import { serverEnvironment } from "../state/server";
 import { environmentThreadShells } from "../state/threads";
 import {
   hasDesktopNotifications,
@@ -39,6 +41,7 @@ import {
 } from "./Sidebar.logic";
 import {
   createThreadNotificationGate,
+  shouldShowSystemNotification,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -131,6 +134,14 @@ export function startThreadNotifications(
     setNotificationBadge(0);
   };
 
+  // What the server last said about other clients, once it has answered on a live connection.
+  const othersInUse = (environmentId: EnvironmentId): boolean | null => {
+    const result = registry.get(
+      serverEnvironment.clientPresence({ environmentId, input: { clientId: getClientId() } }),
+    );
+    return AsyncResult.isSuccess(result) && !result.waiting ? result.value.othersInUse : null;
+  };
+
   const present = (
     environmentId: EnvironmentId,
     state: NotificationState,
@@ -208,7 +219,8 @@ export function startThreadNotifications(
       !hasDesktopNotifications(mode) ||
       (document.visibilityState === "visible" && document.hasFocus()) ||
       typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
+      Notification.permission !== "granted" ||
+      !shouldShowSystemNotification(kind, othersInUse(environmentId))
     )
       return;
     try {
@@ -352,6 +364,10 @@ export function startThreadNotifications(
     const reobserve = () => {
       if (threads !== null) observeThreads(environmentId, entry, threads);
     };
+    const unsubscribePresence = registry.subscribe(
+      serverEnvironment.clientPresence({ environmentId, input: { clientId: getClientId() } }),
+      () => {},
+    );
     const unsubscribeRequests = registry.subscribe(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
       reobserve,
@@ -362,6 +378,7 @@ export function startThreadNotifications(
     );
     entry.unsubscribe = () => {
       unsubscribeShell();
+      unsubscribePresence();
       unsubscribeRequests();
       unsubscribeDelegated();
       entry.gate.clear();
