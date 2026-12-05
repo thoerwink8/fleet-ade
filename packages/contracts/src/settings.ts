@@ -78,6 +78,16 @@ export const SidebarAutoSettleAfterDays = Schema.Number.check(
 export type SidebarAutoSettleAfterDays = typeof SidebarAutoSettleAfterDays.Type;
 const DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS: SidebarAutoSettleAfterDays = 7;
 
+export const MIN_AUTO_ARCHIVE_AFTER_DAYS = 1;
+export const MAX_AUTO_ARCHIVE_AFTER_DAYS = 365;
+export const AutoArchiveAfterDays = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_AUTO_ARCHIVE_AFTER_DAYS,
+    maximum: MAX_AUTO_ARCHIVE_AFTER_DAYS,
+  }),
+);
+export type AutoArchiveAfterDays = typeof AutoArchiveAfterDays.Type;
+
 export const MAX_SNOOZE_PRESET_MINUTES = 30 * 24 * 60;
 export const MAX_SNOOZE_PRESETS = 8;
 export const SnoozePresetDay = Schema.Literals([
@@ -1282,6 +1292,10 @@ export const ServerSettings = Schema.Struct({
   sidebarAutoSettleAfterDays: Schema.NullOr(SidebarAutoSettleAfterDays).pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS)),
   ),
+  /** Days a thread sits idle before the server archives it. Null is off; a stored value out of range decodes to off. */
+  autoArchiveAfterDays: ForwardCompatibleNullable(AutoArchiveAfterDays).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   compactIdleThreads: LegacyCompactIdleThreads.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -1771,6 +1785,7 @@ export const ServerSettingsPatch = Schema.Struct({
   easDeviceHosts: Schema.optionalKey(Schema.Unknown),
   simlockDeviceHosts: Schema.optionalKey(Schema.Unknown),
   sidebarAutoSettleAfterDays: Schema.optionalKey(Schema.NullOr(SidebarAutoSettleAfterDays)),
+  autoArchiveAfterDays: Schema.optionalKey(Schema.NullOr(AutoArchiveAfterDays)),
   compactIdleThreads: Schema.optionalKey(LegacyCompactIdleThreads),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
