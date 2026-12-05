@@ -4245,12 +4245,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           type: "thread.snooze",
           commandId: CommandId.make("auto-archive-snooze"),
           threadId: woken,
-          snoozedUntil: DateTime.makeUnsafe(wakeMs + 86400000),
+          snoozedUntil: DateTime.formatIso(DateTime.makeUnsafe(wakeMs + 86400000)),
         });
         yield* orchestrator.dispatch({
           type: "thread.unsnooze",
           commandId: CommandId.make("auto-archive-unsnooze"),
           threadId: woken,
+          reason: "user",
         });
         assert.lengthOf((yield* autoArchive(woken, wakeMs - 14 * 86400000)).storedEvents, 0);
         assert.lengthOf((yield* autoArchive(woken, wakeMs)).storedEvents, 0);
