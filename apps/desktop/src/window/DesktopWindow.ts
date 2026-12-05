@@ -116,6 +116,12 @@ export class DesktopWindow extends Context.Service<
     readonly ensureMain: Effect.Effect<Electron.BrowserWindow, DesktopWindowError>;
     readonly revealOrCreateMain: Effect.Effect<Electron.BrowserWindow, DesktopWindowError>;
     readonly activate: Effect.Effect<void, DesktopWindowError>;
+    /**
+     * Brings the main window to the front and puts the caret in the composer, from the tray,
+     * minimized, or another virtual desktop. A window that is already in front with focus is
+     * left alone, so the key never pulls focus out of a terminal or a half-typed field.
+     */
+    readonly summonMain: Effect.Effect<void, DesktopWindowError>;
     readonly createMainIfBackendReady: Effect.Effect<void, DesktopWindowError>;
     readonly showConnectingSplash: Effect.Effect<void>;
     readonly handleBackendReady: (httpBaseUrl: URL) => Effect.Effect<void, DesktopWindowError>;
@@ -145,6 +151,12 @@ function getIconOption(
     onNone: () => ({}),
     onSome: (icon) => ({ icon }),
   });
+}
+
+const FOCUS_COMPOSER_ACTION = "composer.focus";
+
+function isInFront(window: Electron.BrowserWindow): boolean {
+  return !window.isDestroyed() && window.isVisible() && !window.isMinimized() && window.isFocused();
 }
 
 function getInitialWindowBackgroundColor(shouldUseDarkColors: boolean): string {
@@ -1129,6 +1141,13 @@ export const make = Effect.gen(function* () {
       }
       yield* createMainIfBackendReady;
     }).pipe(Effect.withSpan("desktop.window.activate")),
+    summonMain: Effect.gen(function* () {
+      if (yield* Ref.get(desktopState.quitting)) return;
+      const existingWindow = yield* currentMainWindow;
+      if (Option.isSome(existingWindow) && isInFront(existingWindow.value)) return;
+      // The renderer handles this action by focusing the open thread's composer.
+      yield* dispatchRendererEvent(MENU_ACTION_CHANNEL, FOCUS_COMPOSER_ACTION);
+    }).pipe(Effect.withSpan("desktop.window.summonMain")),
     createMainIfBackendReady,
     showConnectingSplash,
     handleBackendReady: Effect.fn("desktop.window.handleBackendReady")(function* (httpBaseUrl) {
