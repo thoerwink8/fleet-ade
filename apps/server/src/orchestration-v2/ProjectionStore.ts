@@ -8567,10 +8567,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         GROUP BY r.thread_id
       `;
 
-    // Mirrors the lists' nesting: isNestedSessionThread tasks, and the listed sessions an agent
-    // created from the parent in the same project (createdSessionParents on the client). A
-    // follow-up adds a task row for the same child. Candidates come through the task index, so
-    // only the children's payloads are parsed.
+    // Mirrors the lists' nesting: delegated tasks, and listed sessions an agent created from the
+    // parent in the same project. The created branch keeps the children outermost, so a long id
+    // list never multiplies the scan.
     const selectShellNestedSessionCounts = (threadIds: ReadonlyArray<ThreadId>) =>
       sql<ShellNestedSessionCountRow>`
         SELECT parent_id AS thread_id, COUNT(DISTINCT child_id) AS nested_session_count
@@ -8589,10 +8588,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           UNION
           SELECT parent.thread_id AS parent_id, child.thread_id AS child_id
           FROM orchestration_v2_projection_threads child
-          JOIN orchestration_v2_projection_threads parent
+          CROSS JOIN orchestration_v2_projection_threads parent
             ON parent.thread_id = json_extract(child.payload_json, '$.creatorThreadId')
-          WHERE parent.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
-            AND json_extract(child.payload_json, '$.creatorThreadId') IS NOT NULL
+          WHERE child.payload_json LIKE '%"creatorThreadId"%'
+            AND parent.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
             AND child.project_id = parent.project_id
             AND child.deleted_at IS NULL
             AND child.archived_at IS NULL
