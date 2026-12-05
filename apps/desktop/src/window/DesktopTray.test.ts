@@ -16,6 +16,7 @@ function setup(input: {
   readonly platform: NodeJS.Platform;
   readonly linuxHost?: boolean;
   readonly created?: boolean;
+  readonly iconFound?: boolean;
 }) {
   const calls: string[] = [];
   const shown: ElectronTray.ElectronTrayInput[] = [];
@@ -32,7 +33,7 @@ function setup(input: {
         } as DesktopEnvironment.DesktopEnvironment["Service"]),
         Layer.succeed(DesktopAssets.DesktopAssets, {
           iconPaths: Effect.succeed({
-            ico: Option.some("icon.ico"),
+            ico: input.iconFound === false ? Option.none() : Option.some("icon.ico"),
             icns: Option.none(),
             png: Option.some("icon.png"),
           }),
@@ -85,6 +86,7 @@ describe("DesktopTray", () => {
     { name: "macOS keeps its dock convention", platform: "darwin", linuxHost: true },
     { name: "Linux without a StatusNotifier host", platform: "linux", linuxHost: false },
     { name: "a tray icon that cannot be created", platform: "win32", created: false },
+    { name: "a tray icon file that is missing", platform: "win32", iconFound: false },
   ] as const)("leaves the tray inactive so closing the window quits: $name", (options) => {
     const { layer } = setup(options);
     return Effect.gen(function* () {

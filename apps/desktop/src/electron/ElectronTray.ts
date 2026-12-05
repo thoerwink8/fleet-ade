@@ -29,13 +29,12 @@ export const make = ElectronTray.of({
     const created = yield* Effect.acquireRelease(
       Effect.sync(() => {
         try {
-          const image = Option.match(input.iconPath, {
-            onNone: () => Electron.nativeImage.createEmpty(),
-            onSome: (iconPath) =>
-              Electron.nativeImage
-                .createFromPath(iconPath)
-                .resize({ width: TRAY_ICON_SIZE, height: TRAY_ICON_SIZE }),
-          });
+          // An icon that did not load would be an invisible tray the window could be lost in.
+          if (Option.isNone(input.iconPath)) return Option.none<Electron.Tray>();
+          const image = Electron.nativeImage
+            .createFromPath(input.iconPath.value)
+            .resize({ width: TRAY_ICON_SIZE, height: TRAY_ICON_SIZE });
+          if (image.isEmpty()) return Option.none<Electron.Tray>();
           const tray = new Electron.Tray(image);
           tray.setToolTip(input.tooltip);
           tray.setContextMenu(

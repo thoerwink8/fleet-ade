@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 
@@ -62,9 +63,14 @@ export const makeWith = Effect.fn("desktop.tray.make")(function* (
         return;
       }
       const icons = yield* assets.iconPaths;
+      const iconPath = environment.platform === "win32" ? icons.ico : icons.png;
+      if (Option.isNone(iconPath)) {
+        yield* logTrayInfo("tray icon file not found; closing the window quits");
+        return;
+      }
       const shown = yield* electronTray.show({
         tooltip: environment.displayName,
-        iconPath: environment.platform === "win32" ? icons.ico : icons.png,
+        iconPath,
         items: [
           { label: "打开", onSelect: open },
           { label: "退出", onSelect: () => runFork(electronApp.quit) },

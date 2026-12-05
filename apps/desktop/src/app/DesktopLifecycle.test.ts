@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
@@ -382,6 +383,69 @@ describe("DesktopLifecycle", () => {
           yield* Deferred.await(shutdownRequested);
           yield* Deferred.succeed(allowShutdown, undefined);
           yield* Deferred.await(quitRequested);
+        }),
+      ).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("does not open a second confirmation while one is showing", () =>
+    Effect.gen(function* () {
+      const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+      const answer = yield* Deferred.make<number>();
+      const asked = yield* Queue.unbounded<string>();
+      const quitRequested = yield* Deferred.make<void>();
+      const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+        platform: "win32",
+        isDevelopment: false,
+        displayName: "Fleet ADE",
+      } as DesktopEnvironment.DesktopEnvironment["Service"]);
+      const layer = DesktopLifecycle.layer.pipe(
+        Layer.provideMerge(
+          layerElectronApp(
+            appListeners,
+            Deferred.succeed(quitRequested, undefined).pipe(Effect.asVoid),
+          ),
+        ),
+        Layer.provideMerge(layerElectronTheme),
+        Layer.provideMerge(layerElectronWindow()),
+        Layer.provideMerge(layerDesktopWindow()),
+        Layer.provideMerge(layerEnvironment),
+        Layer.provideMerge(DesktopShutdown.layer),
+        Layer.provideMerge(
+          layerElectronDialog(() =>
+            Queue.offer(asked, "shown").pipe(
+              Effect.andThen(Deferred.await(answer)),
+              Effect.map((response) => ({ response, checkboxChecked: false })),
+            ),
+          ),
+        ),
+        Layer.provideMerge(DesktopState.layer),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+          const state = yield* DesktopState.DesktopState;
+          yield* lifecycle.register;
+          yield* Ref.set(state.runningTurns, ["修登录页"]);
+          let prevented = 0;
+          const event = {
+            preventDefault: () => {
+              prevented += 1;
+            },
+          } as Electron.Event;
+
+          appListeners.get("before-quit")?.(event);
+          yield* Queue.take(asked);
+          appListeners.get("before-quit")?.(event);
+          appListeners.get("before-quit")?.(event);
+          assert.equal(prevented, 3, "every repeat is held back");
+          assert.isTrue(Option.isNone(yield* Queue.poll(asked)), "no second dialog");
+
+          // Cancel, then a new quit asks again.
+          yield* Deferred.succeed(answer, 1);
+          appListeners.get("before-quit")?.(event);
+          yield* Queue.take(asked);
         }),
       ).pipe(Effect.provide(layer));
     }),
