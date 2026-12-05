@@ -111,16 +111,16 @@ const make = Effect.gen(function* () {
         }),
       );
     }),
-    restore: Effect.fn("desktop.summonShortcut.restore")(function* () {
+    restore: Effect.gen(function* () {
       yield* gate.withPermits(1)(
         Effect.gen(function* () {
           const { summonShortcut } = yield* desktopSettings.get;
           if (summonShortcut === null) return;
           const result = yield* apply(summonShortcut);
-          if (!result.ok) yield* logWarning("saved summon shortcut was not registered", result);
+          if (!result.ok) yield* logWarning("summon shortcut restore refused", result);
         }),
       );
-    })(),
+    }).pipe(Effect.withSpan("desktop.summonShortcut.restore")),
   });
 });
 
