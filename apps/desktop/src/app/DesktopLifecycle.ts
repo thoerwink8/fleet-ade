@@ -15,7 +15,9 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { stopChildProcessesBeforeExit, stopZygotesBeforeExit } from "./DesktopExitChildren.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
+import * as DesktopQuitConfirmation from "./DesktopQuitConfirmation.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
+import type * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
@@ -45,10 +47,11 @@ export type DesktopLifecycleRuntimeServices =
 
 type DesktopLifecycleRegistrationServices =
   | DesktopLifecycleRuntimeServices
+  | ElectronDialog.ElectronDialog
   | ElectronWindow.ElectronWindow;
 
 /**
- * @effect-expect-leaking DesktopEnvironment | DesktopShutdown | DesktopState | DesktopWindow | ElectronApp | ElectronTheme | ElectronWindow
+ * @effect-expect-leaking DesktopEnvironment | DesktopShutdown | DesktopState | DesktopWindow | ElectronApp | ElectronDialog | ElectronTheme | ElectronWindow
  */
 export class DesktopLifecycle extends Context.Service<
   DesktopLifecycle,
@@ -105,7 +108,7 @@ const requestDesktopShutdownAndWait = Effect.fn("desktop.lifecycle.requestShutdo
 );
 
 interface QuitState {
-  phase: "running" | "waiting" | "allowed";
+  phase: "running" | "confirming" | "waiting" | "allowed";
   waitingSinceNanos: bigint;
 }
 
@@ -163,6 +166,28 @@ function handleBeforeQuit(
     void runEffect(exitIfShutdownStalled(quit, "before-quit"));
     return;
   }
+  // A second quit while the confirmation is open changes nothing; answering it decides.
+  if (quit.phase === "confirming") return;
+  quit.phase = "confirming";
+  void runEffect(
+    DesktopQuitConfirmation.confirmQuit().pipe(
+      Effect.tap((confirmed) =>
+        Effect.sync(() => {
+          if (!confirmed) quit.phase = "running";
+        }),
+      ),
+    ),
+  ).then((confirmed) => {
+    if (confirmed) shutdownThenQuit(runEffect, quit);
+  });
+}
+
+function shutdownThenQuit(
+  runEffect: <A, E>(
+    effect: Effect.Effect<A, E, DesktopLifecycleRegistrationServices>,
+  ) => Promise<A>,
+  quit: QuitState,
+): void {
   void runEffect(
     Effect.gen(function* () {
       const state = yield* DesktopState.DesktopState;

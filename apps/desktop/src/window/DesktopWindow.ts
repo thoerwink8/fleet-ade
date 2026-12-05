@@ -32,6 +32,7 @@ import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
+import { makeMainWindowCloseHandler } from "./CloseWindow.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 
@@ -381,6 +382,7 @@ export const make = Effect.gen(function* () {
   const context = yield* Effect.context<DesktopWindowRuntimeServices>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
+  const runSync = Effect.runSyncWith(context);
   const mainWindowMutex = yield* Semaphore.make(1);
   const pendingMainReveals = new WeakMap<Electron.BrowserWindow, Effect.Effect<void>>();
   const revealMain = Effect.fn("desktop.window.revealMain")((window: Electron.BrowserWindow) =>
@@ -766,8 +768,32 @@ export const make = Effect.gen(function* () {
     window.on("move", scheduleBoundsPersist);
     window.on("maximize", scheduleBoundsPersist);
     window.on("unmaximize", scheduleBoundsPersist);
-    window.on("close", () => {
+    let closeForReal = false;
+    const handleCloseRequest = makeMainWindowCloseHandler({
+      platform: environment.platform,
+      isQuitting: () => closeForReal || runSync(Ref.get(desktopState.quitting)),
+      isTrayActive: () => runSync(Ref.get(desktopState.trayActive)),
+      readBehavior: () =>
+        runPromise(
+          Effect.map(
+            clientSettings.get,
+            Option.match({
+              onNone: () => DEFAULT_CLIENT_SETTINGS.closeWindowBehavior,
+              onSome: (settings) => settings.closeWindowBehavior,
+            }),
+          ),
+        ),
+      hide: () => {
+        if (!window.isDestroyed()) window.hide();
+      },
+      closeForReal: () => {
+        closeForReal = true;
+        if (!window.isDestroyed()) window.close();
+      },
+    });
+    window.on("close", (event) => {
       runFork(flushBoundsPersist);
+      void handleCloseRequest(event);
     });
 
     if (environment.platform === "darwin") {

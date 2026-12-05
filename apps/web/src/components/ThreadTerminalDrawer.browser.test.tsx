@@ -114,13 +114,15 @@ function Drawer(props: {
   cwd?: string;
   onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef) => void;
   keybindings?: ResolvedKeybindingsConfig;
+  height?: number;
+  onHeightChange?: (height: number) => void;
 }) {
   return (
     <ThreadTerminalDrawer
       threadRef={props.threadRef}
       threadId={props.threadRef.threadId}
       cwd={props.cwd ?? "/repo"}
-      height={240}
+      height={props.height ?? 240}
       terminalIds={["term-1"]}
       activeTerminalId="term-1"
       terminalGroups={[{ id: "group-1", terminalIds: ["term-1"] }]}
@@ -130,9 +132,23 @@ function Drawer(props: {
       onNewTerminal={() => {}}
       onActiveTerminalChange={() => {}}
       onCloseTerminal={props.onCloseTerminal}
-      onHeightChange={() => {}}
+      onHeightChange={props.onHeightChange ?? (() => {})}
       onAddTerminalContext={() => {}}
       keybindings={props.keybindings ?? []}
+    />
+  );
+}
+
+// Wired the way PersistentThreadTerminals wires it: one client-wide height.
+function StoredHeightDrawer(props: { threadRef: ScopedThreadRef }) {
+  const height = useTerminalUiStateStore((state) => state.terminalDrawerHeight);
+  const setHeight = useTerminalUiStateStore((state) => state.setTerminalDrawerHeight);
+  return (
+    <Drawer
+      threadRef={props.threadRef}
+      onCloseTerminal={() => {}}
+      height={height}
+      onHeightChange={setHeight}
     />
   );
 }
@@ -289,4 +305,25 @@ it("only activates terminal paths confirmed to exist on their environment", asyn
   expect(await validate("~/notes.ts:5:2")).toBe(true);
   await hover("~/notes.ts:5:2");
   expect(canActivate("~/notes.ts:5:2")).toBe(true);
+});
+
+it("keeps a dragged drawer height after switching to another thread", async () => {
+  const { original, other } = setup();
+  await using screen = await render(<StoredHeightDrawer threadRef={original} />);
+  const drawerHeight = () => screen.container.querySelector("aside")!.style.height;
+  expect(drawerHeight()).toBe("var(--terminal-drawer-drag-height, 280px)");
+
+  const handle = screen.container.querySelector<HTMLElement>(".cursor-row-resize")!;
+  // Synthetic drag events have no active browser pointer to capture.
+  using _capture = vi.spyOn(handle, "setPointerCapture").mockImplementation(() => {});
+  const pointer = { bubbles: true, pointerId: 1, button: 0 };
+  await act(() => {
+    handle.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, clientY: 500 }));
+    handle.dispatchEvent(new PointerEvent("pointermove", { ...pointer, clientY: 470 }));
+    handle.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientY: 470 }));
+  });
+  expect(drawerHeight()).toBe("var(--terminal-drawer-drag-height, 310px)");
+
+  await screen.rerender(<StoredHeightDrawer threadRef={other} />);
+  expect(drawerHeight()).toBe("var(--terminal-drawer-drag-height, 310px)");
 });

@@ -10,6 +10,14 @@ const state = vi.hoisted(() => ({
   workspaceAvailable: true,
   navigate: vi.fn(),
   toast: vi.fn(),
+  unarchive: vi.fn(),
+  live: true,
+  /** undefined: a live thread with a project; null: absent from the live shell, as archived threads are. */
+  shell: undefined as null | undefined,
+}));
+vi.mock(import("../hooks/useThreadActions"), async (original) => ({
+  ...(await original()),
+  useThreadActions: (() => ({ reopenArchivedThread: state.unarchive })) as never,
 }));
 
 vi.mock(import("@effect/atom-react"), async (original) => ({
@@ -43,14 +51,21 @@ vi.mock(import("../state/shell"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
   const live = Atom.make({ status: "live" });
+  const offline = Atom.make({ status: "connecting" });
   return {
     ...actual,
-    environmentShell: { ...actual.environmentShell, stateValueAtom: (() => live) as never },
+    environmentShell: {
+      ...actual.environmentShell,
+      stateValueAtom: (() => (state.live ? live : offline)) as never,
+    },
   };
 });
 vi.mock(import("../state/entities"), async (original) => ({
   ...(await original()),
-  readThreadShell: (() => ({ projectId: "project-1", worktreePath: null })) as never,
+  readThreadShell: (() =>
+    state.shell === undefined
+      ? { projectId: "project-1", worktreePath: null, archivedAt: null, deletedAt: null }
+      : state.shell) as never,
   readProject: (() =>
     state.workspaceAvailable ? { workspaceRoot: "/work/project" } : null) as never,
 }));
@@ -73,8 +88,11 @@ function setup() {
     keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
     params: {},
     workspaceAvailable: true,
+    live: true,
+    shell: undefined,
   });
   state.navigate.mockResolvedValue(undefined);
+  state.unarchive.mockResolvedValue("reopened");
   useClosedViewStore.setState({ entries: [] });
   useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
   useTerminalUiStateStore.setState({
@@ -174,4 +192,53 @@ describe("root reopen shortcut", () => {
       expect(useClosedViewStore.getState().entries).toEqual([]);
     },
   );
+
+  it("reopens the last archived thread from the keyboard", async () => {
+    setup();
+    state.shell = null;
+    useClosedViewStore.getState().remember({ kind: "thread", threadRef: ref, title: "closed" });
+    await using _view = await renderShortcut();
+    await act(() => {
+      press();
+    });
+    expect(state.unarchive).toHaveBeenCalledWith(ref);
+    expect(state.navigate).toHaveBeenCalledWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "remote", threadId: "thread-1" },
+    });
+    expect(useClosedViewStore.getState().entries).toEqual([]);
+  });
+
+  it("says the thread cannot be found when its environment is offline, and keeps it", async () => {
+    setup();
+    state.live = false;
+    const id = useClosedViewStore
+      .getState()
+      .remember({ kind: "thread", threadRef: ref, title: "closed" });
+    await using _view = await renderShortcut();
+    await act(() => {
+      press();
+    });
+    expect(state.unarchive).not.toHaveBeenCalled();
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(state.toast).toHaveBeenCalledWith(expect.objectContaining({ type: "warning" }));
+    expect(useClosedViewStore.getState().entries.map((entry) => entry.id)).toEqual([id]);
+  });
+
+  it.each([
+    ["unavailable", true],
+    ["gone", false],
+  ] as const)("on a %s answer, keeps the entry only if it is retryable", async (answer, kept) => {
+    setup();
+    state.shell = null;
+    state.unarchive.mockResolvedValue(answer);
+    useClosedViewStore.getState().remember({ kind: "thread", threadRef: ref, title: "closed" });
+    await using _view = await renderShortcut();
+    await act(() => {
+      press();
+    });
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(state.toast).toHaveBeenCalledWith(expect.objectContaining({ type: "warning" }));
+    expect(useClosedViewStore.getState().entries.length).toBe(kept ? 1 : 0);
+  });
 });

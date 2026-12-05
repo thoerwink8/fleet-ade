@@ -2,6 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -10,6 +12,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as Electron from "electron";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
+import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -58,6 +61,18 @@ function layerElectronApp(
     on: (eventName, listener) =>
       registerListener(eventName, listener as unknown as (...args: readonly unknown[]) => void),
   } satisfies ElectronApp.ElectronApp["Service"]);
+}
+
+function layerElectronDialog(
+  showMessageBox: ElectronDialog.ElectronDialog["Service"]["showMessageBox"] = () =>
+    Effect.die("unexpected message box"),
+) {
+  return Layer.succeed(ElectronDialog.ElectronDialog, {
+    pickFolder: () => Effect.die("unexpected folder picker"),
+    pickFiles: () => Effect.die("unexpected file picker"),
+    showMessageBox,
+    showErrorBox: () => Effect.void,
+  });
 }
 
 const layerElectronTheme = Layer.succeed(ElectronTheme.ElectronTheme, {
@@ -145,6 +160,7 @@ describe("DesktopLifecycle", () => {
         Layer.provideMerge(layerDesktopWindow({ flushMainWindowBounds })),
         Layer.provideMerge(layerEnvironment),
         Layer.provideMerge(layerDesktopShutdown),
+        Layer.provideMerge(layerElectronDialog()),
         Layer.provideMerge(DesktopState.layer),
       );
 
@@ -189,6 +205,7 @@ describe("DesktopLifecycle", () => {
         Layer.provideMerge(layerDesktopWindow()),
         Layer.provideMerge(layerEnvironment),
         Layer.provideMerge(DesktopShutdown.layer),
+        Layer.provideMerge(layerElectronDialog()),
         Layer.provideMerge(DesktopState.layer),
       );
 
@@ -232,6 +249,7 @@ describe("DesktopLifecycle", () => {
         Layer.provideMerge(layerEnvironment),
         // Nothing marks this shutdown complete, so it stays pending.
         Layer.provideMerge(DesktopShutdown.layer),
+        Layer.provideMerge(layerElectronDialog()),
         Layer.provideMerge(DesktopState.layer),
       );
 
@@ -284,6 +302,7 @@ describe("DesktopLifecycle", () => {
         Layer.provideMerge(layerDesktopWindow({ activate })),
         Layer.provideMerge(layerEnvironment),
         Layer.provideMerge(DesktopShutdown.layer),
+        Layer.provideMerge(layerElectronDialog()),
         Layer.provideMerge(DesktopState.layer),
       );
 
@@ -297,6 +316,136 @@ describe("DesktopLifecycle", () => {
           appListeners.get("activate")?.();
 
           assert.equal(activationCount, 0);
+        }),
+      ).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("asks before quitting with turns running and stays open on cancel", () =>
+    Effect.gen(function* () {
+      const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+      const shutdownRequested = yield* Deferred.make<void>();
+      const allowShutdown = yield* Deferred.make<void>();
+      const quitRequested = yield* Deferred.make<void>();
+      const asked = yield* Queue.unbounded<string>();
+      const answers = [1, 0];
+      const layerDesktopShutdown = Layer.succeed(DesktopShutdown.DesktopShutdown, {
+        request: Deferred.succeed(shutdownRequested, undefined).pipe(Effect.asVoid),
+        awaitRequest: Deferred.await(shutdownRequested),
+        markComplete: Deferred.succeed(allowShutdown, undefined).pipe(Effect.asVoid),
+        awaitComplete: Deferred.await(allowShutdown),
+        isComplete: Deferred.isDone(allowShutdown),
+      });
+      const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+        platform: "win32",
+        isDevelopment: false,
+        displayName: "Fleet ADE",
+      } as DesktopEnvironment.DesktopEnvironment["Service"]);
+      const layer = DesktopLifecycle.layer.pipe(
+        Layer.provideMerge(
+          layerElectronApp(
+            appListeners,
+            Deferred.succeed(quitRequested, undefined).pipe(Effect.asVoid),
+          ),
+        ),
+        Layer.provideMerge(layerElectronTheme),
+        Layer.provideMerge(layerElectronWindow()),
+        Layer.provideMerge(layerDesktopWindow()),
+        Layer.provideMerge(layerEnvironment),
+        Layer.provideMerge(layerDesktopShutdown),
+        Layer.provideMerge(
+          layerElectronDialog((options) =>
+            Queue.offer(asked, options.detail ?? "").pipe(
+              Effect.as({ response: answers.shift() ?? 1, checkboxChecked: false }),
+            ),
+          ),
+        ),
+        Layer.provideMerge(DesktopState.layer),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+          const state = yield* DesktopState.DesktopState;
+          yield* lifecycle.register;
+          yield* Ref.set(state.runningTurns, ["修登录页", "整理文档"]);
+          const event = { preventDefault: () => undefined } as Electron.Event;
+
+          appListeners.get("before-quit")?.(event);
+          const firstDetail = yield* Queue.take(asked);
+          assert.include(firstDetail, "修登录页");
+          assert.include(firstDetail, "整理文档");
+          assert.isFalse(yield* Deferred.isDone(shutdownRequested), "cancel must not shut down");
+          assert.isFalse(yield* Ref.get(state.quitting));
+
+          appListeners.get("before-quit")?.(event);
+          yield* Queue.take(asked);
+          yield* Deferred.await(shutdownRequested);
+          yield* Deferred.succeed(allowShutdown, undefined);
+          yield* Deferred.await(quitRequested);
+        }),
+      ).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("does not open a second confirmation while one is showing", () =>
+    Effect.gen(function* () {
+      const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+      const answer = yield* Deferred.make<number>();
+      const asked = yield* Queue.unbounded<string>();
+      const quitRequested = yield* Deferred.make<void>();
+      const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+        platform: "win32",
+        isDevelopment: false,
+        displayName: "Fleet ADE",
+      } as DesktopEnvironment.DesktopEnvironment["Service"]);
+      const layer = DesktopLifecycle.layer.pipe(
+        Layer.provideMerge(
+          layerElectronApp(
+            appListeners,
+            Deferred.succeed(quitRequested, undefined).pipe(Effect.asVoid),
+          ),
+        ),
+        Layer.provideMerge(layerElectronTheme),
+        Layer.provideMerge(layerElectronWindow()),
+        Layer.provideMerge(layerDesktopWindow()),
+        Layer.provideMerge(layerEnvironment),
+        Layer.provideMerge(DesktopShutdown.layer),
+        Layer.provideMerge(
+          layerElectronDialog(() =>
+            Queue.offer(asked, "shown").pipe(
+              Effect.andThen(Deferred.await(answer)),
+              Effect.map((response) => ({ response, checkboxChecked: false })),
+            ),
+          ),
+        ),
+        Layer.provideMerge(DesktopState.layer),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+          const state = yield* DesktopState.DesktopState;
+          yield* lifecycle.register;
+          yield* Ref.set(state.runningTurns, ["修登录页"]);
+          let prevented = 0;
+          const event = {
+            preventDefault: () => {
+              prevented += 1;
+            },
+          } as Electron.Event;
+
+          appListeners.get("before-quit")?.(event);
+          yield* Queue.take(asked);
+          appListeners.get("before-quit")?.(event);
+          appListeners.get("before-quit")?.(event);
+          assert.equal(prevented, 3, "every repeat is held back");
+          assert.isTrue(Option.isNone(yield* Queue.poll(asked)), "no second dialog");
+
+          // Cancel, then a new quit asks again.
+          yield* Deferred.succeed(answer, 1);
+          appListeners.get("before-quit")?.(event);
+          yield* Queue.take(asked);
         }),
       ).pipe(Effect.provide(layer));
     }),

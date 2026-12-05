@@ -16,6 +16,7 @@ import {
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   type ResponseStreamingMode,
+  type CloseWindowBehavior,
   type QuitConfirmationMode,
   SidebarProjectSortOrder,
   ScreenReaderAnnouncements,
@@ -112,6 +113,11 @@ const QUIT_CONFIRMATION_MODE_LABELS: Record<QuitConfirmationMode, string> = {
   direct: "直接退出",
   hold: "长按",
   "double-click": "按两次",
+};
+
+const CLOSE_WINDOW_BEHAVIOR_LABELS: Record<CloseWindowBehavior, string> = {
+  tray: "收进托盘",
+  quit: "退出应用",
 };
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
@@ -254,6 +260,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? ["删除确认"]
       : []),
     ...(settings.confirmQuit !== DEFAULT_UNIFIED_SETTINGS.confirmQuit ? ["退出快捷键"] : []),
+    ...(settings.closeWindowBehavior !== DEFAULT_UNIFIED_SETTINGS.closeWindowBehavior
+      ? ["关闭窗口时"]
+      : []),
     ...(isTextGenerationModelDirty ? ["文本生成模型"] : []),
     ...(settings.threadTitleInstructions !== DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions
       ? ["会话标题生成说明"]
@@ -343,6 +352,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       ghqCloneLayout: DEFAULT_UNIFIED_SETTINGS.ghqCloneLayout,
       confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
       confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit,
+      closeWindowBehavior: DEFAULT_UNIFIED_SETTINGS.closeWindowBehavior,
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
       threadTitleInstructions: DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions,
       fontScale: DEFAULT_UNIFIED_SETTINGS.fontScale,
@@ -590,6 +600,49 @@ export function GeneralSettingsPanel() {
                 </SelectTrigger>
                 <SelectPopup align="end" alignItemWithTrigger={false}>
                   {Object.entries(QUIT_CONFIRMATION_MODE_LABELS).map(([value, label]) => (
+                    <SelectItem hideIndicator key={value} value={value}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
+        ) : null}
+        {isElectron && !isMacPlatform(navigator.platform) ? (
+          <SettingsRow
+            {...setting("close-window-behavior")}
+            description={
+              "收进托盘时，关闭窗口后后台服务和运行中的会话继续，其他设备仍可连接；点托盘图标可重新打开。此电脑没有托盘时会直接退出。"
+            }
+            resetAction={
+              settings.closeWindowBehavior !== DEFAULT_UNIFIED_SETTINGS.closeWindowBehavior ? (
+                <SettingResetButton
+                  label="关闭窗口时"
+                  onClick={() =>
+                    updateSettings({
+                      closeWindowBehavior: DEFAULT_UNIFIED_SETTINGS.closeWindowBehavior,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Select
+                value={settings.closeWindowBehavior}
+                onValueChange={(value) => {
+                  if (value === "tray" || value === "quit") {
+                    updateSettings({ closeWindowBehavior: value });
+                  }
+                }}
+              >
+                <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={"关闭窗口时"}>
+                  <SelectValue>
+                    {CLOSE_WINDOW_BEHAVIOR_LABELS[settings.closeWindowBehavior]}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {Object.entries(CLOSE_WINDOW_BEHAVIOR_LABELS).map(([value, label]) => (
                     <SelectItem hideIndicator key={value} value={value}>
                       {label}
                     </SelectItem>
