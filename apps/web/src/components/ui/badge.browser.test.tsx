@@ -23,7 +23,7 @@ const DOT_CLASS = {
   secondary: null,
   outline: null,
   chip: null,
-  label: "ade-badge__dot--label",
+  label: "fa-dot--label",
   destructive: "fa-dot--error",
   error: "fa-dot--error",
   info: "fa-dot--needs",
@@ -58,7 +58,7 @@ function readPainted(className: string, labelColor?: string) {
   const probe = document.createElement("span");
   probe.className = className;
   probe.textContent = "标签";
-  if (labelColor !== undefined) probe.style.setProperty("--label", labelColor);
+  if (labelColor !== undefined) probe.style.setProperty("--fa-label", labelColor);
   document.body.append(probe);
   const style = getComputedStyle(probe);
   const painted = {
@@ -151,7 +151,7 @@ describe("Badge", () => {
                   size={size}
                   data-testid={`${variant}-${size}`}
                   {...(variant === "label"
-                    ? { style: { "--label": "#ff0000" } as CSSProperties }
+                    ? { style: { "--fa-label": "#ff0000" } as CSSProperties }
                     : {})}
                 >
                   {`${variant}-${size}`}

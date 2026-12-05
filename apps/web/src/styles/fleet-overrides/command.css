@@ -1,45 +1,20 @@
-/* .fa-input's frame, focus ring, and Grove/Ember fill outrank .fa-cmd__in input.
-   The search field stays the library's borderless control inside the 48px row. */
-.fa-cmd__in .fa-input,
+/* The library resets input.fa-input, which is what the app renders. Hover still
+   recolours that border, so the palette field pins it back to transparent. */
 .fa-cmd__in .fa-input:hover,
-.fa-cmd__in .fa-input:focus,
-.fa-cmd__in .fa-input:focus-visible {
-  height: 100%;
-  min-height: 0;
-  padding-block: 0;
-  border: 0;
-  border-radius: 0;
-  outline: none;
-  background: transparent;
-  box-shadow: none;
+.fa-cmd__in .fa-input:focus {
+  border-color: transparent;
 }
 
-:is(html[data-theme-id="grove"], html[data-theme-id="ember"])
-  .fa-cmd__in
-  .fa-input:not(:disabled):not([data-disabled]):not([aria-disabled="true"]):not(
-    :has(.fa-input__control:disabled)
-  ),
-:is(html[data-theme-id="grove"], html[data-theme-id="ember"])
-  .fa-cmd__in
-  .fa-input:not(:disabled):not([data-disabled]):not([aria-disabled="true"]):not(
-    :has(.fa-input__control:disabled)
-  ):is(:hover, :focus, :focus-visible) {
-  height: 100%;
-  border: 0;
-  outline: none;
-  background: transparent;
-  box-shadow: none;
-}
-
-/* .fa-cmd__in input sets 14px and outranks the 16px in input.css. @fleet/design takes it to 16px below 480px; this app's narrow layout starts at 640px. */
+/* The library switches the palette field to 16px below 480. This app's narrow
+   layout starts at 640, which is where iOS would zoom a focused 14px field. */
 @media (max-width: 639.98px) {
   .fa-cmd__in input {
     font-size: 16px;
   }
 }
 
-/* The 2px seam that makes a one-line command row --fa-row-1 lives in row.css on
-   .fa-item as well. Importing that file would repaint menus and selects. */
+/* The 2px seam that makes a one-line row land on --fa-row-1. row.css has it on
+   .fa-item; importing that file would repaint menus and selects. */
 .fa-cmd__row {
   position: relative;
   width: 100%;
@@ -47,53 +22,8 @@
   background-clip: padding-box;
 }
 
-button.fa-cmd__row {
-  border-inline: 0;
-  font: inherit;
-  text-align: start;
-  color: inherit;
-}
-
-/* Library data-active is the stronger selected fill. The moving highlight
-   (keyboard or the palette's own active flag) uses the same wash as hover.
-   A checked row keeps the selected fill until it is the highlighted one. */
-.fa-cmd__row[data-highlighted]:not([aria-disabled="true"]),
-.fa-cmd__row[data-palette-active]:not([aria-disabled="true"]) {
-  background-image: linear-gradient(var(--fa-hover), var(--fa-hover));
-}
-
-.fa-cmd__row[aria-checked="true"]:not([aria-disabled="true"]):not([data-highlighted]):not(
-    [data-palette-active]
-  ) {
-  background-color: var(--fa-selected);
-  background-image: none;
-}
-
-/* The palette keeps one moving highlight: arrows and pointer movement both set it.
-   The library also paints :hover, so a pointer left still over one row while the
-   keyboard highlights another would tint two rows. Only the highlighted row paints. */
-.fa-cmd__row:hover:not([data-highlighted]):not([data-palette-active]) {
-  background-image: none;
-}
-
-/* The library leaves data-active paintable on a disabled row and only clears
-   that one attribute. Arrow keys skip disabled rows; this clears a highlight
-   if one still lands. */
-.fa-cmd__row[aria-disabled="true"][data-highlighted],
-.fa-cmd__row[aria-disabled="true"][data-palette-active] {
-  background-color: transparent;
-  background-image: none;
-}
-
-/* .l1 aligns its children on the text baseline. Controls that callers put in the
-   line (pin button, host picker, checkbox, theme swatches) are taller than the 20px
-   title line, and baseline alignment would push the title off the line (down into the
-   second line on touch). Everything that is not text is centred on the line instead. */
-.fa-cmd__row .l1 > :not(.x, .st, .tm, kbd, .fa-ic) {
-  align-self: center;
-}
-
-/* Project icon previews are 32px. The library lead column is 16 and would clip them. */
+/* Project thumbnails are 32px and marked size-8, not .fa-cmd__thumb, so the
+   library's 32px lead column misses them and the 16px column would clip them. */
 .fa-cmd__row.has-lead:has(.size-8) {
   grid-template-columns: auto minmax(0, 1fr);
 }
@@ -102,17 +32,4 @@ button.fa-cmd__row {
   height: auto;
   min-height: 20px;
   align-self: center;
-}
-
-@media (pointer: coarse) {
-  /* Center a 44px box on the row. Negative inset is measured from the padding
-     edge, inside the 2px seam, so it comes out short of 44. */
-  .fa-cmd__row::after {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    top: 50%;
-    height: 44px;
-    transform: translateY(-50%);
-  }
 }

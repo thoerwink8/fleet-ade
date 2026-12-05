@@ -66,7 +66,7 @@ export function ThreadDetailsZoneRow({
     ) : (
       <button
         type="button"
-        className={cn("ade-details-row ade-details-row--action ade-touch-target", className)}
+        className={cn("ade-details-row ade-details-row--action fa-touch", className)}
         aria-label={ariaLabel}
         disabled={disabled}
         onClick={onClick}

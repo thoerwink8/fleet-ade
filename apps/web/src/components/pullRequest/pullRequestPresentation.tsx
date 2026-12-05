@@ -57,7 +57,7 @@ export function PullRequestLabelChip({
       variant={color ? "label" : "secondary"}
       className={cn("min-w-0 max-w-40 shrink justify-start", className)}
       {...(focusable && label.description ? { tabIndex: 0 } : {})}
-      {...(color ? { style: { "--label": color } as CSSProperties } : {})}
+      {...(color ? { style: { "--fa-label": color } as CSSProperties } : {})}
     >
       <span className="truncate">{label.name}</span>
       {label.description ? <span className="sr-only">: {label.description}</span> : null}

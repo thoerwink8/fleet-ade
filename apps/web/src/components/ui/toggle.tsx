@@ -49,7 +49,7 @@ function Toggle({
   return (
     <TogglePrimitive
       className={cn(
-        "fa-btn ade-toggle ade-touch-target ade-touch-target--bordered",
+        "fa-btn fa-touch fa-touch--bordered",
         !containsText(children) && "fa-btn--icon",
         toggleVariants({ size, variant }),
         className,

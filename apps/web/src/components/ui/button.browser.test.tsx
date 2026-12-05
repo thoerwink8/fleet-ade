@@ -182,7 +182,10 @@ describe("Button", () => {
       expect(getComputedStyle(btn("Expanded Trigger")).backgroundImage).toContain(
         "linear-gradient(",
       );
-      expect(getComputedStyle(btn("Pressed Toggle")).backgroundImage).toContain("linear-gradient(");
+      expect(getComputedStyle(btn("Pressed Toggle")).backgroundImage).toBe("none");
+      expect(getComputedStyle(btn("Pressed Toggle")).backgroundColor).toBe(
+        resolveStyle("backgroundColor", "var(--fa-selected)"),
+      );
       expect(outlineStyle.borderTopColor).toBe("rgba(0, 0, 0, 0)");
       expect(outlineStyle.backgroundImage).not.toBe("none");
       expect(glassStyle.backdropFilter).toBe("none");

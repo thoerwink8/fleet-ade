@@ -42,8 +42,8 @@ function SheetViewport({
   layer = "base",
   ...props
 }: SheetPrimitive.Viewport.Props & {
-  side?: "right" | "left" | "top" | "bottom";
-  variant?: "default" | "inset";
+  side?: "right" | "left" | "bottom";
+  variant?: "default";
   layer?: SheetLayer;
 }) {
   return (
@@ -73,8 +73,8 @@ function SheetPopup({
   showCloseButton?: boolean;
   keepMounted?: boolean;
   transitionDurationMs?: number;
-  side?: "right" | "left" | "top" | "bottom";
-  variant?: "default" | "inset";
+  side?: "right" | "left" | "bottom";
+  variant?: "default";
   layer?: SheetLayer;
 }) {
   const transitionStyle =
