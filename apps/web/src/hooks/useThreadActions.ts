@@ -47,6 +47,7 @@ import { projectEnvironment } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { vcsEnvironment } from "../state/vcs";
 import { useNewThreadHandler } from "./useHandleNewThread";
+import { useClosedViewStore } from "../closedViewStore";
 import { refreshArchivedThreadsForEnvironment } from "../lib/archivedThreadsState";
 import { releaseComposerDraftUploads } from "../lib/composerDraftUploads";
 import { announce } from "../lib/announce";
@@ -409,6 +410,7 @@ export function useThreadActions() {
     if (result._tag === "Failure") {
       return result;
     }
+    useClosedViewStore.getState().forgetThread(target);
     refreshArchivedThreadsForEnvironment(target.environmentId);
     if (opts.navigate) {
       return settlePromise(() =>
@@ -419,6 +421,30 @@ export function useThreadActions() {
       );
     }
     return result;
+  };
+
+  /**
+   * Unarchives a thread the user closed. Uses the batch command because its per-thread status is
+   * the server saying whether the thread exists; a failed command says nothing about that.
+   */
+  const reopenArchivedThread = async (
+    target: ScopedThreadRef,
+  ): Promise<"reopened" | "gone" | "unavailable"> => {
+    if (threadOperationFailure(target)) return "unavailable";
+    const result = await batchThreadsMutation({
+      environmentId: target.environmentId,
+      input: { operation: "unarchive", threadIds: [target.threadId] },
+    });
+    if (result._tag === "Failure") return "unavailable";
+    const status = result.value.batch?.items.find(
+      (item) => item.threadId === target.threadId,
+    )?.status;
+    if (status === "not_found" || status === "deleted") return "gone";
+    if (status !== "applied" && status !== "already_target") return "unavailable";
+    ThreadUndo.invalidate("archive", scopedThreadKey(target));
+    useClosedViewStore.getState().forgetThread(target);
+    refreshArchivedThreadsForEnvironment(target.environmentId);
+    return "reopened";
   };
 
   const navigateAfterArchive = async (
@@ -488,6 +514,7 @@ export function useThreadActions() {
       markThreadVisited(threadKey, wokeAt);
     }
     refreshArchivedThreadsForEnvironment(threadRef.environmentId);
+    useClosedViewStore.getState().remember({ kind: "thread", threadRef, title: thread.title });
     opts.onArchived?.();
     showThreadUndoNotice({
       action: "Archived",
@@ -639,6 +666,9 @@ export function useThreadActions() {
     if (succeededEntries.length > 0) {
       for (const entry of succeededEntries) {
         expireThreadUndos(entry.threadRef, LIST_PLACEMENT_UNDO_KINDS);
+        useClosedViewStore
+          .getState()
+          .remember({ kind: "thread", threadRef: entry.threadRef, title: entry.title });
         if (entry.wokeAt !== null) {
           markThreadVisited(entry.key, entry.wokeAt);
         }
@@ -1587,6 +1617,7 @@ export function useThreadActions() {
     deleteThreads,
     markThreadsUnread,
     archiveThread,
+    reopenArchivedThread,
     archiveThreads,
     unarchiveThread,
     deleteThread,

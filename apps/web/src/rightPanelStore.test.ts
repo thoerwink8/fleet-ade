@@ -2,7 +2,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { type EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { useClosedViewStore } from "./closedViewStore";
+import { type ClosedPanelTab, useClosedViewStore } from "./closedViewStore";
 import { reopenClosedView } from "./reopenClosedView";
 import {
   hostRightPanel,
@@ -899,7 +899,9 @@ describe("rightPanelStore", () => {
     expect(surface()).not.toHaveProperty("revealUrl");
     store.openPullRequest(refA, { ...pr, url: comment(4), revealUrl: comment(4) });
     store.closeSurface(refA, id);
-    await reopenClosedView(useClosedViewStore.getState().entries[0]!, { workspaceAvailable: true });
+    await reopenClosedView(useClosedViewStore.getState().entries[0] as ClosedPanelTab, {
+      workspaceAvailable: true,
+    });
     expect(surface()).toMatchObject({ url: comment(4) });
     expect(surface()).not.toHaveProperty("revealUrl");
   });
@@ -946,7 +948,7 @@ describe("rightPanelStore", () => {
       expect(active?.id).toBe(pullRequestSurfaceId(reference));
       expect(active?.kind === "pull-request" && (active.detailTab ?? "code")).toBe(tab);
       store.closeSurface(ref, active!.id);
-      await reopenClosedView(useClosedViewStore.getState().entries[0]!, {
+      await reopenClosedView(useClosedViewStore.getState().entries[0] as ClosedPanelTab, {
         workspaceAvailable: true,
       });
       const reopened = selectActiveRightPanelSurface(
