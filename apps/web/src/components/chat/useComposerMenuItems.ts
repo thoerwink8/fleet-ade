@@ -242,7 +242,9 @@ export function useComposerMenuItems({
         : rightPanelState.surfaces;
       const closedSurfaces = activeThreadKey
         ? closedViews.flatMap((entry) =>
-            scopedThreadKey(entry.threadRef) === activeThreadKey ? [entry.surface] : [],
+            entry.kind === "panel-tab" && scopedThreadKey(entry.threadRef) === activeThreadKey
+              ? [entry.surface]
+              : [],
           )
         : [];
       const recentFilePaths = isEmptyPathQuery

@@ -47,6 +47,7 @@ import { projectEnvironment } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { vcsEnvironment } from "../state/vcs";
 import { useNewThreadHandler } from "./useHandleNewThread";
+import { useClosedViewStore } from "../closedViewStore";
 import { refreshArchivedThreadsForEnvironment } from "../lib/archivedThreadsState";
 import { releaseComposerDraftUploads } from "../lib/composerDraftUploads";
 import { announce } from "../lib/announce";
@@ -409,6 +410,7 @@ export function useThreadActions() {
     if (result._tag === "Failure") {
       return result;
     }
+    useClosedViewStore.getState().forgetThread(target);
     refreshArchivedThreadsForEnvironment(target.environmentId);
     if (opts.navigate) {
       return settlePromise(() =>
@@ -488,6 +490,7 @@ export function useThreadActions() {
       markThreadVisited(threadKey, wokeAt);
     }
     refreshArchivedThreadsForEnvironment(threadRef.environmentId);
+    useClosedViewStore.getState().remember({ kind: "thread", threadRef, title: thread.title });
     opts.onArchived?.();
     showThreadUndoNotice({
       action: "Archived",
@@ -639,6 +642,9 @@ export function useThreadActions() {
     if (succeededEntries.length > 0) {
       for (const entry of succeededEntries) {
         expireThreadUndos(entry.threadRef, LIST_PLACEMENT_UNDO_KINDS);
+        useClosedViewStore
+          .getState()
+          .remember({ kind: "thread", threadRef: entry.threadRef, title: entry.title });
         if (entry.wokeAt !== null) {
           markThreadVisited(entry.key, entry.wokeAt);
         }

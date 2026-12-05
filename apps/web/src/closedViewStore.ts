@@ -8,11 +8,20 @@ import { resolveStorage } from "./lib/storage";
 import { randomUUID } from "./lib/utils";
 import { type RightPanelSurface } from "./rightPanelStore";
 
-export type ClosedView = {
+export type ClosedPanelTab = {
   kind: "panel-tab";
   threadRef: ScopedThreadRef;
   surface: Exclude<RightPanelSurface, { kind: "terminal" }>;
 };
+
+/** A thread the user archived from this client; reopening unarchives it. */
+export type ClosedThread = {
+  kind: "thread";
+  threadRef: ScopedThreadRef;
+  title: string;
+};
+
+export type ClosedView = ClosedPanelTab | ClosedThread;
 
 export type ClosedViewEntry = ClosedView & { id: string };
 
@@ -21,6 +30,8 @@ interface ClosedViewStoreState {
   remember: (view: ClosedView) => string;
   defer: (id: string) => void;
   remove: (id: string) => void;
+  /** Drops the thread entry once the thread is unarchived some other way. */
+  forgetThread: (threadRef: ScopedThreadRef) => void;
 }
 
 const sameTarget = (entry: ClosedViewEntry, view: ClosedView): boolean => {
@@ -33,6 +44,8 @@ const sameTarget = (entry: ClosedViewEntry, view: ClosedView): boolean => {
   switch (entry.kind) {
     case "panel-tab":
       return view.kind === "panel-tab" && entry.surface.id === view.surface.id;
+    case "thread":
+      return true;
   }
 };
 
@@ -42,6 +55,7 @@ const isAttachment = Schema.is(ChatFileAttachment);
 const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
   const view = entry as ClosedViewEntry | null;
   if (!view || typeof view.id !== "string" || !isThreadRef(view.threadRef)) return false;
+  if (view.kind === "thread") return typeof view.title === "string";
   if (view.kind !== "panel-tab") return false;
   const surface = view.surface;
   if (!surface || typeof surface.id !== "string") return false;
@@ -97,6 +111,14 @@ export const useClosedViewStore = create<ClosedViewStoreState>()(
         }),
       remove: (id) =>
         set((state) => ({ entries: state.entries.filter((entry) => entry.id !== id) })),
+      forgetThread: (threadRef) =>
+        set((state) => ({
+          entries: state.entries.filter(
+            (entry) =>
+              entry.kind !== "thread" ||
+              scopedThreadKey(entry.threadRef) !== scopedThreadKey(threadRef),
+          ),
+        })),
     }),
     {
       name: "t3code:closed-views:v2",

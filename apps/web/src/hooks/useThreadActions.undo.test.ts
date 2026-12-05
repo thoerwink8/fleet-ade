@@ -7,6 +7,7 @@ import { threadEnvironment } from "../state/threads";
 import { toastManager } from "../components/ui/toast";
 import { useThreadUndoNotice } from "./showThreadUndoNotice";
 import { announce } from "../lib/announce";
+import { useClosedViewStore } from "../closedViewStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 
 const commands = vi.hoisted(() => ({
@@ -132,6 +133,7 @@ beforeEach(() => {
   for (const command of Object.values(commands)) {
     command.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
   }
+  useClosedViewStore.setState({ entries: [] });
   router.navigate.mockClear();
   router.state.location.href = "/";
   router.state.matches[0]!.params = {};
@@ -240,6 +242,9 @@ describe("archive Undo", () => {
     };
     const actions = useThreadActions();
     await actions.archiveThread(target);
+    expect(useClosedViewStore.getState().entries).toMatchObject([
+      { kind: "thread", threadRef: target, title: "会话" },
+    ]);
     expect(useThreadUndoNotice.getState().notice).toMatchObject({ action: "Archived", count: 1 });
     expect(add).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -249,6 +254,7 @@ describe("archive Undo", () => {
       }),
     );
     await currentUndo()();
+    expect(useClosedViewStore.getState().entries).toEqual([]);
     expect(commands.unarchive).toHaveBeenCalledExactlyOnceWith({
       environmentId: target.environmentId,
       input: { threadId: target.threadId },
@@ -363,6 +369,11 @@ describe("archive Undo", () => {
       `${envId}:${ids[2]}`,
     ]);
     expect(fullOutcome.failures).toEqual([]);
+    expect(useClosedViewStore.getState().entries.map((entry) => entry.threadRef.threadId)).toEqual([
+      ids[2],
+      ids[1],
+      ids[0],
+    ]);
     expect(add).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "success",

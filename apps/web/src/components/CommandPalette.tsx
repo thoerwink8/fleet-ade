@@ -1579,8 +1579,8 @@ function OpenCommandPaletteDialog(props: {
   actionItems.push({
     kind: "action",
     value: "action:reopen-closed-view",
-    searchTerms: ["reopen", "closed", "tab", "view", "重新打开"],
-    title: "重新打开已关闭的标签页",
+    searchTerms: ["reopen", "closed", "thread", "session", "tab", "view", "重新打开", "会话"],
+    title: "重新打开最近关闭的会话或标签页",
     icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "view.reopenClosed",
     run: async () => {
