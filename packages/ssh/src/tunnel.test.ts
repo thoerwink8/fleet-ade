@@ -549,6 +549,68 @@ describe("ssh tunnel scripts", () => {
     }),
   );
 
+  it.effect("explains a refused tunnel without opening another connection", () =>
+    Effect.gen(function* () {
+      const stderr = "ssh: connect to host 127.0.0.1 port 1: Connection refused\r\n";
+      const calls: Array<{ program: string; args: ReadonlyArray<string> }> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (command._tag === "StandardCommand") calls.push({ program: command.command, args });
+        return Effect.succeed(
+          args.includes("-N")
+            ? {
+                ...makeSuccessfulProcess(""),
+                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+                stderr: Stream.make(new TextEncoder().encode(stderr)),
+              }
+            : makeSuccessfulProcess(args.includes("-G") ? "" : '{"remotePort":3773}\n'),
+        );
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, hangingHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        SshAuth.SshPasswordPrompt.disabledLayer,
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const result = yield* Effect.result(
+          manager.ensureEnvironment({
+            alias: "devbox",
+            hostname: "devbox",
+            username: null,
+            port: null,
+          }),
+        );
+        assert.isTrue(Result.isFailure(result));
+        if (Result.isFailure(result)) {
+          assert.instanceOf(result.failure, SshCommandError);
+          if (isSshCommandError(result.failure)) {
+            assert.equal(result.failure.exitCode, 255);
+            assert.equal(result.failure.stderr, stderr);
+            assert.equal(
+              result.failure.message,
+              "SSH reached an address for the host but the connection was refused, so check that sshd is listening on that port and try again.\n\n" +
+                stderr.trim(),
+            );
+            const tunnel = calls.find((call) => call.args.includes("-N"));
+            assert.deepEqual(result.failure.command, [
+              tunnel?.program ?? "",
+              ...(tunnel?.args ?? []),
+            ]);
+          }
+        }
+        assert.equal(calls.filter((call) => call.args.includes("-G")).length, 1);
+        assert.equal(calls.filter((call) => call.args.includes("-N")).length, 1);
+        assert.isTrue(calls.every((call) => !call.args.includes("-R")));
+        assert.isFalse(calls.some((call) => call.program === "ssh-keygen"));
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
   it.effect("reports the real exit when reading tunnel diagnostics fails", () =>
     Effect.gen(function* () {
       const diagnostic = "Permission denied (publickey)";
@@ -921,6 +983,13 @@ describe("ssh tunnel scripts", () => {
             assert.instanceOf(result.failure, SshCommandError);
             if (isSshCommandError(result.failure)) {
               assert.equal(result.failure.stderr, stderr);
+              assert.include(result.failure.message, stderr.trim());
+              assert.include(
+                result.failure.message,
+                stderr.includes("Host key verification failed")
+                  ? "could not verify the host key for devbox"
+                  : "authentication was rejected",
+              );
             }
           } else {
             assert.instanceOf(result.failure, SshPasswordPromptError);
