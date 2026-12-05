@@ -64,7 +64,7 @@ export function ReopenClosedViewShortcut() {
   );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const pending = useRef(Promise.resolve());
-  const { unarchiveThread } = useThreadActions();
+  const { reopenArchivedThread } = useThreadActions();
 
   const reopenThread = useEffectEvent(async (entry: ClosedThread & { id: string }) => {
     const ref = entry.threadRef;
@@ -72,17 +72,20 @@ export function ReopenClosedViewShortcut() {
       isEnvironmentLive: () =>
         appAtomRegistry.get(environmentShell.stateValueAtom(ref.environmentId)).status === "live",
       readShell: () => readThreadShell(ref),
-      unarchive: async () => ({ ok: (await unarchiveThread(ref))._tag !== "Failure" }),
+      unarchive: () => reopenArchivedThread(ref),
       navigate: async () => {
         await navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
       },
     });
-    if (outcome === "offline") {
+    if (outcome === "offline" || outcome === "unavailable") {
       useClosedViewStore.getState().defer(entry.id);
       toastManager.add({
         type: "warning",
-        title: "暂时找不回这个会话",
-        description: `「${entry.title}」所在的环境当前离线，连上后再试一次。`,
+        title: "暂时打不开这个会话",
+        description:
+          outcome === "offline"
+            ? `「${entry.title}」所在的电脑当前离线，连上后再试一次。`
+            : `「${entry.title}」暂时打不开，稍后再试。`,
       });
       return;
     }
@@ -133,7 +136,7 @@ export function ReopenClosedViewShortcut() {
         toastManager.add({
           type: "warning",
           title: "找不回这个会话",
-          description: `「${lost.title}」所在的环境已移除，无法重新打开。`,
+          description: `「${lost.title}」所在的电脑已移除，无法重新打开。`,
         });
       }
       return;

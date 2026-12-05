@@ -423,6 +423,30 @@ export function useThreadActions() {
     return result;
   };
 
+  /**
+   * Unarchives a thread the user closed. Uses the batch command because its per-thread status is
+   * the server saying whether the thread exists; a failed command says nothing about that.
+   */
+  const reopenArchivedThread = async (
+    target: ScopedThreadRef,
+  ): Promise<"reopened" | "gone" | "unavailable"> => {
+    if (threadOperationFailure(target)) return "unavailable";
+    const result = await batchThreadsMutation({
+      environmentId: target.environmentId,
+      input: { operation: "unarchive", threadIds: [target.threadId] },
+    });
+    if (result._tag === "Failure") return "unavailable";
+    const status = result.value.batch?.items.find(
+      (item) => item.threadId === target.threadId,
+    )?.status;
+    if (status === "not_found" || status === "deleted") return "gone";
+    if (status !== "applied" && status !== "already_target") return "unavailable";
+    ThreadUndo.invalidate("archive", scopedThreadKey(target));
+    useClosedViewStore.getState().forgetThread(target);
+    refreshArchivedThreadsForEnvironment(target.environmentId);
+    return "reopened";
+  };
+
   const navigateAfterArchive = async (
     nextThreadKey: string | null,
     fallbackProject: {
@@ -1593,6 +1617,7 @@ export function useThreadActions() {
     deleteThreads,
     markThreadsUnread,
     archiveThread,
+    reopenArchivedThread,
     archiveThreads,
     unarchiveThread,
     deleteThread,

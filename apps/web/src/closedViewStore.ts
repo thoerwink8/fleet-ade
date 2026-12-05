@@ -88,6 +88,12 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
   }
 };
 
+/** v2 held only panel tabs, v3 also holds closed threads; v2 entries stay valid, anything unreadable is dropped. */
+export function migrateClosedViewState(persisted: unknown): Pick<ClosedViewStoreState, "entries"> {
+  const entries = (persisted as Partial<Pick<ClosedViewStoreState, "entries">> | null)?.entries;
+  return { entries: Array.isArray(entries) ? entries.filter(isClosedViewEntry) : [] };
+}
+
 export const useClosedViewStore = create<ClosedViewStoreState>()(
   persist(
     (set) => ({
@@ -125,14 +131,8 @@ export const useClosedViewStore = create<ClosedViewStoreState>()(
       storage: createJSONStorage(() =>
         resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
       ),
-      version: 2,
-      migrate: (persisted) => {
-        const entries = (persisted as Partial<Pick<ClosedViewStoreState, "entries">> | null)
-          ?.entries;
-        return {
-          entries: Array.isArray(entries) ? entries.filter(isClosedViewEntry) : [],
-        };
-      },
+      version: 3,
+      migrate: migrateClosedViewState,
       partialize: ({ entries }) => ({ entries }),
     },
   ),

@@ -1,7 +1,11 @@
 import { DEFAULT_CLIENT_SETTINGS, type ScopedThreadRef } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { type ClosedViewEntry, useClosedViewStore } from "./closedViewStore";
+import {
+  type ClosedViewEntry,
+  migrateClosedViewState,
+  useClosedViewStore,
+} from "./closedViewStore";
 import { __setClientSettingsForTests } from "./hooks/useSettings";
 import {
   planNextReopen,
@@ -309,11 +313,21 @@ describe("closed thread history", () => {
     expect(plan.restore?.id).toBe("t2");
   });
 
+  it("keeps v2 entries when the stored data moves to v3 and drops unreadable ones", () => {
+    const v2Tab = { id: "p", kind: "panel-tab", threadRef, surface: { kind: "diff", id: "diff" } };
+    const v3Thread = { id: "t", kind: "thread", threadRef, title: "a" };
+    expect(
+      migrateClosedViewState({ entries: [v2Tab, v3Thread, { id: "x", kind: "thread" }, null] })
+        .entries,
+    ).toEqual([v2Tab, v3Thread]);
+    expect(migrateClosedViewState(null).entries).toEqual([]);
+  });
+
   describe("reopenClosedThread", () => {
     const deps = (overrides: Partial<ReopenThreadDeps> = {}) => ({
       isEnvironmentLive: vi.fn(() => true),
       readShell: vi.fn(() => null),
-      unarchive: vi.fn(async () => ({ ok: true })),
+      unarchive: vi.fn(async (): Promise<"reopened" | "gone" | "unavailable"> => "reopened"),
       navigate: vi.fn(async () => {}),
       ...overrides,
     });
@@ -346,22 +360,22 @@ describe("closed thread history", () => {
       expect(d.navigate).not.toHaveBeenCalled();
     });
 
-    it("reports gone when the server refuses to unarchive a live environment", async () => {
-      const d = deps({ unarchive: async () => ({ ok: false }) });
+    it("reports gone only when the server confirms the thread is missing", async () => {
+      const d = deps({ unarchive: async () => "gone" });
       expect(await reopenClosedThread(d)).toBe("gone");
       expect(d.navigate).not.toHaveBeenCalled();
     });
 
-    it("reports offline when the connection dropped during the unarchive", async () => {
-      let live = true;
-      const d = deps({
-        isEnvironmentLive: () => live,
-        unarchive: async () => {
-          live = false;
-          return { ok: false };
-        },
-      });
+    it("keeps the entry retryable when the server could not answer", async () => {
+      const d = deps({ unarchive: async () => "unavailable" });
+      expect(await reopenClosedThread(d)).toBe("unavailable");
+      expect(d.navigate).not.toHaveBeenCalled();
+    });
+
+    it("does not unarchive blind while the thread list has not loaded", async () => {
+      const d = deps({ isEnvironmentLive: () => false, readShell: () => null });
       expect(await reopenClosedThread(d)).toBe("offline");
+      expect(d.unarchive).not.toHaveBeenCalled();
     });
   });
 });

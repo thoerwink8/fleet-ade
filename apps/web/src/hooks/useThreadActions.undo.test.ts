@@ -1,4 +1,5 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, OrchestrationV2DispatchCommandResult, ThreadId } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import * as Cause from "effect/Cause";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -687,4 +688,45 @@ describe("archive and delete Undo expiry", () => {
       expect(commands.unarchive).not.toHaveBeenCalled();
     },
   );
+});
+
+const encodeDispatchResult = Schema.encodeSync(OrchestrationV2DispatchCommandResult);
+const decodeDispatchResult = Schema.decodeUnknownSync(OrchestrationV2DispatchCommandResult);
+
+describe("reopenArchivedThread", () => {
+  const roundTrip = (status: string) =>
+    decodeDispatchResult(
+      encodeDispatchResult({
+        sequence: 1,
+        batch: {
+          operation: "unarchive",
+          items: [{ threadId: target.threadId, status: status as "applied" }],
+          appliedCount: status === "applied" ? 1 : 0,
+          rejectedCount: 0,
+        },
+      }),
+    );
+
+  it.each([
+    ["applied", "reopened", true],
+    ["already_target", "reopened", true],
+    ["not_found", "gone", false],
+    ["deleted", "gone", false],
+    ["rejected", "unavailable", false],
+    ["running", "unavailable", false],
+  ] as const)("maps the server status %s to %s", async (status, expected, forgets) => {
+    useClosedViewStore.getState().remember({ kind: "thread", threadRef: target, title: "会话" });
+    commands.batch.mockResolvedValue({ _tag: "Success", value: roundTrip(status) });
+    expect(await useThreadActions().reopenArchivedThread(target)).toBe(expected);
+    expect(commands.batch).toHaveBeenCalledExactlyOnceWith({
+      environmentId: target.environmentId,
+      input: { operation: "unarchive", threadIds: [target.threadId] },
+    });
+    expect(useClosedViewStore.getState().entries.length).toBe(forgets ? 0 : 1);
+  });
+
+  it("treats a failed command as unavailable, never as gone", async () => {
+    commands.batch.mockResolvedValue({ _tag: "Failure", cause: Cause.fail(new Error("timeout")) });
+    expect(await useThreadActions().reopenArchivedThread(target)).toBe("unavailable");
+  });
 });

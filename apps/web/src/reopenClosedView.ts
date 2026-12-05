@@ -91,27 +91,33 @@ export function pullRequestsSearchForRestore<S extends PullRequestsSearchLike>(
 export type ReopenThreadOutcome =
   /** Back on the thread: unarchived, or it was already active. */
   | "reopened"
-  /** The environment is not connected right now; the entry stays for a retry. */
+  /** The computer is not connected right now; the entry stays for a retry. */
   | "offline"
-  /** The thread was deleted or can no longer be unarchived; the entry is useless. */
+  /** The server could not do it this time (timeout, network, internal error); the entry stays. */
+  | "unavailable"
+  /** The server confirmed the thread does not exist or was deleted; the entry is useless. */
   | "gone";
 
 export interface ReopenThreadDeps {
+  /** True only once the computer's thread list has loaded and is live. */
   isEnvironmentLive: () => boolean;
-  /** The live shell entry; archived threads are absent from it. */
+  /** The live shell entry; archived threads are absent from it once the list is live. */
   readShell: () => { archivedAt: string | null; deletedAt: string | null } | null;
-  unarchive: () => Promise<{ ok: boolean }>;
+  /** Unarchives on the server. "gone" only when the server says the thread is missing or deleted. */
+  unarchive: () => Promise<"reopened" | "gone" | "unavailable">;
   navigate: () => Promise<void>;
 }
 
 /** Unarchives the thread the user closed and navigates back to it. Never creates a thread. */
 export async function reopenClosedThread(deps: ReopenThreadDeps): Promise<ReopenThreadOutcome> {
+  // A null shell means "archived or gone" only while the list is live; before that it means
+  // "not loaded yet", so wait as if offline instead of unarchiving blind.
   if (!deps.isEnvironmentLive()) return "offline";
   const shell = deps.readShell();
   if (shell !== null && shell.deletedAt !== null) return "gone";
   if (shell === null || shell.archivedAt !== null) {
     const result = await deps.unarchive();
-    if (!result.ok) return deps.isEnvironmentLive() ? "gone" : "offline";
+    if (result !== "reopened") return result;
   }
   await deps.navigate();
   return "reopened";

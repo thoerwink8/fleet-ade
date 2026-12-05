@@ -17,7 +17,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock(import("../hooks/useThreadActions"), async (original) => ({
   ...(await original()),
-  useThreadActions: (() => ({ unarchiveThread: state.unarchive })) as never,
+  useThreadActions: (() => ({ reopenArchivedThread: state.unarchive })) as never,
 }));
 
 vi.mock(import("@effect/atom-react"), async (original) => ({
@@ -92,7 +92,7 @@ function setup() {
     shell: undefined,
   });
   state.navigate.mockResolvedValue(undefined);
-  state.unarchive.mockResolvedValue({ _tag: "Success" });
+  state.unarchive.mockResolvedValue("reopened");
   useClosedViewStore.setState({ entries: [] });
   useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
   useTerminalUiStateStore.setState({
@@ -223,5 +223,22 @@ describe("root reopen shortcut", () => {
     expect(state.navigate).not.toHaveBeenCalled();
     expect(state.toast).toHaveBeenCalledWith(expect.objectContaining({ type: "warning" }));
     expect(useClosedViewStore.getState().entries.map((entry) => entry.id)).toEqual([id]);
+  });
+
+  it.each([
+    ["unavailable", true],
+    ["gone", false],
+  ] as const)("on a %s answer, keeps the entry only if it is retryable", async (answer, kept) => {
+    setup();
+    state.shell = null;
+    state.unarchive.mockResolvedValue(answer);
+    useClosedViewStore.getState().remember({ kind: "thread", threadRef: ref, title: "closed" });
+    await using _view = await renderShortcut();
+    await act(() => {
+      press();
+    });
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(state.toast).toHaveBeenCalledWith(expect.objectContaining({ type: "warning" }));
+    expect(useClosedViewStore.getState().entries.length).toBe(kept ? 1 : 0);
   });
 });
