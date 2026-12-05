@@ -491,6 +491,32 @@ describe("sidebar disconnected column", () => {
     expect(row("mac-idle")).not.toBeNull();
   });
 
+  it("opens a disconnected row's cached thread on click without opening any connection", async () => {
+    using stack = new DisposableStack();
+    const key = "t3code:sidebar:disconnected-expanded";
+    localStorage.setItem(key, "true");
+    stack.defer(() => localStorage.removeItem(key));
+    const activeProject = project("active");
+    const local = threadShell(activeProject.id, 1);
+    const cached = macThread("mac-cached");
+    mockSidebar([local, cached], local);
+    vi.mocked(useDisconnectedEnvironmentIds).mockReturnValue(new Set([MAC]));
+    await using screen = await render(tree(), { router: "/local/thread-1" });
+
+    const row = screen.container.querySelector<HTMLElement>('[data-sidebar-row="mac:mac-cached"]')!;
+    expect(row.getAttribute("aria-disabled")).toBeNull();
+    const sockets = vi.spyOn(globalThis, "WebSocket");
+    const requests = vi.spyOn(globalThis, "fetch");
+    stack.defer(() => {
+      sockets.mockRestore();
+      requests.mockRestore();
+    });
+    await userEvent.click(row);
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/mac/mac-cached"));
+    expect(sockets).not.toHaveBeenCalled();
+    expect(requests).not.toHaveBeenCalled();
+  });
+
   it("re-renders no row of another computer when one computer drops or returns", async () => {
     const activeProject = project("active");
     const others = Array.from({ length: 150 }, (_, index) => threadShell(activeProject.id, index));

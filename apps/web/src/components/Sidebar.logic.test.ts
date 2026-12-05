@@ -44,6 +44,7 @@ import {
   isThreadAttentionDismissible,
   resolveSidebarDropVerb,
   resolveSidebarOfflineBanner,
+  resolveBannerOfflineEnvironmentIds,
   resolveSidebarRowPresentation,
   resolveSidebarThreadState,
   resolveThreadAttention,
@@ -3049,5 +3050,28 @@ describe("disconnected column", () => {
       isWoke: false,
     });
     expect(presentation).toMatchObject({ isUnread: false, rowMark: null, statusLabel: "未连接" });
+  });
+});
+
+describe("resolveBannerOfflineEnvironmentIds", () => {
+  const primary = EnvironmentId.make("primary");
+  const remote = EnvironmentId.make("remote");
+  it("adds the primary computer once it is not connected, and only then", () => {
+    const base = { disconnectedEnvironmentIds: new Set([remote]), primaryEnvironmentId: primary };
+    expect([
+      ...resolveBannerOfflineEnvironmentIds({ ...base, connectedEnvironmentIds: [] }),
+    ]).toEqual([remote, primary]);
+    const connected = resolveBannerOfflineEnvironmentIds({
+      ...base,
+      connectedEnvironmentIds: [primary],
+    });
+    expect(connected).toBe(base.disconnectedEnvironmentIds);
+    expect(
+      resolveBannerOfflineEnvironmentIds({
+        ...base,
+        primaryEnvironmentId: null,
+        connectedEnvironmentIds: [],
+      }),
+    ).toBe(base.disconnectedEnvironmentIds);
   });
 });

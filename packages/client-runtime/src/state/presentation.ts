@@ -304,6 +304,10 @@ export function createEnvironmentSummaryAtoms(input: {
   const reachabilityAtom = Atom.make((get) => {
     const phases = new Map<EnvironmentId, EnvironmentConnectionPhase>();
     for (const id of get(environmentIdsAtom)) {
+      // The primary computer serves this client: with it down the whole app is, so there is no
+      // column to move its threads to, and the sidebar's offline banner speaks for it.
+      if (get(input.presentationAtom(id))?.entry.target._tag === "PrimaryConnectionTarget")
+        continue;
       const environment = get(environmentAtom(id));
       if (environment !== null) phases.set(id, environment.connectionState);
     }

@@ -1811,6 +1811,25 @@ export function resolveSidebarThreadState(input: {
   return { section, attention, ...presentation };
 }
 
+/**
+ * The computers the offline banner names: the disconnected ones, and the primary one as soon as
+ * it is not connected. The primary never joins the 未连接 column, so the banner speaks for it.
+ */
+export function resolveBannerOfflineEnvironmentIds(input: {
+  readonly disconnectedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly connectedEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  readonly primaryEnvironmentId: EnvironmentId | null;
+}): ReadonlySet<EnvironmentId> {
+  const { primaryEnvironmentId } = input;
+  if (
+    primaryEnvironmentId === null ||
+    input.connectedEnvironmentIds.includes(primaryEnvironmentId)
+  ) {
+    return input.disconnectedEnvironmentIds;
+  }
+  return new Set([...input.disconnectedEnvironmentIds, primaryEnvironmentId]);
+}
+
 export function resolveSidebarOfflineBanner(input: {
   readonly visibleThreads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId">>;
   readonly disconnectedEnvironmentIds: ReadonlySet<EnvironmentId>;

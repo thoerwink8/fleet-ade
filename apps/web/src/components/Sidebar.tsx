@@ -174,6 +174,7 @@ import {
   isThreadAttentionDismissible,
   resolveSidebarDropVerb,
   resolveSidebarOfflineBanner,
+  resolveBannerOfflineEnvironmentIds,
   searchSidebarThreads,
   shouldCreateNewThreadInCurrentProject,
   shouldNavigateAfterThreadSnooze,
@@ -2951,7 +2952,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   ? null
                   : resolveSidebarOfflineBanner({
                       visibleThreads: searchableThreads,
-                      disconnectedEnvironmentIds,
+                      disconnectedEnvironmentIds: resolveBannerOfflineEnvironmentIds({
+                        disconnectedEnvironmentIds,
+                        connectedEnvironmentIds,
+                        primaryEnvironmentId,
+                      }),
                       environmentLabelById,
                     });
                 return offlineBanner !== null ? (

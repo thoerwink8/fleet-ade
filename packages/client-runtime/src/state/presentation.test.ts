@@ -6,6 +6,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import {
   AVAILABLE_CONNECTION_STATE,
+  BearerConnectionTarget,
   PrimaryConnectionTarget,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
@@ -172,13 +173,18 @@ describe("disconnected environment ids", () => {
     phase,
     attempt: phase === "connected" ? 0 : 2,
   });
-  function reachabilityHarness() {
+  const remote = (environmentId: EnvironmentId) => ({
+    ...entry(environmentId),
+    target: new BearerConnectionTarget({
+      environmentId,
+      label: environmentId as string,
+      connectionId: environmentId as string,
+    }),
+  });
+  function reachabilityHarness(entries = [remote(FIRST), remote(SECOND)]) {
     const catalog = Atom.make<EnvironmentCatalogState>({
       isReady: true,
-      entries: new Map([
-        [FIRST, entry(FIRST)],
-        [SECOND, entry(SECOND)],
-      ]),
+      entries: new Map(entries.map((item) => [item.target.environmentId, item])),
     });
     const states = Atom.family((_id: EnvironmentId) =>
       Atom.make(AsyncResult.success(withPhase("connected"))),
@@ -253,6 +259,20 @@ describe("disconnected environment ids", () => {
       h.setPhase(FIRST, "blocked");
       expect(h.ids()).toEqual([FIRST]);
       expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      h.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("never lists the primary computer: the sidebar's banner speaks for it", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const h = reachabilityHarness([entry(FIRST), remote(SECOND)]);
+    try {
+      h.setPhase(FIRST, "blocked");
+      h.setPhase(SECOND, "blocked");
+      vi.advanceTimersByTime(DISCONNECT_GRACE_MS * 2);
+      expect(h.ids()).toEqual([SECOND]);
     } finally {
       h.dispose();
       vi.useRealTimers();
