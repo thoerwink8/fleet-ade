@@ -18,6 +18,8 @@ vi.mock("../ChatView", () => ({ default: () => null }));
 vi.mock("../../state/entities", () => ({
   useQuietThreadShell: () => ({ title: "侧聊", runtime: null, lineage: { sideChat: true } }),
   useQuietThreadProjection: () => null,
+  useServerConfigs: () =>
+    new Map([["primary", { environment: { capabilities: { threadTrash: true } } }]]),
 }));
 vi.mock("../../state/shell", () => ({ useEnvironmentShellHasSnapshot: () => true }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
@@ -26,10 +28,6 @@ vi.mock("../../state/threads", () => ({
 }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: string) => (command === "delete" ? state.delete : vi.fn()),
-}));
-vi.mock("../../hooks/useSettings", () => ({
-  useClientSettings: (selector: (settings: { confirmThreadDelete: boolean }) => unknown) =>
-    selector({ confirmThreadDelete: false }),
 }));
 vi.mock("../../lib/composerDraftUploads", () => ({
   releaseComposerDraftUploads: state.releaseUploads,

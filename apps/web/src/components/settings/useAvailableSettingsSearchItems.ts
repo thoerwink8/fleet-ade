@@ -1,6 +1,7 @@
 import { AuthEnvironmentMaintainScope } from "@t3tools/contracts";
 
 import { isElectron } from "~/env";
+import { environmentKeepsDeletedThreads } from "~/lib/recentlyDeleted.logic";
 import { isLocalEnvironmentDisabled } from "~/localEnvironment";
 import { desktopWslStateAtom } from "~/state/desktopWslState";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
@@ -29,6 +30,9 @@ export function useAvailableSettingsSearchItems() {
     ) === true;
   const hasThreadAutoSettlement =
     getThreadAutoSettlementSearchAvailability(environments).eligibleEnvironmentIds.length > 0;
+  const hasThreadTrash = environments.some((environment) =>
+    environmentKeepsDeletedThreads(environment.serverConfig),
+  );
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const canMaintain = useEnvironmentScope(primaryEnvironmentId, AuthEnvironmentMaintainScope);
   const hasPeerLinkHost = usePeerLinkHosts().length > 0;
@@ -47,6 +51,7 @@ export function useAvailableSettingsSearchItems() {
     canManageLocalBackend,
     isWslSettingsRowVisible: wslSettingsRowVisible,
     hasThreadAutoSettlement,
+    hasThreadTrash,
     hasPeerLinkHost,
     hasPrimaryEnvironment: primaryEnvironmentId !== null,
     hasMultipleEnvironments: multiEnvironmentControlsVisible(environments),

@@ -62,6 +62,7 @@ export interface SettingsSearchItem {
   readonly multiEnvironmentOnly?: boolean;
   readonly secondary?: boolean;
   readonly requiresThreadAutoSettlement?: boolean;
+  readonly requiresThreadTrash?: boolean;
 }
 
 export interface SettingsSearchAvailability {
@@ -71,6 +72,7 @@ export interface SettingsSearchAvailability {
   readonly canManageLocalBackend: boolean;
   readonly isWslSettingsRowVisible: boolean;
   readonly hasThreadAutoSettlement: boolean;
+  readonly hasThreadTrash?: boolean;
   readonly hasPeerLinkHost?: boolean;
   readonly hasPrimaryEnvironment?: boolean;
   readonly hasMultipleEnvironments?: boolean;
@@ -691,12 +693,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["ghq clone destination host owner repository root layout"],
   },
   {
-    id: "delete-confirmation",
-    title: "删除确认",
-    to: "/settings/general",
-    searchTerms: ["ask before thread chat history"],
-  },
-  {
     id: "quit-confirmation",
     title: "退出快捷键",
     to: "/settings/general",
@@ -1041,6 +1037,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/threads",
     searchTerms: ["restore reopen deleted history projects"],
   },
+  {
+    id: "recently-deleted",
+    title: "最近删除",
+    to: "/settings/threads",
+    searchTerms: [
+      "trash restore recover undelete permanently purge deleted threads",
+      "恢复 永久删除 回收站 撤销删除",
+      "删除确认 确认删除会话",
+    ],
+    requiresThreadTrash: true,
+  },
 ] as const satisfies ReadonlyArray<SettingsSearchItem>;
 
 export type SettingsSearchItemId = (typeof SETTINGS_SEARCH_ITEMS)[number]["id"];
@@ -1214,6 +1221,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.primaryEnvironmentOnly || availability.hasPrimaryEnvironment === true) &&
       (!item.wslAvailableOnly || availability.isWslSettingsRowVisible) &&
       (!item.requiresThreadAutoSettlement || availability.hasThreadAutoSettlement) &&
+      (!item.requiresThreadTrash || availability.hasThreadTrash === true) &&
       (!item.peerLinksOnly || availability.hasPeerLinkHost === true) &&
       (!item.multiEnvironmentOnly || availability.hasMultipleEnvironments === true),
   );

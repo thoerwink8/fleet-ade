@@ -262,9 +262,6 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.ghqCloneLayout !== DEFAULT_UNIFIED_SETTINGS.ghqCloneLayout
       ? ["克隆到托管平台文件夹"]
       : []),
-    ...(settings.confirmThreadDelete !== DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete
-      ? ["删除确认"]
-      : []),
     ...(settings.confirmQuit !== DEFAULT_UNIFIED_SETTINGS.confirmQuit ? ["退出快捷键"] : []),
     ...(settings.closeWindowBehavior !== DEFAULT_UNIFIED_SETTINGS.closeWindowBehavior
       ? ["关闭窗口时"]
@@ -357,7 +354,6 @@ export function useSettingsRestore(onRestored?: () => void) {
       newWorktreesStartFromOrigin: DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin,
       addProjectBaseDirectory: DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory,
       ghqCloneLayout: DEFAULT_UNIFIED_SETTINGS.ghqCloneLayout,
-      confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
       confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit,
       closeWindowBehavior: DEFAULT_UNIFIED_SETTINGS.closeWindowBehavior,
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
@@ -555,114 +551,91 @@ export function GeneralSettingsPanel() {
         />
       </SettingsSection>
 
-      <SettingsSection id="confirmations" title={"确认操作"}>
-        <SettingsRow
-          {...setting("delete-confirmation")}
-          description={"删除会话及其会话记录前询问。"}
-          resetAction={
-            settings.confirmThreadDelete !== DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete ? (
-              <SettingResetButton
-                label="删除确认"
-                onClick={() =>
-                  updateSettings({
-                    confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={settings.confirmThreadDelete}
-              onCheckedChange={(checked) =>
-                updateSettings({ confirmThreadDelete: Boolean(checked) })
+      {isElectron ? (
+        <SettingsSection id="confirmations" title={"确认操作"}>
+          {isElectron ? (
+            <SettingsRow
+              {...setting("quit-confirmation")}
+              description={"长按模式也支持快速按两次退出。"}
+              resetAction={
+                settings.confirmQuit !== DEFAULT_UNIFIED_SETTINGS.confirmQuit ? (
+                  <SettingResetButton
+                    label="退出快捷键行为"
+                    onClick={() =>
+                      updateSettings({ confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit })
+                    }
+                  />
+                ) : null
               }
-              aria-label={"确认删除会话"}
+              control={
+                <Select
+                  value={settings.confirmQuit}
+                  onValueChange={(value) => {
+                    if (value === "direct" || value === "hold" || value === "double-click") {
+                      updateSettings({ confirmQuit: value });
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={"退出快捷键行为"}>
+                    <SelectValue>{QUIT_CONFIRMATION_MODE_LABELS[settings.confirmQuit]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    {Object.entries(QUIT_CONFIRMATION_MODE_LABELS).map(([value, label]) => (
+                      <SelectItem hideIndicator key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              }
             />
-          }
-        />
-        {isElectron ? (
-          <SettingsRow
-            {...setting("quit-confirmation")}
-            description={"长按模式也支持快速按两次退出。"}
-            resetAction={
-              settings.confirmQuit !== DEFAULT_UNIFIED_SETTINGS.confirmQuit ? (
-                <SettingResetButton
-                  label="退出快捷键行为"
-                  onClick={() =>
-                    updateSettings({ confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit })
-                  }
-                />
-              ) : null
-            }
-            control={
-              <Select
-                value={settings.confirmQuit}
-                onValueChange={(value) => {
-                  if (value === "direct" || value === "hold" || value === "double-click") {
-                    updateSettings({ confirmQuit: value });
-                  }
-                }}
-              >
-                <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={"退出快捷键行为"}>
-                  <SelectValue>{QUIT_CONFIRMATION_MODE_LABELS[settings.confirmQuit]}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  {Object.entries(QUIT_CONFIRMATION_MODE_LABELS).map(([value, label]) => (
-                    <SelectItem hideIndicator key={value} value={value}>
-                      {label}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            }
-          />
-        ) : null}
-        {isElectron && !isMacPlatform(navigator.platform) ? (
-          <SettingsRow
-            {...setting("close-window-behavior")}
-            description={
-              "收进托盘时，关闭窗口后后台服务和运行中的会话继续，其他设备仍可连接；点托盘图标可重新打开。此电脑没有托盘时会直接退出。"
-            }
-            resetAction={
-              settings.closeWindowBehavior !== DEFAULT_UNIFIED_SETTINGS.closeWindowBehavior ? (
-                <SettingResetButton
-                  label="关闭窗口时"
-                  onClick={() =>
-                    updateSettings({
-                      closeWindowBehavior: DEFAULT_UNIFIED_SETTINGS.closeWindowBehavior,
-                    })
-                  }
-                />
-              ) : null
-            }
-            control={
-              <Select
-                value={settings.closeWindowBehavior}
-                onValueChange={(value) => {
-                  if (value === "tray" || value === "quit") {
-                    updateSettings({ closeWindowBehavior: value });
-                  }
-                }}
-              >
-                <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={"关闭窗口时"}>
-                  <SelectValue>
-                    {CLOSE_WINDOW_BEHAVIOR_LABELS[settings.closeWindowBehavior]}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  {Object.entries(CLOSE_WINDOW_BEHAVIOR_LABELS).map(([value, label]) => (
-                    <SelectItem hideIndicator key={value} value={value}>
-                      {label}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            }
-          />
-        ) : null}
-        {isElectron ? <OpenAtLoginSettingsRow /> : null}
-      </SettingsSection>
+          ) : null}
+          {isElectron && !isMacPlatform(navigator.platform) ? (
+            <SettingsRow
+              {...setting("close-window-behavior")}
+              description={
+                "收进托盘时，关闭窗口后后台服务和运行中的会话继续，其他设备仍可连接；点托盘图标可重新打开。此电脑没有托盘时会直接退出。"
+              }
+              resetAction={
+                settings.closeWindowBehavior !== DEFAULT_UNIFIED_SETTINGS.closeWindowBehavior ? (
+                  <SettingResetButton
+                    label="关闭窗口时"
+                    onClick={() =>
+                      updateSettings({
+                        closeWindowBehavior: DEFAULT_UNIFIED_SETTINGS.closeWindowBehavior,
+                      })
+                    }
+                  />
+                ) : null
+              }
+              control={
+                <Select
+                  value={settings.closeWindowBehavior}
+                  onValueChange={(value) => {
+                    if (value === "tray" || value === "quit") {
+                      updateSettings({ closeWindowBehavior: value });
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={"关闭窗口时"}>
+                    <SelectValue>
+                      {CLOSE_WINDOW_BEHAVIOR_LABELS[settings.closeWindowBehavior]}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    {Object.entries(CLOSE_WINDOW_BEHAVIOR_LABELS).map(([value, label]) => (
+                      <SelectItem hideIndicator key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              }
+            />
+          ) : null}
+          {isElectron ? <OpenAtLoginSettingsRow /> : null}
+        </SettingsSection>
+      ) : null}
 
       <SettingsSection id="display" title={"显示"}>
         <SettingsRow
