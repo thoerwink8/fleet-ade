@@ -159,6 +159,7 @@ function layerExecutorFor(input: {
         checkRestoreSafety: () => Effect.die("unused"),
         undo: () => Effect.die("unused"),
         discardUndo: () => Effect.die("unused"),
+        discardFailedRollback: () => Effect.void,
       }),
     ),
     Layer.succeed(

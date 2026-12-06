@@ -487,13 +487,14 @@ export const layerExecutor: Layer.Layer<
                 ),
               );
           }
-          case "provider-thread.rollback":
+          case "provider-thread.rollback": {
+            const scopeId = effect.request.scopeId;
             return checkpointRollback
               .execute({
                 threadId: effect.threadId,
                 providerThreadId: effect.request.providerThreadId,
                 checkpointId: effect.request.checkpointId,
-                scopeId: effect.request.scopeId,
+                scopeId,
                 commandId: effect.commandId,
                 ...(effect.request.restoreFiles === undefined
                   ? {}
@@ -506,19 +507,26 @@ export const layerExecutor: Layer.Layer<
                   const failureCode = Option.isSome(rollbackError)
                     ? CheckpointRollbackService.rollbackFailureCode(rollbackError.value)
                     : undefined;
-                  return threads
-                    .dispatch({
-                      type: "checkpoint.rollback.fail",
-                      commandId: CommandId.make(`${effect.commandId}:rollback-failed`),
+                  return checkpointRollback
+                    .discardFailedRollback({
                       threadId: effect.threadId,
+                      scopeId,
                       requestId: effect.commandId,
-                      message: Option.match(rollbackError, {
-                        onNone: () => CheckpointRollbackService.ROLLBACK_FAILED_MESSAGE,
-                        onSome: CheckpointRollbackService.rollbackFailureClientMessage,
-                      }),
-                      ...(failureCode === undefined ? {} : { code: failureCode }),
                     })
                     .pipe(
+                      Effect.andThen(
+                        threads.dispatch({
+                          type: "checkpoint.rollback.fail",
+                          commandId: CommandId.make(`${effect.commandId}:rollback-failed`),
+                          threadId: effect.threadId,
+                          requestId: effect.commandId,
+                          message: Option.match(rollbackError, {
+                            onNone: () => CheckpointRollbackService.ROLLBACK_FAILED_MESSAGE,
+                            onSome: CheckpointRollbackService.rollbackFailureClientMessage,
+                          }),
+                          ...(failureCode === undefined ? {} : { code: failureCode }),
+                        }),
+                      ),
                       Effect.catchCause((recordCause) =>
                         Effect.logWarning("Failed to record rollback failure", {
                           effectId: effect.id,
@@ -536,6 +544,7 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          }
           case "provider-thread.rollback-undo": {
             const requestId = effect.request.requestId;
             const recordFailure = (error: CheckpointRollbackService.CheckpointRollbackUndoError) =>

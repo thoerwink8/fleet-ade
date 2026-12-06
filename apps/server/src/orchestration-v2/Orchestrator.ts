@@ -741,7 +741,14 @@ const REWIND_UNDO_INVALIDATING_EVENT_TYPES: ReadonlySet<OrchestrationV2DomainEve
 const REWIND_UNDO_INVALIDATING_EFFECT_TYPES: ReadonlySet<OrchestrationEffectRequestV2["type"]> =
   new Set(["provider-turn.start"]);
 const REWIND_UNDO_INVALIDATING_COMMAND_TYPES: ReadonlySet<OrchestrationV2ServerCommand["type"]> =
-  new Set(["thread.project.move", "thread.project.adopt-folder"]);
+  new Set([
+    "thread.project.move",
+    "thread.project.adopt-folder",
+    "thread.delete",
+    // The undo reopens the provider with the thread's current selection.
+    "thread.model-selection.set",
+    "provider.switch",
+  ]);
 
 /**
  * Threads whose rewind undo this commit makes stale: new or queued work, another rewind,
@@ -2113,11 +2120,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly events: ReadonlyArray<Event>;
     readonly effects: ReadonlyArray<PendingOrchestrationEffectV2>;
     readonly command?: OrchestrationV2ServerCommand;
+    /** Commands wait for an undo under way; system writes record what already happened. */
+    readonly refuseWhileUndoing?: boolean;
     readonly commandId: (threadId: ThreadId) => CommandId;
     readonly makeEvent: (event: Omit<OrchestrationV2DomainEvent, "id">) => Effect.Effect<Event, E>;
   }) {
     const threadIds = rewindUndoInvalidatedThreadIds(input);
-    if (threadIds.size === 0) return { events: input.events, effects: input.effects };
+    if (threadIds.size === 0) {
+      return { events: input.events, effects: input.effects, undoingThreadId: undefined };
+    }
     const events = Array.from(input.events);
     const leadingEvents: Array<Event> = [];
     const leadingEffects: Array<PendingOrchestrationEffectV2> = [];
@@ -2126,6 +2137,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const thread = yield* projectionStore
         .getThread(threadId)
         .pipe(Effect.orElseSucceed(() => undefined));
+      // An undo under way is putting files and records back; work that would end it waits.
+      if (input.refuseWhileUndoing === true && thread?.rollbackUndoInProgressRequestId != null) {
+        return { events: input.events, effects: input.effects, undoingThreadId: threadId };
+      }
       const undo = thread?.rewindUndo;
       if (thread === undefined || undo == null) continue;
       let cleared = false;
@@ -2160,6 +2175,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return {
       events: leadingEvents.concat(events),
       effects: leadingEffects.concat(input.effects),
+      undoingThreadId: undefined,
     };
   });
 
@@ -17462,9 +17478,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: plan.events,
       effects: plan.effects,
       command,
+      refuseWhileUndoing: true,
       commandId: () => command.commandId,
       makeEvent: (event) => makeEvent(command, event),
     });
+    if (invalidated.undoingThreadId !== undefined) {
+      // Ending the undo now would leave its files put back but its records still rewound.
+      return yield* new OrchestratorRollbackRejectedError({
+        commandId: command.commandId,
+        threadId: invalidated.undoingThreadId,
+        code: "pending-rollback",
+      });
+    }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
     const committed = yield* eventSink
       .commitCommand({

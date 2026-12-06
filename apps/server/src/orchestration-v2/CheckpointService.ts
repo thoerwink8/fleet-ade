@@ -174,6 +174,11 @@ export interface CheckpointServiceV2Shape {
     readonly cwd: string;
     readonly ref: CheckpointRef;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
+  /** Deletes the snapshot of a rewind that finally failed. A missing ref is not an error. */
+  readonly deleteRewindUndoSnapshot: (input: {
+    readonly scope: Pick<OrchestrationV2CheckpointScope, "id" | "cwd">;
+    readonly requestId: CommandId;
+  }) => Effect.Effect<void, CheckpointServiceV2Error>;
   /** Deletes refs a rewind kept for its undo. Missing refs are not an error. */
   readonly deleteRewindUndoRefs: (input: {
     readonly cwd: string;
@@ -664,6 +669,12 @@ export const layer: Layer.Layer<
             scopeId: input.scope.id,
             requestId: input.requestId,
           }).pipe(Effect.provideService(Digest.Digest, crypto));
+          // A retried rewind may already have changed the files; the first snapshot is the one to keep.
+          if (
+            yield* checkpointStore.hasCheckpointRef({ cwd: input.scope.cwd, checkpointRef: ref })
+          ) {
+            return ref;
+          }
           const capture = yield* withWorkspaceLock(
             input.scope.cwd,
             checkpointStore.captureCheckpoint({ cwd: input.scope.cwd, checkpointRef: ref }),
@@ -723,6 +734,20 @@ export const layer: Layer.Layer<
           ),
       ).pipe(Effect.mapError(rewindUndoError("restore", input.cwd)));
 
+    const deleteRewindUndoSnapshot: CheckpointServiceV2Shape["deleteRewindUndoSnapshot"] = (
+      input,
+    ) =>
+      rewindUndoSnapshotRef({ scopeId: input.scope.id, requestId: input.requestId }).pipe(
+        Effect.provideService(Digest.Digest, crypto),
+        Effect.flatMap((ref) =>
+          withWorkspaceLock(
+            input.scope.cwd,
+            checkpointStore.deleteCheckpointRefs({ cwd: input.scope.cwd, checkpointRefs: [ref] }),
+          ),
+        ),
+        Effect.mapError(rewindUndoError("delete", input.scope.cwd)),
+      );
+
     const deleteRewindUndoRefs: CheckpointServiceV2Shape["deleteRewindUndoRefs"] = (input) =>
       input.refs.length === 0
         ? Effect.void
@@ -751,6 +776,7 @@ export const layer: Layer.Layer<
       captureRewindUndoSnapshot,
       workspaceMatches,
       restoreRewindUndoSnapshot,
+      deleteRewindUndoSnapshot,
       deleteRewindUndoRefs,
     } satisfies CheckpointServiceV2Shape);
   }),

@@ -239,6 +239,12 @@ export interface CheckpointRollbackServiceV2Shape {
     readonly threadId: ThreadId;
     readonly undo: OrchestrationV2RewindUndo;
   }) => Effect.Effect<void>;
+  /** Deletes the undo snapshot of a rewind that finally failed. Never fails. */
+  readonly discardFailedRollback: (input: {
+    readonly threadId: ThreadId;
+    readonly scopeId: CheckpointScopeId;
+    readonly requestId: CommandId;
+  }) => Effect.Effect<void>;
 }
 
 export class CheckpointRollbackServiceV2 extends Context.Service<
@@ -809,6 +815,14 @@ export const layer: Layer.Layer<
               "checkpoints",
             ]);
             if (current.thread.rewindUndo?.requestId !== input.requestId) {
+              // Something ended the undo while the files went back: the records stay rewound, so
+              // the files return to the rewind too.
+              if (undo.files.type === "snapshot") {
+                yield* checkpoints.restoreRewindUndoSnapshot({
+                  cwd: undo.scope.cwd,
+                  ref: undo.files.restoredFrom,
+                });
+              }
               return yield* refuse("rewind-undo-unavailable");
             }
             const now = yield* DateTime.now;
@@ -937,6 +951,34 @@ export const layer: Layer.Layer<
         ),
     );
 
+    const discardFailedRollback = Effect.fn("orchestrationV2.checkpointRollback.discardFailed")(
+      function* (input: {
+        readonly threadId: ThreadId;
+        readonly scopeId: CheckpointScopeId;
+        readonly requestId: CommandId;
+      }) {
+        const [thread, context] = yield* Effect.all([
+          projections.getThread(input.threadId),
+          projections.getCheckpointContext(input.threadId),
+        ]);
+        // A rewind that committed keeps its snapshot for the undo.
+        if (thread.rewindUndo?.requestId === input.requestId) return;
+        const scope = context.checkpointScopes.find((candidate) => candidate.id === input.scopeId);
+        if (scope === undefined || !(yield* fileSystem.exists(scope.cwd))) return;
+        yield* checkpoints.deleteRewindUndoSnapshot({ scope, requestId: input.requestId });
+      },
+      (effect, input) =>
+        effect.pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Failed to delete a failed rewind's undo snapshot", {
+              threadId: input.threadId,
+              requestId: input.requestId,
+              cause,
+            }),
+          ),
+        ),
+    );
+
     return CheckpointRollbackServiceV2.of({
       // The inner execute owns the rollback span; this wrapper selects the workspace lease.
       execute: Effect.fnUntraced(
@@ -990,6 +1032,7 @@ export const layer: Layer.Layer<
           ),
       ),
       discardUndo,
+      discardFailedRollback,
     });
   }),
 );
