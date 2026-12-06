@@ -114,6 +114,7 @@ import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
+import { registerAdvanceToNextWaiting } from "../advanceToNextWaiting";
 import { registerSidebarSettle } from "../sidebarSettle";
 import {
   resolveCurrentProjectRef,
@@ -258,6 +259,7 @@ import {
   threadShellKey,
   type SidebarOptimisticDrop,
 } from "./Sidebar.partition.logic";
+import { resolveNextWaitingThreadKey } from "./Sidebar.nextWaiting.logic";
 import { SidebarBatchBar } from "./sidebar/SidebarBatchBar";
 import { SidebarDraftBlock } from "./sidebar/SidebarDraftBlock";
 import {
@@ -1723,6 +1725,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
   const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
   const sectionByThreadKeyRef = useRef(sectionByThreadKey);
+  const attentionByKeyRef = useRef(attentionByKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed list data to refs read by stable drag and sweep callbacks
   useLayoutEffect(() => {
     projectGroupsRef.current = projectGroups;
@@ -1732,8 +1735,32 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     settledThreadKeysRef.current = settledThreadKeys;
     snoozedThreadKeysRef.current = snoozedThreadKeys;
     sectionByThreadKeyRef.current = sectionByThreadKey;
+    attentionByKeyRef.current = attentionByKey;
     useThreadSelectionStore.getState().setVisibleThreadKeys(orderedThreadKeys);
   });
+  // Snapshot the target before the send starts: sending moves the open thread out of 等你处理.
+  const planNextWaitingStable = useStableCallback((threadRef: ScopedThreadRef) => {
+    const currentKey = scopedThreadKey(threadRef);
+    if (readRouteThreadKey(router) !== currentKey) return null;
+    const waitingKeys = new Set(
+      orderedThreadKeysRef.current.filter(
+        (key) =>
+          sectionByThreadKeyRef.current.get(key) === "attention" &&
+          attentionByKeyRef.current.get(key)?.demoted !== true,
+      ),
+    );
+    const nextKey = resolveNextWaitingThreadKey({
+      orderedKeys: orderedThreadKeysRef.current,
+      waitingKeys,
+      currentKey,
+    });
+    const nextThread = nextKey === null ? undefined : threadByKeyRef.current.get(nextKey);
+    return nextThread
+      ? () => void navigateToThread(scopeThreadRef(nextThread.environmentId, nextThread.id))
+      : null;
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's list order in the module-level advanceToNextWaiting registry
+  useEffect(() => registerAdvanceToNextWaiting(planNextWaitingStable), [planNextWaitingStable]);
   const startActionSweep = useStableCallback(
     (threadRef: ScopedThreadRef, action: SidebarSweepAction, event: PointerEvent) => {
       const originKey = scopedThreadKey(threadRef);
