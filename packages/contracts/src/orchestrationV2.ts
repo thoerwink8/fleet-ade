@@ -4735,6 +4735,12 @@ export const OrchestrationV2SubscribeShellInput = Schema.Struct({
    */
   omitOlderSettled: Schema.optionalKey(Schema.Boolean),
   /**
+   * Only this thread and the threads sharing its `lineage.rootThreadId`, with every project, for a
+   * window that shows one thread. A server that predates it ignores the field and sends the whole
+   * shell, which such a client still reads correctly.
+   */
+  scopeThreadId: Schema.optionalKey(ThreadId),
+  /**
    * Also sends `refresh` items. A client that takes one item per sequence must not ask: it would
    * skip the event's own item.
    */

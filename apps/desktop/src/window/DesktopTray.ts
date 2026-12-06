@@ -51,7 +51,7 @@ export const makeWith = Effect.fn("desktop.tray.make")(function* (
   const runFork = Effect.runForkWith(context);
 
   const open = () => {
-    runFork(desktopWindow.revealOrCreateMain.pipe(Effect.ignoreCause));
+    runFork(desktopWindow.revealLastFocused.pipe(Effect.ignoreCause));
   };
 
   return DesktopTray.of({

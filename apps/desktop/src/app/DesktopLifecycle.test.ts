@@ -86,6 +86,7 @@ const layerElectronTheme = Layer.succeed(ElectronTheme.ElectronTheme, {
 function layerElectronWindow(destroyAll: Effect.Effect<void> = Effect.void) {
   return Layer.succeed(ElectronWindow.ElectronWindow, {
     create: () => Effect.die("unexpected window creation"),
+    appWindowForSender: () => Effect.succeedNone,
     main: Effect.die("unexpected main window read"),
     currentMainOrFirst: Effect.die("unexpected current window read"),
     focusedMainOrFirst: Effect.die("unexpected focused window read"),
@@ -110,6 +111,8 @@ function layerDesktopWindow(
     revealOrCreateMain: Effect.die("unexpected window creation"),
     activate: input.activate ?? Effect.void,
     summonMain: Effect.die("unexpected window summon"),
+    openThreadWindow: () => Effect.die("unexpected thread window"),
+    revealLastFocused: Effect.die("unexpected window reveal"),
     createMainIfBackendReady: Effect.void,
     showConnectingSplash: Effect.void,
     handleBackendReady: () => Effect.void,

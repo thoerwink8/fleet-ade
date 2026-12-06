@@ -16,6 +16,7 @@ import {
 import { shortcutConflictKey, shortcutKeyFromEvent, formatShortcutLabel } from "../../keybindings";
 import { isMacPlatform } from "../../lib/utils";
 import { isDesktopOnlyCommand } from "../../desktopSummonShortcut.logic";
+import { openInNewWindowLabel } from "../../threadWindow";
 import { METRIC_OPTIONS, WINDOW_OPTIONS } from "../usage/usageShortcuts";
 
 // Rank every usage command; mixing rank and alphabetical comparisons makes order input-dependent.
@@ -494,6 +495,7 @@ const COMMAND_LABELS: Readonly<Record<string, string>> = {
   "thread.previous": "会话：上一个",
   "thread.next": "会话：下一个",
   "thread.copyReference": "PR：复制链接或会话",
+  "thread.openInNewWindow": "会话：在新窗口打开",
   "thread.settle": "会话：标为完成",
   "thread.pin": "会话：置顶",
   "thread.regenerateTitle": "会话：重新生成标题",
@@ -503,6 +505,8 @@ const COMMAND_LABELS: Readonly<Record<string, string>> = {
 };
 
 export function commandLabel(command: KeybindingCommand): string {
+  // The web app opens a tab, not a window, and the label names what the key does there.
+  if (String(command) === "thread.openInNewWindow") return `会话：${openInNewWindowLabel()}`;
   const explicit = COMMAND_LABELS[String(command)];
   if (explicit) return explicit;
   const usageMetric = METRIC_OPTIONS.find((option) => option.command === command);

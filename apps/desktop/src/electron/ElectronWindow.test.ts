@@ -85,4 +85,39 @@ describe("ElectronWindow", () => {
       assert.isTrue(current._tag === "Some" && current.value === ordinary);
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect("trusts the top frame of the main window and of thread windows only", () =>
+    Effect.gen(function* () {
+      const electronWindow = yield* ElectronWindow.ElectronWindow;
+      const frame = (id: number) => ({ id, frame: {} });
+      const main = frame(1);
+      const thread = frame(2);
+      const plain = frame(3);
+      const asWindow = (entry: ReturnType<typeof frame>) =>
+        ({
+          isDestroyed: () => false,
+          webContents: { id: entry.id, mainFrame: entry.frame },
+        }) as unknown as Electron.BrowserWindow;
+      const mainWindow = asWindow(main);
+      const threadWindow = Object.assign(yield* electronWindow.create({}, { threadWindow: true }), {
+        isDestroyed: () => false,
+        webContents: { id: thread.id, mainFrame: thread.frame },
+      });
+      const plainWindow = Object.assign(yield* electronWindow.create({}, { auxiliary: true }), {
+        isDestroyed: () => false,
+        webContents: { id: plain.id, mainFrame: plain.frame },
+      });
+      yield* electronWindow.setMain(mainWindow);
+      getAllWindowsMock.mockReturnValue([mainWindow, threadWindow, plainWindow]);
+
+      const trusted = (entry: ReturnType<typeof frame>, senderFrame: unknown = entry.frame) =>
+        electronWindow
+          .appWindowForSender(entry.id, senderFrame)
+          .pipe(Effect.map((window) => window._tag === "Some"));
+      assert.isTrue(yield* trusted(main));
+      assert.isTrue(yield* trusted(thread));
+      assert.isFalse(yield* trusted(plain));
+      assert.isFalse(yield* trusted(thread, {}));
+    }).pipe(Effect.provide(layerTest)),
+  );
 });

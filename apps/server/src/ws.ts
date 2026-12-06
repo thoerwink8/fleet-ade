@@ -133,6 +133,8 @@ import {
   loadSubscriberShellSnapshot,
   canResumeShellFrom,
   resumeIdentityRoots,
+  makeThreadFamilyEventFilter,
+  scopeShellStreamToThreadFamily,
   shellStreamItemsFromResumeSnapshot,
   shouldPublishShellApplicationEvent,
   skipUnchangedThreadShells,
@@ -1089,6 +1091,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     readonly requestCompletionMarker?: boolean;
     readonly omitIdleSubagents?: boolean;
     readonly omitOlderSettled?: boolean;
+    readonly scopeThreadId?: ThreadId;
     readonly shellRefreshes?: true;
   }) {
     const sql = yield* SqlClient.SqlClient;
@@ -1097,8 +1100,38 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const projects = yield* ProjectStore.ProjectStoreV2;
     const projectService = yield* ProjectService.ProjectService;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+    // A window that shows one thread keeps the shell of that thread's family. The index is one cheap
+    // read of every active thread's lineage, so the family needs no decoding to be known.
+    const scopeThreadId = input.scopeThreadId;
+    const scope =
+      scopeThreadId === undefined
+        ? null
+        : yield* threadManagement.listActiveShellIndex().pipe(
+            Effect.map((index) => {
+              const rootThreadId =
+                index.find((thread) => thread.id === scopeThreadId)?.lineage.rootThreadId ?? null;
+              return {
+                threadId: scopeThreadId,
+                rootThreadId,
+                knownThreadIds: index
+                  .filter(
+                    (thread) =>
+                      thread.id === scopeThreadId ||
+                      (rootThreadId !== null && thread.lineage.rootThreadId === rootThreadId),
+                  )
+                  .map((thread) => thread.id),
+              };
+            }),
+            Effect.orElseSucceed(() => ({
+              threadId: scopeThreadId,
+              rootThreadId: null,
+              knownThreadIds: [] as ReadonlyArray<ThreadId>,
+            })),
+          );
+    const inScope = scope === null ? null : makeThreadFamilyEventFilter(scope);
     let subagentThreadIds = new Set<string>();
     const filterSubagentTranscript = (stored: ApplicationStoredEvent) =>
+      (inScope === null || inScope(stored)) &&
       shouldPublishShellApplicationEvent(stored, subagentThreadIds);
 
     const enrichmentChanges = yield* projectEnrichment.subscribeChanges;
@@ -1124,16 +1157,25 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         readThreads: (threadIds) =>
           threadManagement.readShellSnapshot({
             location: "active",
-            ...(threadIds === undefined ? {} : { threadIds }),
+            ...(input.scopeThreadId !== undefined
+              ? { familyOf: input.scopeThreadId }
+              : threadIds === undefined
+                ? {}
+                : { threadIds }),
           }),
         listProjects: projects.listShells(),
         latestSequence: applicationEvents.latestApplicationSequence,
+        // A scoped snapshot is one family, which is small enough to send whole.
         options: {
-          omitIdleSubagents: input.omitIdleSubagents === true,
-          omitOlderSettled: input.omitOlderSettled === true,
+          omitIdleSubagents: input.scopeThreadId === undefined && input.omitIdleSubagents === true,
+          omitOlderSettled: input.scopeThreadId === undefined && input.omitOlderSettled === true,
         },
       });
-      subagentThreadIds = forSubscriber.subagentThreadIds;
+      // A scoped snapshot holds one family, so the ids it saw would miss subagents of other threads.
+      subagentThreadIds =
+        input.scopeThreadId === undefined
+          ? forSubscriber.subagentThreadIds
+          : new Set(yield* threadManagement.listActiveSubagentThreadIds());
       const enriched = yield* enrichProjectShells(forSubscriber.snapshot.projects);
       return {
         snapshot: {
@@ -1377,7 +1419,8 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       ),
     );
 
-    return stream.pipe(
+    const scopedStream = scope === null ? stream : scopeShellStreamToThreadFamily(stream, scope);
+    return scopedStream.pipe(
       dedupeShellEnrichment,
       Stream.mapError(
         (cause) =>

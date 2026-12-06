@@ -36,6 +36,7 @@ import { StandalonePage, StandalonePageHeader } from "../components/ui/standalon
 import { AnchoredToastProvider, ToastProvider } from "../components/ui/toast";
 import { toastManager } from "../components/ui/toast";
 import { isElectron } from "../env";
+import { isThreadWindow } from "../threadWindow";
 import { useClientSettings } from "../hooks/useSettings";
 import {
   deriveLogicalProjectKeyFromSettings,
@@ -124,6 +125,21 @@ function RootRouteBranch() {
 
   if (authGateState.status !== "authenticated" && authGateState.status !== "hosted-static") {
     return <Outlet />;
+  }
+
+  // A window that shows one thread has no sidebar and none of the main window's coordinators:
+  // they would repeat its toasts, notifications and reports, and their lists would load the shell.
+  if (isThreadWindow) {
+    return (
+      <>
+        <ConfirmDialogHost />
+        <CommandPalette>
+          <AppSidebarLayout showSidebar={false}>
+            <Outlet />
+          </AppSidebarLayout>
+        </CommandPalette>
+      </>
+    );
   }
 
   const appHosts = (

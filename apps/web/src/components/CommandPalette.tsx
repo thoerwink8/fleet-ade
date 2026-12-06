@@ -87,6 +87,7 @@ import {
   SquarePenIcon,
   TextSearchIcon,
   PanelLeftIcon,
+  AppWindowIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import {
@@ -107,6 +108,8 @@ import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstra
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { openThreadInNewWindowOrToast } from "../lib/openThreadInNewWindow";
+import { isThreadWindow, openInNewWindowLabel } from "../threadWindow";
 import { restoreWorkspaceFocusFromPalette } from "../lib/workspaceFocus";
 import {
   composerPromptLink,
@@ -1472,6 +1475,21 @@ function OpenCommandPaletteDialog(props: {
       icon: <LinkIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "thread.copyReference",
       run: copyActiveThreadReference,
+    });
+  }
+
+  if (activeThread !== null && !isThreadWindow) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:open-thread-in-new-window",
+      searchTerms: ["new window", "new tab", "detach", "pop out", "open", "thread"],
+      title: openInNewWindowLabel(),
+      icon: <AppWindowIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "thread.openInNewWindow",
+      run: async () => {
+        openThreadInNewWindowOrToast(threadRef);
+      },
     });
   }
 
@@ -2847,6 +2865,14 @@ function OpenCommandPaletteDialog(props: {
       if (matchingItem) {
         executeItem(matchingItem);
       }
+      return;
+    }
+    if (command === "thread.openInNewWindow") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (activeThread === null || isThreadWindow) return;
+      setOpen(false);
+      openThreadInNewWindowOrToast(scopeThreadRef(activeThread.environmentId, activeThread.id));
       return;
     }
     if (command === "thread.copyReference") {

@@ -230,6 +230,14 @@ On web and desktop, right-click a PR link in a thread and choose
 same link to return to the branch PR, if one exists.
 The linked PR participates in auto-completion.
 
+## Open a thread in its own window
+
+Choose **在新窗口打开** in a thread’s context menu, in the command palette, or press `mod+alt+o` with the
+thread open. The desktop app opens the thread in a separate window without the sidebar, so two threads can sit
+side by side; the browser opens a new tab (**在新标签页打开**). Both windows use the same background service.
+The tray icon and the global key bring up the last window you used. See
+[keybindings](./keybindings.md#open-a-session-in-its-own-window).
+
 ## Find and reference work
 
 On web and desktop, open the command palette with `Cmd/Ctrl+K` to search threads
