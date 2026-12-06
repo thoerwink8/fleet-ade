@@ -13820,6 +13820,38 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               message: { ...turnInput.message, text: "/compact" },
             }),
           steerTurn,
+          listMcpServerStatus: Effect.fn("ClaudeAdapterV2.listMcpServerStatus")(function* ({
+            providerThread,
+          }) {
+            const live = yield* Ref.get(queryContext);
+            if (
+              live === null ||
+              live.stopping ||
+              live.nativeThreadId !== providerThread.nativeThreadRef?.nativeId
+            ) {
+              return yield* new ProviderAdapter.ProviderAdapterSessionStoppedError({
+                driver: CLAUDE_PROVIDER,
+              });
+            }
+            const statuses = yield* live.query.mcpServerStatus.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: "Failed to list Claude MCP servers.",
+                    cause,
+                  }),
+              ),
+            );
+            return statuses.map((server) => ({
+              name: server.name,
+              status: server.status === "failed" ? ("disconnected" as const) : server.status,
+              toolCount:
+                server.status === "connected" && server.tools !== undefined
+                  ? server.tools.length
+                  : null,
+            }));
+          }),
           mcpApps: {
             listTools: Effect.fn("ClaudeAdapterV2.listMcpTools")(function* ({
               providerThread,

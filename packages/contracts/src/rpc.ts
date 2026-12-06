@@ -26,6 +26,8 @@ import {
   McpAppToolInfo,
   McpAppToolInfoInput,
   McpAppUpdateModelContextInput,
+  McpServerStatusInput,
+  McpServerStatusResult,
 } from "./mcpApps.ts";
 import {
   PeerLink,
@@ -422,6 +424,7 @@ export const WS_METHODS = {
   mcpAppsToolInfo: "mcpApps.toolInfo",
   mcpAppsReadResource: "mcpApps.readResource",
   mcpAppsUpdateModelContext: "mcpApps.updateModelContext",
+  mcpServerStatus: "mcpServers.status",
 
   providerUploadFeedback: "provider.uploadFeedback",
   providerAuthStart: "provider.auth.start",
@@ -1383,6 +1386,12 @@ const WsAttachmentsDeleteRpc = Rpc.make(WS_METHODS.attachmentsDelete, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsMcpServerStatusRpc = Rpc.make(WS_METHODS.mcpServerStatus, {
+  payload: McpServerStatusInput,
+  success: McpServerStatusResult,
+  error: Schema.Union([McpAppRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsMcpAppsCallToolRpc = Rpc.make(WS_METHODS.mcpAppsCallTool, {
   payload: McpAppCallToolInput,
   success: McpAppCallToolResult,
@@ -2158,6 +2167,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpAppsToolInfoRpc,
   WsMcpAppsReadResourceRpc,
   WsMcpAppsUpdateModelContextRpc,
+  WsMcpServerStatusRpc,
   WsProviderUploadFeedbackRpc,
   WsSubscribeVcsStatusRpc,
   WsSubscribeVcsBranchRpc,

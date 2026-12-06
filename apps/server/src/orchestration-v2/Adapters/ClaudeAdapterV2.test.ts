@@ -5917,6 +5917,35 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     return { harness, item: item!, mcpRequests };
   });
 
+  it.effect("translates Claude MCP server status for the current session", () =>
+    Effect.gen(function* () {
+      const { harness } = yield* runClaudeMcpAppToolTurn(MCP_APP_CAPABILITIES, {
+        mcpServerStatus: Effect.succeed([
+          PROBE_SERVER_STATUS,
+          { name: "login", status: "needs-auth" },
+          { name: "offline", status: "failed" },
+        ]),
+      });
+      const list = harness.runtime.listMcpServerStatus;
+      if (list === undefined) throw new Error("Claude status unavailable");
+      assert.deepEqual(yield* list({ providerThread: harness.providerThread }), [
+        { name: "probe.server", status: "connected", toolCount: 2 },
+        { name: "login", status: "needs-auth", toolCount: null },
+        { name: "offline", status: "disconnected", toolCount: null },
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("renders a Claude MCP tool's ui:// resource as an app and serves its tool calls", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

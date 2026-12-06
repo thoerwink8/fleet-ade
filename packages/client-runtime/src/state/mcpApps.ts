@@ -8,6 +8,11 @@ export function createMcpAppEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
   return {
+    serverStatus: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:mcp-servers:status",
+      tag: WS_METHODS.mcpServerStatus,
+      staleTimeMs: 0,
+    }),
     callTool: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:mcp-apps:call-tool",
       tag: WS_METHODS.mcpAppsCallTool,
