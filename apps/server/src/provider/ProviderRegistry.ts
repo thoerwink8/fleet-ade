@@ -699,9 +699,11 @@ export const layer = Layer.effect(
       return yield* refreshInstance(defaultInstanceIdForDriver(provider));
     });
 
-    const refreshInstance = Effect.fn("refreshInstance")(function* (
-      instanceId: ProviderInstanceId,
-    ) {
+    const refreshInstanceInFlightRef = yield* Ref.make<
+      ReadonlyMap<ProviderInstanceId, RefreshAllCompletion>
+    >(new Map());
+
+    const probeInstance = Effect.fn("probeInstance")(function* (instanceId: ProviderInstanceId) {
       yield* refreshHostPath;
       yield* syncLiveSourcesAndContinue;
       const instance = (yield* Ref.get(liveSubsRef)).get(instanceId);
@@ -709,6 +711,40 @@ export const layer = Layer.effect(
         return yield* Ref.get(providersRef);
       }
       return yield* refreshOneSource(instance);
+    });
+
+    // Callers arriving while the same instance is being probed share that probe, like refreshAll.
+    const refreshInstance = Effect.fn("refreshInstance")(function* (
+      instanceId: ProviderInstanceId,
+    ) {
+      const claimed = yield* Ref.modify(
+        refreshInstanceInFlightRef,
+        (
+          inFlight,
+        ): readonly [
+          { readonly owner: boolean; readonly completion: RefreshAllCompletion },
+          ReadonlyMap<ProviderInstanceId, RefreshAllCompletion>,
+        ] => {
+          const existing = inFlight.get(instanceId);
+          if (existing !== undefined) return [{ owner: false, completion: existing }, inFlight];
+          const completion = Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>();
+          return [{ owner: true, completion }, new Map(inFlight).set(instanceId, completion)];
+        },
+      );
+      if (claimed.owner) {
+        // Detach so the first caller's interruption cannot cancel other callers' probe.
+        yield* probeInstance(instanceId).pipe(
+          Effect.onExit((exit) =>
+            Ref.update(refreshInstanceInFlightRef, (inFlight) => {
+              const next = new Map(inFlight);
+              next.delete(instanceId);
+              return next;
+            }).pipe(Effect.andThen(Deferred.done(claimed.completion, exit))),
+          ),
+          Effect.forkDetach,
+        );
+      }
+      return yield* Deferred.await(claimed.completion);
     });
 
     const reloadSecretsAndRefresh = Effect.fn("reloadSecretsAndRefresh")(function* (

@@ -2639,8 +2639,10 @@ it.layer(
           skills: [],
         } as const satisfies ServerProvider;
         const refreshCalls = yield* Ref.make(0);
-        const probeStarted = yield* Deferred.make<void>();
-        const releaseProbe = yield* Deferred.make<void>();
+        const gate = yield* Ref.make({
+          probeStarted: yield* Deferred.make<void>(),
+          releaseProbe: yield* Deferred.make<void>(),
+        });
         const instances = [
           {
             instanceId,
@@ -2659,6 +2661,7 @@ it.layer(
               getSnapshot: Effect.succeed(provider),
               refresh: Effect.gen(function* () {
                 yield* Ref.update(refreshCalls, (count) => count + 1);
+                const { probeStarted, releaseProbe } = yield* Ref.get(gate);
                 yield* Deferred.succeed(probeStarted, undefined);
                 yield* Deferred.await(releaseProbe);
                 return provider;
@@ -2698,6 +2701,7 @@ it.layer(
 
         yield* Effect.gen(function* () {
           const registry = yield* ProviderRegistry.ProviderRegistry;
+          const { probeStarted, releaseProbe } = yield* Ref.get(gate);
           const first = yield* registry.refresh().pipe(Effect.forkChild);
           yield* Deferred.await(probeStarted);
           const second = yield* registry.refresh().pipe(Effect.forkChild);
@@ -2709,6 +2713,25 @@ it.layer(
           assert.strictEqual(yield* Ref.get(refreshCalls), 1);
 
           yield* registry.refresh();
+          assert.strictEqual(yield* Ref.get(refreshCalls), 2);
+
+          // Targeted refreshes of one instance share a pass the same way.
+          yield* Ref.set(refreshCalls, 0);
+          const next = {
+            probeStarted: yield* Deferred.make<void>(),
+            releaseProbe: yield* Deferred.make<void>(),
+          };
+          yield* Ref.set(gate, next);
+          const firstInstance = yield* registry.refreshInstance(instanceId).pipe(Effect.forkChild);
+          yield* Deferred.await(next.probeStarted);
+          const secondInstance = yield* registry.refreshInstance(instanceId).pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          assert.strictEqual(yield* Ref.get(refreshCalls), 1);
+          yield* Deferred.succeed(next.releaseProbe, undefined);
+          expect(yield* Fiber.join(firstInstance)).toEqual([expect.objectContaining(provider)]);
+          expect(yield* Fiber.join(secondInstance)).toEqual([expect.objectContaining(provider)]);
+          assert.strictEqual(yield* Ref.get(refreshCalls), 1);
+          yield* registry.refreshInstance(instanceId);
           assert.strictEqual(yield* Ref.get(refreshCalls), 2);
         }).pipe(Effect.provide(runtimeServices));
       }),

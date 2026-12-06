@@ -23,8 +23,7 @@ export const layer = Layer.effectDiscard(
         event.type === "turn-item.updated" &&
         event.payload.type === "error" &&
         event.payload.failure.class === "auth_error" &&
-        event.payload.status !== "running" &&
-        event.payload.status !== "pending"
+        event.payload.status === "failed"
           ? Effect.gen(function* () {
               const shell = yield* projections.getThreadShell(event.payload.threadId);
               if (shell === null) return;
