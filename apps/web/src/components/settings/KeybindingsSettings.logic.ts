@@ -465,6 +465,7 @@ const COMMAND_LABELS: Readonly<Record<string, string>> = {
   "composer.sendAlternate": "输入框：用另一种方式发送（排队／立即发送）",
   "composer.sendBackground": "输入框：在后台启动",
   "composer.sendAndNewThread": "输入框：发送并新建会话",
+  "composer.sendAndNextWaiting": "输入框：发送并跳到下一个等你处理的会话",
   "composer.host": "输入框：切换电脑",
   "composer.cycleHost": "输入框：循环切换电脑",
   "composer.effort": "输入框：切换推理强度",

@@ -362,6 +362,7 @@ export interface ChatComposerHandle {
   isModelPickerOpen: () => boolean;
   isCaretAtStart: () => boolean;
   compactContext: () => void;
+  sendAndNextWaiting: () => void;
   readSnapshot: () => {
     value: string;
     cursor: number;
@@ -3597,6 +3598,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         trigger.click();
       },
       compactContext: compactThreadContextStable,
+      sendAndNextWaiting: () => {
+        submitComposerStable(undefined, undefined, "next");
+      },
       isModelPickerOpen: () => isComposerModelPickerOpen,
       isCaretAtStart: () => {
         const range = composerEditorRef.current?.readSelectionRange();
