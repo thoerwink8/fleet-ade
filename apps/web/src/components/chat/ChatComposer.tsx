@@ -7,6 +7,8 @@ import { resolveCompatibleRuntimeMode, resolveRuntimeModeOptions } from "./runti
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useRightPanelStore } from "~/rightPanelStore";
+import { McpServerStatusList } from "./McpServerStatus";
+import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { importPastedComposerText, readPastedComposerContext } from "../composerInlineTokenPaste";
 import {
   questionAttachmentDraftId,
@@ -89,6 +91,7 @@ import {
   isInsideCollapsedComposerControls,
   isInsideRestingComposerControlScope,
   markOpenToEffort,
+  composerFloatingLayerProps,
   markOpenToPermissions,
 } from "./composerEventScope";
 import {
@@ -1082,6 +1085,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [isDragOverComposer, setIsDragOverComposer] = useState(false);
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
+  const [isMcpStatusOpen, setIsMcpStatusOpen] = useState(false);
   const isMobileViewport = useMediaQuery("max-sm");
   const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
   const [isComposerFocused, setIsComposerFocused] = useState(false);
@@ -2064,6 +2068,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     if (item.type === "slash-command") {
+      if (item.command === "mcp") {
+        const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
+          expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+          focusEditorAfterReplace: false,
+        });
+        if (applied) {
+          setComposerHighlightedItemId(null);
+          setIsMcpStatusOpen(true);
+        }
+        return;
+      }
       if (item.command === "model") {
         const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
           expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
@@ -3868,6 +3883,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       data-chat-composer-form="true"
       {...threadContextDropTargetProps()}
     >
+      <Dialog open={isMcpStatusOpen} onOpenChange={setIsMcpStatusOpen}>
+        <DialogPopup {...composerFloatingLayerProps}>
+          <DialogHeader>
+            <DialogTitle>MCP 服务器</DialogTitle>
+          </DialogHeader>
+          <DialogPanel>
+            {isMcpStatusOpen && routeKind !== "draft" && activeThreadId ? (
+              <McpServerStatusList environmentId={environmentId} threadId={activeThreadId} />
+            ) : (
+              <p>会话尚未开始。</p>
+            )}
+          </DialogPanel>
+        </DialogPopup>
+      </Dialog>
       {agentSetupCard ? (
         <div className="mb-3 flex justify-center">
           <AgentSetupCard model={agentSetupCard} environmentId={environmentId} inset />

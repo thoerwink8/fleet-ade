@@ -57,6 +57,7 @@ import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { mcpToolResultOutput } from "@t3tools/shared/toolOutput";
 import type {
   ChatAttachment,
+  McpServerStatus,
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
   OrchestrationV2ExecutionNode,
@@ -8932,6 +8933,52 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
           ),
           mcpApps,
+          listMcpServerStatus: Effect.fn("CodexAdapterV2.listMcpServerStatus")(
+            function* ({ providerThread }) {
+              const threadId = yield* getNativeThreadId(providerThread);
+              const servers: Array<McpServerStatus> = [];
+              let cursor: string | null | undefined;
+              do {
+                const response = yield* ensureInitialized.pipe(
+                  Effect.andThen(
+                    client.request("mcpServerStatus/list", {
+                      threadId,
+                      detail: "toolsAndAuthOnly",
+                      ...(cursor == null ? {} : { cursor }),
+                    }),
+                  ),
+                );
+                for (const server of response.data) {
+                  const status =
+                    server.runtimeStatus === "authenticationRequired" ||
+                    (server.runtimeStatus == null && server.authStatus === "notLoggedIn")
+                      ? "needs-auth"
+                      : server.runtimeStatus === "connected"
+                        ? "connected"
+                        : server.runtimeStatus === "starting" ||
+                            server.runtimeStatus === "notStarted"
+                          ? "pending"
+                          : server.runtimeStatus === "disabled"
+                            ? "disabled"
+                            : server.runtimeStatus === "failed" ||
+                                server.runtimeStatus === "cancelled"
+                              ? "disconnected"
+                              : "unknown";
+                  servers.push({
+                    name: server.name,
+                    status,
+                    toolCount:
+                      server.toolsError == null && status === "connected"
+                        ? Object.keys(server.tools).length
+                        : null,
+                  });
+                }
+                cursor = response.nextCursor;
+              } while (cursor != null);
+              return servers;
+            },
+            Effect.mapError(mcpAppsError("Failed to list Codex MCP servers.")),
+          ),
           readThreadSnapshot: Effect.fn("CodexAdapterV2.readThreadSnapshot")(
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.providerThread);

@@ -305,6 +305,42 @@ it("opens the drawer with the focus inside it when the 后台任务 section is h
   }
 });
 
+it("keeps 选择要显示的内容 visible when every section is hidden on a started thread", async () => {
+  const thread: FakeThread = PLAIN;
+  using _environment = installFakeEnvironment(SESSIONS);
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  await using _viewport = await setViewport(1440, 800);
+  await using _app = await openApp(thread, {
+    threadDetailsItems: {
+      tasks: false,
+      environment: false,
+      openIn: false,
+      scripts: false,
+      branch: false,
+      gitActions: false,
+      changes: false,
+      automations: false,
+      sideChats: false,
+      usage: false,
+      context: false,
+      mcp: false,
+    },
+  });
+  await act(() => useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", true));
+  await expect.element(page.getByRole("button", { name: "选择要显示的内容" })).toBeVisible();
+});
+
+it("shows old-server message without requesting status when mcpServerStatus capability is absent", async () => {
+  const thread: FakeThread = PLAIN;
+  using _environment = installFakeEnvironment(SESSIONS);
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  await using _viewport = await setViewport(1440, 800);
+  await using _app = await openApp(thread);
+  await act(() => useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", true));
+  await userEvent.click(page.getByRole("button", { name: "展开 MCP 服务器" }));
+  await expect.element(page.getByText("后台服务版本较旧，不能查看 MCP 服务器。")).toBeVisible();
+});
+
 it("shows no count on a session that is not a commander", async () => {
   const thread: FakeThread = PLAIN;
   using _environment = installFakeEnvironment(SESSIONS);

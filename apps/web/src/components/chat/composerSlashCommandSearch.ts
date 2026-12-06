@@ -1,3 +1,4 @@
+import type { ProviderDriverKind } from "@t3tools/contracts";
 import {
   insertRankedSearchResult,
   normalizeSearchQuery,
@@ -27,6 +28,28 @@ export function slashCommandItemsForPromptPosition(
         item.command !== "side" &&
         item.command !== "btw" &&
         item.command !== "clear"),
+  );
+}
+
+type ProviderSlashItem = Extract<ComposerCommandItem, { type: "provider-slash-command" }>;
+
+/** Hides `/mcp` only where T3 replaces it with its own MCP server status dialog. */
+export function visibleProviderSlashCommands(
+  items: ReadonlyArray<ProviderSlashItem>,
+  selectedProvider: ProviderDriverKind,
+  options: {
+    readonly compactSlashCommandAvailable: boolean;
+    readonly freshSessionAvailable: boolean;
+  },
+): ProviderSlashItem[] {
+  return items.filter(
+    (item) =>
+      !(
+        (selectedProvider === "claudeAgent" || selectedProvider === "codex") &&
+        item.command.name === "mcp"
+      ) &&
+      (item.command.name !== "compact" || options.compactSlashCommandAvailable) &&
+      (item.command.name !== "clear" || !options.freshSessionAvailable),
   );
 }
 

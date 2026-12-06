@@ -1283,12 +1283,109 @@ describe("CodexAdapterV2 session initialize", () => {
             runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
           }),
         events: runtime.events,
+        listMcpServerStatus: runtime.listMcpServerStatus,
         initializeRequests: () => initializeRequests,
       };
     });
 
   const replayPreamble = (nativeThreadId: string) =>
     codexReplayPreamble({ nativeThreadId, nativeTurnId: "unused", prompt: "unused" });
+
+  it.effect("translates paginated Codex MCP server status for the current thread", () =>
+    Effect.gen(function* () {
+      const session = yield* openReplaySession(
+        makeCodexReplayTranscript({
+          scenario: "mcp-status",
+          entries: [
+            ...replayPreamble("mcp-status").slice(0, 5),
+            {
+              type: "expect_outbound",
+              label: "mcp-page-1",
+              frame: {
+                id: 3,
+                method: "mcpServerStatus/list",
+                params: { threadId: "mcp-status", detail: "toolsAndAuthOnly" },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "mcp-page-1",
+              frame: {
+                id: 3,
+                result: {
+                  data: [
+                    {
+                      name: "online",
+                      authStatus: "notLoggedIn",
+                      runtimeStatus: "connected",
+                      tools: { search: { name: "search", inputSchema: { type: "object" } } },
+                      resources: [],
+                      resourceTemplates: [],
+                    },
+                    {
+                      name: "login",
+                      authStatus: "notLoggedIn",
+                      runtimeStatus: "authenticationRequired",
+                      tools: {},
+                      resources: [],
+                      resourceTemplates: [],
+                    },
+                  ],
+                  nextCursor: "next",
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              label: "mcp-page-2",
+              frame: {
+                id: 4,
+                method: "mcpServerStatus/list",
+                params: { threadId: "mcp-status", detail: "toolsAndAuthOnly", cursor: "next" },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "mcp-page-2",
+              frame: {
+                id: 4,
+                result: {
+                  data: [
+                    {
+                      name: "offline",
+                      authStatus: "unknown",
+                      runtimeStatus: "failed",
+                      tools: {},
+                      resources: [],
+                      resourceTemplates: [],
+                    },
+                  ],
+                  nextCursor: null,
+                },
+              },
+            },
+          ],
+        }),
+      );
+      const providerThread = yield* session.ensureThread("thread-mcp-status");
+      if (!session.listMcpServerStatus) throw new Error("Codex status unavailable");
+      assert.deepEqual(yield* session.listMcpServerStatus({ providerThread }), [
+        { name: "online", status: "connected", toolCount: 1 },
+        { name: "login", status: "needs-auth", toolCount: null },
+        { name: "offline", status: "disconnected", toolCount: null },
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
 
   it.effect("sends one initialize when two threads start on a fresh session at once", () =>
     Effect.gen(function* () {

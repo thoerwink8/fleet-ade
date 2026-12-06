@@ -2,6 +2,31 @@ import * as Schema from "effect/Schema";
 
 import { ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
 
+export const McpServerStatusInput = Schema.Struct({ threadId: ThreadId });
+export type McpServerStatusInput = typeof McpServerStatusInput.Type;
+
+export const McpServerStatus = Schema.Struct({
+  name: Schema.String,
+  // Map new provider states to unknown so older clients can decode the response.
+  status: Schema.Literals([
+    "connected",
+    "needs-auth",
+    "disconnected",
+    "pending",
+    "disabled",
+    "unknown",
+  ]),
+  toolCount: Schema.NullOr(Schema.Number),
+});
+export type McpServerStatus = typeof McpServerStatus.Type;
+
+export const McpServerStatusResult = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("ready"), servers: Schema.Array(McpServerStatus) }),
+  Schema.Struct({ status: Schema.Literal("unsupported") }),
+  Schema.Struct({ status: Schema.Literal("unavailable") }),
+]);
+export type McpServerStatusResult = typeof McpServerStatusResult.Type;
+
 // The producing tool call restricts each app to its source server.
 const McpAppTarget = {
   threadId: ThreadId,
