@@ -312,6 +312,7 @@ type CreateThreadsInput = {
     };
     runtimeMode?: "inherit" | "approval-required" | "auto-accept-edits" | "full-access";
     interactionMode?: "inherit" | "plan" | "default";
+    reportBack?: boolean;
   }>;
   clientRequestId?: string;
 };
@@ -321,6 +322,16 @@ Each entry independently resolves provider, model, and modes. The new threads
 inherit the parent's project, branch, and worktree path, but they have no
 sub-agent lineage. Entries with a prompt immediately dispatch a run; entries
 without a prompt remain idle.
+
+With `reportBack: true`, a run the caller's agent started in the new thread, by
+its prompt or a later `t3_thread_send`, reports to the caller when it completes
+or fails: a `thread_report` notification with the thread's link and the start
+of its last reply, queued like any other wake. Runs the user started or wrote
+into, and runs that were interrupted, cancelled, or wait on an approval or an
+answer, report nothing; neither does a caller that was archived. Reports still
+queued when the caller's next run starts are told in that one run. The flag is
+stored on the thread and is not inherited by forks. Only a caller in this
+environment can ask for it.
 
 ### `t3_thread_launch`
 
@@ -339,6 +350,8 @@ interaction modes than the caller. As for `delegate_task`, a runtime mode the
 provider does not offer is refused, and an inherited or default one steps down
 to the broadest mode it offers. Launch has no retry key, so inspect existing threads after a failed or lost response before
 launching again. `create_threads` remains the batch option for a shared checkout.
+`reportBack` works as it does for `create_threads`; a caller outside a thread is
+refused.
 
 ### `t3_thread_list`
 

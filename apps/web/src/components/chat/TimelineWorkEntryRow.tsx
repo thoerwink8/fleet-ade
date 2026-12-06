@@ -13,7 +13,10 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { Link } from "@tanstack/react-router";
-import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  notificationChildThreadId,
+  notificationReportingThreadIds,
+} from "@t3tools/client-runtime/state/thread-execution";
 import {
   liveThoughtLine,
   resolveViewedImageAsset,
@@ -310,6 +313,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     workEntry.projectedItem?.item.type === "notification"
       ? notificationChildThreadId(workEntry.projectedItem.item.source)
       : undefined;
+  const reportingThreadIds =
+    workEntry.projectedItem?.item.type === "notification"
+      ? notificationReportingThreadIds(workEntry.projectedItem.item.source)
+      : [];
   const groupView = use(WorkGroupViewCtx);
   const wrapLabel = props.wrapLabel ?? groupView !== null;
   const [expanded, setExpanded] = useState(
@@ -670,6 +677,18 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               打开子智能体
             </InlineButton>
           ) : null}
+          {reportingThreadIds.map((reportingThreadId, index) => (
+            <InlineButton
+              key={reportingThreadId}
+              onClick={(event) => {
+                event.stopPropagation();
+                ctx.onOpenThread(reportingThreadId);
+              }}
+              onKeyDown={stopRowToggle}
+            >
+              {reportingThreadIds.length === 1 ? "打开会话" : `打开会话 ${index + 1}`}
+            </InlineButton>
+          ))}
           {showFailedIndicator &&
           !showDestructiveRowStyle &&
           !toolIconAcceptsTint(entryToolIcon) ? (

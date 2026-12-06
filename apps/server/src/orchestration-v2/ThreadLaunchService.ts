@@ -117,6 +117,8 @@ export interface ThreadLaunchInput {
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   /** The thread here whose agent launched this one. */
   readonly creatorThreadId?: ThreadId;
+  /** That agent asked to be told when a run it started here stops. */
+  readonly reportsToCreator?: boolean;
 }
 
 type PreparationInput = Pick<
@@ -1210,6 +1212,7 @@ const make = Effect.gen(function* () {
                 ...(input.creatorThreadId === undefined
                   ? {}
                   : { creatorThreadId: input.creatorThreadId }),
+                ...(input.reportsToCreator === true ? { reportsToCreator: true } : {}),
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
               });

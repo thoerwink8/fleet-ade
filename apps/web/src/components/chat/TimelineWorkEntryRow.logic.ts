@@ -150,6 +150,8 @@ export function workEntryIconName(workEntry: TimelineWorkEntry): WorkEntryIconNa
       case "subagent":
       case "delegated_task":
         return "bot";
+      case "thread_report":
+        return "t3-code";
       case "command":
         return "terminal";
       case "monitor":
