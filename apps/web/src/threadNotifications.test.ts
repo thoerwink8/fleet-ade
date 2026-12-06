@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { notificationAlert } from "./threadNotifications";
+
 const SOUND_SECONDS = 0.6;
 
 const audio = { currentTime: 0, started: 0 };
@@ -100,5 +102,23 @@ describe("playNotificationSound", () => {
     await playNotificationSound("completion", () => true);
 
     expect(audio.started).toBe(1);
+  });
+});
+
+describe("notificationAlert", () => {
+  it("plays only when the mode has sound and the switch is on or omitted", () => {
+    expect(notificationAlert("notifications-and-sound", true)).toEqual({
+      playSound: true,
+      silent: true,
+    });
+    expect(notificationAlert("sound", undefined)).toEqual({ playSound: true, silent: true });
+    expect(notificationAlert("notifications", true).playSound).toBe(false);
+    expect(notificationAlert("off", true).playSound).toBe(false);
+  });
+
+  it("stays silent and does not play when the switch is off", () => {
+    for (const mode of ["off", "notifications", "sound", "notifications-and-sound"] as const) {
+      expect(notificationAlert(mode, false)).toEqual({ playSound: false, silent: true });
+    }
   });
 });
