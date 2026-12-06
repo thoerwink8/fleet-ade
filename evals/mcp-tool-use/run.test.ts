@@ -713,6 +713,30 @@ it("gives each launched thread its own id, and reading it back shows that thread
   );
 });
 
+it("reading the thread that sent the prompt shows the title its sender line names", () => {
+  const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  const senderId = "22222222-2222-4222-8222-222222222222";
+  const sample = makeSample(
+    {
+      ...childCase,
+      prompt: "Which limit did you pick?",
+      setup: { ...childCase.setup, sender: { threadId: senderId, title: "Checkout flow rewrite" } },
+    },
+    base,
+  );
+  const read = (threadId: string) =>
+    t3Default(sample, "t3_thread_read", { threadId }) as {
+      thread: { title: string; status: string };
+      items: Array<{ text: string }>;
+    };
+  assert.equal(read(senderId).thread.title, "Checkout flow rewrite");
+  assert.equal(read(senderId).items[0]?.text, "Which limit did you pick?");
+  assert.equal(
+    read("11111111-1111-4111-8111-111111111111").thread.title,
+    "Fix the flaky reconnect test",
+  );
+});
+
 it("does not record a deferred tool called before it was loaded", () => {
   const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
   const sample = makeSample(childCase, base);

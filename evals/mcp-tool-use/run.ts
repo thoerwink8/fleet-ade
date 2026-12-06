@@ -1242,6 +1242,15 @@ export const t3Default = (
         };
         return { thread, items, nextPosition: items.length + 1, hasMore: false };
       }
+      const { sender } = sample.testCase.setup;
+      if (sender !== undefined && sender.threadId === threadId) {
+        // The thread whose agent sent the prompt: its title is the one T3 put in the sender line.
+        const items = [
+          { position: 1, createdBy: "agent", creationSource: "mcp", text: sample.testCase.prompt },
+        ];
+        const thread = { threadId, title: sender.title, status: "running" };
+        return { thread, items, nextPosition: 2, hasMore: false };
+      }
       const { title, status, items } = DEFAULT_THREAD;
       return { thread: { threadId, title, status }, items, nextPosition: 3, hasMore: false };
     }
