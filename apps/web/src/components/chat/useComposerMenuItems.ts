@@ -315,6 +315,13 @@ export function useComposerMenuItems({
           label: "/model",
           description: "切换这个会话使用的回复模型",
         },
+        {
+          id: "slash:mcp",
+          type: "slash-command",
+          command: "mcp",
+          label: "/mcp",
+          description: "查看 MCP 连接状态",
+        },
         ...(sideChatAvailable
           ? ([
               {
@@ -373,6 +380,7 @@ export function useComposerMenuItems({
       // T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live.
       const visibleProviderSlashCommandItems = providerSlashCommandItems.filter(
         (item) =>
+          item.command.name !== "mcp" &&
           (item.command.name !== "compact" || compactSlashCommandAvailable) &&
           (item.command.name !== "clear" || !freshSessionAvailable),
       );

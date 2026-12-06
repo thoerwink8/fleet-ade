@@ -7,6 +7,8 @@ import {
   type McpAppToolInfo,
   type McpAppToolInfoInput,
   type McpAppUpdateModelContextInput,
+  type McpServerStatusInput,
+  type McpServerStatusResult,
   type OrchestrationV2AppThread,
   type ThreadId,
   type TurnItemId,
@@ -42,6 +44,9 @@ export class McpAppRequests extends Context.Service<
     readonly updateModelContext: (
       input: McpAppUpdateModelContextInput,
     ) => Effect.Effect<void, McpAppRequestError>;
+    readonly serverStatus: (
+      input: McpServerStatusInput,
+    ) => Effect.Effect<McpServerStatusResult, McpAppRequestError>;
   }
 >()("t3/mcpApps/McpAppRequests") {}
 
@@ -109,6 +114,35 @@ const make = Effect.gen(function* () {
     const mcpApps: ProviderAdapter.ProviderAdapterV2McpApps | undefined = runtime.mcpApps;
     if (mcpApps === undefined) return yield* fail(input.threadId, "provider-unsupported");
     return { app, providerThread, mcpApps };
+  });
+
+  const serverStatus = Effect.fn("McpAppRequests.serverStatus")(function* (
+    input: McpServerStatusInput,
+  ) {
+    const projection = yield* threadManagement
+      .getThreadRecords(input.threadId, ["providerThreads"])
+      .pipe(Effect.mapError((cause) => fail(input.threadId, "request-failed", cause)));
+    const providerThread = projection.providerThreads.find(
+      (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+    );
+    if (providerThread?.providerSessionId == null) return { status: "unavailable" as const };
+    const runtime = Option.getOrUndefined(
+      yield* providerSessions
+        .get(providerThread.providerSessionId)
+        .pipe(Effect.mapError((cause) => fail(input.threadId, "request-failed", cause))),
+    );
+    if (runtime === undefined) return { status: "unavailable" as const };
+    if (runtime.listMcpServerStatus === undefined) return { status: "unsupported" as const };
+    const servers = yield* runtime.listMcpServerStatus({ providerThread }).pipe(
+      Effect.mapError(adapterFailure(input.threadId)),
+      Effect.catchTags({
+        McpAppRequestError: (error) =>
+          error.reason === "session-stopped" ? Effect.succeed(null) : Effect.fail(error),
+      }),
+    );
+    return servers === null
+      ? { status: "unavailable" as const }
+      : { status: "ready" as const, servers };
   });
 
   const findTool = Effect.fn("McpAppRequests.findTool")(function* (
@@ -219,7 +253,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError((cause) => fail(input.threadId, "request-failed", cause)));
   });
 
-  return McpAppRequests.of({ callTool, toolInfo, readResource, updateModelContext });
+  return McpAppRequests.of({ callTool, toolInfo, readResource, updateModelContext, serverStatus });
 });
 
 export const layer = Layer.effect(McpAppRequests, make);
