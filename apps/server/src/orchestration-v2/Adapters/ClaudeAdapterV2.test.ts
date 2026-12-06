@@ -3175,7 +3175,7 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
             title: "Existing T3 title",
             resume: false,
             cwd: null,
-            environment: { PATH: process.env.PATH ?? "" },
+            environment: { PATH: NodePath.dirname(process.execPath) },
           }),
           pathToClaudeCodeExecutable: script,
         },
@@ -3437,6 +3437,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       | "invalid_request"
       | "rate_limit"
       | "server_error"
+      | "unknown"
       | undefined;
     readonly text?: string;
     readonly model?: string;
