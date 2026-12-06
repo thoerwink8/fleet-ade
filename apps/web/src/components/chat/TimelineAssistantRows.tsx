@@ -30,6 +30,7 @@ import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../times
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
+import { parseAssistantReplyOptions } from "./assistantReplyOptions.logic";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
@@ -69,6 +70,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             />
           </AssistantCitationSource>
         </div>
+        {row.latestAssistantReply && ctx.onSendAppMessage ? (
+          <AssistantReplyOptionsRow text={messageText} onSend={ctx.onSendAppMessage} />
+        ) : null}
         {ctx.onOpenTurnDiff ? (
           <AssistantChangedFilesSection
             turnSummary={row.assistantTurnDiffSummary}
@@ -93,6 +97,47 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
         ) : null}
       </div>
     </>
+  );
+}
+function AssistantReplyOptionsRow({
+  text,
+  onSend,
+}: {
+  text: string;
+  onSend: (text: string) => Promise<void>;
+}) {
+  const [sending, setSending] = useState(false);
+  const options = parseAssistantReplyOptions(text);
+  if (!options) return null;
+
+  const send = (label: string) => {
+    if (sending) return;
+    setSending(true);
+    void onSend(`按 ${label}`).finally(() => setSending(false));
+  };
+
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5" data-testid="assistant-reply-options">
+      {options.map((option) => (
+        <Button
+          key={option.label}
+          type="button"
+          size="sm"
+          variant={option.recommended ? "secondary" : "muted"}
+          disabled={sending}
+          className="max-w-full"
+          onClick={() => send(option.label)}
+        >
+          <span className="shrink-0 font-medium">{option.label}</span>
+          <span className="truncate">{option.title}</span>
+          {option.recommended ? (
+            <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-px text-3xs font-medium text-primary">
+              推荐
+            </span>
+          ) : null}
+        </Button>
+      ))}
+    </div>
   );
 }
 
