@@ -92,6 +92,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveDispatchAssignment, resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { isAutoArchiveEligible } from "./AutoArchive.ts";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -791,6 +792,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
       return command.threadId;
     case "thread.batch":
       return command.threadIds[0]!;
+    case "thread.auto-archive":
     case "thread.settle":
     case "thread.auto-settle":
     case "thread.unsettle":
@@ -5461,7 +5463,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             updatedAt: now,
           };
         case "thread.unarchive":
-          return { ...thread, archivedAt: null, updatedAt: now };
+          return { ...thread, archivedAt: null, unarchivedAt: now, updatedAt: now };
         case "thread.settle": {
           const wasPinned = thread.pinnedAt != null;
           const alreadySettled =
@@ -16431,6 +16433,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         break;
       }
+      case "thread.auto-archive": {
+        // Recheck under the thread lock: the scan's view may be stale by now.
+        const [facts] = yield* projectionStore
+          .getAutoArchiveFacts(command.threadId)
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+            ),
+          );
+        const now = yield* DateTime.now;
+        if (
+          facts === undefined ||
+          !isAutoArchiveEligible(
+            facts,
+            DateTime.toEpochMillis(now),
+            DateTime.toEpochMillis(command.idleBefore),
+          )
+        ) {
+          break;
+        }
+        yield* dispatchThreadMutation(
+          { type: "thread.archive", commandId: command.commandId, threadId: command.threadId },
+          events,
+          effects,
+        );
+        break;
+      }
       case "thread.batch":
         batch = yield* dispatchThreadBatch(command, events, effects, batchSideChats ?? new Map());
         break;
@@ -16971,6 +17000,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "bot.held-action.resolve" ||
           // Sealing an already-sealed thread leaves it as it is.
           command.type === "thread.seal" ||
+          // A thread that is no longer idle stays as it is.
+          command.type === "thread.auto-archive" ||
           command.type === "delegated_task.timeout" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true) ||
           command.type === "thread.batch",

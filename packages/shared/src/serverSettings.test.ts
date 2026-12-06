@@ -1019,6 +1019,20 @@ describe("maxConcurrentSessions patches", () => {
   });
 });
 
+describe("autoArchiveAfterDays patches", () => {
+  it("sets the days and turns it off with null", () => {
+    const on = applyServerSettingsPatch(
+      DEFAULT_SERVER_SETTINGS,
+      decodeServerSettingsPatch({ autoArchiveAfterDays: 14 }),
+    );
+    expect(on.autoArchiveAfterDays).toBe(14);
+    expect(
+      applyServerSettingsPatch(on, decodeServerSettingsPatch({ autoArchiveAfterDays: null }))
+        .autoArchiveAfterDays,
+    ).toBeNull();
+  });
+});
+
 describe("commandAssist patches", () => {
   it("replaces a row's modelSelection without keeping the previous model's options", () => {
     const withOptions = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
