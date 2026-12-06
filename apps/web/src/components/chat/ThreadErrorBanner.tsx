@@ -17,7 +17,6 @@ import { OpenAI } from "../Icons";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { ExpandableText } from "../settings/ExpandableText";
 import { ErrorDetailsDisclosure } from "./ErrorDetailsDisclosure";
-import { evaluateProviderInstanceReadiness } from "./composerProviderReadiness";
 import { classifyProviderError, type AlternativeReadyAgent } from "./providerErrorClassification";
 
 export function getThreadErrorBannerMessage(error: string): string {
@@ -79,15 +78,6 @@ export function getThreadErrorBannerVariant(
   // An endpoint's failure is shown by its own reason; only a rate limit is a wait rather than a fault.
   if (relay) return relay.reason === "rate_limited" ? "warning" : "error";
   return errorClass === "usage_limit" || isChatGptUsageLimitError(errorCode) ? "warning" : "error";
-}
-
-/** The bar under the input already offers sign-in for a signed-out agent; a second button here would repeat it. */
-export function shouldOfferThreadErrorSignIn(providerStatus?: ServerProvider | null): boolean {
-  return (
-    providerStatus === null ||
-    providerStatus === undefined ||
-    evaluateProviderInstanceReadiness(providerStatus)?.primaryActionMode !== "sign_in"
-  );
 }
 
 export const ThreadErrorBanner = memo(function ThreadErrorBanner({
@@ -168,9 +158,7 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
     if (!action) return null;
     switch (action.kind) {
       case "sign_in":
-        return onSignIn && shouldOfferThreadErrorSignIn(providerStatus)
-          ? { label: action.label, onClick: onSignIn }
-          : null;
+        return onSignIn ? { label: action.label, onClick: onSignIn } : null;
       case "install_help":
         return onInstallHelp ? { label: action.label, onClick: onInstallHelp } : null;
       case "switch_agent":
