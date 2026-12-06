@@ -25,6 +25,7 @@ import { FirstRunGate } from "../components/onboarding/FirstRunGate";
 import { SshPasswordPromptDialog } from "../components/desktop/SshPasswordPromptDialog";
 import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
 import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
+import { PreviewTunnelCoordinator } from "../components/desktop/PreviewTunnelCoordinator";
 import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
 import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
 import { ShortcutCheatsheetDialog } from "../components/ShortcutCheatsheet";
@@ -149,6 +150,7 @@ function RootRouteBranch() {
       {primaryEnvironmentAuthenticated || localEnvironmentDisabled ? (
         <DesktopWebLinkCoordinator />
       ) : null}
+      {isElectron ? <PreviewTunnelCoordinator /> : null}
       {isElectron ? <RunningThreadKeepAlive /> : null}
       <SshPasswordPromptDialog />
       <ShortcutCheatsheetDialog />

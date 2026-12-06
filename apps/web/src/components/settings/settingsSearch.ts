@@ -429,6 +429,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     scope: "environment",
   },
   {
+    id: "preview-tunnel",
+    title: "远程本地服务预览",
+    to: "/settings/general",
+    searchTerms: ["localhost 端口 转发 远程 预览 preview tunnel port forwarding"],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
     id: "snooze-options",
     title: "暂缓选项",
     to: "/settings/threads",

@@ -146,6 +146,7 @@ import {
 import { isMarkdownFileLinkLabel } from "@t3tools/shared/markdownLinks";
 import { isElectron } from "../env";
 import { readLocalApi } from "../localApi";
+import { isRemotePreviewLink, openEnvironmentLink } from "../previewTunnel";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { cn } from "../lib/utils";
@@ -941,6 +942,16 @@ function selectInlineCode(event: ReactMouseEvent<HTMLElement>) {
   window.getSelection()?.selectAllChildren(event.currentTarget);
 }
 
+function reportOpenLinkFailure(cause: unknown) {
+  toastManager.add(
+    stackedThreadToast({
+      type: "error",
+      title: "无法打开链接",
+      description: cause instanceof Error ? cause.message : "请检查电脑连接后重试。",
+    }),
+  );
+}
+
 const CHAT_MARKDOWN_COMPONENTS = {
   h1: markdownHeadingRenderer(1),
   h2: markdownHeadingRenderer(2),
@@ -1140,6 +1151,12 @@ const CHAT_MARKDOWN_COMPONENTS = {
               handleMarkdownFragmentClick(event, href);
               return;
             }
+            if (href && isRemotePreviewLink(href, environmentId) && !event.defaultPrevented) {
+              event.preventDefault();
+              event.stopPropagation();
+              void openEnvironmentLink(href, environmentId).catch(reportOpenLinkFailure);
+              return;
+            }
             if (
               href &&
               faviconHost !== null &&
@@ -1182,6 +1199,12 @@ const CHAT_MARKDOWN_COMPONENTS = {
                 );
             }
           }}
+          onAuxClick={(event) => {
+            if (event.button !== 1 || !href || !isRemotePreviewLink(href, environmentId)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            void openEnvironmentLink(href, environmentId).catch(reportOpenLinkFailure);
+          }}
           onContextMenu={(event) => {
             if (!href || !faviconHost) return;
             event.preventDefault();
@@ -1201,14 +1224,15 @@ const CHAT_MARKDOWN_COMPONENTS = {
               threadLinkAction,
               position: { x: event.clientX, y: event.clientY },
               showContextMenu: (items, position) => api.contextMenu.show(items, position),
-              openInPreview: async (target) => {
-                await api.shell.openExternal(target);
-              },
-              openExternal: (target) => api.shell.openExternal(target),
+              openInPreview: (target) => openEnvironmentLink(target, environmentId),
+              openExternal: (target) => openEnvironmentLink(target, environmentId),
               copyLink: (target) => writeTextToClipboard(target, "link"),
               updateThreadLink: updateThreadPullRequestLink,
               reportFailure: (operation, cause) => {
                 reportMarkdownActionFailure({ operation, target: href }, cause);
+                if (operation === "open-link-external" || operation === "open-link-in-preview") {
+                  reportOpenLinkFailure(cause);
+                }
                 if (
                   operation === "link-pull-request-to-thread" ||
                   operation === "unlink-pull-request-from-thread"

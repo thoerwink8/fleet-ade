@@ -63,12 +63,14 @@ import {
   addCliCommandToPath,
 } from "./methods/cliCommand.ts";
 import { getOpenAtLoginState, setOpenAtLogin } from "./methods/openAtLogin.ts";
+import { installPreviewForward } from "./methods/previewForward.ts";
 
 export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers")(function* () {
   const ipc = yield* DesktopIpc.DesktopIpc;
   yield* installNotificationBadge();
 
   yield* ipc.handle(AppActivationIpc.setReady);
+  yield* installPreviewForward();
   yield* ipc.handle(AppActivationIpc.complete);
   yield* ipc.handle(WebLinksIpc.setReady);
 
