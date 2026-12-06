@@ -13164,6 +13164,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ),
                 ),
               );
+              // Frames that prove the request is answered cancel this; init alone does not.
+              yield* armTurnTimeout(context, querySession, "requestTimeout");
               return;
             }
             // Transcript reads suspend replay; hold SDK frames until the buffer is applied to preserve order.
