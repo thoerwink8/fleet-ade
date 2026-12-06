@@ -6,6 +6,7 @@ import {
   AuthGrantScope,
   EnvironmentAuthInvalidError,
   type EnvironmentAuthInvalidReason,
+  type EnvironmentAuthCredentialFailureDetail,
   type EnvironmentAuthCredentialFailureReason,
   EnvironmentHttpApi,
   EnvironmentInternalError,
@@ -99,6 +100,7 @@ export function failEnvironmentAuthInvalid(
   reason: EnvironmentAuthInvalidReason,
   dpopFailureReason?: DpopFailureReason,
   credentialFailureReason?: EnvironmentAuthCredentialFailureReason,
+  credentialFailureDetail?: EnvironmentAuthCredentialFailureDetail,
 ) {
   return currentEnvironmentTraceId.pipe(
     Effect.flatMap((traceId) =>
@@ -108,6 +110,7 @@ export function failEnvironmentAuthInvalid(
           reason,
           ...(dpopFailureReason === undefined ? {} : { dpopFailureReason }),
           ...(credentialFailureReason === undefined ? {} : { credentialFailureReason }),
+          ...(credentialFailureDetail === undefined ? {} : { credentialFailureDetail }),
           traceId,
         }),
       ),
@@ -213,6 +216,7 @@ export const layerAuthenticatedAuth = Layer.effect(
               EnvironmentAuth.serverAuthCredentialReason(error),
               EnvironmentAuth.serverAuthDpopFailureReason(error),
               EnvironmentAuth.serverAuthCredentialFailureReason(error),
+              EnvironmentAuth.serverAuthCredentialFailureDetail(error),
             ),
           ),
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
@@ -315,6 +319,7 @@ export const layer = HttpApiBuilder.group(
               EnvironmentAuth.serverAuthCredentialReason(error),
               EnvironmentAuth.serverAuthDpopFailureReason(error),
               EnvironmentAuth.serverAuthCredentialFailureReason(error),
+              EnvironmentAuth.serverAuthCredentialFailureDetail(error),
             ),
           ),
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
@@ -374,6 +379,7 @@ export const layer = HttpApiBuilder.group(
               EnvironmentAuth.serverAuthCredentialReason(error),
               EnvironmentAuth.serverAuthDpopFailureReason(error),
               EnvironmentAuth.serverAuthCredentialFailureReason(error),
+              EnvironmentAuth.serverAuthCredentialFailureDetail(error),
             ),
           ),
           Effect.catchIf(EnvironmentAuth.isServerAuthInvalidRequestError, (error) =>
@@ -435,6 +441,7 @@ export const layer = HttpApiBuilder.group(
               EnvironmentAuth.serverAuthCredentialReason(error),
               EnvironmentAuth.serverAuthDpopFailureReason(error),
               EnvironmentAuth.serverAuthCredentialFailureReason(error),
+              EnvironmentAuth.serverAuthCredentialFailureDetail(error),
             ),
           ),
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
