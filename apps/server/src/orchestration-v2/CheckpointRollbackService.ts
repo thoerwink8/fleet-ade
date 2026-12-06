@@ -21,6 +21,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
@@ -37,7 +38,11 @@ import {
   SHARED_WORKSPACE_RESTORE_MESSAGE,
   WORKSPACE_MOVED_RESTORE_MESSAGE,
 } from "./CheckpointRestoreSafety.ts";
-import { CheckpointRestoreError, CheckpointServiceV2 } from "./CheckpointService.ts";
+import {
+  CheckpointRestoreError,
+  CheckpointServiceV2,
+  type CheckpointServiceV2Error,
+} from "./CheckpointService.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
@@ -239,6 +244,16 @@ export interface CheckpointRollbackServiceV2Shape {
     readonly threadId: ThreadId;
     readonly undo: OrchestrationV2RewindUndo;
   }) => Effect.Effect<void>;
+  /**
+   * Deletes the checkpoint refs and undo snapshots a purged thread's scopes kept. A workspace that
+   * no longer exists has nothing to delete; any other failure surfaces so the effect retries.
+   */
+  readonly purgeScopeRefs: (input: {
+    readonly scopes: ReadonlyArray<{
+      readonly scopeId: CheckpointScopeId;
+      readonly cwd: string;
+    }>;
+  }) => Effect.Effect<void, CheckpointServiceV2Error | PlatformError.PlatformError>;
   /** Deletes the undo snapshot of a rewind that finally failed. Never fails. */
   readonly discardFailedRollback: (input: {
     readonly threadId: ThreadId;
@@ -951,6 +966,20 @@ export const layer: Layer.Layer<
         ),
     );
 
+    const purgeScopeRefs: CheckpointRollbackServiceV2Shape["purgeScopeRefs"] = Effect.fn(
+      "orchestrationV2.checkpointRollback.purgeScopeRefs",
+    )(function* (input) {
+      const scopeIdsByCwd = new Map<string, Array<CheckpointScopeId>>();
+      for (const scope of input.scopes) {
+        scopeIdsByCwd.set(scope.cwd, [...(scopeIdsByCwd.get(scope.cwd) ?? []), scope.scopeId]);
+      }
+      for (const [cwd, scopeIds] of scopeIdsByCwd) {
+        // A workspace that is gone holds no refs this server can reach.
+        if (!(yield* fileSystem.exists(cwd))) continue;
+        yield* checkpoints.deleteScopeRefs({ cwd, scopeIds });
+      }
+    });
+
     const discardFailedRollback = Effect.fn("orchestrationV2.checkpointRollback.discardFailed")(
       function* (input: {
         readonly threadId: ThreadId;
@@ -1032,6 +1061,7 @@ export const layer: Layer.Layer<
           ),
       ),
       discardUndo,
+      purgeScopeRefs,
       discardFailedRollback,
     });
   }),

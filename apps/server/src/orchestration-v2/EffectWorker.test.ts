@@ -159,6 +159,7 @@ function layerExecutorFor(input: {
         checkRestoreSafety: () => Effect.die("unused"),
         undo: () => Effect.die("unused"),
         discardUndo: () => Effect.die("unused"),
+        purgeScopeRefs: () => Effect.void,
         discardFailedRollback: () => Effect.void,
       }),
     ),

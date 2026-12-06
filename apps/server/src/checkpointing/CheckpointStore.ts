@@ -42,6 +42,11 @@ export interface DeleteCheckpointRefsInput {
   readonly checkpointRefs: ReadonlyArray<CheckpointRef>;
 }
 
+export interface DeleteCheckpointRefPrefixesInput {
+  readonly cwd: string;
+  readonly prefixes: ReadonlyArray<string>;
+}
+
 export class CheckpointStore extends Context.Service<
   CheckpointStore,
   {
@@ -71,6 +76,11 @@ export class CheckpointStore extends Context.Service<
     readonly deleteCheckpointRefs: (
       input: DeleteCheckpointRefsInput,
     ) => Effect.Effect<void, CheckpointStoreError>;
+
+    /** Deletes every ref under the prefixes in one Git transaction and returns how many. */
+    readonly deleteCheckpointRefPrefixes: (
+      input: DeleteCheckpointRefPrefixesInput,
+    ) => Effect.Effect<number, CheckpointStoreError>;
   }
 >()("t3/checkpointing/CheckpointStore") {}
 
@@ -136,6 +146,12 @@ export const make = Effect.gen(function* () {
     return yield* checkpoints.deleteCheckpointRefs(input);
   });
 
+  const deleteCheckpointRefPrefixes: CheckpointStore["Service"]["deleteCheckpointRefPrefixes"] =
+    Effect.fn("deleteCheckpointRefPrefixes")(function* (input) {
+      const checkpoints = yield* resolveCheckpoints(input.cwd);
+      return yield* checkpoints.deleteCheckpointRefPrefixes(input);
+    });
+
   return CheckpointStore.of({
     isGitRepository,
     captureCheckpoint,
@@ -144,6 +160,7 @@ export const make = Effect.gen(function* () {
     diffCheckpoints,
     listAuthoredPaths,
     deleteCheckpointRefs,
+    deleteCheckpointRefPrefixes,
   });
 });
 

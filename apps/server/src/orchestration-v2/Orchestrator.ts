@@ -16479,6 +16479,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             attachmentIds: yield* projectionStore
               .getThreadAttachmentIds(member.threadId)
               .pipe(mapDispatchError(command)),
+            // Cascade members purge together, so a scope shared only among them goes too.
+            checkpointScopes: yield* projectionStore
+              .getThreadPurgeCheckpointScopes(
+                member.threadId,
+                cascade.map((candidate) => candidate.threadId),
+              )
+              .pipe(mapDispatchError(command)),
             now,
             idAllocator,
             effectScope: `${command.commandId}:${member.threadId}`,
@@ -16884,6 +16891,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 projection: { thread: deleted.payload, bot: plan.bot },
                 attachmentIds: yield* projectionStore
                   .getThreadAttachmentIds(deleted.threadId)
+                  .pipe(mapDispatchError(command)),
+                checkpointScopes: yield* projectionStore
+                  .getThreadPurgeCheckpointScopes(deleted.threadId, [
+                    command.threadId,
+                    ...sideChatIds,
+                  ])
                   .pipe(mapDispatchError(command)),
                 now,
                 idAllocator,

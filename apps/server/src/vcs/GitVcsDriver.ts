@@ -2003,6 +2003,30 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         );
       },
     ),
+
+    deleteCheckpointRefPrefixes: Effect.fn("GitVcsDriver.checkpoints.deleteCheckpointRefPrefixes")(
+      function* (input) {
+        if (input.prefixes.length === 0) return 0;
+        const operation = "GitVcsDriver.checkpoints.deleteCheckpointRefPrefixes";
+        const listed = yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: ["for-each-ref", "--format=%(refname)", ...input.prefixes.map((p) => `${p}/`)],
+          maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+          outputMode: "error",
+        });
+        const refs = listed.stdout.split("\n").filter((line) => line.length > 0);
+        if (refs.length === 0) return 0;
+        // One process and one transaction for the whole list; a process per ref takes seconds at scale.
+        yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: ["update-ref", "--stdin"],
+          stdin: refs.map((ref) => `delete ${ref}\n`).join(""),
+        });
+        return refs.length;
+      },
+    ),
   };
 
   return {

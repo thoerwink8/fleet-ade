@@ -599,6 +599,17 @@ export const layerExecutor: Layer.Layer<
               threadId: effect.threadId,
               undo: effect.request.undo,
             });
+          case "checkpoint-refs.purge":
+            return checkpointRollback.purgeScopeRefs({ scopes: effect.request.scopes }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
           case "checkpoint.capture":
             return runFinalization
               .finalize({
