@@ -4,8 +4,10 @@ import { CheckIcon } from "lucide-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import {
+  AUTO_RESUME_LIMITED_THREADS_MODES,
   IDLE_COMPACTION_MODES,
   globalIdleCompaction,
+  resolveAutoResumeLimitedThreads,
   ProviderDriverKind,
   type ProviderInstanceId,
   type SidebarProjectGroupingMode,
@@ -43,7 +45,7 @@ import {
 } from "./useScopedSettings";
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
-import { scopedIdleCompaction } from "./scopedSettings";
+import { scopedAutoResumeLimitedThreads, scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow } from "./SnoozePresetsSettings";
@@ -192,7 +194,8 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarAutoSettleOnMerge !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge
       ? ["合并后自动标为完成"]
       : []),
-    ...(settings.autoResumeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads
+    ...(resolveAutoResumeLimitedThreads(settings) !==
+    resolveAutoResumeLimitedThreads(DEFAULT_UNIFIED_SETTINGS)
       ? ["用量限制解除后继续"]
       : []),
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
@@ -339,7 +342,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
-      autoResumeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads,
+      autoResumeLimitedThreadsMode: resolveAutoResumeLimitedThreads(DEFAULT_UNIFIED_SETTINGS),
       snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
@@ -1277,6 +1280,67 @@ function ScopedCompactIdleThreadsRow() {
   );
 }
 
+export function AutoResumeLimitedThreadsRow() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const { targets } = useSettingsScope();
+  const { mixed } = scopedAutoResumeLimitedThreads(targets.length > 0 ? targets : [{ settings }]);
+  const mode = resolveAutoResumeLimitedThreads(settings);
+  const defaultMode = resolveAutoResumeLimitedThreads(DEFAULT_UNIFIED_SETTINGS);
+
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["autoResumeLimitedThreadsMode", "autoResumeLimitedThreads"]}
+      mixed={mixed}
+      {...searchableSetting("auto-resume-limited-threads")}
+      description="用量限制重置后是否自动继续会话。「按计费方式」只对包月订阅的登录自动继续，用 API 密钥按量计费的不会自动继续，以免悄悄产生费用；判断不出计费方式时也不自动继续。你可以在每个会话中单独开关。"
+      resetAction={
+        mode !== defaultMode ? (
+          <SettingResetButton
+            label="用量限制解除后继续"
+            onClick={() => updateSettings({ autoResumeLimitedThreadsMode: defaultMode })}
+          />
+        ) : null
+      }
+      control={
+        <Select
+          value={mixed ? null : mode}
+          onValueChange={(value) => {
+            const next = AUTO_RESUME_LIMITED_THREADS_MODES.find(
+              (candidate) => candidate.value === value,
+            );
+            // The boolean beside the mode is what servers from before the mode read.
+            if (next) {
+              updateSettings({
+                autoResumeLimitedThreadsMode: next.value,
+                autoResumeLimitedThreads: next.value === "always",
+              });
+            }
+          }}
+        >
+          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="用量限制解除后继续">
+            <SelectValue>
+              {(value: string | null) =>
+                value === null
+                  ? "多项不同"
+                  : AUTO_RESUME_LIMITED_THREADS_MODES.find((item) => item.value === value)?.label
+              }
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {AUTO_RESUME_LIMITED_THREADS_MODES.map((item) => (
+              <SelectItem hideIndicator key={item.value} value={item.value}>
+                {item.label}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
 export function ThreadsSettingsPanel() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -1440,22 +1504,7 @@ export function ThreadsSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="usage-limits" title="用量限制">
-        <SettingsRow
-          serverScoped
-          {...searchableSetting("auto-resume-limited-threads")}
-          description="用量限制重置后自动继续会话。你可以在每个会话中取消自动继续。"
-          settingKeys={["autoResumeLimitedThreads"]}
-          control={
-            <ScopedSwitch
-              settingKeys={["autoResumeLimitedThreads"]}
-              checked={settings.autoResumeLimitedThreads}
-              onCheckedChange={(checked) =>
-                updateSettings({ autoResumeLimitedThreads: Boolean(checked) })
-              }
-              aria-label="用量限制解除后继续"
-            />
-          }
-        />
+        <AutoResumeLimitedThreadsRow />
         <SettingsRow
           serverScoped
           {...searchableSetting("snooze-limited-threads")}

@@ -5,7 +5,9 @@ import {
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
   globalIdleCompaction,
+  type AutoResumeLimitedThreadsMode,
   type IdleCompactionMode,
+  withAutoResumeLimitedThreads,
   isProviderAvailable,
   isUnconfiguredDefaultInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -330,6 +332,18 @@ function patchedIdleCompaction(
   return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
 }
 
+/**
+ * A client from before the three-way mode patches the old boolean: true is "always", false "never",
+ * the same meaning it had. Without either key the stored choice is left as it is.
+ */
+function patchedAutoResumeLimitedThreads(
+  patch: ServerSettingsPatch,
+): AutoResumeLimitedThreadsMode | undefined {
+  if (patch.autoResumeLimitedThreadsMode !== undefined) return patch.autoResumeLimitedThreadsMode;
+  if (patch.autoResumeLimitedThreads === undefined) return undefined;
+  return patch.autoResumeLimitedThreads ? "always" : "never";
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   rawPatch: ServerSettingsPatch,
@@ -611,8 +625,14 @@ export function applyServerSettingsPatch(
   const resolvedBackgroundActivity = resolveBackgroundActivitySettings(
     normalizedBackgroundActivity,
   );
+  const patchedAutoResume = patchedAutoResumeLimitedThreads(patch);
   const nextWithReplacements = {
-    ...withIdleCompaction(nextWithReplacementsBase, patchedIdleCompaction(current, patch)),
+    ...withIdleCompaction(
+      patchedAutoResume === undefined
+        ? nextWithReplacementsBase
+        : withAutoResumeLimitedThreads(nextWithReplacementsBase, patchedAutoResume),
+      patchedIdleCompaction(current, patch),
+    ),
     ...deriveLegacyProjectOverrides(nextWithReplacementsBase),
     backgroundActivity: normalizedBackgroundActivity,
     automaticGitFetchInterval: resolvedBackgroundActivity.automaticGitFetchInterval,

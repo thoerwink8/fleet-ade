@@ -513,6 +513,16 @@ export type IdleCompactionMode = typeof IdleCompactionMode.Type;
 // Keep the mode in `idleCompaction`, but accept strings from older servers.
 const LegacyCompactIdleThreads = Schema.Union([Schema.Boolean, IdleCompactionMode]);
 
+export const AUTO_RESUME_LIMITED_THREADS_MODES = [
+  { value: "billing", label: "按计费方式" },
+  { value: "always", label: "总是" },
+  { value: "never", label: "从不" },
+] as const;
+export const AutoResumeLimitedThreadsMode = Schema.Literals(
+  AUTO_RESUME_LIMITED_THREADS_MODES.map((mode) => mode.value),
+);
+export type AutoResumeLimitedThreadsMode = typeof AutoResumeLimitedThreadsMode.Type;
+
 const INSTANCE_IDLE_COMPACTION_MODES = [
   { value: "default", label: "使用默认" },
   ...IDLE_COMPACTION_MODES,
@@ -1304,7 +1314,13 @@ export const ServerSettings = Schema.Struct({
   ),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
   snoozeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * Shipped clients read and write this boolean. It has no default, so a file that never set it
+   * stays absent and resolves to "billing"; a stored true or false keeps meaning "always" or
+   * "never". Read through `resolveAutoResumeLimitedThreads`.
+   */
+  autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
+  autoResumeLimitedThreadsMode: Schema.optionalKey(AutoResumeLimitedThreadsMode),
   snoozePresets: SnoozePresetSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_PRESETS)),
   ),
@@ -1605,6 +1621,32 @@ export const globalIdleCompaction = (settings: IdleCompactionSettings): IdleComp
       ? "beforeCacheExpires"
       : "onReturn");
 
+type AutoResumeSettings = Pick<
+  ServerSettings,
+  "autoResumeLimitedThreads" | "autoResumeLimitedThreadsMode"
+>;
+
+/** The mode in effect: the new field, else the old switch (true is "always", false "never"), else "billing". */
+export const resolveAutoResumeLimitedThreads = (
+  settings: AutoResumeSettings,
+): AutoResumeLimitedThreadsMode =>
+  settings.autoResumeLimitedThreadsMode ??
+  (settings.autoResumeLimitedThreads === undefined
+    ? "billing"
+    : settings.autoResumeLimitedThreads
+      ? "always"
+      : "never");
+
+/** Sets the mode and the old boolean shipped clients read beside it (true only for "always"). */
+export const withAutoResumeLimitedThreads = <S extends AutoResumeSettings>(
+  settings: S,
+  mode: AutoResumeLimitedThreadsMode,
+): S => ({
+  ...settings,
+  autoResumeLimitedThreadsMode: mode,
+  autoResumeLimitedThreads: mode === "always",
+});
+
 /** Sets the mode, and the legacy switch shipped clients still read alongside it. */
 export const withIdleCompaction = <S extends IdleCompactionSettings>(
   settings: S,
@@ -1794,6 +1836,7 @@ export const ServerSettingsPatch = Schema.Struct({
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
+  autoResumeLimitedThreadsMode: Schema.optionalKey(AutoResumeLimitedThreadsMode),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),

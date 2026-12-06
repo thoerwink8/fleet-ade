@@ -6,6 +6,7 @@ import {
   idleCompactionPatch,
   isNullableProjectSettingsOverride,
   readsIdleCompactionModes,
+  resolveAutoResumeLimitedThreads,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectId,
   type ProjectScopedServerSettingKey,
@@ -182,6 +183,14 @@ export function scopedIdleCompaction(targets: readonly Pick<ScopedSettingsTarget
     mixed: modes.some((mode) => mode !== modes[0]),
     neverAvailable: targets.every((candidate) => readsIdleCompactionModes(candidate.settings)),
   };
+}
+
+/** Servers from before the three-way mode store a boolean, so environments are compared by what each resolves to. */
+export function scopedAutoResumeLimitedThreads(
+  targets: readonly Pick<ScopedSettingsTarget, "settings">[],
+) {
+  const modes = targets.map((candidate) => resolveAutoResumeLimitedThreads(candidate.settings));
+  return { mixed: modes.some((mode) => mode !== modes[0]) };
 }
 
 export type ScopedSettingSource = ProjectSettingSource | "mixed";

@@ -20,6 +20,8 @@ import {
   globalIdleCompaction,
   idleCompactionPatch,
   requiredScopesForProjectMutation,
+  resolveAutoResumeLimitedThreads,
+  withAutoResumeLimitedThreads,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -1069,5 +1071,56 @@ describe("ClientSettings follow-up behavior", () => {
     expect(migrateClientSettings({ ...once, followUpBehavior: "steer" }).followUpBehavior).toBe(
       "steer",
     );
+  });
+});
+
+describe("auto-resume after a usage limit", () => {
+  it("falls to billing when the setting was never set", () => {
+    expect(resolveAutoResumeLimitedThreads(decodeServerSettings({}))).toBe("billing");
+    expect(resolveAutoResumeLimitedThreads(DEFAULT_SERVER_SETTINGS)).toBe("billing");
+  });
+
+  it("keeps the meaning of a stored on or off", () => {
+    expect(
+      resolveAutoResumeLimitedThreads(decodeServerSettings({ autoResumeLimitedThreads: true })),
+    ).toBe("always");
+    expect(
+      resolveAutoResumeLimitedThreads(decodeServerSettings({ autoResumeLimitedThreads: false })),
+    ).toBe("never");
+  });
+
+  it("reads the mode over the old switch, and decodes each mode", () => {
+    for (const mode of ["billing", "always", "never"] as const) {
+      expect(
+        resolveAutoResumeLimitedThreads(
+          decodeServerSettings({
+            autoResumeLimitedThreads: true,
+            autoResumeLimitedThreadsMode: mode,
+          }),
+        ),
+      ).toBe(mode);
+    }
+  });
+
+  it("rejects a mode it does not know", () => {
+    expect(() => decodeServerSettings({ autoResumeLimitedThreadsMode: "sometimes" })).toThrow();
+  });
+
+  it("sends shipped clients a boolean they decode, true only for always", () => {
+    const encoded = Schema.encodeSync(ServerSettings);
+    for (const [mode, legacy] of [
+      ["billing", false],
+      ["always", true],
+      ["never", false],
+    ] as const) {
+      const wire = encoded(withAutoResumeLimitedThreads(DEFAULT_SERVER_SETTINGS, mode)) as {
+        autoResumeLimitedThreads?: unknown;
+        autoResumeLimitedThreadsMode?: unknown;
+      };
+      expect([wire.autoResumeLimitedThreadsMode, wire.autoResumeLimitedThreads]).toEqual([
+        mode,
+        legacy,
+      ]);
+    }
   });
 });

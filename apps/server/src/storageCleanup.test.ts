@@ -222,6 +222,22 @@ describe("V2 storage cleanup eligibility", () => {
       resetIn: DAY_MS,
       idle: true,
     },
+    {
+      name: "not yet armed with auto-resume by billing, which holds until the worker decides",
+      armed: false,
+      autoResumeMode: "billing" as const,
+      settingsOff: true,
+      resetIn: DAY_MS,
+      idle: false,
+    },
+    {
+      name: "not yet armed with auto-resume never",
+      armed: false,
+      autoResumeMode: "never" as const,
+      settingsOff: true,
+      resetIn: DAY_MS,
+      idle: true,
+    },
   ])(
     "treats a usage-limited thread $name as idle: $idle",
     ({
@@ -229,6 +245,7 @@ describe("V2 storage cleanup eligibility", () => {
       snooze = false,
       armed = true,
       autoResumeSetting = false,
+      autoResumeMode,
       settled,
       settingsOff,
       resetIn,
@@ -247,7 +264,12 @@ describe("V2 storage cleanup eligibility", () => {
             limitRecovery: armed ? { runId, resetAt, autoResume, snooze } : null,
           },
           NOW_MS,
-          { autoResumeLimitedThreads: autoResumeSetting, snoozeLimitedThreads: !settingsOff },
+          {
+            ...(autoResumeMode === undefined
+              ? { autoResumeLimitedThreads: autoResumeSetting }
+              : { autoResumeLimitedThreadsMode: autoResumeMode }),
+            snoozeLimitedThreads: !settingsOff,
+          },
         ),
       ).toBe(idle);
     },

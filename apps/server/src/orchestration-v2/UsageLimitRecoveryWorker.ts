@@ -1,4 +1,9 @@
-import { CommandId, MessageId, type OrchestrationV2Command } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2Command,
+  resolveAutoResumeLimitedThreads,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,6 +12,8 @@ import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
+import { providerBillsBySubscription } from "../provider/providerBilling.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -92,6 +99,7 @@ const makeSweep = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const providers = yield* ProviderRegistry.ProviderRegistry;
   const due = DueHint.make();
   yield* forkParked(
     Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
@@ -99,22 +107,34 @@ const makeSweep = Effect.gen(function* () {
     ),
   );
   yield* forkParked(Stream.runForEach(settings.streamChanges, () => due.invalidate));
+  // A sign-in change can move a thread between subscription and metered billing.
+  yield* forkParked(Stream.runForEach(providers.streamChanges, () => due.invalidate));
   return Effect.fn("UsageLimitRecoveryWorker.sweep")(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     if (yield* due.isIdle(nowMs)) return;
     const readVersion = yield* due.version;
     const preferences = yield* settings.getSettings;
+    const mode = resolveAutoResumeLimitedThreads(preferences);
+    // "billing" reads every failure and decides per thread below from its provider's login.
     const candidates = yield* projections.getLimitRecoveryCandidates({
       now,
-      autoResume: preferences.autoResumeLimitedThreads,
+      autoResume: mode !== "never",
       snooze: preferences.snoozeLimitedThreads,
     });
+    const installed =
+      mode === "billing" && candidates.length > 0 ? yield* providers.getProviders : [];
     let acted = false;
     for (const thread of candidates) {
+      const autoResume =
+        mode === "always" ||
+        (mode === "billing" &&
+          providerBillsBySubscription(
+            installed.find((provider) => provider.instanceId === thread.providerInstanceId),
+          ));
       const command = limitRecoveryCommand(
         thread,
-        preferences.autoResumeLimitedThreads,
+        autoResume,
         nowMs,
         preferences.snoozeLimitedThreads,
       );
