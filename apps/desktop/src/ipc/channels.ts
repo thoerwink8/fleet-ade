@@ -1,4 +1,8 @@
 export const PICK_FOLDER_CHANNEL = "desktop:pick-folder";
+export const FORWARD_PREVIEW_PORT_CHANNEL = "desktop:forward-preview-port";
+export const CLOSE_PREVIEW_FORWARDS_CHANNEL = "desktop:close-preview-forwards";
+export const PREVIEW_TUNNEL_ACCESS_CHANNEL = "desktop:preview-tunnel-access";
+export const PREVIEW_TUNNEL_RESOLVE_CHANNEL = "desktop:preview-tunnel-resolve";
 export const SET_NOTIFICATION_BADGE_CHANNEL = "desktop:set-notification-badge";
 export const SET_RUNNING_TURNS_CHANNEL = "desktop:set-running-turns";
 export const SET_SUMMON_SHORTCUT_CHANNEL = "desktop:set-summon-shortcut";

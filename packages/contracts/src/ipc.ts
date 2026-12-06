@@ -503,6 +503,12 @@ export type DesktopSummonShortcutResult =
     };
 
 export interface DesktopBridge {
+  forwardPreviewPort: (environmentId: string, port: number) => Promise<number>;
+  closePreviewForwards: (environmentId: string) => Promise<void>;
+  onPreviewTunnelAccess: (
+    listener: (request: { requestId: string; environmentId: string }) => void,
+  ) => () => void;
+  resolvePreviewTunnelAccess: (requestId: string, url: string | null) => Promise<void>;
   capturePage?(): Promise<string | null>;
   getAppBranding: () => DesktopAppBranding | null;
   getPathForFile: (file: File) => string;

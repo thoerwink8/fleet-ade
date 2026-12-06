@@ -86,6 +86,7 @@ import * as PeerChallengeRegistry from "./peer/PeerChallengeRegistry.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
 import * as PreviewBrowser from "./preview/PreviewBrowser.ts";
+import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -782,6 +783,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAttachmentUploadRoute,
     LedgerNotes.routeLayer,
     FleetBoardHttp.layer.pipe(Layer.provide(FleetBoardService.layerLive)),
+    PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
   ),
@@ -1044,6 +1046,7 @@ const layerMakeServer = Layer.unwrap(
     );
 
     return layerServerApplication.pipe(
+      Layer.provide(PreviewTunnel.layer),
       Layer.provideMerge(layerRuntimeServices),
       Layer.provideMerge(
         McpSessionRegistry.layer.pipe(

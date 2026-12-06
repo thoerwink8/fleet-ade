@@ -617,6 +617,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
 
         const otherPort = yield* Effect.flip(upgrade({ origin: "http://192.168.1.50:8080" }));
         expect(otherPort._tag).toBe("ServerAuthInvalidCredentialError");
+        // A forwarded preview page lives on a local 127.0.0.1 port next to this server.
+        yield* upgrade({ host: "127.0.0.1:3773", origin: "http://127.0.0.1:3773" });
+        const previewPage = yield* Effect.flip(
+          upgrade({ host: "127.0.0.1:3773", origin: "http://127.0.0.1:4173" }),
+        );
+        expect(previewPage._tag).toBe("ServerAuthInvalidCredentialError");
         const opaque = yield* Effect.flip(upgrade({ origin: "null" }));
         expect(opaque._tag).toBe("ServerAuthInvalidCredentialError");
       }).pipe(
@@ -652,6 +658,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           post({ origin: "http://localhost:3000", "sec-fetch-site": "same-site" }),
         );
         expect(otherPort._tag).toBe("ServerAuthInvalidCredentialError");
+        // A forwarded preview page is served from a local 127.0.0.1 port and must not ride the cookie.
+        yield* post({ host: "127.0.0.1:3773", origin: "http://127.0.0.1:3773" });
+        const previewPage = yield* Effect.flip(
+          post({ host: "127.0.0.1:3773", origin: "http://127.0.0.1:4173" }),
+        );
+        expect(previewPage._tag).toBe("ServerAuthInvalidCredentialError");
         const state = yield* serverAuth.getSessionState({
           cookies: { [sessions.cookieName]: exchanged.sessionToken },
           headers: { host: "localhost:13773", origin: "http://localhost:3000" },

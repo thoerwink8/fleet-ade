@@ -71,6 +71,7 @@ import {
 } from "../keybindings";
 import { MAX_TERMINALS_PER_GROUP, type ThreadTerminalGroup } from "../types";
 import { readLocalApi } from "~/localApi";
+import { openEnvironmentLink } from "../previewTunnel";
 import { confirmTerminalClose } from "~/lib/terminalCloseConfirm";
 import { getFileMetadataQueryAtom } from "../hooks/useFileMetadata";
 import { FileMetadataThreadContext } from "../hooks/FileMetadataThreadProvider";
@@ -914,7 +915,7 @@ function TerminalSessionViewport({
             writeSystemMessage(latestTerminal, "此浏览器无法打开链接。");
             return;
           }
-          void localApi.shell.openExternal(text).catch((error: unknown) => {
+          void openEnvironmentLink(text, environmentId).catch((error: unknown) => {
             writeSystemMessage(
               latestTerminal,
               error instanceof Error ? error.message : "无法打开链接",

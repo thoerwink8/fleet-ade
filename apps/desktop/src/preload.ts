@@ -74,6 +74,20 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 }
 
 contextBridge.exposeInMainWorld("desktopBridge", {
+  forwardPreviewPort: (environmentId, port) =>
+    ipcRenderer.invoke(IpcChannels.FORWARD_PREVIEW_PORT_CHANNEL, { environmentId, port }),
+  closePreviewForwards: (environmentId) =>
+    ipcRenderer.invoke(IpcChannels.CLOSE_PREVIEW_FORWARDS_CHANNEL, environmentId),
+  onPreviewTunnelAccess: (listener) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      request: { requestId: string; environmentId: string },
+    ) => listener(request);
+    ipcRenderer.on(IpcChannels.PREVIEW_TUNNEL_ACCESS_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(IpcChannels.PREVIEW_TUNNEL_ACCESS_CHANNEL, handler);
+  },
+  resolvePreviewTunnelAccess: (requestId, url) =>
+    ipcRenderer.invoke(IpcChannels.PREVIEW_TUNNEL_RESOLVE_CHANNEL, { requestId, url }),
   getAppBranding: () => {
     const result = ipcRenderer.sendSync(IpcChannels.GET_APP_BRANDING_CHANNEL);
     if (typeof result !== "object" || result === null) {

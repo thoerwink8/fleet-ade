@@ -14,6 +14,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { ScopedSwitch } from "./ScopedSwitch";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { effectiveRouteSentence, proxyUrlError } from "./NetworkSettings.logic";
@@ -109,6 +110,22 @@ export function NetworkSettingsPanel() {
 
   return (
     <SettingsPageContainer>
+      <SettingsSection {...searchableSetting("preview-tunnel")}>
+        <SettingsRow
+          serverScoped
+          settingKeys={["enablePreviewTunnel"]}
+          title="远程本地服务预览"
+          description="允许已授权的桌面客户端通过这台电脑打开本地服务。关闭后，远程客户端无法访问这些端口。"
+          control={
+            <ScopedSwitch
+              settingKeys={["enablePreviewTunnel"]}
+              aria-label="远程本地服务预览"
+              checked={settings.enablePreviewTunnel ?? false}
+              onCheckedChange={(checked) => updateSettings({ enablePreviewTunnel: checked })}
+            />
+          }
+        />
+      </SettingsSection>
       <SettingsSection {...searchableSetting("network")}>
         <SettingsRow
           serverScoped

@@ -159,6 +159,17 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("defaults legacy preview tunnel settings off and persists an explicit opt-in", () =>
+    Effect.gen(function* () {
+      assert.equal((yield* decodeServerSettings({})).enablePreviewTunnel, false);
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      assert.equal(
+        (yield* service.updateSettings({ enablePreviewTunnel: true })).enablePreviewTunnel,
+        true,
+      );
+      assert.equal((yield* service.getSettings).enablePreviewTunnel, true);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect("serializes concurrent model preference edits without cancelling duplicate adds", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;
