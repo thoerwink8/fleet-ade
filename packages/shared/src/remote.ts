@@ -1,5 +1,8 @@
 import * as Schema from "effect/Schema";
-import type { EnvironmentAuthCredentialFailureReason } from "@t3tools/contracts";
+import type {
+  EnvironmentAuthCredentialFailureDetail,
+  EnvironmentAuthCredentialFailureReason,
+} from "@t3tools/contracts";
 
 const PAIRING_TOKEN_PARAM = "token";
 const HOSTED_PAIRING_HOST_PARAM = "host";
@@ -78,7 +81,13 @@ export const pairingRejectionHint = (computer: "this" | "that"): string =>
 export const pairingRejectionMessage = (
   reason: EnvironmentAuthCredentialFailureReason | undefined,
   computer: "this" | "that",
+  detail?: EnvironmentAuthCredentialFailureDetail,
 ): string => {
+  if (detail === "revoked") {
+    return computer === "this"
+      ? "这台电脑已移除这台设备，在这台的 设置 → 连接 重新配对。"
+      : "那台电脑已移除这台设备，在那台的 设置 → 连接 重新配对。";
+  }
   const hint = pairingRejectionHint(computer);
   switch (reason) {
     case "consumed":

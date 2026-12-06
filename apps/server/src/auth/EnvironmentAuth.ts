@@ -10,6 +10,7 @@ import {
   type AuthClientSession,
   type AuthCreatePairingCredentialInput,
   type AuthEnvironmentScope,
+  EnvironmentAuthCredentialFailureDetail,
   EnvironmentAuthCredentialFailureReason,
   type AuthPairingLink,
   type AuthPairingCredentialResult,
@@ -288,6 +289,7 @@ export class ServerAuthInvalidCredentialError extends Schema.TaggedError<ServerA
     dpopFailureReason: Schema.optionalKey(DpopFailureReason),
     cause: Schema.optional(Schema.Defect()),
     credentialFailureReason: Schema.optionalKey(EnvironmentAuthCredentialFailureReason),
+    credentialFailureDetail: Schema.optionalKey(EnvironmentAuthCredentialFailureDetail),
   },
 ) {
   override get message(): string {
@@ -315,6 +317,11 @@ export const serverAuthCredentialFailureReason = (
   error: ServerAuthCredentialError,
 ): EnvironmentAuthCredentialFailureReason | undefined =>
   error._tag === "ServerAuthInvalidCredentialError" ? error.credentialFailureReason : undefined;
+
+export const serverAuthCredentialFailureDetail = (
+  error: ServerAuthCredentialError,
+): EnvironmentAuthCredentialFailureDetail | undefined =>
+  error._tag === "ServerAuthInvalidCredentialError" ? error.credentialFailureDetail : undefined;
 
 export class ServerAuthInvalidScopeError extends Schema.TaggedError<ServerAuthInvalidScopeError>()(
   "ServerAuthInvalidScopeError",
@@ -582,7 +589,12 @@ const mapSessionVerificationErrors = <A, R>(
   effect.pipe(
     Effect.mapError((cause) =>
       SessionStore.isSessionCredentialInvalidError(cause)
-        ? new ServerAuthInvalidCredentialError({ cause })
+        ? new ServerAuthInvalidCredentialError({
+            cause,
+            ...(cause._tag === "SessionTokenRevokedError"
+              ? { credentialFailureDetail: "revoked" as const }
+              : {}),
+          })
         : new ServerAuthSessionCredentialValidationError({ cause }),
     ),
   );

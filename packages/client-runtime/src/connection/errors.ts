@@ -42,11 +42,17 @@ export function mapRemoteEnvironmentError(
       return new ConnectionBlockedError({
         reason: "authentication",
         detail:
-          error.credentialFailureReason !== undefined
-            ? pairingRejectionMessage(error.credentialFailureReason, "that")
-            : error.reason === "invalid_credential"
-              ? pairingRejectionMessage(undefined, "that")
-              : "电脑配对信息无效。",
+          error.credentialFailureDetail !== undefined
+            ? pairingRejectionMessage(
+                error.credentialFailureReason,
+                "that",
+                error.credentialFailureDetail,
+              )
+            : error.credentialFailureReason !== undefined
+              ? pairingRejectionMessage(error.credentialFailureReason, "that")
+              : error.reason === "invalid_credential"
+                ? pairingRejectionMessage(undefined, "that")
+                : "电脑配对信息无效。",
         traceId: error.traceId,
         hop: "server",
       });
