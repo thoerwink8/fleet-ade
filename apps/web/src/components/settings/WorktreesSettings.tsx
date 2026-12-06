@@ -13,7 +13,9 @@ import {
 } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
 import { WorktreeCleanupSection, WorktreesDirectoryRow } from "./StorageSettings";
+import { UnusedSettingsFold } from "./UnusedSettingsFold";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+import { WORKTREE_FOLD_TARGET_IDS, worktreeSettingsChanged } from "./unusedSettingsFold.logic";
 
 function StartFromRemoteRow() {
   const settings = useScopedSettings();
@@ -55,19 +57,28 @@ export function WorktreesSettingsPanel() {
   const { scope } = useSettingsScope();
   const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
 
+  const settings = useScopedSettings();
+
   return (
     <SettingsPageContainer>
-      <SettingsSection id="worktree-creation" title="创建">
-        {!isProjectScope && <WorktreesDirectoryRow />}
-        <StartFromRemoteRow />
-        <AdvancedSettings targetIds={[searchableSetting("worktree-submodules").id]}>
-          <WorktreeSubmodulesRow />
-        </AdvancedSettings>
-      </SettingsSection>
-      <SettingsSection id="worktree-branches" title="分支">
-        <BranchNamingSettings />
-      </SettingsSection>
-      <WorktreeCleanupSection />
+      <UnusedSettingsFold
+        title="工作树"
+        hint="创建、分支、清理；用到工作树时再来设置"
+        targetIds={WORKTREE_FOLD_TARGET_IDS}
+        changedFromDefault={worktreeSettingsChanged(settings)}
+      >
+        <SettingsSection id="worktree-creation" title="创建">
+          {!isProjectScope && <WorktreesDirectoryRow />}
+          <StartFromRemoteRow />
+          <AdvancedSettings targetIds={[searchableSetting("worktree-submodules").id]}>
+            <WorktreeSubmodulesRow />
+          </AdvancedSettings>
+        </SettingsSection>
+        <SettingsSection id="worktree-branches" title="分支">
+          <BranchNamingSettings />
+        </SettingsSection>
+        <WorktreeCleanupSection />
+      </UnusedSettingsFold>
     </SettingsPageContainer>
   );
 }

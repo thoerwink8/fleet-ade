@@ -83,6 +83,7 @@ const state = vi.hoisted(() => ({
   scopeKind: "environment" as "environment" | "project",
   rawSettings: {} as Record<string, unknown>,
   providers: [] as ReadonlyArray<ServerProvider>,
+  secondComputer: false,
   updateSettings: vi.fn<(patch: ScopedSettingsPatch) => Promise<boolean>>(),
   clearOverrides: vi.fn<(keys: readonly string[]) => void>(),
   clearAssistRow: vi.fn<(step: string) => void>(),
@@ -114,12 +115,24 @@ vi.mock(import("../../state/environments"), async (original) => ({
       {
         environmentId: envId,
         label: "本机",
+        entry: { target: { _tag: "PrimaryConnectionTarget" } },
         connection: { phase: "connected" },
         serverConfig: {
           settings: state.rawSettings,
           environment: { platform: "linux", capabilities: {} },
         },
       },
+      ...(state.secondComputer
+        ? [
+            {
+              environmentId: EnvironmentId.make("env-2"),
+              label: "另一台",
+              entry: { target: { _tag: "BearerConnectionTarget", connectionId: "remote:box" } },
+              connection: { phase: "connected" },
+              serverConfig: null,
+            },
+          ]
+        : []),
     ],
     isReady: true,
   })) as never,
@@ -229,6 +242,7 @@ vi.mock(import("./useScopedSettings"), async (original) => ({
   useClearProjectOverrides: () => vi.fn(),
 }));
 import { CommanderSettingsSection } from "./CommanderSettings";
+import { SettingsPageContainer } from "./settingsLayout";
 
 const content = () => (
   <StrictMode>
@@ -244,6 +258,7 @@ function setup(options?: {
 }) {
   state.scopeKind = options?.scopeKind ?? "environment";
   state.providers = PROVIDERS;
+  state.secondComputer = false;
   state.rawSettings = options?.rawSettings ?? { ...DEFAULT_UNIFIED_SETTINGS };
   state.updateSettings.mockReset().mockResolvedValue(true);
   state.clearOverrides.mockReset();
@@ -392,6 +407,38 @@ describe("CommanderSettingsSection", () => {
       },
     });
   });
+  it("folds the commander group on one computer with default values and opens on click", async () => {
+    setup();
+    await using screen = await render(content(), { router: "/settings/threads" });
+
+    await expect.element(page.getByTestId("unused-settings-fold-trigger")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("同时派出上限");
+    await page.getByTestId("unused-settings-fold-trigger").click();
+    await expect.element(page.getByRole("heading", { name: "指挥" })).toBeVisible();
+    await expect.element(page.getByText("同时派出上限")).toBeVisible();
+  });
+
+  it("opens the commander group when search targets a row inside it", async () => {
+    setup();
+    await using _screen = await render(
+      <SettingsPageContainer>
+        <CommanderSettingsSection />
+      </SettingsPageContainer>,
+      { router: "/settings/threads#commander-assist-patrol" },
+    );
+
+    await expect.element(page.getByText("自动巡检")).toBeVisible();
+  });
+
+  it("shows the commander group without folding once there is a second computer", async () => {
+    setup();
+    state.secondComputer = true;
+    await using _screen = await render(content(), { router: "/settings/threads" });
+
+    await expect.element(page.getByRole("heading", { name: "指挥" })).toBeVisible();
+    expect(document.querySelector('[data-testid="unused-settings-fold-trigger"]')).toBeNull();
+  });
+
   it("fits within a 390px narrow mobile viewport without horizontal overflow", async () => {
     await page.viewport(390, 844);
     await using _restore = {
