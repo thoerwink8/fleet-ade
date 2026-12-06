@@ -28,6 +28,7 @@ import {
   turnItemNeedsDetailFetch,
 } from "@t3tools/client-runtime/work-log/item-detail";
 import { claudeSkillInvocation } from "@t3tools/shared/toolActivity";
+import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { memo, use, useState, type KeyboardEvent } from "react";
 import {
   workEntryDisplayIndicatesToolFailure,
@@ -57,7 +58,6 @@ import { cn } from "~/lib/utils";
 import { describeWorkStep } from "./workStepSentence.logic";
 import { classifyProviderError } from "./providerErrorClassification";
 import { ErrorDetailsDisclosure } from "./ErrorDetailsDisclosure";
-import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, V2ItemInspector } from "./V2ItemInspector";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
 import {
@@ -352,7 +352,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     const isWorkspacePrep =
       failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE;
     const classified = classifyProviderError({
-      agentName: "智能体",
+      agentName: ctx.agentName?.trim() || "智能体",
       rawError: failureItem.failure.message,
       errorClass: failureItem.failure.class,
       errorCode: failureItem.failure.code ?? null,
@@ -368,6 +368,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     const resetTime = resetAt
       ? `${formatUpcomingTimestamp(resetAt, timestampFormat, undefined, timeZone)} (${timeZone})`
       : null;
+    // A failure that has a banner carries the banner's title, so one failure has one name.
     const label = relay
       ? classified.message
       : warning
@@ -385,21 +386,50 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       isWorkspacePrep
         ? failureItem.runId
         : null;
+    // The banner above the input explains and retries; this row is the record and opens to the same details.
+    const canExpandFailure = !warning && Boolean(classified.description || classified.rawDetail);
+    const failureToggleProps = canExpandFailure
+      ? {
+          role: "button" as const,
+          tabIndex: 0 as const,
+          "aria-label": label,
+          "aria-expanded": expanded,
+          onClick: toggleExpanded,
+          onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
+            if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              toggleExpanded();
+            }
+          },
+        }
+      : {};
     return (
       <WorkLogRow
         data-v2-item-type="error"
         data-v2-item-visibility={workEntry.projectedItem?.visibility}
         wrapLabel
+        {...failureToggleProps}
         icon={
           <CircleAlertIcon
             className={cn("size-4", warning ? "text-warning" : "text-destructive")}
           />
         }
         label={
-          <span
-            className={cn("text-sm font-medium", warning ? "text-warning" : "text-destructive")}
-          >
-            {label}
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span
+              className={cn("text-sm font-medium", warning ? "text-warning" : "text-destructive")}
+            >
+              {label}
+            </span>
+            {canExpandFailure ? (
+              <ChevronRightIcon
+                aria-hidden
+                className={cn(
+                  "size-3.5 shrink-0 text-icon-muted opacity-75 transition-transform duration-150",
+                  expanded && "rotate-90",
+                )}
+              />
+            ) : null}
           </span>
         }
         trailing={
@@ -410,13 +440,15 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           />
         }
       >
-        {!warning && (classified.description || classified.rawDetail) ? (
-          <div className="ms-7 py-1">
+        {expanded && canExpandFailure ? (
+          <WorkLogDetails kind="text">
             {classified.description ? (
               <p className="text-xs text-muted-foreground">{classified.description}</p>
             ) : null}
-            {classified.rawDetail ? <ErrorDetailsDisclosure detail={classified.rawDetail} /> : null}
-          </div>
+            {classified.rawDetail ? (
+              <ErrorDetailsDisclosure detail={classified.rawDetail} defaultOpen />
+            ) : null}
+          </WorkLogDetails>
         ) : null}
         {settingsAction !== null && onOpenProviderSetup !== null ? (
           <div className="ms-7 pb-1">
@@ -424,7 +456,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               type="button"
               size="xs"
               variant="secondary"
-              onClick={() => onOpenProviderSetup(settingsAction.instanceId)}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenProviderSetup(settingsAction.instanceId);
+              }}
+              onKeyDown={stopRowToggle}
             >
               {settingsAction.label}
             </Button>
@@ -436,7 +472,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               type="button"
               size="xs"
               variant="secondary"
-              onClick={() => onRetryWorkspacePreparation(retryRunId)}
+              onClick={(event) => {
+                event.stopPropagation();
+                onRetryWorkspacePreparation(retryRunId);
+              }}
+              onKeyDown={stopRowToggle}
             >
               <RotateCcwIcon aria-hidden />
               重试

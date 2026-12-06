@@ -416,6 +416,8 @@ import {
   type EnvironmentUnavailableState,
   useSystemComposerBanners,
 } from "./chat/useSystemComposerBanners";
+import { ENVIRONMENT_UNAVAILABLE_BANNER_PREFIX } from "./chat/environmentUnavailableTitle.logic";
+import { resolveExclusiveBanner } from "./chat/exclusiveBanner.logic";
 import { useLocalDispatchState } from "./chat/useLocalDispatchState";
 import {
   draftFanoutSelectionsAtom,
@@ -1424,6 +1426,12 @@ export default function ChatView(props: ChatViewProps) {
     actionFailures: visibleBannerActionFailures,
     reportActionFailure: reportBannerActionFailure,
     dismissActionFailure: dismissBannerActionFailure,
+  });
+  const exclusiveBanner = resolveExclusiveBanner({
+    offline: systemComposerBannerItems.some((item) =>
+      item.id.startsWith(ENVIRONMENT_UNAVAILABLE_BANNER_PREFIX),
+    ),
+    failure: timelineThreadError !== null,
   });
   const providerInstanceEntries = providerInstanceEntriesFor(
     providerStatuses,
@@ -3807,6 +3815,7 @@ export default function ChatView(props: ChatViewProps) {
                   retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
                   onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
                   onOpenProviderSetup={openProviderSetupStable}
+                  agentName={activeAgentName}
                   {...(draftId
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
                     : {})}
@@ -3930,7 +3939,7 @@ export default function ChatView(props: ChatViewProps) {
                       providerStatusDismissalKey={providerStatusDismissalKey}
                       onOpenProviderSetup={openProviderSetupStable}
                       threadId={activeThread.id}
-                      threadError={timelineThreadError}
+                      threadError={exclusiveBanner === "failure" ? timelineThreadError : null}
                       threadErrorClass={
                         threadErrorIsServerRuntimeError
                           ? (serverRuntime?.lastErrorClass ?? null)

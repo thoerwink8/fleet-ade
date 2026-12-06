@@ -1220,6 +1220,28 @@ describe("MessagesTimeline compatible endpoint failure", () => {
   });
 });
 
+describe("MessagesTimeline failure record", () => {
+  it("is one collapsed line named like the banner and opens to the details", async () => {
+    await using screen = await renderTimeline(
+      failureEntries({
+        class: "transport_error",
+        message: "Claude Code process exited with code 1.\nError: simulated crash",
+        code: "process_exited_nonzero",
+        retryable: true,
+      }),
+      { agentName: "Claude" },
+    );
+    const row = screen.getByRole("button", { name: "Claude 进程意外退出了" });
+    expect(row.element().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.text()).not.toContain("不是网络问题");
+    expect(screen.text()).not.toContain("simulated crash");
+    await userEvent.click(row);
+    expect(row.element().getAttribute("aria-expanded")).toBe("true");
+    expect(screen.text()).toContain("不是网络问题");
+    expect(screen.text()).toContain("simulated crash");
+  });
+});
+
 describe("MessagesTimeline usage limit notice", () => {
   it("labels the retry time with the viewer's timezone", async () => {
     await using screen = await renderTimeline(usageLimitEntries("2026-03-17T19:30:00.000Z"));
