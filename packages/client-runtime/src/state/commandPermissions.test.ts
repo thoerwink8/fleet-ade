@@ -641,6 +641,57 @@ it.effect("blocks guarded bot commands without the operate grant before any writ
   }),
 );
 
+it.effect.each(["thread.restore", "thread.purge"] as const)(
+  "blocks %s without the operate grant before any write",
+  (type) =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      registry.set(sessions(env), AsyncResult.success(grant(false)));
+      let writes = 0;
+      const session = {
+        client: {
+          [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: () =>
+            Effect.sync(() => {
+              writes++;
+              return { sequence: writes };
+            }),
+        },
+      } as unknown as RpcSession;
+      const supervisor = {
+        target: { environmentId: env, label: "target" },
+        session: yield* SubscriptionRef.make(Option.some(session)),
+      } as unknown as EnvironmentSupervisor["Service"];
+      const guard = {
+        authorize: (id: EnvironmentId, method: string, payload: unknown) =>
+          createCommandPermissions(runtime, method).authorize(registry, id, payload),
+      };
+      const command = {
+        type,
+        commandId: CommandId.make(`${type}-1`),
+        threadId: ThreadId.make("thread:test"),
+      };
+      const denied = yield* requestGuarded(
+        ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+        command,
+      ).pipe(
+        Effect.provideService(EnvironmentSupervisor, supervisor),
+        Effect.provideService(RpcPermissionGuard, guard),
+        Effect.flip,
+      );
+      expect(denied).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationOperateScope,
+      });
+      expect(writes).toBe(0);
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      yield* requestGuarded(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command).pipe(
+        Effect.provideService(EnvironmentSupervisor, supervisor),
+        Effect.provideService(RpcPermissionGuard, guard),
+      );
+      expect(writes).toBe(1);
+    }),
+);
+
 it.effect("does not client-block message dispatch or payloads outside the command union", () =>
   Effect.gen(function* () {
     const registry = yield* setup;

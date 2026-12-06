@@ -157,7 +157,6 @@ export function useThreadActionMenu(input: {
   });
   const handleNewThread = useNewThreadHandler();
   const moveThreadToProject = useMoveThreadToProject();
-  const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
     onCopy: ({ path }) => {
@@ -489,7 +488,7 @@ export function useThreadActionMenu(input: {
         }
         case "delete": {
           const deleted = await deleteThread(targetRef, {
-            confirmDeletion: { threadTitle: thread.title, always: confirmThreadDelete },
+            confirmDeletion: { threadTitle: thread.title },
           });
           if (
             deleted._tag === "Failure" &&

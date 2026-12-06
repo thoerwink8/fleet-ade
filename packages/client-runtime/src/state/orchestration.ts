@@ -269,6 +269,13 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:archived-shell-snapshot",
       tag: ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot,
     }),
+    // Read when the page opens and after each restore or permanent delete, so never served from cache.
+    recentlyDeleted: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:recently-deleted",
+      tag: ORCHESTRATION_V2_WS_METHODS.getRecentlyDeleted,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+    }),
     threadFamily: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-family-for-delete",
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadFamily,

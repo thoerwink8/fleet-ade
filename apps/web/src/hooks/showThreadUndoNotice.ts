@@ -21,6 +21,7 @@ type UndoActionKind =
   | "Snoozed"
   | "Unpinned"
   | "Archived"
+  | "Deleted"
   | "Discarded"
   | "DismissedAttention";
 
@@ -47,6 +48,7 @@ const ACTION_TEXT = {
   Snoozed: { label: "已暂缓", verb: "已暂缓", noun: "会话", undone: "已取消暂缓" },
   Unpinned: { label: "已取消置顶", verb: "已取消置顶", noun: "会话", undone: "已重新置顶" },
   Archived: { label: "已归档", verb: "已归档", noun: "会话", undone: "已取消归档" },
+  Deleted: { label: "已删除", verb: "已删除", noun: "会话", undone: "已恢复" },
   Discarded: { label: "已丢弃草稿", verb: "已丢弃", noun: "草稿", undone: "已恢复" },
   DismissedAttention: {
     label: "已移出等你处理",

@@ -203,6 +203,31 @@ describe("searchSettings", () => {
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
   });
 
+  it("shows the recently deleted page only where a server keeps deleted threads", () => {
+    const availability = {
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: true,
+      canManageLocalBackend: true,
+      isWslSettingsRowVisible: false,
+      hasThreadAutoSettlement: false,
+    };
+    const ids = (hasThreadTrash: boolean) =>
+      filterAvailableSettingsSearchItems({ ...availability, hasThreadTrash }).map(
+        (item) => item.id,
+      );
+    expect(ids(false)).not.toContain("recently-deleted");
+    expect(ids(true)).toContain("recently-deleted");
+    expect(filterAvailableSettingsSearchItems(availability).map((item) => item.id)).not.toContain(
+      "recently-deleted",
+    );
+  });
+
+  it("still finds the page by the retired delete confirmation wording", () => {
+    for (const query of ["删除确认", "确认删除会话", "最近删除"]) {
+      expect(searchSettings(query).map((item) => item.id)).toContain("recently-deleted");
+    }
+  });
+
   it("finds linked environments on a remote host without local maintenance access", () => {
     const availability = {
       hasEnvironment: true,

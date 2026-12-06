@@ -1,4 +1,6 @@
+import { environmentKeepsDeletedThreads } from "../../lib/recentlyDeleted.logic";
 import { sideChatDeleteConfirmCopy } from "../../lib/threadConfirmCopy";
+import { useServerConfigs } from "../../state/entities";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
@@ -17,7 +19,6 @@ import { useEffect, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
-import { useClientSettings } from "../../hooks/useSettings";
 import { releaseComposerDraftUploads } from "../../lib/composerDraftUploads";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { readLocalApi } from "../../localApi";
@@ -55,7 +56,9 @@ export default function SideChatPane(props: {
   const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
   const mergeBack = useAtomCommand(threadEnvironment.mergeBack, { reportFailure: false });
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
-  const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
+  const keepsDeleted = environmentKeepsDeletedThreads(
+    useServerConfigs().get(parentRef.environmentId),
+  );
   const [bringingBack, setBringingBack] = useState(false);
   const [deleting, setDeleting] = useState(false);
   // A delegated child session opened here is not a side chat: nothing to bring back or delete.
@@ -96,7 +99,7 @@ export default function SideChatPane(props: {
 
   const deleteSideChat = async () => {
     if (!canOperate || shell === null || deleting) return;
-    if (confirmThreadDelete) {
+    if (!keepsDeleted) {
       const api = readLocalApi();
       if (!api) return;
       const copy = sideChatDeleteConfirmCopy(shell.title);
