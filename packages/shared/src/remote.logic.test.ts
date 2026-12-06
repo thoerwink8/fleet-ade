@@ -21,10 +21,10 @@ describe("pairing rejection copy", () => {
   });
 
   it("tells a removed device which computer removed it and where to pair again", () => {
-    expect(pairingRejectionMessage("revoked", "that")).toBe(
+    expect(pairingRejectionMessage("invalid", "that", "revoked")).toBe(
       "那台电脑已移除这台设备，在那台的 设置 → 连接 重新配对。",
     );
-    expect(pairingRejectionMessage("revoked", "this")).toBe(
+    expect(pairingRejectionMessage(undefined, "this", "revoked")).toBe(
       "这台电脑已移除这台设备，在这台的 设置 → 连接 重新配对。",
     );
   });

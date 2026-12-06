@@ -99,12 +99,15 @@ export const EnvironmentAuthCredentialFailureReason = Schema.Literals([
   "consumed",
   "expired",
   "invalid",
-  // A signed-in session the environment has since removed. Servers that predate this
-  // value send no reason for it, so clients must treat a missing reason as "invalid".
-  "revoked",
 ]);
 export type EnvironmentAuthCredentialFailureReason =
   typeof EnvironmentAuthCredentialFailureReason.Type;
+// Why a signed-in session was refused, sent beside the unchanged reason fields. It is a
+// separate optional key, not a new reason value: clients built before it decode the body
+// (struct decoding ignores unknown keys) and keep their old wording.
+export const EnvironmentAuthCredentialFailureDetail = Schema.Literals(["revoked"]);
+export type EnvironmentAuthCredentialFailureDetail =
+  typeof EnvironmentAuthCredentialFailureDetail.Type;
 
 export const EnvironmentOperationForbiddenReason = Schema.Literals([
   "current_session_revoke_not_allowed",
@@ -158,6 +161,7 @@ export class EnvironmentAuthInvalidError extends Schema.TaggedError<EnvironmentA
     reason: EnvironmentAuthInvalidReason,
     dpopFailureReason: Schema.optionalKey(DpopFailureReason),
     credentialFailureReason: Schema.optionalKey(EnvironmentAuthCredentialFailureReason),
+    credentialFailureDetail: Schema.optionalKey(EnvironmentAuthCredentialFailureDetail),
     traceId: TrimmedNonEmptyString,
   },
   { httpApiStatus: 401 },

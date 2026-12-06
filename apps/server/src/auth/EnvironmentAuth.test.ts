@@ -467,7 +467,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(firstError._tag).toBe("ServerAuthInvalidCredentialError");
         expect(
           firstError._tag === "ServerAuthInvalidCredentialError"
-            ? firstError.credentialFailureReason
+            ? firstError.credentialFailureDetail
             : undefined,
         ).toBe("revoked");
         for (const stale of staleSessions) {

@@ -4,8 +4,12 @@ import {
   AuthTokenExchangeGrantType,
   AuthEnvironmentBootstrapTokenType,
   AuthAccessTokenType,
+  DpopFailureReason,
+  EnvironmentAuthCredentialFailureReason,
   EnvironmentAuthInvalidError,
+  EnvironmentAuthInvalidReason,
   EnvironmentHttpApi,
+  TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -224,6 +228,19 @@ it.effect("does not route a retired guest redeem", () =>
 
 const decodeAuthInvalid = Schema.decodeSync(Schema.fromJsonString(EnvironmentAuthInvalidError));
 
+// The shape clients decoded before `credentialFailureDetail` existed.
+class LegacyAuthInvalidError extends Schema.TaggedError<LegacyAuthInvalidError>()(
+  "EnvironmentAuthInvalidError",
+  {
+    code: Schema.Literal("auth_invalid"),
+    reason: EnvironmentAuthInvalidReason,
+    dpopFailureReason: Schema.optionalKey(DpopFailureReason),
+    credentialFailureReason: Schema.optionalKey(EnvironmentAuthCredentialFailureReason),
+    traceId: TrimmedNonEmptyString,
+  },
+) {}
+const decodeLegacyAuthInvalid = Schema.decodeSync(Schema.fromJsonString(LegacyAuthInvalidError));
+
 // The wire encodes DateTimeUtc as ISO text, so these decode the transport shape,
 // not the domain schema's structured DateTime representation.
 const decodeAccessTokenResult = Schema.decodeSync(
@@ -433,15 +450,24 @@ it.effect("a removed device's next request is refused as revoked, a garbage toke
 
           const refused = await mediaTicket(deviceToken);
           expect(refused.status).toBe(401);
-          expect(decodeAuthInvalid(await refused.text())).toMatchObject({
+          const refusedBody = await refused.text();
+          const refusedError = decodeAuthInvalid(refusedBody);
+          expect(refusedError).toMatchObject({
             reason: "invalid_credential",
-            credentialFailureReason: "revoked",
+            credentialFailureDetail: "revoked",
           });
+          expect(refusedError.credentialFailureReason).toBeUndefined();
+
+          // A client built before the detail key decodes the same body and sees what it
+          // always saw for a removed device: an invalid credential with no reason.
+          const legacy = decodeLegacyAuthInvalid(refusedBody);
+          expect(legacy.reason).toBe("invalid_credential");
+          expect(legacy.credentialFailureReason).toBeUndefined();
 
           // A token the computer never issued must not read as "removed".
           const unknown = await mediaTicket("not-a-token-this-computer-issued");
           expect(unknown.status).toBe(401);
-          expect(decodeAuthInvalid(await unknown.text()).credentialFailureReason).toBeUndefined();
+          expect(decodeAuthInvalid(await unknown.text()).credentialFailureDetail).toBeUndefined();
         }),
       (environment) => Effect.promise(() => environment.dispose()),
     );
