@@ -1,3 +1,4 @@
+import { ProjectId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -31,7 +32,40 @@ const baseState: ThreadActionMenuState = {
   ],
 };
 
+const moveTargets = [
+  { projectId: ProjectId.make("p-api"), label: "api", detail: undefined },
+  { projectId: ProjectId.make("p-web"), label: "web", detail: "/work/web" },
+];
+
 describe("buildThreadActionMenuItems", () => {
+  it("lists the move targets as children, and hides the entry when there are none", () => {
+    const withTargets = buildThreadActionMenuItems({ ...baseState, moveTargets });
+    const move = withTargets.find((item) => item.id === "move-to-project");
+    expect(move).toMatchObject({ label: "挪到其他项目", disabled: false });
+    expect(move?.children).toEqual([
+      { id: "move-to-project:p-api", label: "api" },
+      { id: "move-to-project:p-web", label: "web", detail: "/work/web" },
+    ]);
+    expect(
+      buildThreadActionMenuItems({ ...baseState, moveTargets: [] }).some(
+        (item) => item.id === "move-to-project",
+      ),
+    ).toBe(false);
+    expect(
+      buildThreadActionMenuItems(baseState).some((item) => item.id === "move-to-project"),
+    ).toBe(false);
+  });
+
+  it("offers the move entry on the sidebar and the chat header alike", () => {
+    for (const surface of ["sidebar", "chat-header"] as const) {
+      expect(
+        buildThreadActionMenuItems({ ...baseState, surface, moveTargets }).some(
+          (item) => item.id === "move-to-project",
+        ),
+      ).toBe(true);
+    }
+  });
+
   it.each([false, true])(
     "disables both lifecycle directions without permission (reversed: %s)",
     (reversed) => {
@@ -76,7 +110,13 @@ describe("buildThreadActionMenuItems", () => {
       ...baseState,
       isRunning: true,
       canTurnIntoProject: true,
+      moveTargets,
     });
+    expect(runningItems.find((item) => item.id === "move-to-project")).toMatchObject({
+      disabled: true,
+      detail: "运行中，请先停止",
+    });
+    expect(runningItems.find((item) => item.id === "move-to-project")?.children).toBeUndefined();
     expect(runningItems.find((item) => item.id === "archive")).toMatchObject({
       disabled: true,
       detail: "运行中，请先停止",
@@ -92,6 +132,7 @@ describe("buildThreadActionMenuItems", () => {
       canTurnIntoProject: true,
     });
     expect(idleItems.find((item) => item.id === "archive")?.disabled).toBe(false);
+    expect(idleItems.some((item) => item.id === "move-to-project")).toBe(false);
     expect(idleItems.find((item) => item.id === "archive")?.detail).toBeUndefined();
   });
 

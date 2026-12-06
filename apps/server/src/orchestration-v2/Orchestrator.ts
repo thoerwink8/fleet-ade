@@ -45,6 +45,7 @@ import {
   type ThreadPullRequestLink,
   type ThreadPullRequestWatch,
   OrchestrationV2ThreadTrashFailureCode,
+  ThreadMoveProjectFailureCode,
   type OrchestrationV2ThreadTrashFailureCode as OrchestrationV2ThreadTrashFailureCodeType,
   type OrchestrationV2BatchThreadResult,
   type OrchestrationV2AppThread,
@@ -237,6 +238,8 @@ export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDi
     code: Schema.optional(
       Schema.Union([OrchestrationV2RollbackFailureCode, OrchestrationV2ThreadTrashFailureCode]),
     ),
+    /** Why a thread.project.move was refused; the move service turns it into a typed error. */
+    moveFailure: Schema.optional(ThreadMoveProjectFailureCode),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -4869,40 +4872,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.project.move" }>,
     thread: OrchestrationV2AppThread,
   ) {
-    const reject = (cause: string) =>
+    const reject = (moveFailure: ThreadMoveProjectFailureCode, cause: string) =>
       new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
+        moveFailure,
         cause,
       });
     if (
       thread.projectId !== command.expectedProjectId ||
       thread.worktreePath !== command.expectedWorktreePath
     ) {
-      return yield* reject("会话的项目或工作树在此期间变了。请重试。");
+      return yield* reject("expected-mismatch", "会话的项目或工作树在此期间变了。请重试。");
     }
     // Subagents and side chats move with their parent, archived or not.
     if (thread.archivedAt !== null && isListedThreadLineage(thread.lineage)) {
-      return yield* reject("已归档的会话不能移到其他项目。");
+      return yield* reject("thread-unavailable", "已归档的会话不能移到其他项目。");
     }
     if (thread.projectId === command.projectId && thread.worktreePath === command.worktreePath) {
-      return yield* reject("会话已经在这个项目里。");
+      return yield* reject("already-there", "会话已经在这个项目里。");
     }
     if (command.worktreePath !== null && command.worktreePath !== thread.worktreePath) {
-      return yield* reject("会话只能保留自己的工作树，不能换成别的。");
+      return yield* reject("failed", "会话只能保留自己的工作树，不能换成别的。");
     }
     // A rewind that is waiting or running still reads this thread's checkpoints and folders.
     if (thread.pendingRollback != null || thread.rollbackInProgressRequestId != null) {
-      return yield* reject("会话正在回退。请等回退结束再移动。");
+      return yield* reject("rollback-in-progress", "会话正在回退。请等回退结束再移动。");
     }
     const records = yield* loadProjectionForCommand(command, ["runs", "runtimeRequests"], {
       turnItemTypes: [],
     });
-    if (
-      threadHasUnfinishedWork(records) ||
-      (yield* awaitsCheckpointCapture(records.runs).pipe(mapDispatchError(command)))
-    ) {
-      return yield* reject("会话仍在工作，或还在保存检查点。请等它结束或先停止它。");
+    if (threadHasUnfinishedWork(records)) {
+      return yield* reject("running", "会话仍在工作。请等它结束或先停止它。");
+    }
+    if (yield* awaitsCheckpointCapture(records.runs).pipe(mapDispatchError(command))) {
+      return yield* reject("awaiting-checkpoint", "会话还在保存检查点。请稍等或先停止它。");
     }
     const target = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
     if (
@@ -4910,7 +4914,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       target.value.deletedAt !== null ||
       target.value.archivedAt != null
     ) {
-      return yield* reject("目标项目不可用。");
+      return yield* reject("target-unavailable", "目标项目不可用。");
     }
     return records.runs.reduce((max, run) => Math.max(max, run.ordinal), 0);
   });
@@ -5587,12 +5591,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
         }
         case "thread.project.move": {
-          const keepsWorktree = command.worktreePath !== null;
+          const keepsBranch = command.keepsBranch ?? command.worktreePath !== null;
           return {
             ...thread,
             projectId: command.projectId,
             worktreePath: command.worktreePath,
-            ...(keepsWorktree ? {} : { branch: null, branchPullRequest: null }),
+            ...(keepsBranch ? {} : { branch: null, branchPullRequest: null }),
             workspaceMove: { afterRunOrdinal: projectMoveRunOrdinal, movedAt: now },
             updatedAt: now,
           };

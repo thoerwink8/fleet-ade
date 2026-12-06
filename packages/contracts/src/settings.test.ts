@@ -581,6 +581,26 @@ describe("ClientSettings notifications", () => {
     expect(decodeClientSettingsPatch({})).not.toHaveProperty("inAppNotificationsEnabled");
     expect(decodeClientSettingsPatch({})).not.toHaveProperty("notificationMode");
   });
+
+  it("keeps notification sound on when stored settings omit the switch", () => {
+    const decoded = decodeClientSettings({});
+    expect(decoded.notificationSoundEnabled).toBe(true);
+    expect(
+      decodeClientSettings({ notificationMode: "notifications-and-sound" })
+        .notificationSoundEnabled,
+    ).toBe(true);
+    expect(encodeClientSettings(decoded).notificationSoundEnabled).toBe(true);
+    expect(decodeClientSettingsPatch({})).not.toHaveProperty("notificationSoundEnabled");
+  });
+
+  it("round-trips a muted notification sound", () => {
+    const settings = decodeClientSettings({ notificationSoundEnabled: false });
+    expect(settings.notificationSoundEnabled).toBe(false);
+    expect(encodeClientSettings(settings).notificationSoundEnabled).toBe(false);
+    expect(
+      decodeClientSettingsPatch({ notificationSoundEnabled: false }).notificationSoundEnabled,
+    ).toBe(false);
+  });
 });
 
 describe("ClientSettings quit confirmation", () => {

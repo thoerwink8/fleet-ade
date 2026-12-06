@@ -10,7 +10,8 @@ import { fakeTimers, stubGlobal } from "../../test/render";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
 const state = vi.hoisted(() => ({
-  mode: "notifications",
+  mode: "notifications" as "off" | "notifications" | "sound" | "notifications-and-sound",
+  soundEnabled: true,
   inApp: false,
   toast: vi.fn(),
   closeToast: vi.fn(),
@@ -88,6 +89,7 @@ vi.mock(import("../hooks/useSettings"), async (original) => ({
   }) as never,
   getClientSettings: (() => ({
     notificationMode: state.mode,
+    notificationSoundEnabled: state.soundEnabled,
     inAppNotificationsEnabled: state.inApp,
   })) as never,
 }));
@@ -229,6 +231,7 @@ function setup() {
   );
   stack.defer(() => testRegistry.dispose());
   state.mode = "notifications";
+  state.soundEnabled = true;
   state.inApp = false;
   state.settingsListeners.clear();
   registry.set(environmentIdsAtom, ["one", "two"]);
@@ -332,6 +335,35 @@ it("presents completion notifications and sound as soon as the shell completes",
   );
   expect(TestNotification.sent.map((sent) => sent.title)).toEqual(["会话已完成"]);
   expect(state.sound).toHaveBeenCalledWith("completion", expect.any(Function));
+});
+
+it("keeps the banner and badge when notification sound is switched off", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  app.start();
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  const shouldPlay = state.sound.mock.calls[0]![1] as () => boolean;
+  expect(shouldPlay()).toBe(true);
+  expect(TestNotification.sent[0]!.options.silent).toBe(true);
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+
+  state.soundEnabled = false;
+  expect(shouldPlay()).toBe(false);
+  state.sound.mockClear();
+  app.changeSettings();
+  expect(TestNotification.sent[0]!.close).not.toHaveBeenCalled();
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+
+  state.shells.set(
+    "one",
+    shell({
+      latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" },
+    }),
+  );
+  expect(state.sound).not.toHaveBeenCalled();
+  expect(TestNotification.sent.map((sent) => sent.title)).toContain("会话已完成");
+  expect(TestNotification.sent.at(-1)!.options.silent).toBe(true);
+  expect(state.badge).toHaveBeenLastCalledWith(1);
 });
 
 it.each([false, true])(

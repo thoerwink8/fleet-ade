@@ -20,6 +20,17 @@ export function hasDesktopNotifications(mode: NotificationMode) {
   return mode === "notifications" || mode === "notifications-and-sound";
 }
 
+/** The app alert is the only sound; the OS notification stays silent either way. */
+export function notificationAlert(
+  mode: NotificationMode,
+  soundEnabled: boolean | undefined,
+): { readonly playSound: boolean; readonly silent: boolean } {
+  return {
+    playSound: soundEnabled !== false && hasNotificationSound(mode),
+    silent: true,
+  };
+}
+
 const TAG_HASH_OFFSET_BASIS = 0xcbf29ce484222325n;
 const TAG_HASH_PRIME = 0x100000001b3n;
 const TAG_HASH_MASK = 0xffffffffffffffffn;

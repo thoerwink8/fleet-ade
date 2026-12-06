@@ -568,6 +568,35 @@ export const ThreadMoveProjectResult = Schema.Struct({
 });
 export type ThreadMoveProjectResult = typeof ThreadMoveProjectResult.Type;
 
+export const ThreadMoveProjectFailureCode = Schema.Literals([
+  "running",
+  "awaiting-checkpoint",
+  "rollback-in-progress",
+  "thread-unavailable",
+  "subagent-thread",
+  "target-unavailable",
+  "target-missing",
+  "lease-active",
+  "expected-mismatch",
+  "already-there",
+  "scheduled-tasks",
+  "failed",
+]);
+export type ThreadMoveProjectFailureCode = typeof ThreadMoveProjectFailureCode.Type;
+
+export class ThreadMoveProjectError extends Schema.TaggedError<ThreadMoveProjectError>()(
+  "ThreadMoveProjectError",
+  {
+    code: ThreadMoveProjectFailureCode,
+    /** Written for logs; clients word their own text from the code. */
+    message: TrimmedNonEmptyString,
+    /** The thread, subagent or side chat the code is about. */
+    threadTitle: Schema.optional(Schema.String),
+    /** The thread itself already moved; repeating the move finishes the rest. */
+    partial: Schema.optional(Schema.Boolean),
+  },
+) {}
+
 export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileError>()(
   "ProjectWriteFileError",
   {

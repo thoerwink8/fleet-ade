@@ -10814,6 +10814,12 @@ it.layer(layerThreadProjectMoveTest)("moving a thread to another project", (it) 
         assert.equal(moved.cwd, sameRepo ? worktree : roots.target);
         // The folder is the user's: leaving it never deletes it.
         assert.isTrue(yield* fileSystem.exists(worktree));
+        const rootThreadId = yield* idleThread("root", { branch: "feature/root" });
+        yield* move.move({ threadId: rootThreadId, projectId: targetId });
+        const rootShell = yield* shellOf(rootThreadId);
+        assert.equal(rootShell.projectId, targetId);
+        assert.isNull(rootShell.worktreePath);
+        assert.equal(rootShell.branch, sameRepo ? "feature/root" : null);
       }
     }),
   );

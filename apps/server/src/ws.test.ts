@@ -3128,7 +3128,10 @@ it.effect("threads.moveProject hands the request to the service and reports its 
           Effect.andThen(
             input.threadId === ThreadId.make("busy-thread")
               ? Effect.fail(
-                  new ThreadProjectMove.ThreadProjectMoveError({ reason: "会话仍在工作。" }),
+                  new ThreadProjectMove.ThreadProjectMoveError({
+                    reason: "会话仍在工作。",
+                    code: "running",
+                  }),
                 )
               : Effect.succeed(moved),
           ),
@@ -3179,7 +3182,8 @@ it.effect("threads.moveProject hands the request to the service and reports its 
       ...input,
       threadId: ThreadId.make("busy-thread"),
     }).pipe(Effect.flip);
-    assert.equal(refused._tag, "OrchestrationDispatchCommandError");
+    assert.equal(refused._tag, "ThreadMoveProjectError");
+    if (refused._tag === "ThreadMoveProjectError") assert.equal(refused.code, "running");
     assert.equal(refused.message, "会话仍在工作。");
     assert.deepEqual(calls, [input, { ...input, threadId: ThreadId.make("busy-thread") }]);
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),

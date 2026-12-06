@@ -52,6 +52,28 @@ in a new thread's model picker to add or remove them. A regular click returns to
 single model. Choose a base branch and send. Each selection starts a separate thread
 and worktree while you stay in the new thread composer. This requires a Git project.
 
+## Move a thread to another project
+
+Pick **Move to another project** from a thread's menu (right-click it in the sidebar, or use the
+menu in the thread header), or run **Move to another project...** from the command palette while
+the thread is open. The list shows the other projects on the same computer; archived projects
+and projects on other computers are not offered. The thread stays open, and appears under the
+new project in the sidebar.
+
+- Moving within the same repository keeps the thread's worktree and branch.
+- Moving to a project in another repository first asks you to confirm. The thread's worktree and
+  branch are then unbound from it. Nothing on disk is deleted.
+- Subagents, side chats and the thread's scheduled tasks move with it. Forks stay where they are.
+- A thread that is working, rewinding, or running a delegated task can't move; stop it or wait
+  for it to finish. Archived threads can't move either.
+- Earlier rewind points still show their diffs and can rewind the conversation, but can't
+  restore files after the thread has moved.
+- If part of a move doesn't finish, for example a subagent that was still working, a message
+  says so and offers **Retry** to finish the rest.
+
+This needs a background service that supports it and permission to change threads on that
+computer; otherwise the entry is hidden.
+
 ## Pin and reorder threads
 
 Pin a thread from its menu to keep it above your active work.
