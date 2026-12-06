@@ -99,6 +99,9 @@ export const EnvironmentAuthCredentialFailureReason = Schema.Literals([
   "consumed",
   "expired",
   "invalid",
+  // A signed-in session the environment has since removed. Servers that predate this
+  // value send no reason for it, so clients must treat a missing reason as "invalid".
+  "revoked",
 ]);
 export type EnvironmentAuthCredentialFailureReason =
   typeof EnvironmentAuthCredentialFailureReason.Type;

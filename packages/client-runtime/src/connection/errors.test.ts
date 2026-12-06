@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import { mapRemoteEnvironmentError } from "./errors.ts";
 import { EnvironmentAuthInvalidError, EnvironmentScopeRequiredError } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { RemoteEnvironmentAuthFetchError, RemoteEnvironmentAuthTimeoutError } from "../rpc/http.ts";
 
 describe("mapRemoteEnvironmentError", () => {
@@ -48,6 +49,31 @@ describe("mapRemoteEnvironmentError", () => {
       expect(mapped.detail).toContain("t3 pair");
     },
   );
+
+  // The bodies are what servers put on the wire, decoded the way the HTTP client decodes them.
+  // A server from before the "revoked" reason sends the second shape for a removed device.
+  const decodeWireAuthInvalid = Schema.decodeUnknownSync(
+    Schema.fromJsonString(EnvironmentAuthInvalidError),
+  );
+  it.each([
+    {
+      name: "a server that reports the removal",
+      body: '{"_tag":"EnvironmentAuthInvalidError","code":"auth_invalid","reason":"invalid_credential","credentialFailureReason":"revoked","traceId":"t-1"}',
+      detail: "那台电脑已移除这台设备，在那台的 设置 → 连接 重新配对。",
+    },
+    {
+      name: "a server that sends no reason",
+      body: '{"_tag":"EnvironmentAuthInvalidError","code":"auth_invalid","reason":"invalid_credential","traceId":"t-2"}',
+      detail: "配对码无效。在那台电脑的 设置 → 连接 里点「创建链接」，或在那台电脑上运行 t3 pair。",
+    },
+  ])("words a removed device's rejection from $name", ({ body, detail }) => {
+    const mapped = mapRemoteEnvironmentError(decodeWireAuthInvalid(body));
+    expect(mapped).toMatchObject({
+      _tag: "ConnectionBlockedError",
+      reason: "authentication",
+      detail,
+    });
+  });
 
   it("blocks a scope refusal as a permission problem", () => {
     const mapped = mapRemoteEnvironmentError(

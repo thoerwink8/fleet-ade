@@ -582,7 +582,12 @@ const mapSessionVerificationErrors = <A, R>(
   effect.pipe(
     Effect.mapError((cause) =>
       SessionStore.isSessionCredentialInvalidError(cause)
-        ? new ServerAuthInvalidCredentialError({ cause })
+        ? new ServerAuthInvalidCredentialError({
+            cause,
+            ...(cause._tag === "SessionTokenRevokedError"
+              ? { credentialFailureReason: "revoked" as const }
+              : {}),
+          })
         : new ServerAuthSessionCredentialValidationError({ cause }),
     ),
   );

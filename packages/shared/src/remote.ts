@@ -81,6 +81,10 @@ export const pairingRejectionMessage = (
 ): string => {
   const hint = pairingRejectionHint(computer);
   switch (reason) {
+    case "revoked":
+      return computer === "this"
+        ? "这台电脑已移除这台设备，在这台的 设置 → 连接 重新配对。"
+        : "那台电脑已移除这台设备，在那台的 设置 → 连接 重新配对。";
     case "consumed":
       return `这个配对码已经用过了。${hint}`;
     case "expired":

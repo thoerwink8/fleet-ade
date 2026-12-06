@@ -376,6 +376,78 @@ it.effect.each([{ endpoint: "browser-session" }, { endpoint: "oauth-token" }])(
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("a removed device's next request is refused as revoked, a garbage token is not", () =>
+  Effect.gen(function* () {
+    const random = yield* SecureRandom.SecureRandom;
+    const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
+      get: () => Effect.succeedNone,
+      set: () => Effect.void,
+      create: () => Effect.void,
+      getOrCreateRandom: () => Effect.die("Not used by these routes."),
+      remove: () => Effect.void,
+    });
+    const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
+      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
+    );
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
+      (environment) =>
+        Effect.promise(async () => {
+          const mediaTicket = (token: string) =>
+            environment.handler(
+              new Request("http://127.0.0.1/api/auth/websocket-ticket/media", {
+                method: "POST",
+                headers: { authorization: `Bearer ${token}` },
+              }),
+              requestContext,
+            );
+          const adminExchange = await environment.handler(
+            postTokenExchange(DEV_TOKEN),
+            requestContext,
+          );
+          const adminToken = decodeAccessTokenResult(await adminExchange.text()).access_token;
+
+          // The paired device, as a real pairing link and token exchange produce it.
+          const pairingResponse = await environment.handler(
+            postJson("/api/auth/pairing-token", {}, { authorization: `Bearer ${adminToken}` }),
+            requestContext,
+          );
+          const pairing = decodePairingResult(await pairingResponse.text());
+          const deviceExchange = await environment.handler(
+            postTokenExchange(pairing.credential),
+            requestContext,
+          );
+          const deviceToken = decodeAccessTokenResult(await deviceExchange.text()).access_token;
+          expect((await mediaTicket(deviceToken)).status).toBe(200);
+
+          // The computer removes the device from Settings -> Connections.
+          const removed = await environment.handler(
+            postJson(
+              "/api/auth/clients/revoke-others",
+              {},
+              { authorization: `Bearer ${adminToken}` },
+            ),
+            requestContext,
+          );
+          expect(removed.status).toBe(200);
+
+          const refused = await mediaTicket(deviceToken);
+          expect(refused.status).toBe(401);
+          expect(decodeAuthInvalid(await refused.text())).toMatchObject({
+            reason: "invalid_credential",
+            credentialFailureReason: "revoked",
+          });
+
+          // A token the computer never issued must not read as "removed".
+          const unknown = await mediaTicket("not-a-token-this-computer-issued");
+          expect(unknown.status).toBe(401);
+          expect(decodeAuthInvalid(await unknown.text()).credentialFailureReason).toBeUndefined();
+        }),
+      (environment) => Effect.promise(() => environment.dispose()),
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("机群票据只发给有机群读权限的会话，票据真实编码带机群用途", () =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;

@@ -465,6 +465,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(active.map((entry) => entry.sessionId)).toContain(secondSession.sessionId);
         expect(active.map((entry) => entry.sessionId)).not.toContain(firstSession.sessionId);
         expect(firstError._tag).toBe("ServerAuthInvalidCredentialError");
+        expect(
+          firstError._tag === "ServerAuthInvalidCredentialError"
+            ? firstError.credentialFailureReason
+            : undefined,
+        ).toBe("revoked");
         for (const stale of staleSessions) {
           const error = yield* sessions.verify(stale.token).pipe(Effect.flip);
           expect(error._tag).toBe("SessionTokenRevokedError");
