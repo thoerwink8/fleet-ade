@@ -7900,6 +7900,221 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   );
 
   it.effect(
+    "undoing a rollback to a middle turn resumes the whole native session without a resume point",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions({
+          close: (sdkMessages) => Queue.shutdown(sdkMessages),
+          freshQueueOnReopen: true,
+        });
+        const now = yield* DateTime.now;
+        const firstInput = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("undo-middle-first"),
+          text: "The secret word is plum-311.",
+          attachments: [],
+          nativeThreadHasTurns: false,
+        });
+        yield* harness.runtime.startTurn(firstInput);
+        yield* harness.offerAndWait(
+          makeAssistantTextFrame({ uuid: "undo-middle-first-message", text: "Noted plum-311." }),
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "undo-middle-first-result", result: "Noted plum-311." }),
+        );
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+        const firstTurn = lastProviderTurn(harness.events);
+        const afterFirst = harness.events.findLast(
+          (event) => event.type === "provider_thread.updated",
+        )?.providerThread;
+        assert.isDefined(afterFirst);
+
+        yield* harness.runtime.startTurn({
+          ...firstInput,
+          attemptId: RunAttemptId.make("undo-middle-second"),
+          providerThread: afterFirst,
+          providerTurnOrdinal: 2,
+          nativeThreadHasTurns: true,
+        });
+        yield* harness.offerAndWait(
+          makeAssistantTextFrame({ uuid: "undo-middle-second-message", text: "Second answer." }),
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "undo-middle-second-result", result: "Second answer." }),
+        );
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+        const secondTurn = lastProviderTurn(harness.events);
+        const before = harness.events.findLast(
+          (event) => event.type === "provider_thread.updated",
+        )?.providerThread;
+        assert.isDefined(before);
+
+        const rolledBack = yield* harness.runtime.rollbackThread({
+          providerThread: before,
+          target: {
+            type: "provider_turn",
+            checkpointId: CheckpointId.make("checkpoint-undo-middle-first"),
+            appRunOrdinal: 1,
+            providerTurn: firstTurn,
+          },
+          providerThreadTurns: [firstTurn, secondTurn],
+          retainUndo: true,
+        });
+        assert.equal(
+          rolledBack.providerThread.nativeConversationHeadRef?.nativeId,
+          "undo-middle-first-message",
+        );
+
+        const restored = yield* harness.runtime.undoRollback!({
+          providerThread: rolledBack.providerThread,
+          providerThreadBefore: before,
+          undo: {},
+        });
+        assert.equal(restored.id, before.id);
+        assert.deepEqual(restored.nativeThreadRef, before.nativeThreadRef);
+        assert.deepEqual(restored.nativeConversationHeadRef, before.nativeConversationHeadRef);
+        assert.equal(restored.status, "idle");
+
+        const queriesBefore = harness.processQueues.length;
+        yield* harness.runtime.startTurn({
+          ...firstInput,
+          attemptId: RunAttemptId.make("undo-middle-third"),
+          providerThread: restored,
+          providerTurnOrdinal: 3,
+          nativeThreadHasTurns: true,
+        });
+        const options = harness.getOpenedOptions();
+        assert.equal(harness.processQueues.length, queriesBefore + 1, "a new query is opened");
+        assert.equal(options?.resume, before.nativeThreadRef?.nativeId);
+        assert.isUndefined(options?.resumeSessionAt);
+        assert.isUndefined(options?.sessionId);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "undoing a rollback to the start returns from the fresh native session to the original one",
+    () =>
+      Effect.gen(function* () {
+        let allocations = 0;
+        const harness = yield* makeWakeHarnessWithOptions({
+          close: (sdkMessages) => Queue.shutdown(sdkMessages),
+          freshQueueOnReopen: true,
+          allocateSessionId: Effect.sync(() =>
+            allocations++ === 0 ? WAKE_NATIVE_SESSION : "fresh-native-session",
+          ),
+        });
+        const turnInput = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("undo-start-first"),
+          text: "The secret word is quince-311.",
+          attachments: [],
+          nativeThreadHasTurns: false,
+        });
+        yield* harness.runtime.startTurn(turnInput);
+        yield* harness.offerAndWait(
+          makeAssistantTextFrame({ uuid: "undo-start-message", text: "Noted quince-311." }),
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "undo-start-result", result: "Noted quince-311." }),
+        );
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+        const before = harness.events.findLast(
+          (event) => event.type === "provider_thread.updated",
+        )?.providerThread;
+        assert.isDefined(before);
+
+        const rolledBack = yield* harness.runtime.rollbackThread({
+          providerThread: before,
+          target: {
+            type: "thread_start",
+            checkpointId: CheckpointId.make("checkpoint-undo-start"),
+            appRunOrdinal: 0,
+          },
+          providerThreadTurns: [lastProviderTurn(harness.events)],
+          retainUndo: true,
+        });
+        assert.equal(rolledBack.providerThread.nativeThreadRef?.nativeId, "fresh-native-session");
+        assert.notEqual(rolledBack.providerThread.id, before.id);
+
+        const restored = yield* harness.runtime.undoRollback!({
+          providerThread: rolledBack.providerThread,
+          providerThreadBefore: before,
+          undo: {},
+        });
+        assert.equal(restored.id, before.id);
+        assert.equal(restored.nativeThreadRef?.nativeId, before.nativeThreadRef?.nativeId);
+        assert.notEqual(restored.nativeThreadRef?.nativeId, "fresh-native-session");
+
+        const queriesBefore = harness.processQueues.length;
+        yield* harness.runtime.startTurn({
+          ...turnInput,
+          attemptId: RunAttemptId.make("undo-start-second"),
+          providerThread: restored,
+          providerTurnOrdinal: 2,
+          nativeThreadHasTurns: true,
+        });
+        const options = harness.getOpenedOptions();
+        assert.equal(harness.processQueues.length, queriesBefore + 1, "a new query is opened");
+        assert.equal(options?.resume, before.nativeThreadRef?.nativeId);
+        assert.isUndefined(options?.resumeSessionAt);
+        assert.isUndefined(options?.sessionId);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect("refuses to undo a rollback while a turn is running", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeRollbackHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("undo-while-running"),
+          text: "Keep working.",
+          attachments: [],
+        }),
+      );
+      const refused = yield* harness.runtime.undoRollback!({
+        providerThread: harness.providerThread,
+        providerThreadBefore: harness.providerThread,
+        undo: {},
+      }).pipe(Effect.flip);
+      assert.include(JSON.stringify(refused), "previous_turn_active");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect(
     "rolls back to the main-thread assistant message when a subagent frame comes last",
     () =>
       Effect.gen(function* () {
