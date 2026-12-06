@@ -536,6 +536,60 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          case "provider-thread.rollback-undo": {
+            const requestId = effect.request.requestId;
+            const recordFailure = (error: CheckpointRollbackService.CheckpointRollbackUndoError) =>
+              threads
+                .dispatch({
+                  type: "checkpoint.rollback.undo.fail",
+                  commandId: CommandId.make(`${effect.commandId}:rollback-undo-failed`),
+                  threadId: effect.threadId,
+                  requestId,
+                  code: error.code,
+                  message: error.message,
+                })
+                .pipe(
+                  Effect.catchCause((recordCause) =>
+                    Effect.logWarning("Failed to record rewind undo failure", {
+                      effectId: effect.id,
+                      cause: recordCause,
+                    }),
+                  ),
+                );
+            return checkpointRollback.undo({ threadId: effect.threadId, requestId }).pipe(
+              // A refusal (files changed, newer work, ...) cannot change on retry: record it now.
+              Effect.catchIf(
+                (error) => error.isRefusal,
+                (error) => recordFailure(error),
+              ),
+              Effect.tapCause((cause) => {
+                if (willRetry || Cause.hasInterruptsOnly(cause)) return Effect.void;
+                const error = Cause.findErrorOption(cause);
+                return recordFailure(
+                  Option.isSome(error)
+                    ? error.value
+                    : new CheckpointRollbackService.CheckpointRollbackUndoError({
+                        code: "rewind-undo-failed",
+                        threadId: effect.threadId,
+                        requestId,
+                      }),
+                );
+              }),
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
+          }
+          case "rewind-undo.discard":
+            return checkpointRollback.discardUndo({
+              threadId: effect.threadId,
+              undo: effect.request.undo,
+            });
           case "checkpoint.capture":
             return runFinalization
               .finalize({

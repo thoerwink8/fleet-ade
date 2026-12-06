@@ -144,6 +144,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadStopAndRollback: Schema.optionalKey(Schema.Boolean),
   /** The server writes `rollbackInProgressRequestId` and `rollbackCancelledRequestId`. Without it, clients wait out a grace period. */
   threadRollbackMarkers: Schema.optionalKey(Schema.Boolean),
+  /** Serves `checkpoint.rollback.undo` and writes `rewindUndo`. Older servers offer no undo after a rewind. */
+  threadRewindUndo: Schema.optionalKey(Schema.Boolean),
   /** Absent on older servers and on Windows hosts, which cannot stop a discovered server. */
   localServerStop: Schema.optionalKey(Schema.Boolean),
   threadPullRequests: Schema.optionalKey(Schema.Boolean),

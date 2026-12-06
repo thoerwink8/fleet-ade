@@ -2,6 +2,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  CommandId,
   NodeId,
   OrchestrationV2Checkpoint,
   OrchestrationV2CheckpointScope,
@@ -24,6 +25,7 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 
 const CHECKPOINT_REFS_PREFIX = "refs/t3/orchestration-v2/checkpoints";
+const REWIND_UNDO_REFS_PREFIX = "refs/t3/orchestration-v2/rewind-undo";
 const ROOT_CHECKPOINT_SCOPE_NAME = "root";
 // The provider turn waits on the baseline, so a workspace too slow for this starts without one.
 // It bounds only the snapshot: waiting on the lock lets an in-flight capture finish the same ref.
@@ -94,12 +96,26 @@ export class CheckpointDeleteStaleRefsError extends Schema.TaggedError<Checkpoin
   }
 }
 
+export class CheckpointRewindUndoError extends Schema.TaggedError<CheckpointRewindUndoError>()(
+  "CheckpointRewindUndoError",
+  {
+    operation: Schema.Literals(["capture", "compare", "restore", "delete"]),
+    cwd: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Failed to ${this.operation} the files kept to undo a rewind.`;
+  }
+}
+
 export const CheckpointServiceV2Error = Schema.Union([
   CheckpointRootScopePrepareError,
   CheckpointBaselineCaptureError,
   CheckpointCaptureError,
   CheckpointRestoreError,
   CheckpointDeleteStaleRefsError,
+  CheckpointRewindUndoError,
 ]);
 export type CheckpointServiceV2Error = typeof CheckpointServiceV2Error.Type;
 
@@ -144,6 +160,25 @@ export interface CheckpointServiceV2Shape {
     readonly scope: OrchestrationV2CheckpointScope;
     readonly checkpoints: ReadonlyArray<OrchestrationV2Checkpoint>;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
+  /** Snapshots the workspace (uncommitted and untracked files too) before a rewind changes it. */
+  readonly captureRewindUndoSnapshot: (input: {
+    readonly scope: Pick<OrchestrationV2CheckpointScope, "id" | "cwd">;
+    readonly requestId: CommandId;
+  }) => Effect.Effect<CheckpointRef, CheckpointServiceV2Error>;
+  /** Whether the workspace files are exactly those of `ref`. */
+  readonly workspaceMatches: (input: {
+    readonly cwd: string;
+    readonly ref: CheckpointRef;
+  }) => Effect.Effect<boolean, CheckpointServiceV2Error>;
+  readonly restoreRewindUndoSnapshot: (input: {
+    readonly cwd: string;
+    readonly ref: CheckpointRef;
+  }) => Effect.Effect<void, CheckpointServiceV2Error>;
+  /** Deletes refs a rewind kept for its undo. Missing refs are not an error. */
+  readonly deleteRewindUndoRefs: (input: {
+    readonly cwd: string;
+    readonly refs: ReadonlyArray<CheckpointRef>;
+  }) => Effect.Effect<void, CheckpointServiceV2Error>;
 }
 
 export class CheckpointServiceV2 extends Context.Service<
@@ -163,6 +198,26 @@ export const checkpointRefForScopeOrdinal = Effect.fn("checkpointRefForScopeOrdi
     );
   },
 );
+
+const sha256Key = Effect.fn("sha256Key")(function* (value: string) {
+  const crypto = yield* Digest.Digest;
+  const digest = yield* crypto
+    .digest(Digest.sha256, new TextEncoder().encode(value))
+    .pipe(Effect.orDie);
+  return Hex.encode(digest).slice(0, 32);
+});
+
+/** One per rewind, keyed like the scope's checkpoint refs. */
+const rewindUndoSnapshotRef = Effect.fn("rewindUndoSnapshotRef")(function* (input: {
+  readonly scopeId: CheckpointScopeId;
+  readonly requestId: CommandId;
+}) {
+  const scopeKey = yield* sha256Key(input.scopeId);
+  const requestKey = yield* sha256Key(input.requestId);
+  return CheckpointRef.make(
+    `${REWIND_UNDO_REFS_PREFIX}/${Base64Url.encode(scopeKey)}/${requestKey}`,
+  );
+});
 
 function checkpointIdForScopeOrdinal(
   idAllocator: IdAllocator.IdAllocatorV2["Service"],
@@ -598,6 +653,84 @@ export const layer: Layer.Layer<
         ),
       );
 
+    const rewindUndoError =
+      (operation: CheckpointRewindUndoError["operation"], cwd: string) => (cause: unknown) =>
+        new CheckpointRewindUndoError({ operation, cwd, cause });
+
+    const captureRewindUndoSnapshot: CheckpointServiceV2Shape["captureRewindUndoSnapshot"] =
+      Effect.fn("CheckpointService.captureRewindUndoSnapshot")(
+        function* (input) {
+          const ref = yield* rewindUndoSnapshotRef({
+            scopeId: input.scope.id,
+            requestId: input.requestId,
+          }).pipe(Effect.provideService(Digest.Digest, crypto));
+          const capture = yield* withWorkspaceLock(
+            input.scope.cwd,
+            checkpointStore.captureCheckpoint({ cwd: input.scope.cwd, checkpointRef: ref }),
+          );
+          if (capture.skippedPaths.length > 0) {
+            yield* Effect.logWarning("rewind undo snapshot skipped unreadable paths", {
+              scopeId: input.scope.id,
+              skippedPaths: capture.skippedPaths,
+            });
+          }
+          return ref;
+        },
+        (effect, input) =>
+          effect.pipe(Effect.mapError(rewindUndoError("capture", input.scope.cwd))),
+      );
+
+    const workspaceMatches: CheckpointServiceV2Shape["workspaceMatches"] = (input) =>
+      withWorkspaceLock(
+        input.cwd,
+        Effect.acquireUseRelease(
+          Effect.map(
+            sha256Key(`${input.ref}:current`).pipe(Effect.provideService(Digest.Digest, crypto)),
+            (key) => CheckpointRef.make(`${REWIND_UNDO_REFS_PREFIX}/compare/${key}`),
+          ),
+          (current) =>
+            checkpointStore.captureCheckpoint({ cwd: input.cwd, checkpointRef: current }).pipe(
+              Effect.andThen(
+                checkpointStore.diffCheckpoints({
+                  cwd: input.cwd,
+                  fromCheckpointRef: input.ref,
+                  toCheckpointRef: current,
+                  fallbackFromToHead: false,
+                  ignoreWhitespace: false,
+                  format: "numstat",
+                }),
+              ),
+              Effect.map((diff) => diff.trim() === ""),
+            ),
+          (current) =>
+            checkpointStore
+              .deleteCheckpointRefs({ cwd: input.cwd, checkpointRefs: [current] })
+              .pipe(Effect.ignore),
+        ),
+      ).pipe(Effect.mapError(rewindUndoError("compare", input.cwd)));
+
+    const restoreRewindUndoSnapshot: CheckpointServiceV2Shape["restoreRewindUndoSnapshot"] = (
+      input,
+    ) =>
+      withWorkspaceLock(
+        input.cwd,
+        checkpointStore
+          .restoreCheckpoint({ cwd: input.cwd, checkpointRef: input.ref, fallbackToHead: false })
+          .pipe(
+            Effect.flatMap((restored) =>
+              restored ? Effect.void : Effect.fail("The snapshot ref is unavailable."),
+            ),
+          ),
+      ).pipe(Effect.mapError(rewindUndoError("restore", input.cwd)));
+
+    const deleteRewindUndoRefs: CheckpointServiceV2Shape["deleteRewindUndoRefs"] = (input) =>
+      input.refs.length === 0
+        ? Effect.void
+        : withWorkspaceLock(
+            input.cwd,
+            checkpointStore.deleteCheckpointRefs({ cwd: input.cwd, checkpointRefs: input.refs }),
+          ).pipe(Effect.mapError(rewindUndoError("delete", input.cwd)));
+
     return CheckpointServiceV2.of({
       prepareRootRunScope: (input) =>
         makeRootRunScope({ ...input, idAllocator }).pipe(
@@ -615,6 +748,10 @@ export const layer: Layer.Layer<
       capture,
       restore,
       deleteStaleRefs,
+      captureRewindUndoSnapshot,
+      workspaceMatches,
+      restoreRewindUndoSnapshot,
+      deleteRewindUndoRefs,
     } satisfies CheckpointServiceV2Shape);
   }),
 );

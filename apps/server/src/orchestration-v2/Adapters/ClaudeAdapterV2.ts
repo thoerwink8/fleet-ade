@@ -14183,6 +14183,41 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ),
               ),
           ),
+          // A rollback only moves the resume point (or starts a fresh native session); the
+          // transcript before it stays on disk, so the earlier thread resumes as it was.
+          undoRollback: Effect.fn("ClaudeAdapterV2.undoRollback")(
+            function* (undoInput) {
+              const currentTurn = yield* Ref.get(activeTurn);
+              if (currentTurn !== null) {
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: CLAUDE_PROVIDER,
+                  detail: `Cannot undo the rollback of Claude provider thread ${undoInput.providerThread.id} while provider turn ${currentTurn.providerTurnId} is active.`,
+                  reason: "previous_turn_active",
+                });
+              }
+              yield* closeLiveQueryForNativeThread(
+                yield* getNativeThreadId(undoInput.providerThread),
+              );
+              return {
+                ...undoInput.providerThreadBefore,
+                providerSessionId: input.providerSessionId,
+                status: "idle" as const,
+                updatedAt: yield* DateTime.now,
+              };
+            },
+            (effect, undoInput) =>
+              effect.pipe(
+                Effect.mapError((cause) =>
+                  isProviderAdapterRollbackThreadError(cause)
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterRollbackThreadError({
+                        driver: CLAUDE_PROVIDER,
+                        providerThreadId: undoInput.providerThread.id,
+                        cause,
+                      }),
+                ),
+              ),
+          ),
           forkThread: Effect.fn("ClaudeAdapterV2.forkThread")(
             function* (forkInput) {
               const currentTurn = yield* Ref.get(activeTurn);
