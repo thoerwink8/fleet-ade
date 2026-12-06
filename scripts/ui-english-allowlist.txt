@@ -249,6 +249,8 @@ Space
 Esc
 # 键盘键名
 Backspace
+# 产品名在分支前缀示例里的小写写法
+fleet
 # 用户输入的命令示例
 t3 pair
 # 用户输入的命令示例
