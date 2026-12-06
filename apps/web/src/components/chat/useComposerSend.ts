@@ -1,3 +1,5 @@
+import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+import { REWIND_UNDO_KIND } from "./rewindUndo";
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
 import {
@@ -1268,6 +1270,11 @@ export function useComposerSend(input: ComposerSendInput) {
           )
         : null;
       if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
+      // A sent message voids the rewind undo the server kept; hide its notice at once.
+      ThreadUndo.invalidate(
+        REWIND_UNDO_KIND,
+        scopedThreadKey(scopeThreadRef(environmentId, threadIdForSend)),
+      );
       const startPromise = startThreadTurn({
         environmentId,
         input: {

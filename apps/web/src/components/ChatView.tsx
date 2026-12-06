@@ -1448,6 +1448,7 @@ export default function ChatView(props: ChatViewProps) {
     serverConfig?.environment.capabilities.threadStopAndRollback === true;
   const supportsRollbackMarkers =
     serverConfig?.environment.capabilities.threadRollbackMarkers === true;
+  const supportsRewindUndo = serverConfig?.environment.capabilities.threadRewindUndo === true;
   const supportsConversationRollback =
     canOperateThread &&
     conversationProviderStatus !== null &&
@@ -3061,6 +3062,7 @@ export default function ChatView(props: ChatViewProps) {
     supportsConversationRollback,
     supportsStopAndRollback,
     supportsRollbackMarkers,
+    supportsRewindUndo,
     hasPendingRollback,
     activeEnvironmentUnavailable,
     activeEnvironmentUnavailableLabel,
