@@ -133,8 +133,18 @@ describe("limitRecoveryCommand arming", () => {
 describe("sweep auto-resume by billing", () => {
   const sweepNow = Date.parse("2026-07-01T09:00:00.000Z");
   const instance = (id: string) => ProviderInstanceId.make(id);
-  const provider = (id: string, driver: string, auth: ServerProvider["auth"]) =>
-    ({ instanceId: instance(id), driver: ProviderDriverKind.make(driver), auth }) as ServerProvider;
+  const provider = (
+    id: string,
+    driver: string,
+    auth: ServerProvider["auth"],
+    checkedAtMs = sweepNow,
+  ) =>
+    ({
+      instanceId: instance(id),
+      driver: ProviderDriverKind.make(driver),
+      auth,
+      checkedAt: DateTime.formatIso(DateTime.makeUnsafe(checkedAtMs)),
+    }) as ServerProvider;
   const candidate = (id: string, providerInstanceId: ProviderInstanceId) => {
     const failedAt = DateTime.makeUnsafe(sweepNow - HOUR_MS);
     return {
@@ -159,10 +169,14 @@ describe("sweep auto-resume by billing", () => {
     settings: Record<string, unknown>,
     providers: ReadonlyArray<ServerProvider>,
     candidates: ReadonlyArray<ProjectionStore.ProjectionLimitRecoveryCandidate>,
+    refreshed: Effect.Effect<ReadonlyArray<ServerProvider>> = Effect.succeed(providers),
+    extraScans = 0,
   ) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(sweepNow);
+      const changes = yield* Queue.unbounded<ReadonlyArray<ServerProvider>>();
       const armed: Array<string> = [];
+      const probed: Array<string> = [];
       let askedAutoResume: boolean | undefined;
       const layer = UsageLimitRecoveryWorker.layer.pipe(
         Layer.provide(
@@ -189,14 +203,28 @@ describe("sweep auto-resume by billing", () => {
             }),
             Layer.mock(ProviderRegistry.ProviderRegistry)({
               getProviders: Effect.succeed(providers),
-              streamChanges: Stream.never,
+              refreshInstance: (instanceId) =>
+                Effect.sync(() => probed.push(instanceId)).pipe(Effect.andThen(refreshed)),
+              streamChanges: Stream.fromQueue(changes),
             }),
           ),
         ),
       );
-      yield* TestClock.adjust("5 seconds").pipe(Effect.provide(layer));
+      yield* Effect.gen(function* () {
+        yield* TestClock.adjust("5 seconds");
+        // A provider change wakes an idle worker for another scan.
+        for (let scan = 0; scan < extraScans; scan++) {
+          yield* Queue.offer(changes, providers);
+          yield* TestClock.adjust("5 seconds");
+        }
+      }).pipe(Effect.provide(layer));
       // The mock never records the arm, so later ticks arm the same threads again.
-      return { armed: [...new Set(armed)], askedAutoResume };
+      return {
+        armed: [...new Set(armed)],
+        askedAutoResume,
+        probed: [...new Set(probed)],
+        probeCount: probed.length,
+      };
     });
 
   const providers = [
@@ -213,6 +241,118 @@ describe("sweep auto-resume by billing", () => {
       const result = yield* armedBy({}, providers, threads);
       assert.deepEqual(result.armed, ["thread:login"]);
     }),
+  );
+
+  it.effect("billing re-probes a login checked before the failure and trusts the new answer", () =>
+    Effect.gen(function* () {
+      const staleSubscription = [
+        provider(
+          "codex_key",
+          "codex",
+          { status: "authenticated", type: "chatgpt" },
+          sweepNow - 2 * HOUR_MS,
+        ),
+      ];
+      const nowApiKey = [
+        provider("codex_key", "codex", { status: "authenticated", type: "apiKey" }),
+      ];
+      const switched = yield* armedBy(
+        {},
+        staleSubscription,
+        [candidate("thread:key", instance("codex_key"))],
+        Effect.succeed(nowApiKey),
+      );
+      assert.deepEqual(switched.probed, ["codex_key"]);
+      assert.deepEqual(switched.armed, []);
+      // The registry hands back its cached list when the probe fails or the instance was replaced.
+      const probeReturnedStale = yield* armedBy(
+        {},
+        staleSubscription,
+        [candidate("thread:key", instance("codex_key"))],
+        Effect.succeed(staleSubscription),
+      );
+      assert.deepEqual(probeReturnedStale.probed, ["codex_key"]);
+      assert.deepEqual(probeReturnedStale.armed, []);
+      const probeCrashed = yield* armedBy(
+        {},
+        staleSubscription,
+        [candidate("thread:key", instance("codex_key"))],
+        Effect.die("probe crashed"),
+      );
+      assert.deepEqual(probeCrashed.armed, []);
+      const fresh = yield* armedBy({}, providers, threads);
+      assert.deepEqual(fresh.probed, []);
+    }),
+  );
+
+  it.effect("a failing probe is tried once per instance, not per candidate or per scan", () =>
+    Effect.gen(function* () {
+      const staleSubscription = [
+        provider(
+          "codex_key",
+          "codex",
+          { status: "authenticated", type: "chatgpt" },
+          sweepNow - 2 * HOUR_MS,
+        ),
+      ];
+      const result = yield* armedBy(
+        {},
+        staleSubscription,
+        [
+          candidate("thread:one", instance("codex_key")),
+          candidate("thread:two", instance("codex_key")),
+        ],
+        Effect.succeed(staleSubscription),
+        1,
+      );
+      assert.equal(result.probeCount, 1);
+      assert.deepEqual(result.armed, []);
+    }),
+  );
+
+  it.effect(
+    "a login checked exactly at the failure, or a thread already armed, is not probed",
+    () =>
+      Effect.gen(function* () {
+        const exact = yield* armedBy(
+          {},
+          [
+            provider(
+              "codex_key",
+              "codex",
+              { status: "authenticated", type: "chatgpt" },
+              sweepNow - HOUR_MS,
+            ),
+          ],
+          [candidate("thread:key", instance("codex_key"))],
+        );
+        assert.deepEqual(exact.probed, []);
+        assert.deepEqual(exact.armed, ["thread:key"]);
+
+        const base = candidate("thread:key", instance("codex_key"));
+        const armedAlready = yield* armedBy(
+          {},
+          [
+            provider(
+              "codex_key",
+              "codex",
+              { status: "authenticated", type: "chatgpt" },
+              sweepNow - 2 * HOUR_MS,
+            ),
+          ],
+          [
+            {
+              ...base,
+              limitRecovery: {
+                runId: base.latestRunId,
+                resetAt: base.usageLimitResetAt,
+                autoResume: true,
+              },
+            },
+          ],
+        );
+        assert.deepEqual(armedAlready.probed, []);
+      }),
   );
 
   it.effect("a thread whose provider is gone or has no billing type is not armed", () =>

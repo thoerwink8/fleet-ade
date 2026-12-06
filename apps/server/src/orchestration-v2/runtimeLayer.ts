@@ -2,6 +2,7 @@ import * as SessionEndInbox from "../pipeline/SessionEndInbox.ts";
 import { ChildSessionSummary } from "./ChildSessionSummary.ts";
 import * as CommandAssist from "./CommandAssist.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
+import * as ProviderAuthFailureRefresh from "./ProviderAuthFailureRefresh.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as ThreadTrashPurgeWorker from "./ThreadTrashPurgeWorker.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -431,6 +432,9 @@ export const layerProduction = Layer.mergeAll(
         layerOrchestratorProvided,
       ),
     ),
+  ),
+  ProviderAuthFailureRefresh.layer.pipe(
+    Layer.provide(Layer.mergeAll(ProjectionStore.layer, layerOrchestratorProvided)),
   ),
   ThreadTrashPurgeWorker.layer.pipe(
     Layer.provide(NodeCrypto.layer),
