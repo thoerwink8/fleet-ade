@@ -23,6 +23,7 @@ import {
 import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
+import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import { useUiStateStore } from "~/uiStateStore";
@@ -108,12 +109,21 @@ function AssistantReplyOptionsRow({
 }) {
   const [sending, setSending] = useState(false);
   const options = parseAssistantReplyOptions(text);
+
   if (!options) return null;
 
   const send = (label: string) => {
     if (sending) return;
     setSending(true);
-    void onSend(`按 ${label}`).finally(() => setSending(false));
+    void onSend(`按 ${label}`)
+      .catch((error) => {
+        toastManager.add({
+          type: "error",
+          title: "无法发送回复",
+          description: error instanceof Error ? error.message : "请稍后再试。",
+        });
+      })
+      .finally(() => setSending(false));
   };
 
   return (
