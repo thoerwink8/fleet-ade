@@ -21,6 +21,7 @@ import ProjectScriptsControl, {
 } from "../ProjectScriptsControl";
 import { Fragment, memo, useState, type ComponentProps, type ReactNode } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
+import { McpServerStatusSection } from "./McpServerStatus";
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadDetailsChanges } from "./ThreadDetailsChanges";
 import { ThreadDetailsMachine } from "./ThreadDetailsMachine";
@@ -324,6 +325,12 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 <Fragment key={zone}>{zoneNodes[zone]}</Fragment>
               ))}
 
+              {!props.draftId ? (
+                <McpServerStatusSection
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                />
+              ) : null}
               {visible.usage ? <ThreadDetailsUsage {...props.usage} /> : null}
 
               {/* Shown only when no section above has content, so an emptied card can be refilled. */}
