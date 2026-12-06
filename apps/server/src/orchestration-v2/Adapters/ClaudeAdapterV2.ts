@@ -408,6 +408,9 @@ const CLAUDE_STDERR_TAIL_LENGTH = 2_048;
 const CLAUDE_STDERR_DRAIN_TIMEOUT = Duration.seconds(1);
 // How often the CLI's process tree is recorded when no agent scope will stop what it leaves.
 const CLAUDE_DESCENDANT_POLL = "1 second";
+// The CLI's own line once its network retries run out; the failure banner carries it in its details.
+const CLAUDE_NETWORK_FAILURE_LINE =
+  /^API Error: (?:Unable to connect to API|Request timed out|Connection error)/i;
 // Claude Code's refusal of bypassPermissions as root, which it explains only on stderr.
 const CLAUDE_ROOT_REFUSAL =
   "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
@@ -912,7 +915,7 @@ function claudeStderrTail(message: unknown): string {
 }
 
 // The SDK's exit Error appends Claude's stderr tail to `message`; `telemetryMessage` omits it.
-function claudeProcessExitFailure(
+export function claudeProcessExitFailure(
   cause: Cause.Cause<ClaudeAgentSdkQueryRunnerError>,
 ): { readonly message: string; readonly code: string } | undefined {
   const error = Cause.squash(cause);
@@ -931,6 +934,28 @@ function claudeProcessExitFailure(
     message: tail.length === 0 ? `${telemetryMessage}.` : `${telemetryMessage}.\n${tail}`,
     code: errorClass,
   };
+}
+
+function isClaudeProcessExit(cause: unknown): cause is Error {
+  return (
+    cause instanceof Error &&
+    CLAUDE_PROCESS_EXIT_ERROR_CLASSES.has((cause as unknown as Record<string, unknown>).errorClass)
+  );
+}
+
+/** The SDK only collects stderr for a CLI it spawns itself; ours is spawned here, so its tail is added to the exit error. */
+function withClaudeStderrTail(cause: unknown, stderrTail: string): unknown {
+  if (
+    stderrTail.trim().length === 0 ||
+    !isClaudeProcessExit(cause) ||
+    cause.message.includes(CLAUDE_STDERR_TAIL_MARKER)
+  ) {
+    return cause;
+  }
+  return Object.assign(
+    new Error(`${cause.message}${CLAUDE_STDERR_TAIL_MARKER}${stderrTail}`, { cause }),
+    cause,
+  );
 }
 
 function closeClaudeQuery(queryRuntime: ClaudeQuery) {
@@ -1470,14 +1495,12 @@ export const layerQueryRunner: Layer.Layer<
           const unit = launch?.unit;
           const stopScope =
             unit === undefined ? undefined : () => void runFork(agentScope.stop(unit));
-          // Only a CLI that fails before its first message explains itself on
-          // stderr. The known root refusal becomes a curated failure; any other
-          // stderr can hold private text, so it stays out of turn failures.
+          // The known root refusal becomes a curated failure. The tail of any other stderr
+          // reaches a process-exit failure with computer paths removed (claudeStderrTail).
           let stderrTail = "";
           let stderrClosed: Promise<void> = Promise.resolve();
           let answered = false;
           const appendStderr = (text: string) => {
-            if (answered) return;
             stderrTail = (stderrTail + text).slice(-CLAUDE_STDERR_TAIL_LENGTH);
           };
           let refreshDescendants: Effect.Effect<void> = Effect.void;
@@ -1513,9 +1536,15 @@ export const layerQueryRunner: Layer.Layer<
                 windowsHide: true,
                 stdio: ["pipe", "pipe", "pipe"],
               });
+              let stderrDone = () => {};
+              stderrClosed = new Promise((resolve) => (stderrDone = resolve));
               child.stderr
                 .setEncoding("utf8")
-                .on("data", (chunk: string) => options.stderr?.(chunk));
+                .on("data", (chunk: string) => {
+                  appendStderr(chunk);
+                  options.stderr?.(chunk);
+                })
+                .once("close", stderrDone);
               return child;
             });
           let spawnedProcess: ClaudeSpawnedProcess | undefined;
@@ -1651,14 +1680,16 @@ export const layerQueryRunner: Layer.Layer<
               Stream.catch((cause) =>
                 Stream.fromEffect(
                   Effect.gen(function* () {
-                    if (!answered) {
+                    if (!answered || isClaudeProcessExit(cause)) {
                       yield* Effect.promise(() => stderrClosed).pipe(
                         Effect.timeoutOption(CLAUDE_STDERR_DRAIN_TIMEOUT),
                       );
                     }
                     const refusedRoot = !answered && stderrTail.includes(CLAUDE_ROOT_REFUSAL);
                     return yield* queryRunnerError(
-                      refusedRoot ? new ClaudeCodeRootRefusalError({ cause }) : cause,
+                      refusedRoot
+                        ? new ClaudeCodeRootRefusalError({ cause })
+                        : withClaudeStderrTail(cause, stderrTail),
                       "fromAsyncIterable",
                     );
                   }),
@@ -11579,7 +11610,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             message.parent_tool_use_id === null &&
             ((message.error === "authentication_failed" &&
               !/\b403\b/.test(textFromClaudeContent(message.message.content))) ||
-              (message.error === "rate_limit" && context.latestAssistantRateLimit?.type != null))
+              (message.error === "rate_limit" && context.latestAssistantRateLimit?.type != null) ||
+              (message.error === "unknown" &&
+                CLAUDE_NETWORK_FAILURE_LINE.test(
+                  textFromClaudeContent(message.message.content).trim(),
+                )))
           ) {
             return;
           }

@@ -3967,13 +3967,17 @@ export default function ChatView(props: ChatViewProps) {
                           : null
                       }
                       timestampFormat={timestampFormat}
-                      onSignIn={() =>
-                        void signInProviderStable({
-                          instanceId: activeProviderInstanceId ?? undefined,
-                          startsInAppLogin: activeProviderStatus?.driver === "claudeAgent",
-                          recheckStatus: true,
-                        })
-                      }
+                      {...(composerMounted &&
+                      activeProviderReadinessBlock?.primaryActionMode === "sign_in"
+                        ? {}
+                        : {
+                            onSignIn: () =>
+                              void signInProviderStable({
+                                instanceId: activeProviderInstanceId ?? undefined,
+                                startsInAppLogin: activeProviderStatus?.driver === "claudeAgent",
+                                recheckStatus: true,
+                              }),
+                          })}
                       onInstallHelp={() =>
                         openProviderSetupStable(activeProviderInstanceId ?? undefined)
                       }

@@ -3154,6 +3154,47 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
       assert.notInclude(spawned, "dummy-mcp-credential");
     }),
   );
+
+  it.effect("carries the last stderr lines of a CLI this runner spawned itself that exits", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-exit-" });
+      const script = NodePath.join(dir, "crashing-claude.mjs");
+      yield* fileSystem.writeFileString(
+        script,
+        `process.stderr.write("noise 1\\nnoise 2\\nnoise 3\\nnoise 4\\nopen /home/me/app/x.json failed\\nfork failed\\n", () => process.exit(3));\n`,
+      );
+      const runner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner;
+      const session = yield* runner.open({
+        threadId: ThreadId.make("thread-claude-real-exit"),
+        providerSessionId: ProviderSessionId.make("provider-session-claude-real-exit"),
+        options: {
+          ...ClaudeAdapterV2.makeClaudeQueryOptions({
+            modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+            nativeThreadId: "native-thread-claude-real-exit",
+            title: "Existing T3 title",
+            resume: false,
+            cwd: null,
+            environment: { PATH: NodePath.dirname(process.execPath) },
+          }),
+          pathToClaudeCodeExecutable: script,
+        },
+      });
+      const error = yield* Stream.runDrain(session.messages).pipe(Effect.flip);
+      assert.deepEqual(ClaudeAdapterV2.claudeProcessExitFailure(Cause.fail(error)), {
+        message:
+          "Claude Code process exited with code 3.\nnoise 2\nnoise 3\nnoise 4\nopen <路径> failed\nfork failed",
+        code: "process_exited_nonzero",
+      });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(ClaudeAdapterV2.layerQueryRunner),
+      Effect.provideService(ProviderEventLoggers.ProviderEventLoggers, {
+        ...ProviderEventLoggers.NoOpProviderEventLoggers,
+      }),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    ),
+  );
 });
 
 describe("ClaudeAdapterV2 native session identity", () => {
@@ -3396,6 +3437,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       | "invalid_request"
       | "rate_limit"
       | "server_error"
+      | "unknown"
       | undefined;
     readonly text?: string;
     readonly model?: string;
@@ -7802,6 +7844,58 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         harness.events.filter(
           (event) =>
             event.type === "message.updated" && event.message.text.includes("API Error: 403"),
+        ),
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("keeps the CLI's network failure line out of the reply once retries run out", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-network-failure"),
+          text: "Continue.",
+          attachments: [],
+        }),
+      );
+      const cliText = "API Error: Unable to connect to API (ECONNRESET)";
+      yield* Queue.offerAll(harness.sdkMessages, [
+        makeAssistantErrorFrame({
+          uuid: "00000000-0000-4000-8000-000000000610",
+          error: "unknown",
+          model: "<synthetic>",
+          text: cliText,
+        }),
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000611",
+          result: cliText,
+          isError: true,
+          terminalReason: "api_error",
+        }),
+      ]);
+
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      // The failure banner keeps the line in its expandable details.
+      assert.include(terminal.failure.message, "ECONNRESET");
+      assert.isEmpty(
+        harness.events.filter(
+          (event) => event.type === "message.updated" && event.message.text.includes("API Error"),
         ),
       );
     }).pipe(
