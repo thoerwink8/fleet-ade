@@ -33,6 +33,15 @@ interface HarnessOptions {
   readonly requestUpdate?: ServiceLauncherClient.ServiceLauncherClient["Service"]["requestUpdate"];
 }
 
+// Retry waits register once the failed body is read; step the clock past all of them (2, 4, 8 s).
+const advanceThroughRetries = Effect.gen(function* () {
+  for (let step = 0; step < 20; step += 1) {
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+    yield* TestClock.adjust("1 second");
+  }
+});
+
 const archiveBytes = new TextEncoder().encode("not really a tarball");
 const releaseHttpClient = (order: string[], urls: string[], beforeDownload?: Effect.Effect<void>) =>
   HttpClient.make((request) =>
@@ -212,6 +221,66 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       expect((yield* selfUpdate.update({ targetVersion: "1.1.0" })).updateId).toBe("launcher-id");
       expect(order).toEqual(["extract", "preflight", "accept"]);
     }),
+  );
+
+  it.effect.each([
+    {
+      name: "a truncated archive",
+      // The host announces the full length, then the body ends early.
+      archive: () =>
+        new Response(archiveBytes.slice(0, 4), {
+          headers: { "content-length": String(archiveBytes.length) },
+        }),
+      reason: "the download is truncated (4 of 20 bytes).",
+    },
+    {
+      name: "an archive that is not the release's",
+      archive: () => new Response(new TextEncoder().encode("not really a tarbaLL")),
+      reason: "the download does not match the SHA-256 the release publishes.",
+    },
+  ])(
+    "reports a verification failure for $name and keeps the current version",
+    ({ archive, reason }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const order: string[] = [];
+        let requestedUpdates = 0;
+        const archiveServed = yield* Deferred.make<void>();
+        const { selfUpdate, baseDir } = yield* makeHarness({
+          httpClient: releaseHttpClient(order, []).pipe(
+            HttpClient.transform((response, request) => {
+              if (request.url.endsWith("/SHA256SUMS")) return response;
+              Deferred.doneUnsafe(archiveServed, Effect.void);
+              return Effect.succeed(HttpClientResponse.fromWeb(request, archive()));
+            }),
+          ),
+          requestUpdate: () =>
+            Effect.sync(() => {
+              requestedUpdates += 1;
+              return "launcher-id";
+            }),
+        });
+        // An earlier install stays: only the failed download is discarded.
+        const installed = path.join(baseDir, "runtime", "versions", "1.0.0");
+        yield* fs.makeDirectory(installed, { recursive: true });
+        yield* fs.writeFileString(path.join(installed, ".install-complete"), "1.0.0\n");
+        const failing = yield* selfUpdate
+          .update({ targetVersion: "1.1.0" })
+          .pipe(Effect.flip, Effect.forkScoped);
+        yield* Deferred.await(archiveServed);
+        yield* advanceThroughRetries;
+        const error = yield* Fiber.join(failing);
+        expect(error.reason).toBe(
+          `Verification failed for t3@1.1.0: ${reason} The download was discarded and this server keeps running its current version.`,
+        );
+        expect(requestedUpdates).toBe(0);
+        // Nothing was extracted, preflighted or handed to the launcher.
+        expect(order.filter((step) => step !== "download")).toEqual([]);
+        expect(yield* fs.readDirectory(path.join(baseDir, "runtime", "versions"))).toEqual([
+          "1.0.0",
+        ]);
+      }),
   );
 
   // regression: #34502 a remote update never replaces the launcher, so it can be older than the server
