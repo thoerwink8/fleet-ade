@@ -2876,6 +2876,14 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
     Schema.Struct({ afterRunOrdinal: NonNegativeInt, movedAt: Schema.DateTimeUtcFromString }),
   ),
   deletedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  rewindUndo: Schema.optional(
+    Schema.NullOr(
+      Schema.suspend(
+        (): Schema.Codec<OrchestrationV2RewindUndo, typeof OrchestrationV2RewindUndoJson.Encoded> =>
+          OrchestrationV2RewindUndoJson,
+      ),
+    ),
+  ),
 }));
 export type OrchestrationV2AppThreadJson = typeof OrchestrationV2AppThreadJson.Type;
 
@@ -2979,7 +2987,7 @@ export type OrchestrationV2ProviderThreadJson = typeof OrchestrationV2ProviderTh
 export const OrchestrationV2RewindUndo = Schema.Struct({
   /** The rewind's command id; an undo names it. */
   requestId: CommandId,
-  expiresAt: Schema.DateTimeUtcFromString,
+  expiresAt: Schema.DateTimeUtc,
   targetOrdinal: NonNegativeInt,
   scope: Schema.Struct({ id: CheckpointScopeId, cwd: Schema.String }),
   /** Files as they were just before the rewind, or why the rewind left them alone. */
@@ -3009,6 +3017,29 @@ export const OrchestrationV2RewindUndo = Schema.Struct({
     Schema.Struct({
       runId: RunId,
       status: OrchestrationV2RunStatus,
+      completedAt: Schema.NullOr(Schema.DateTimeUtc),
+    }),
+  ),
+  nodes: Schema.Array(
+    Schema.Struct({
+      nodeId: NodeId,
+      status: OrchestrationV2ExecutionNode.fields.status,
+      completedAt: Schema.NullOr(Schema.DateTimeUtc),
+    }),
+  ),
+  /** Checkpoints the rewind marked stale; their refs are kept until the undo is no longer possible. */
+  staleCheckpoints: Schema.Array(Schema.Struct({ id: CheckpointId, ref: CheckpointRef })),
+  providerThreadBefore: OrchestrationV2ProviderThread,
+});
+export type OrchestrationV2RewindUndo = typeof OrchestrationV2RewindUndo.Type;
+
+export const OrchestrationV2RewindUndoJson = OrchestrationV2RewindUndo.mapFields((fields) => ({
+  ...fields,
+  expiresAt: Schema.DateTimeUtcFromString,
+  runs: Schema.Array(
+    Schema.Struct({
+      runId: RunId,
+      status: OrchestrationV2RunStatus,
       completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
     }),
   ),
@@ -3019,11 +3050,9 @@ export const OrchestrationV2RewindUndo = Schema.Struct({
       completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
     }),
   ),
-  /** Checkpoints the rewind marked stale; their refs are kept until the undo is no longer possible. */
-  staleCheckpoints: Schema.Array(Schema.Struct({ id: CheckpointId, ref: CheckpointRef })),
   providerThreadBefore: OrchestrationV2ProviderThreadJson,
-});
-export type OrchestrationV2RewindUndo = typeof OrchestrationV2RewindUndo.Type;
+}));
+export type OrchestrationV2RewindUndoJson = typeof OrchestrationV2RewindUndoJson.Type;
 
 export const OrchestrationV2ContextHandoffJson = OrchestrationV2ContextHandoff.mapFields(
   (fields) => ({

@@ -8,7 +8,7 @@ import {
   NonNegativeInt,
   ProviderSessionId,
   OrchestrationV2ProviderThreadJson,
-  OrchestrationV2RewindUndo,
+  OrchestrationV2RewindUndoJson,
   OrchestrationV2ProviderTurnJson,
   RunAttemptId,
   ProviderApprovalDecision,
@@ -117,7 +117,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   /** Deletes what a rewind kept for its undo once the undo is no longer possible. */
   Schema.Struct({
     type: Schema.Literal("rewind-undo.discard"),
-    undo: OrchestrationV2RewindUndo,
+    undo: OrchestrationV2RewindUndoJson,
   }),
   Schema.Struct({
     type: Schema.Literal("checkpoint.capture"),
