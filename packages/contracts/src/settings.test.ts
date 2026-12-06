@@ -719,9 +719,10 @@ describe("ServerSettings.sourceControlWritingStyle", () => {
 });
 
 describe("ServerSettings autoArchiveAfterDays", () => {
-  it("is off when absent, and a stored value out of range or of the wrong kind reads as off", () => {
-    expect(decodeServerSettings({}).autoArchiveAfterDays).toBeNull();
-    expect(DEFAULT_SERVER_SETTINGS.autoArchiveAfterDays).toBeNull();
+  it("defaults a missing key to 14 days, and reads an explicit null or a bad value as off", () => {
+    expect(decodeServerSettings({}).autoArchiveAfterDays).toBe(14);
+    expect(decodeServerSettings({ autoArchiveAfterDays: null }).autoArchiveAfterDays).toBeNull();
+    expect(DEFAULT_SERVER_SETTINGS.autoArchiveAfterDays).toBe(14);
     for (const stored of [1, 14, 365]) {
       expect(decodeServerSettings({ autoArchiveAfterDays: stored }).autoArchiveAfterDays).toBe(
         stored,

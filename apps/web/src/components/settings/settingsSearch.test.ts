@@ -307,11 +307,16 @@ describe("searchSettings", () => {
       ["交回核对", "commander-assist-handback"],
       ["口语整理", "commander-assist-speech"],
       ["自动巡检", "commander-assist-patrol"],
+      ["停多久自动归档", "auto-archive-idle-threads"],
+      ["自动归档前的闲置天数", "days-before-auto-archive"],
     ] as const) {
       expect(searchSettings(title)[0]?.id, title).toBe(id);
     }
     for (const query of ["排队", "立即发送", "steer"]) {
       expect(searchSettings(query).map((item) => item.id)).toContain("follow-up-behavior");
+    }
+    for (const query of ["归档", "archive"]) {
+      expect(searchSettings(query).map((item) => item.id)).toContain("auto-archive-idle-threads");
     }
   });
 
@@ -345,6 +350,11 @@ describe("settings search targets", () => {
     expect(isSettingsSearchScopeAvailable(fallback.scope, "project")).toBe(false);
     for (const id of ["response-streaming", "auto-settle-inactive-threads"]) {
       expect(getSettingsSearchTargetScope(id)?.scope).toBe("project-defaults");
+    }
+    for (const id of ["auto-archive-idle-threads", "days-before-auto-archive"]) {
+      expect(getSettingsSearchTargetScope(id)?.scope).toBe("environment-defaults");
+      expect(isSettingsSearchScopeAvailable("environment-defaults", "project")).toBe(false);
+      expect(isSettingsSearchScopeAvailable("environment-defaults", "environment")).toBe(true);
     }
     for (const scope of ["all", "environment", "project"] as const) {
       expect(isSettingsSearchScopeAvailable("project-defaults", scope)).toBe(true);

@@ -309,7 +309,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(persisted.includes("browserProfiles"), false);
     }).pipe(Effect.provide(layerServerSettings())),
   );
-  it.effect("reads automatic archiving as off from a file without it or with a bad value", () =>
+  it.effect("reads a settings file that omits automatic archiving as 14 days", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
@@ -318,15 +318,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         config.settingsPath,
         `{ "continueThreadsAfterServerUpdate": false }`,
       );
-      assert.isNull((yield* service.getSettings).autoArchiveAfterDays);
+      const settings = yield* service.getSettings;
+      assert.equal(settings.autoArchiveAfterDays, 14);
+      assert.equal(settings.continueThreadsAfterServerUpdate, false);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+  it.effect("reads an explicit null auto-archive setting as off", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.writeFileString(
+        config.settingsPath,
+        `{ "continueThreadsAfterServerUpdate": false, "autoArchiveAfterDays": null }`,
+      );
+      const settings = yield* service.getSettings;
+      assert.isNull(settings.autoArchiveAfterDays);
+      assert.equal(settings.continueThreadsAfterServerUpdate, false);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+  it.effect("reads a bad auto-archive value as off without dropping the rest of the file", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
       yield* fs.writeFileString(
         config.settingsPath,
         `{ "continueThreadsAfterServerUpdate": false, "autoArchiveAfterDays": 0.5 }`,
       );
       const settings = yield* service.getSettings;
       assert.isNull(settings.autoArchiveAfterDays);
-      // A bad value does not cost the rest of the file.
       assert.equal(settings.continueThreadsAfterServerUpdate, false);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+  it.effect("persists automatic archiving off as null and omits the 14-day default", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const tuned = yield* service.updateSettings({ autoArchiveAfterDays: 30 });
+      assert.equal(tuned.autoArchiveAfterDays, 30);
+      assert.include(yield* fs.readFileString(config.settingsPath), '"autoArchiveAfterDays": 30');
+      const turnedOff = yield* service.updateSettings({ autoArchiveAfterDays: null });
+      assert.isNull(turnedOff.autoArchiveAfterDays);
+      assert.include(yield* fs.readFileString(config.settingsPath), '"autoArchiveAfterDays": null');
+      assert.isNull((yield* service.getSettings).autoArchiveAfterDays);
+      const restored = yield* service.updateSettings({ autoArchiveAfterDays: 14 });
+      assert.equal(restored.autoArchiveAfterDays, 14);
+      assert.notInclude(yield* fs.readFileString(config.settingsPath), "autoArchiveAfterDays");
     }).pipe(Effect.provide(layerServerSettings())),
   );
   it.effect("ignores retired guest, Clerk, and hosted keys from an older settings file", () =>

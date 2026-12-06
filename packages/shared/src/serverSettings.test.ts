@@ -1021,11 +1021,12 @@ describe("maxConcurrentSessions patches", () => {
 
 describe("autoArchiveAfterDays patches", () => {
   it("sets the days and turns it off with null", () => {
+    expect(DEFAULT_SERVER_SETTINGS.autoArchiveAfterDays).toBe(14);
     const on = applyServerSettingsPatch(
       DEFAULT_SERVER_SETTINGS,
-      decodeServerSettingsPatch({ autoArchiveAfterDays: 14 }),
+      decodeServerSettingsPatch({ autoArchiveAfterDays: 30 }),
     );
-    expect(on.autoArchiveAfterDays).toBe(14);
+    expect(on.autoArchiveAfterDays).toBe(30);
     expect(
       applyServerSettingsPatch(on, decodeServerSettingsPatch({ autoArchiveAfterDays: null }))
         .autoArchiveAfterDays,

@@ -1019,6 +1019,23 @@ export const SETTINGS_SEARCH_ITEMS = [
     secretsFeatureOnly: true,
   },
   {
+    id: "auto-archive-idle-threads",
+    title: "停多久自动归档",
+    to: "/settings/threads",
+    searchTerms: ["archive idle days automatic threads", "归档", "自动归档", "闲置"],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
+    id: "days-before-auto-archive",
+    title: "自动归档前的闲置天数",
+    to: "/settings/threads",
+    targetId: "auto-archive-idle-threads",
+    searchTerms: ["archive idle days timeout", "天数", "归档"],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
     id: "archive",
     title: "已归档会话",
     to: "/settings/threads",
