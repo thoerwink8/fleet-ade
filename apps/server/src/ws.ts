@@ -2627,6 +2627,7 @@ export const layerWsRpc = (
         [WS_METHODS.serverUpdateServer]: (input) => serverSelfUpdate.update(input),
         [WS_METHODS.serverUpdateServerWithProgress]: (input) =>
           ServerSelfUpdate.updateProgressStream(serverSelfUpdate, input),
+        [WS_METHODS.serverSkipUpdateWait]: (_input) => serverSelfUpdate.skipWait,
         [WS_METHODS.serverUpsertKeybinding]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* (rule) {
@@ -3305,9 +3306,11 @@ export const layerWsRpc = (
               );
             }),
           ),
-        [WS_METHODS.subscribeServerLifecycle]: (_input) =>
+        [WS_METHODS.subscribeServerLifecycle]: (input) =>
           Stream.unwrap(
             Effect.gen(function* () {
+              const offered = (event: ServerLifecycleStreamEvent) =>
+                ServerLifecycleEvents.lifecycleEventOffered(event, input);
               const liveBuffer = yield* Queue.unbounded<ServerLifecycleStreamEvent>();
               yield* Effect.forkScoped(
                 lifecycleEvents.stream.pipe(
@@ -3316,11 +3319,11 @@ export const layerWsRpc = (
                 { startImmediately: true },
               );
               const snapshot = yield* lifecycleEvents.snapshot;
-              const snapshotEvents = Array.from(snapshot.events).toSorted(
-                (left, right) => left.sequence - right.sequence,
-              );
+              const snapshotEvents = Array.from(snapshot.events)
+                .filter(offered)
+                .toSorted((left, right) => left.sequence - right.sequence);
               const liveEvents = Stream.fromQueue(liveBuffer).pipe(
-                Stream.filter((event) => event.sequence > snapshot.sequence),
+                Stream.filter((event) => event.sequence > snapshot.sequence && offered(event)),
               );
               return Stream.concat(rpcInitialItems(snapshotEvents), liveEvents);
             }),

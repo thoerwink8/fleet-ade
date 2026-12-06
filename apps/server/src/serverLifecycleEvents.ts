@@ -9,7 +9,14 @@ import * as Stream from "effect/Stream";
 type LifecycleEventInput =
   | Omit<Extract<ServerLifecycleStreamEvent, { type: "welcome" }>, "sequence">
   | Omit<Extract<ServerLifecycleStreamEvent, { type: "ready" }>, "sequence">
-  | Omit<Extract<ServerLifecycleStreamEvent, { type: "legacyThreadMigration" }>, "sequence">;
+  | Omit<Extract<ServerLifecycleStreamEvent, { type: "legacyThreadMigration" }>, "sequence">
+  | Omit<Extract<ServerLifecycleStreamEvent, { type: "selfUpdateWait" }>, "sequence">;
+
+/** Older clients reject an event type they do not know and lose the subscription. */
+export const lifecycleEventOffered = (
+  event: ServerLifecycleStreamEvent,
+  capabilities: { readonly selfUpdateWait?: boolean | undefined },
+): boolean => event.type !== "selfUpdateWait" || capabilities.selfUpdateWait === true;
 
 interface SnapshotState {
   readonly sequence: number;

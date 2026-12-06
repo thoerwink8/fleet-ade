@@ -1345,7 +1345,7 @@ function ScheduledTaskDestination({
       <div className="space-y-1 text-sm">
         <p className="text-muted-foreground">{detail}</p>
         {threadMode !== "new_thread" ? (
-          <p className="text-muted-foreground">删除会话时也会删除此任务。</p>
+          <p className="text-muted-foreground">永久删除会话时也会删除此任务。</p>
         ) : null}
       </div>
     </Field>

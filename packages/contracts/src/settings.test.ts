@@ -66,6 +66,14 @@ const decodeLegacyServerSettingsError = Schema.decodeSync(
   Schema.fromJsonString(Schema.toCodecJson(LegacyServerSettingsError)),
 );
 describe("retired client settings", () => {
+  it("decodes stored client settings that still carry the delete confirmation switch", () => {
+    for (const confirmThreadDelete of [true, false]) {
+      const decoded = decodeClientSettings({ confirmThreadDelete, confirmThreadArchive: true });
+      expect(decoded).not.toHaveProperty("confirmThreadDelete");
+      expect(decoded.confirmThreadArchive).toBe(true);
+    }
+  });
+
   it("decodes stored client settings that still name the old sidebar switches", () => {
     const decoded = decodeClientSettings({
       boringSidebarEnabled: true,

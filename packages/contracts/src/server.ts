@@ -830,6 +830,13 @@ export const ServerLifecycleLegacyThreadMigrationPayload = Schema.Struct({
 export type ServerLifecycleLegacyThreadMigrationPayload =
   typeof ServerLifecycleLegacyThreadMigrationPayload.Type;
 
+/** A requested update is staged and waits for `waitingRuns` running turns to finish; 0 ends the wait. */
+export const ServerLifecycleSelfUpdateWaitPayload = Schema.Struct({
+  targetVersion: TrimmedNonEmptyString,
+  waitingRuns: NonNegativeInt,
+});
+export type ServerLifecycleSelfUpdateWaitPayload = typeof ServerLifecycleSelfUpdateWaitPayload.Type;
+
 export const ServerLifecycleStreamWelcomeEvent = Schema.Struct({
   version: Schema.Literal(1),
   sequence: NonNegativeInt,
@@ -855,10 +862,20 @@ export const ServerLifecycleStreamLegacyThreadMigrationEvent = Schema.Struct({
 export type ServerLifecycleStreamLegacyThreadMigrationEvent =
   typeof ServerLifecycleStreamLegacyThreadMigrationEvent.Type;
 
+export const ServerLifecycleStreamSelfUpdateWaitEvent = Schema.Struct({
+  version: Schema.Literal(1),
+  sequence: NonNegativeInt,
+  type: Schema.Literal("selfUpdateWait"),
+  payload: ServerLifecycleSelfUpdateWaitPayload,
+});
+export type ServerLifecycleStreamSelfUpdateWaitEvent =
+  typeof ServerLifecycleStreamSelfUpdateWaitEvent.Type;
+
 export const ServerLifecycleStreamEvent = Schema.Union([
   ServerLifecycleStreamWelcomeEvent,
   ServerLifecycleStreamReadyEvent,
   ServerLifecycleStreamLegacyThreadMigrationEvent,
+  ServerLifecycleStreamSelfUpdateWaitEvent,
 ]);
 export type ServerLifecycleStreamEvent = typeof ServerLifecycleStreamEvent.Type;
 

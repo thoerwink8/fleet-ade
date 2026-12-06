@@ -8,7 +8,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useDiffPanelStore } from "../diffPanelStore";
@@ -27,7 +27,10 @@ function deferred<T>() {
 }
 
 const state = vi.hoisted(() => ({
-  serverConfig: { shellThreadFamilies: false },
+  serverConfig: {
+    shellThreadFamilies: false,
+    environment: { capabilities: { threadTrash: undefined as boolean | undefined } },
+  },
   familyLookupFails: false,
   scopes: new Map<string, Set<string>>(),
   threads: [] as {
@@ -55,6 +58,7 @@ const state = vi.hoisted(() => ({
   toasts: [] as string[],
   afterRequest: undefined as ((action: string) => void) | undefined,
   sessionLookupFails: false,
+  batchStatus: "deleted" as "deleted" | "applied",
 }));
 
 vi.mock("react", () => ({
@@ -94,7 +98,7 @@ vi.mock("../state/use-atom-command", () => ({
               batch: {
                 items: (request.input.threadIds ?? []).map((threadId) => ({
                   threadId,
-                  status: "deleted",
+                  status: state.batchStatus,
                 })),
               },
             }
@@ -118,6 +122,14 @@ vi.mock("../state/use-atom-query-runner", () => ({
 }));
 vi.mock("../state/orchestration", () => ({
   orchestrationEnvironment: { threadFamily: "threadFamily" },
+}));
+vi.mock("./useThreadTrashCommands", () => ({
+  useThreadTrashCommands: () => ({
+    restoreDeletedThread: async (restored: { environmentId: string; threadId: string }) => {
+      state.requests.push({ action: "restore", environmentId: restored.environmentId, input: {} });
+      return AsyncResult.success(undefined);
+    },
+  }),
 }));
 vi.mock("../state/server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../state/server")>();
@@ -225,11 +237,11 @@ vi.mock("./useSettings", () => ({
   useClientSettings: (select: (settings: unknown) => unknown) =>
     select({
       sidebarThreadSortOrder: "createdAt",
-      confirmThreadDelete: true,
     }),
 }));
 
 import { useThreadActions } from "./useThreadActions";
+import { useThreadUndoNotice } from "./showThreadUndoNotice";
 
 function seedThreadPanelState(ref: ScopedThreadRef) {
   useRightPanelStore.getState().show(ref);
@@ -289,6 +301,7 @@ const operations = [
 
 beforeEach(() => {
   state.serverConfig.shellThreadFamilies = false;
+  state.serverConfig.environment.capabilities.threadTrash = undefined;
   state.familyLookupFails = false;
   state.familyThreads = [];
   state.scopes = new Map([
@@ -314,6 +327,7 @@ beforeEach(() => {
   state.toasts = [];
   state.afterRequest = undefined;
   state.sessionLookupFails = false;
+  state.batchStatus = "deleted";
   useRightPanelStore.setState(useRightPanelStore.getInitialState(), true);
   useDiffPanelStore.setState(useDiffPanelStore.getInitialState(), true);
   useComposerSendFailureStore.setState({}, true);
@@ -569,7 +583,7 @@ describe("thread action permissions", () => {
       state.confirm.mockResolvedValue(confirmed);
       state.confirmChecked = checked;
       const result = await useThreadActions().deleteThread(target, {
-        confirmDeletion: { threadTitle: "Thread", always: false },
+        confirmDeletion: { threadTitle: "Thread" },
       });
       expect(result._tag).toBe("Success");
       expect(state.confirm).toHaveBeenCalledOnce();
@@ -595,7 +609,7 @@ describe("thread action permissions", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const result = await useThreadActions().deleteThread(target, {
-        confirmDeletion: { threadTitle: "Thread", always: false },
+        confirmDeletion: { threadTitle: "Thread" },
       });
       expect(result._tag).toBe("Success");
       expect(state.requests.map((request) => request.action)).toEqual(["stopSession", "delete"]);
@@ -604,5 +618,80 @@ describe("thread action permissions", () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+});
+
+describe("deleting where deleted threads are kept", () => {
+  // The Undo notice expires on a timer; running it out keeps one test's notice from the next.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.runAllTimers();
+    vi.useRealTimers();
+  });
+  const grantAll = () =>
+    state.scopes
+      .get(secondary)!
+      .add(AuthOrchestrationOperateScope)
+      .add(AuthSourceControlWriteScope);
+
+  it("deletes without asking, leaves the worktree, and offers an Undo that restores it", async () => {
+    grantAll();
+    state.serverConfig.environment.capabilities.threadTrash = true;
+    state.threads[0]!.worktreePath = "/worktrees/thread";
+    const result = await useThreadActions().deleteThread(target, {
+      confirmDeletion: { threadTitle: "Thread" },
+    });
+    expect(result._tag).toBe("Success");
+    expect(state.confirm).not.toHaveBeenCalled();
+    expect(state.requests.map((request) => request.action)).toEqual(["stopSession", "delete"]);
+    expect(useThreadUndoNotice.getState().notice).toMatchObject({ action: "Deleted", count: 1 });
+    await useThreadUndoNotice.getState().notice!.undo();
+    expect(state.requests.map((request) => request.action)).toEqual([
+      "stopSession",
+      "delete",
+      "restore",
+    ]);
+  });
+
+  it("still asks first on a server that deletes for good", async () => {
+    grantAll();
+    const result = await useThreadActions().deleteThread(target, {
+      confirmDeletion: { threadTitle: "Thread" },
+    });
+    expect(result._tag).toBe("Success");
+    expect(state.confirm).toHaveBeenCalledOnce();
+    expect(state.confirm).toHaveBeenCalledWith(
+      expect.stringContaining("永久删除"),
+      expect.objectContaining({ title: "删除这个会话？" }),
+    );
+    expect(useThreadUndoNotice.getState().notice?.action).not.toBe("Deleted");
+  });
+
+  it("does not offer an Undo when the delete is refused", async () => {
+    state.serverConfig.environment.capabilities.threadTrash = true;
+    const result = await useThreadActions().deleteThread(target, {
+      confirmDeletion: { threadTitle: "Thread" },
+    });
+    expect(result._tag).toBe("Failure");
+    expect(useThreadUndoNotice.getState().notice?.action).not.toBe("Deleted");
+  });
+
+  it("batch delete keeps worktrees and offers one Undo only for kept servers", async () => {
+    grantAll();
+    state.batchStatus = "applied";
+    state.threads[0]!.worktreePath = "/worktrees/thread";
+    const kept = state.serverConfig.environment.capabilities;
+    kept.threadTrash = true;
+    const deleted = await useThreadActions().deleteThreads([
+      { environmentId: secondary, id: target.threadId },
+    ]);
+    expect(deleted.failures).toEqual([]);
+    expect(state.confirm).not.toHaveBeenCalled();
+    expect(state.requests.map((request) => request.action)).toEqual(["batch"]);
+    expect(useThreadUndoNotice.getState().notice).toMatchObject({ action: "Deleted", count: 1 });
+    await useThreadUndoNotice.getState().notice!.undo();
+    expect(state.requests.at(-1)?.action).toBe("restore");
   });
 });

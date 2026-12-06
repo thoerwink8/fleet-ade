@@ -7,6 +7,18 @@ was already pending in `service-state.json` from an older build.
 
 Desktop builds do not install themselves. Build a Windows package on the machine and install it by hand. This server update path does not replace the desktop app.
 
+## Handing off when turns are running
+
+A remote update of a boot-service host stages and verifies the new runtime, then
+[waits](../../apps/server/src/cloud/selfUpdate.ts) until no run is `preparing`, `starting`
+or `running` before it asks the launcher to switch, since the switch stops this process.
+Runs waiting on the user do not hold it. The wait is published as a `selfUpdateWait`
+lifecycle event (`waitingRuns`, `0` when it ends) to every client that subscribes with
+`selfUpdateWait: true`, so other clients and remote environments show the same count. The
+`server.skipUpdateWait` call (same scope as the update) ends the wait at once and cuts the
+running turns short, which the recovery below then continues. The wait has no deadline, so
+a turn that never ends holds the update until someone skips it.
+
 ## Recovering interrupted threads
 
 Restart continuation is an environment-owned preference, on by default. A
