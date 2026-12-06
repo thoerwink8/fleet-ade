@@ -14,6 +14,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderTurnId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -22,6 +23,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -355,6 +357,32 @@ const setup = (input: {
         threadId,
         requestId,
       });
+    /** Records a later turn straight to the event log, as work the undo's own checks must see. */
+    const seedLaterRun = (name: string, status: "running" | "completed") =>
+      Effect.gen(function* () {
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const second = projection.runs.find((run) => run.id === secondRunId)!;
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${input.name}-${name}-run`),
+              type: "run.created",
+              threadId,
+              runId: RunId.make(`${input.name}-${name}`),
+              occurredAt: now,
+              payload: {
+                ...second,
+                id: RunId.make(`${input.name}-${name}`),
+                ordinal: second.ordinal + 1,
+                status,
+                completedAt: status === "completed" ? now : null,
+              },
+            },
+          ],
+        });
+      });
+    const secondRunId = second.run.id;
     const effectOrder = Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const rows = yield* sql<{ readonly effect_type: string }>`
@@ -366,6 +394,9 @@ const setup = (input: {
 
     return {
       orchestrator,
+      eventSink,
+      projectId,
+      seedLaterRun,
       outbox,
       worker,
       cwd,
@@ -610,6 +641,306 @@ it.layer(Layer.merge(layerTest, NodeServices.layer))("rewind undo", (it) => {
       assert.isTrue(refExists(t.cwd, t.second.checkpoint.ref));
       assert.isUndefined(projection.thread.rewindUndo ?? undefined);
       assert.notEqual(projection.thread.rollbackCompletedRequestId, requestId);
+    }),
+  );
+  it.effect("an undo asked for after its window is refused as expired", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ name: "expired" });
+      const requestId = yield* t.rewind("rewind", t.first.checkpoint);
+      yield* TestClock.adjust("61 seconds");
+      const refused = yield* t.undo("undo", requestId).pipe(Effect.flip);
+      assert.include(JSON.stringify(refused), "rewind-undo-expired");
+      assert.equal(t.undoRollback.mock.calls.length, 0);
+    }),
+  );
+
+  it.effect("the startup sweep ends expired undos and deletes what they kept", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ name: "startup-sweep" });
+      const requestId = yield* t.rewind("rewind", t.first.checkpoint);
+      const undo = (yield* t.projection).thread.rewindUndo!;
+      assert.equal(undo.files.type, "snapshot");
+      const snapshotRef = undo.files.type === "snapshot" ? undo.files.ref : "";
+      assert.isTrue(refExists(t.cwd, snapshotRef));
+
+      yield* t.orchestrator.expireRewindUndos;
+      assert.equal(
+        (yield* t.projection).thread.rewindUndo?.requestId,
+        requestId,
+        "an undo in its window stays",
+      );
+
+      yield* TestClock.adjust("61 seconds");
+      assert.isAtLeast(yield* t.orchestrator.expireRewindUndos, 1);
+      assert.isNull((yield* t.projection).thread.rewindUndo);
+      yield* t.worker.drain();
+      assert.isFalse(refExists(t.cwd, snapshotRef));
+      assert.isFalse(refExists(t.cwd, t.second.checkpoint.ref));
+      assert.equal(undoRefs(t.cwd), "");
+    }),
+  );
+
+  it.effect("refuses an undo while a turn is running", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ name: "busy" });
+      const requestId = yield* t.rewind("rewind", t.first.checkpoint);
+      yield* t.seedLaterRun("running", "running");
+      const refused = yield* t.undo("undo", requestId).pipe(Effect.flip);
+      assert.include(JSON.stringify(refused), "thread-busy");
+      assert.isNull((yield* t.projection).thread.rollbackUndoInProgressRequestId ?? null);
+    }),
+  );
+
+  it.effect("refuses an undo when the thread has newer turns than the rewind", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ name: "newer" });
+      const requestId = yield* t.rewind("rewind", t.first.checkpoint);
+      yield* t.seedLaterRun("newer", "completed");
+      const refused = yield* t.undo("undo", requestId).pipe(Effect.flip);
+      assert.include(JSON.stringify(refused), "newer turns");
+      assert.isNull((yield* t.projection).thread.rollbackUndoInProgressRequestId ?? null);
+    }),
+  );
+
+  it.effect("while an undo runs, other work on the thread waits and the undo completes", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ name: "undoing" });
+      const requestId = yield* t.rewind("rewind", t.first.checkpoint);
+      yield* t.undo("undo", requestId);
+
+      // A second device asking for the same undo is answered by the one under way.
+      const again = yield* t.undo("undo-again", requestId);
+      assert.deepEqual(again.storedEvents, []);
+      assert.deepEqual(yield* t.outbox.listByCommandId(CommandId.make("undoing-undo-again")), []);
+
+      const sent = yield* t.send("third").pipe(Effect.flip);
+      assert.include(JSON.stringify(sent), "pending-rollback");
+      const moved = yield* t.orchestrator
+        .dispatch({
+          type: "thread.project.move",
+          commandId: CommandId.make("undoing-move"),
+          threadId: t.threadId,
+          projectId: ProjectId.make("undoing-elsewhere"),
+          worktreePath: t.cwd,
+          expectedProjectId: t.projectId,
+          expectedWorktreePath: t.cwd,
+        })
+        .pipe(Effect.flip);
+      assert.include(JSON.stringify(moved), "rollback-in-progress");
+      const rewound = yield* t.orchestrator
+        .dispatch({
+          type: "checkpoint.rollback",
+          commandId: CommandId.make("undoing-rewind-again"),
+          threadId: t.threadId,
+          checkpointId: t.first.checkpoint.id,
+          scopeId: t.first.checkpoint.scopeId,
+          restoreFiles: true,
+        })
+        .pipe(Effect.flip);
+      assert.include(JSON.stringify(rewound), "rollback-already-pending");
+      const deleted = yield* t.orchestrator
+        .dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("undoing-delete"),
+          threadId: t.threadId,
+        })
+        .pipe(Effect.flip);
+      assert.include(JSON.stringify(deleted), "thread-busy");
+      const switched = yield* t.orchestrator
+        .dispatch({
+          type: "thread.model-selection.set",
+          commandId: CommandId.make("undoing-model"),
+          threadId: t.threadId,
+          modelSelection: { ...modelSelection, model: "gpt-5.5" },
+        })
+        .pipe(Effect.flip);
+      assert.include(JSON.stringify(switched), "thread-busy");
+
+      yield* t.worker.drain();
+      const undone = yield* t.projection;
+      assert.equal(undone.thread.rollbackUndoneRequestId, requestId);
+      assert.isNull(undone.thread.deletedAt);
+      assert.equal(undone.thread.modelSelection.model, modelSelection.model);
+      assert.equal(undone.runs.find((run) => run.id === t.second.run.id)?.status, "completed");
+      assert.equal(yield* t.read("a.txt"), "two\n");
+      assert.equal(yield* t.read("b.txt"), "new\n");
+    }),
+  );
+
+  it.effect("a write that ends an undo under way leaves files and records both rewound", () =>
+    Effect.gen(function* () {
+      const midUndo: { effect: Effect.Effect<void> } = { effect: Effect.void };
+      const t = yield* setup({
+        name: "ended-mid-undo",
+        undoRollback: ({ providerThreadBefore }) =>
+          midUndo.effect.pipe(Effect.as({ ...providerThreadBefore, status: "idle" as const })),
+      });
+      const requestId = yield* t.rewind("rewind", t.first.checkpoint);
+      // Something the command guard cannot hold ends the undo while it runs.
+      midUndo.effect = Effect.gen(function* () {
+        const thread = (yield* t.projection).thread;
+        const now = yield* DateTime.now;
+        yield* t.eventSink.write({
+          events: [
+            {
+              id: EventId.make("ended-mid-undo-cleared"),
+              type: "thread.metadata-updated",
+              threadId: t.threadId,
+              occurredAt: now,
+              payload: { ...thread, rewindUndo: null, updatedAt: now },
+            },
+          ],
+        });
+      }).pipe(Effect.orDie);
+      yield* t.undo("undo", requestId);
+      yield* t.worker.drain();
+
+      const projection = yield* t.projection;
+      assert.equal(t.undoRollback.mock.calls.length, 1, "the undo got as far as the files");
+      assert.equal(yield* t.read("a.txt"), "one\n");
+      assert.isNull(yield* t.read("b.txt"));
+      assert.equal(
+        projection.runs.find((run) => run.id === t.second.run.id)?.status,
+        "rolled_back",
+      );
+      assert.notEqual(projection.thread.rollbackUndoneRequestId, requestId);
+      assert.equal(projection.thread.rollbackUndoFailure?.code, "rewind-undo-unavailable");
+      assert.isNull(projection.thread.rollbackUndoInProgressRequestId);
+    }),
+  );
+
+  it.effect("rewinding again ends the first undo and deletes what it kept", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ name: "rewind-again" });
+      const requestId = yield* t.rewind("rewind", t.first.checkpoint);
+      const undo = (yield* t.projection).thread.rewindUndo!;
+      const snapshotRef = undo.files.type === "snapshot" ? undo.files.ref : "";
+      assert.isTrue(refExists(t.cwd, snapshotRef));
+
+      const againId = yield* t.rewind("rewind-again", t.first.checkpoint);
+      assert.isFalse(refExists(t.cwd, snapshotRef));
+      assert.isFalse(refExists(t.cwd, t.second.checkpoint.ref));
+      assert.equal((yield* t.projection).thread.rewindUndo?.requestId, againId);
+      const refused = yield* t.undo("undo", requestId).pipe(Effect.flip);
+      assert.include(JSON.stringify(refused), "rewind-undo-unavailable");
+    }),
+  );
+
+  it.effect("deleting the thread ends the undo and deletes what it kept", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ name: "deleted" });
+      yield* t.rewind("rewind", t.first.checkpoint);
+      assert.notEqual(undoRefs(t.cwd), "");
+      yield* t.orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("deleted-delete"),
+        threadId: t.threadId,
+      });
+      assert.isNull((yield* t.projection).thread.rewindUndo);
+      yield* t.worker.drain();
+      assert.equal(undoRefs(t.cwd), "");
+      assert.isFalse(refExists(t.cwd, t.second.checkpoint.ref));
+    }),
+  );
+
+  it.effect("changing the model ends the undo: the undo would reopen the provider with it", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ name: "model-changed" });
+      const requestId = yield* t.rewind("rewind", t.first.checkpoint);
+      yield* t.orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("model-changed-model"),
+        threadId: t.threadId,
+        modelSelection: { ...modelSelection, model: "gpt-5.5" },
+      });
+      assert.isNull((yield* t.projection).thread.rewindUndo);
+      yield* t.worker.drain();
+      assert.equal(undoRefs(t.cwd), "");
+      const refused = yield* t.undo("undo", requestId).pipe(Effect.flip);
+      assert.include(JSON.stringify(refused), "rewind-undo-unavailable");
+    }),
+  );
+
+  it.effect("switching provider ends the undo", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ name: "provider-switched" });
+      const requestId = yield* t.rewind("rewind", t.first.checkpoint);
+      yield* t.orchestrator.dispatch({
+        type: "provider.switch",
+        commandId: CommandId.make("provider-switched-switch"),
+        threadId: t.threadId,
+        modelSelection: { ...modelSelection, model: "gpt-5.5" },
+      });
+      assert.isNull((yield* t.projection).thread.rewindUndo);
+      yield* t.worker.drain();
+      assert.equal(undoRefs(t.cwd), "");
+      const refused = yield* t.undo("undo", requestId).pipe(Effect.flip);
+      assert.include(JSON.stringify(refused), "rewind-undo-unavailable");
+    }),
+  );
+
+  it.effect("a retried rewind keeps the snapshot it took before it changed the files", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ name: "retried" });
+      yield* t.write("a.txt", "two edited\n");
+      const write = t.eventSink.write;
+      let failures = 0;
+      const spy = vi.spyOn(t.eventSink, "write").mockImplementation((input) => {
+        // The rewind's commit fails once, after its files were already restored.
+        if (
+          failures === 0 &&
+          input.events.some(
+            (event) => event.type === "thread.metadata-updated" && event.payload.rewindUndo != null,
+          )
+        ) {
+          failures += 1;
+          return Effect.die("injected commit failure");
+        }
+        return write(input);
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+
+      const requestId = yield* t.rewind("rewind", t.first.checkpoint);
+      assert.equal(failures, 1);
+      assert.equal(yield* t.read("a.txt"), "one\n", "the first attempt restored the files");
+      assert.isNull((yield* t.projection).thread.rewindUndo ?? null);
+      yield* TestClock.adjust("30 seconds");
+      yield* t.worker.drain();
+      assert.equal((yield* t.projection).thread.rewindUndo?.requestId, requestId);
+
+      yield* t.undo("undo", requestId);
+      yield* t.worker.drain();
+      assert.equal((yield* t.projection).thread.rollbackUndoneRequestId, requestId);
+      assert.equal(yield* t.read("a.txt"), "two edited\n");
+      assert.equal(yield* t.read("b.txt"), "new\n");
+    }),
+  );
+
+  it.effect("a rewind that finally fails deletes its snapshot", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ name: "finally-fails" });
+      const write = t.eventSink.write;
+      const spy = vi
+        .spyOn(t.eventSink, "write")
+        .mockImplementation((input) =>
+          input.events.some(
+            (event) => event.type === "thread.metadata-updated" && event.payload.rewindUndo != null,
+          )
+            ? Effect.die("injected commit failure")
+            : write(input),
+        );
+      yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+
+      yield* t.rewind("rewind", t.first.checkpoint);
+      assert.notEqual(undoRefs(t.cwd), "", "a retry still needs the snapshot");
+      for (let attempt = 0; attempt < 5; attempt++) {
+        yield* TestClock.adjust("30 seconds");
+        yield* t.worker.drain();
+      }
+      const projection = yield* t.projection;
+      assert.isNotNull(projection.thread.rollbackFailure ?? null);
+      assert.isNull(projection.thread.rewindUndo ?? null);
+      assert.equal(undoRefs(t.cwd), "");
     }),
   );
 });

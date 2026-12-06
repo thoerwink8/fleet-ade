@@ -744,7 +744,6 @@ const REWIND_UNDO_INVALIDATING_COMMAND_TYPES: ReadonlySet<OrchestrationV2ServerC
   new Set([
     "thread.project.move",
     "thread.project.adopt-folder",
-    "thread.delete",
     // The undo reopens the provider with the thread's current selection.
     "thread.model-selection.set",
     "provider.switch",
@@ -17484,10 +17483,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     if (invalidated.undoingThreadId !== undefined) {
       // Ending the undo now would leave its files put back but its records still rewound.
-      return yield* new OrchestratorRollbackRejectedError({
+      return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
-        threadId: invalidated.undoingThreadId,
-        code: "pending-rollback",
+        commandType: command.type,
+        code: "thread-busy",
+        cause: "A rewind is being undone; try again once it finishes.",
       });
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
