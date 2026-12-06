@@ -55,6 +55,9 @@ export function mapRemoteEnvironmentError(
                 : "电脑配对信息无效。",
         traceId: error.traceId,
         hop: "server",
+        ...(error.credentialFailureDetail === undefined
+          ? {}
+          : { credentialFailureDetail: error.credentialFailureDetail }),
       });
     case "EnvironmentScopeRequiredError":
     case "EnvironmentOperationForbiddenError":

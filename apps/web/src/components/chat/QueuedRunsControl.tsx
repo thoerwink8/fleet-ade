@@ -460,7 +460,11 @@ function QueuedMessage(props: {
   const linkedSenderEnvironment = useEnvironment(
     props.message?.linkedSender?.environmentId ?? null,
   );
-  const firstLine = props.previewText.replace(/\s+/g, " ");
+  const shownText =
+    presentation !== null && presentation.text !== "" && props.previewText === props.message?.text
+      ? presentation.text
+      : props.previewText;
+  const firstLine = shownText.replace(/\s+/g, " ");
   const source =
     attribution === "automation"
       ? "自动化"

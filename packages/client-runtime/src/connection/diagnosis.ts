@@ -13,6 +13,8 @@ export interface ConnectionDiagnosisHop {
 export interface ConnectionDiagnosis {
   /** Names the part that failed, e.g. "Mac mini did not answer". */
   readonly headline: string;
+  /** Said under the headline when the computer refused this device on purpose, with what to do. */
+  readonly note: string | null;
   readonly hops: ReadonlyArray<ConnectionDiagnosisHop>;
   readonly steps: ReadonlyArray<string>;
   readonly facts: ReadonlyArray<readonly [label: string, value: string]>;
@@ -148,6 +150,10 @@ export function presentConnectionDiagnosis(
 
   return {
     headline: headline(host, located, failure),
+    note:
+      failure?._tag === "ConnectionBlockedError" && failure.credentialFailureDetail === "revoked"
+        ? failure.detail
+        : null,
     hops,
     steps: steps(host, located),
     facts,

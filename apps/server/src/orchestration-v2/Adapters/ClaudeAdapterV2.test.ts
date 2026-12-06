@@ -7506,6 +7506,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         makeAssistantErrorFrame({
           uuid: "00000000-0000-4000-8000-000000000684",
           error: "rate_limit",
+          model: "<synthetic>",
+          text: "You've hit your limit · resets in 1 hour",
           apiErrorParams: {
             rate_limit_info: {
               status: "rejected",
@@ -7527,6 +7529,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       if (terminal.status !== "failed") return;
       assert.equal(terminal.failure.class, "usage_limit");
       assert.equal(terminal.failure.resetAt, "2026-10-12T12:20:00.000Z");
+      // Its own reset time can disagree with the real one; the banner shows the real one.
+      assert.isEmpty(
+        harness.events.filter(
+          (event) =>
+            event.type === "message.updated" && event.message.text.includes("hit your limit"),
+        ),
+      );
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -7707,6 +7716,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         makeAssistantErrorFrame({
           uuid: "00000000-0000-4000-8000-000000000606",
           error: "authentication_failed",
+          model: "<synthetic>",
+          text: "Failed to authenticate. API Error: 401 Invalid authentication credentials",
         }),
         makeResultFrame({
           uuid: "00000000-0000-4000-8000-000000000607",
@@ -7720,9 +7731,20 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       if (terminal.status !== "failed") return;
       assert.equal(terminal.failure.class, "auth_error");
       assert.equal(terminal.failure.retryable, false);
-      assert.include(terminal.failure.message, "运行 `claude auth login`");
-      assert.include(terminal.failure.message, configDir);
-      assert.include(terminal.failure.message, JSON.stringify(cwd));
+      // The CLI's English line would read as the agent's own reply; the failure banner says it.
+      assert.isEmpty(
+        harness.events.filter(
+          (event) =>
+            event.type === "message.updated" &&
+            event.message.text.includes("Failed to authenticate"),
+        ),
+      );
+      assert.include(terminal.failure.message, "无法完成认证");
+      // The sign-in button does the login, so the text carries neither a command nor a path.
+      assert.notInclude(terminal.failure.message, "claude auth login");
+      assert.notInclude(terminal.failure.message, "CLAUDE_CONFIG_DIR");
+      assert.notInclude(terminal.failure.message, configDir);
+      assert.notInclude(terminal.failure.message, cwd);
       assert.notInclude(terminal.failure.message, "repeated API errors");
     }).pipe(
       Effect.provide(
@@ -11925,7 +11947,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       send: { retry: { status: 401, error: "authentication_failed" } },
       reason: "key_rejected",
       failureClass: "auth_error",
-      direct: "claude auth login",
+      direct: "无法完成认证",
     },
     {
       name: "403",
@@ -21194,7 +21216,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       // Mirrors ProcessTransport.getProcessExitError in @anthropic-ai/claude-agent-sdk.
       const processExit = Object.assign(
         new Error(
-          "Claude Code process terminated by signal SIGABRT. stderr: fork failed: Resource temporarily unavailable",
+          "Claude Code process terminated by signal SIGABRT. stderr: noise 1\nnoise 2\nnoise 3\nnoise 4\nopen D:\\work\\app\\x.json failed\nfork failed: Resource temporarily unavailable\n",
         ),
         {
           telemetryMessage: "Claude Code process terminated by signal SIGABRT",
@@ -21214,8 +21236,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const terminal = events.find((event) => event.type === "turn.terminal");
       assert.equal(terminal?.status, "failed");
       if (terminal?.status !== "failed") return;
-      assert.include(terminal.failure.message, "Claude Code process terminated by signal SIGABRT");
-      assert.notInclude(terminal.failure.message, "stderr");
+      assert.equal(
+        terminal.failure.message,
+        "Claude Code process terminated by signal SIGABRT.\nnoise 2\nnoise 3\nnoise 4\nopen <路径> failed\nfork failed: Resource temporarily unavailable",
+      );
       assert.equal(terminal.failure.code, "process_killed_by_signal");
     }).pipe(
       Effect.provide(

@@ -6,6 +6,7 @@ import {
   evaluateComposerProviderReadiness,
   evaluateProviderInstanceReadiness,
   findAlternativeReadyProvider,
+  isProviderStatusCoveredByInlineReadiness,
 } from "./composerProviderReadiness";
 
 function makeEntry(
@@ -75,6 +76,46 @@ describe("composerProviderReadiness", () => {
       instanceId: claudeReady.instanceId,
       displayName: "Claude",
     });
+  });
+
+  it("leaves a signed-out agent's status banner to the bar under the input, but not other errors", () => {
+    const snapshot = (overrides: Partial<ServerProvider>) =>
+      makeEntry("claude", "claudeAgent", "Claude", overrides).snapshot;
+    // Claude reports "error" while signed out; two notices for one cause were the bug.
+    expect(
+      isProviderStatusCoveredByInlineReadiness(
+        snapshot({ status: "error", auth: { status: "unauthenticated" } }),
+      ),
+    ).toBe(true);
+    expect(
+      isProviderStatusCoveredByInlineReadiness(
+        snapshot({ status: "warning", auth: { status: "unauthenticated" } }),
+      ),
+    ).toBe(true);
+    expect(
+      isProviderStatusCoveredByInlineReadiness(
+        snapshot({ status: "error", auth: { status: "authenticated" } }),
+      ),
+    ).toBe(false);
+    expect(
+      isProviderStatusCoveredByInlineReadiness(
+        snapshot({ status: "error", installed: false, auth: { status: "unknown" } }),
+      ),
+    ).toBe(false);
+    expect(
+      isProviderStatusCoveredByInlineReadiness(
+        snapshot({
+          status: "error",
+          auth: { status: "unauthenticated" },
+          compatibilityAdvisory: {
+            status: "broken",
+            message: null,
+            recommendedVersion: null,
+            recommendedRange: null,
+          },
+        }),
+      ),
+    ).toBe(false);
   });
 
   it("omits alternative exit when no other agent is ready", () => {

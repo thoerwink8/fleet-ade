@@ -34,6 +34,13 @@ describe("provider setup guidance", () => {
     }
   });
 
+  it("leaves the computer out when there is only one", () => {
+    expect(providerSetupGuidance({ provider, environmentLabel: null })).toEqual({
+      message: "Claude 还没登录，无法发送消息。",
+      action: { kind: "authenticate", label: "登录" },
+    });
+  });
+
   it("offers no sign-in when the server does not open it", () => {
     expect(
       providerSetupGuidance({

@@ -1,4 +1,8 @@
-import { EnvironmentId, type ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import {
+  EnvironmentAuthCredentialFailureDetail,
+  EnvironmentId,
+  type ExecutionEnvironmentDescriptor,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 const ConnectionTargetBase = {
@@ -97,6 +101,8 @@ export class ConnectionBlockedError extends Schema.TaggedError<ConnectionBlocked
     detail: Schema.String,
     traceId: Schema.optionalKey(Schema.String),
     ...ConnectionFailureFields,
+    /** The computer refused this device on purpose, rather than the credential being bad. */
+    credentialFailureDetail: Schema.optionalKey(EnvironmentAuthCredentialFailureDetail),
 
     serverUpdateRequired: Schema.optionalKey(Schema.Boolean),
   },

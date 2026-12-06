@@ -376,7 +376,9 @@ export function providerErrorPresentation(
       : `${item.retry.attempt}/${item.retry.maxAttempts}`;
   const label =
     item.status === "running"
-      ? `正在重试智能体（${progress}）`
+      ? item.failure.class === "transport_error"
+        ? `网络不稳，正在第 ${item.retry.attempt} 次重试`
+        : `正在重试智能体（${progress}）`
       : item.status === "completed"
         ? `智能体已恢复（重试 ${progress} 次）`
         : item.status === "failed"

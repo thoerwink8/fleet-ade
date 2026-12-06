@@ -81,6 +81,7 @@ export function ConnectionDiagnosisSummary({
   return (
     <div className="text-xs">
       <p className="text-destructive">{diagnosis.headline}</p>
+      {diagnosis.note !== null ? <p className="text-foreground">{diagnosis.note}</p> : null}
       <p className="flex flex-wrap items-center gap-1 text-muted-foreground">
         {retryAt !== null ? <RetryCountdown retryAt={retryAt} /> : null}
         {retryAt !== null && attempt > 0 ? <span aria-hidden>·</span> : null}

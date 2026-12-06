@@ -81,20 +81,29 @@ describe("mapRemoteEnvironmentError", () => {
       name: "a server that reports the removal",
       body: '{"_tag":"EnvironmentAuthInvalidError","code":"auth_invalid","reason":"invalid_credential","credentialFailureDetail":"revoked","traceId":"t-1"}',
       detail: "那台电脑已移除这台设备，在那台的 设置 → 连接 重新配对。",
+      credentialFailureDetail: "revoked",
     },
     {
       name: "a server that sends no reason",
       body: '{"_tag":"EnvironmentAuthInvalidError","code":"auth_invalid","reason":"invalid_credential","traceId":"t-2"}',
       detail: "配对码无效。在那台电脑的 设置 → 连接 里点「创建链接」，或在那台电脑上运行 t3 pair。",
+      credentialFailureDetail: undefined,
     },
-  ])("words a removed device's rejection from $name", ({ body, detail }) => {
-    const mapped = mapRemoteEnvironmentError(decodeWireAuthInvalid(body));
-    expect(mapped).toMatchObject({
-      _tag: "ConnectionBlockedError",
-      reason: "authentication",
-      detail,
-    });
-  });
+  ])(
+    "words a removed device's rejection from $name",
+    ({ body, detail, credentialFailureDetail }) => {
+      const mapped = mapRemoteEnvironmentError(decodeWireAuthInvalid(body));
+      expect(mapped).toMatchObject({
+        _tag: "ConnectionBlockedError",
+        reason: "authentication",
+        detail,
+      });
+      // The settings row reads this flag rather than matching the wording.
+      expect((mapped as { credentialFailureDetail?: string }).credentialFailureDetail).toBe(
+        credentialFailureDetail,
+      );
+    },
+  );
 
   it("keeps the old wording for a client that predates the detail key", () => {
     const legacy = decodeLegacyWireAuthInvalid(

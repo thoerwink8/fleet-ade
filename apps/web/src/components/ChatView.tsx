@@ -71,6 +71,7 @@ import { useWorktreeSetup } from "./chat/useWorktreeSetup";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { registerMenuAction } from "../shortcuts/dispatcher";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
+import { useProviderSignIn } from "./chat/useProviderSignIn";
 import * as Schema from "effect/Schema";
 import {
   AuthOrchestrationOperateScope,
@@ -338,6 +339,7 @@ import {
 import {
   evaluateProviderInstanceReadiness,
   findAlternativeReadyProvider,
+  isProviderStatusCoveredByInlineReadiness,
 } from "./chat/composerProviderReadiness";
 import { useRecheckProviderStatusOnReturn } from "./chat/useRecheckProviderStatusOnReturn";
 import {
@@ -3267,6 +3269,10 @@ export default function ChatView(props: ChatViewProps) {
       void sendStandaloneCommand(latestUserTurnMessageText, "无法重试上一条消息。");
     }
   });
+  const signInProviderStable = useProviderSignIn({
+    environmentId,
+    onOpenProviderSetup: openProviderSetupStable,
+  });
   const switchToAlternativeAgentStable = useStableCallback(
     (targetInstanceId: ProviderInstanceId) => {
       if (activeAlternativeAgent && activeAlternativeAgent.instanceId === targetInstanceId) {
@@ -3290,11 +3296,7 @@ export default function ChatView(props: ChatViewProps) {
     multipleModelSelections === null &&
     !(isLocalDraftThread && activeProject === null) &&
     activeProviderStatus !== null &&
-    (!activeProviderStatus.installed || activeProviderStatus.auth.status === "unauthenticated") &&
-    activeProviderStatus.status !== "error" &&
-    (activeProviderStatus.compatibilityAdvisory === undefined ||
-      activeProviderStatus.compatibilityAdvisory.status === "supported" ||
-      activeProviderStatus.compatibilityAdvisory.status === "unknown");
+    isProviderStatusCoveredByInlineReadiness(activeProviderStatus);
   const canResendEndedTurn =
     latestUserTurnMessageText !== null && providerSendBlockedReason === null;
   const onQueuedRunWithdrawnStable = useStableCallback(
@@ -3959,7 +3961,11 @@ export default function ChatView(props: ChatViewProps) {
                       }
                       timestampFormat={timestampFormat}
                       onSignIn={() =>
-                        openProviderSetupStable(activeProviderInstanceId ?? undefined)
+                        void signInProviderStable({
+                          instanceId: activeProviderInstanceId ?? undefined,
+                          startsInAppLogin: activeProviderStatus?.driver === "claudeAgent",
+                          recheckStatus: true,
+                        })
                       }
                       onInstallHelp={() =>
                         openProviderSetupStable(activeProviderInstanceId ?? undefined)

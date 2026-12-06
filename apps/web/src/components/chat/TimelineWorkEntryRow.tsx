@@ -410,9 +410,12 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           />
         }
       >
-        {!warning && classified.rawDetail ? (
+        {!warning && (classified.description || classified.rawDetail) ? (
           <div className="ms-7 py-1">
-            <ErrorDetailsDisclosure detail={classified.rawDetail} />
+            {classified.description ? (
+              <p className="text-xs text-muted-foreground">{classified.description}</p>
+            ) : null}
+            {classified.rawDetail ? <ErrorDetailsDisclosure detail={classified.rawDetail} /> : null}
           </div>
         ) : null}
         {settingsAction !== null && onOpenProviderSetup !== null ? (

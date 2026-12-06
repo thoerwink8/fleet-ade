@@ -242,6 +242,32 @@ describe("classifyProviderError", () => {
       expectedVariant: "error",
     },
     {
+      name: "tells a Claude process exit from a network failure by its code",
+      input: {
+        agentName: "Claude",
+        errorClass: "transport_error",
+        errorCode: "process_exited_nonzero",
+        rawError: "Claude Code process exited with code 1.\nError: simulated crash",
+      },
+      expectedCategory: "process_exited",
+      expectedMessage: "Claude 进程意外退出了",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
+      name: "tells a request nobody answered from a network failure by its code",
+      input: {
+        agentName: "Claude",
+        errorClass: "transport_error",
+        errorCode: "claude_request_unanswered",
+        rawError: "Claude did not respond within 10 minutes.",
+      },
+      expectedCategory: "no_response",
+      expectedMessage: "Claude 长时间没有回应",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
       name: "falls back to other when error text is ambiguous",
       input: {
         agentName: "Claude",
@@ -262,9 +288,79 @@ describe("classifyProviderError", () => {
       expect(result.message).toBe(expectedMessage);
       expect(result.action?.label ?? null).toBe(expectedActionLabel);
       expect(result.variant).toBe(expectedVariant);
-      expect(result.rawDetail).toBe(input.rawError ?? null);
+      // A process exit shows only the process's own output lines; its status is in the description.
+      if (input.rawError !== undefined && expectedCategory !== "process_exited") {
+        expect(result.rawDetail).toContain(input.rawError);
+      }
     },
   );
+
+  it.each<{
+    readonly name: string;
+    readonly input: ClassifyProviderErrorInput;
+    readonly description: RegExp;
+    readonly detail: string | null;
+  }>([
+    {
+      name: "keeps the sign-in steps and computer paths of an older failure out of view",
+      input: {
+        agentName: "Claude",
+        errorClass: "auth_error",
+        errorCode: "api_error_401",
+        rawError:
+          'Claude 无法完成认证。订阅登录请在此环境的机器上在 "D:\\work\\my app" 中、并把 CLAUDE_CONFIG_DIR 设为 "C:\\Users\\a\\.claude" 后运行 `claude auth login`，然后新建会话。',
+      },
+      description: /去登录/,
+      detail: null,
+    },
+    {
+      name: "removes computer paths from details that stay",
+      input: {
+        agentName: "Claude",
+        errorClass: "auth_error",
+        rawError: "Unauthorized while reading D:\\work\\app\\.credentials.json",
+      },
+      description: /去登录/,
+      detail: "Unauthorized while reading <路径>",
+    },
+    {
+      name: "explains an unclassified failure and carries diagnostics instead of the default English",
+      input: {
+        agentName: "Claude",
+        errorClass: "unknown",
+        errorCode: "sdk_result_error",
+        rawError: "Provider turn failed.",
+      },
+      description: /没有归类的内部错误.*设置 → 诊断/,
+      detail: "错误类型：unknown　错误码：sdk_result_error",
+    },
+    {
+      name: "names the exit status and shows only the stderr lines of a process exit",
+      input: {
+        agentName: "Claude",
+        errorCode: "process_exited_nonzero",
+        rawError:
+          "Claude Code process exited with code 1.\nfailed to open D:\\work\\app\\a.json\nboom",
+      },
+      description: /退出码 1.*不是网络问题/,
+      detail: "进程输出的最后几行：\nfailed to open <路径>\nboom",
+    },
+    {
+      name: "tells a network failure it is the connection",
+      input: {
+        agentName: "Claude",
+        errorClass: "provider_error",
+        rawError: "API Error: Unable to connect to API (ECONNRESET)",
+        retryCount: 3,
+      },
+      description: /网络连接中断/,
+      detail: "API Error: Unable to connect to API (ECONNRESET)",
+    },
+  ])("describes the failure in Chinese and keeps details clean: $name", (row) => {
+    const result = classifyProviderError(row.input);
+    expect(result.description).toMatch(row.description);
+    expect(result.rawDetail).toBe(row.detail);
+  });
 
   it.each([
     ["key_rejected", "兼容接口拒绝了密钥（401），请检查密钥。", "error"],
