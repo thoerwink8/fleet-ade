@@ -807,10 +807,18 @@ export function shellStreamItemFromEnrichmentRefresh(input: {
  */
 export function scopeShellStreamToThreadFamily<E, R>(
   stream: Stream.Stream<OrchestrationV2ShellStreamItem, E, R>,
-  scope: { readonly threadId: ThreadId; readonly rootThreadId: ThreadId | null },
+  scope: {
+    readonly threadId: ThreadId;
+    readonly rootThreadId: ThreadId | null;
+    /**
+     * Family threads the window already holds. A resumed stream sends no snapshot, so without
+     * these a removal of one of them would be taken for a thread the window never saw.
+     */
+    readonly knownThreadIds?: Iterable<ThreadId>;
+  },
 ): Stream.Stream<OrchestrationV2ShellStreamItem, E, R> {
   return Stream.suspend(() => {
-    const sent = new Set<ThreadId>();
+    const sent = new Set<ThreadId>(scope.knownThreadIds ?? []);
     const inFamily = (thread: Pick<OrchestrationV2ThreadShell, "id" | "lineage">) =>
       thread.id === scope.threadId ||
       (scope.rootThreadId !== null && thread.lineage.rootThreadId === scope.rootThreadId);
@@ -843,6 +851,34 @@ export function scopeShellStreamToThreadFamily<E, R>(
       }),
     );
   });
+}
+
+/**
+ * Lets a scoped window's shell stream see only the events that can touch its family, before any
+ * of them is projected into a shell: an event on another thread costs a shell read for nothing.
+ * Project events pass. A thread created into the family is remembered, so its later events pass.
+ */
+export function makeThreadFamilyEventFilter(scope: {
+  readonly threadId: ThreadId;
+  readonly rootThreadId: ThreadId | null;
+  readonly knownThreadIds: Iterable<ThreadId>;
+}): (stored: ApplicationStoredEvent) => boolean {
+  const family = new Set<ThreadId>([scope.threadId, ...scope.knownThreadIds]);
+  return (stored) => {
+    if ("aggregateKind" in stored) return true;
+    const { event } = stored;
+    if (event.type === "thread.created") {
+      if (
+        event.threadId === scope.threadId ||
+        (scope.rootThreadId !== null && event.payload.lineage.rootThreadId === scope.rootThreadId)
+      ) {
+        family.add(event.threadId);
+        return true;
+      }
+      return false;
+    }
+    return family.has(event.threadId);
+  };
 }
 
 export function shellStreamItemsFromInitialSnapshot(input: {

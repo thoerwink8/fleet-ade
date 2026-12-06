@@ -16,6 +16,7 @@ import {
 import { shortcutConflictKey, shortcutKeyFromEvent, formatShortcutLabel } from "../../keybindings";
 import { isMacPlatform } from "../../lib/utils";
 import { isDesktopOnlyCommand } from "../../desktopSummonShortcut.logic";
+import { openInNewWindowLabel } from "../../threadWindow";
 import { METRIC_OPTIONS, WINDOW_OPTIONS } from "../usage/usageShortcuts";
 
 // Rank every usage command; mixing rank and alphabetical comparisons makes order input-dependent.
@@ -504,6 +505,8 @@ const COMMAND_LABELS: Readonly<Record<string, string>> = {
 };
 
 export function commandLabel(command: KeybindingCommand): string {
+  // The web app opens a tab, not a window, and the label names what the key does there.
+  if (String(command) === "thread.openInNewWindow") return `会话：${openInNewWindowLabel()}`;
   const explicit = COMMAND_LABELS[String(command)];
   if (explicit) return explicit;
   const usageMetric = METRIC_OPTIONS.find((option) => option.command === command);

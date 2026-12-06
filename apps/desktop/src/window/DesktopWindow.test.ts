@@ -239,6 +239,9 @@ function layerTest(input: {
   /** Handed out by successive creates before falling back to `window`. */
   readonly nextWindows?: Electron.BrowserWindow[];
   readonly createdBehaviors?: unknown[];
+  /** Defaults to macOS, whose windows closing never ends the app. */
+  readonly platform?: NodeJS.Platform;
+  readonly onQuit?: () => void;
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const layerDesktopAppSettings = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
@@ -300,6 +303,21 @@ function layerTest(input: {
     syncAllAppearance: (sync) => sync(input.window),
   } satisfies ElectronWindow.ElectronWindow["Service"]);
 
+  const layerEnvironment =
+    input.platform === undefined
+      ? layerDesktopEnvironment
+      : DesktopEnvironment.layer({ ...environmentInput, platform: input.platform }).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              DesktopConfig.layerTest({
+                T3CODE_PORT: "3773",
+                VITE_DEV_SERVER_URL: "http://127.0.0.1:5733",
+              }),
+            ),
+          ),
+        );
+
   return DesktopWindow.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -309,12 +327,14 @@ function layerTest(input: {
           recordMetrics: () => Effect.void,
           shutdown: Effect.void,
         }),
-        layerDesktopEnvironment,
+        layerEnvironment,
         layerDesktopAppSettings,
         layerDesktopClientSettings,
         layerDesktopServerExposure,
         DesktopState.layer,
-        layerElectronApp,
+        input.onQuit === undefined
+          ? layerElectronApp
+          : Layer.mock(ElectronApp.ElectronApp)({ quit: Effect.sync(input.onQuit) }),
         Layer.succeed(ElectronMenu.ElectronMenu, {
           setApplicationMenu: () => Effect.void,
           showContextMenu: () => Effect.succeedNone,
@@ -1678,7 +1698,7 @@ describe("DesktopWindow thread windows", () => {
         assert.equal(revealed.at(-1), main.window);
 
         thread.windowListeners.get("focus")?.();
-        thread.isDestroyed.mockReturnValue(true);
+        // The close event alone must forget the window, whatever the window object reports after.
         thread.windowListeners.get("closed")?.();
         yield* desktopWindow.revealLastFocused;
         assert.equal(revealed.at(-1), main.window);
@@ -1688,19 +1708,185 @@ describe("DesktopWindow thread windows", () => {
 
   it.effect("sends the summon key to the last focused window", () =>
     Effect.gen(function* () {
+      const { main, thread, revealed, layer } = yield* scenario;
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(backendUrl);
+        yield* desktopWindow.openThreadWindow(threadRef);
+        main.windowListeners.get("ready-to-show")?.();
+        thread.windowListeners.get("ready-to-show")?.();
+        thread.windowListeners.get("focus")?.();
+        main.send.mockClear();
+        revealed.length = 0;
+        yield* desktopWindow.summonMain;
+        assert.deepEqual(thread.send.mock.calls, [[MENU_ACTION_CHANNEL, "composer.focus"]]);
+        assert.equal(main.send.mock.calls.length, 0);
+        assert.deepEqual(revealed, [thread.window], "the global shortcut brings that window up");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("leaves the last focused window alone when it is already in front", () =>
+    Effect.gen(function* () {
+      const { main, thread, revealed, layer } = yield* scenario;
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(backendUrl);
+        yield* desktopWindow.openThreadWindow(threadRef);
+        main.windowListeners.get("ready-to-show")?.();
+        thread.windowListeners.get("ready-to-show")?.();
+        thread.windowListeners.get("focus")?.();
+        thread.isFocused.mockReturnValue(true);
+        revealed.length = 0;
+        main.send.mockClear();
+        thread.send.mockClear();
+        yield* desktopWindow.summonMain;
+        assert.equal(thread.send.mock.calls.length, 0);
+        assert.equal(main.send.mock.calls.length, 0);
+        assert.equal(revealed.length, 0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("opens a thread window at the default size, beside the window it came from", () =>
+    Effect.gen(function* () {
+      const main = makeFakeBrowserWindow();
+      const thread = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const createdWindowOptions: Electron.BrowserWindowConstructorOptions[] = [];
+      const layer = layerTest({
+        window: main.window,
+        createCount,
+        mainWindow,
+        createdWindowOptions,
+        nextWindows: [main.window, thread.window],
+        // The main window's saved place, which a thread window must not take.
+        desktopSettings: {
+          ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+          mainWindowBounds: { x: 100, y: 80, width: 1300, height: 900 },
+        },
+      });
+      const display = { x: 0, y: 0, width: 1920, height: 1080 };
+      const getAllDisplays = vi.mocked(Electron.screen.getAllDisplays);
+      getAllDisplays.mockReturnValue([
+        { bounds: display, workArea: display },
+      ] as unknown as Electron.Display[]);
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(backendUrl);
+        main.getBounds.mockReturnValue({ x: 120, y: 90, width: 1300, height: 900 });
+        main.windowListeners.get("focus")?.();
+        yield* desktopWindow.openThreadWindow(threadRef);
+        const [mainOptions, threadOptions] = createdWindowOptions;
+        assert.equal(mainOptions?.width, 1300);
+        assert.deepEqual(
+          {
+            x: threadOptions?.x,
+            y: threadOptions?.y,
+            width: threadOptions?.width,
+            height: threadOptions?.height,
+          },
+          {
+            x: 152,
+            y: 122,
+            width: DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE.width,
+            height: DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE.height,
+          },
+        );
+      }).pipe(
+        Effect.provide(layer),
+        Effect.ensuring(Effect.sync(() => getAllDisplays.mockReset())),
+      );
+    }),
+  );
+
+  it.effect("reloads and zooms the window the user is in, thread window or main", () =>
+    Effect.gen(function* () {
       const { main, thread, layer } = yield* scenario;
       yield* Effect.gen(function* () {
         const desktopWindow = yield* DesktopWindow.DesktopWindow;
         yield* desktopWindow.handleBackendReady(backendUrl);
         yield* desktopWindow.openThreadWindow(threadRef);
+
         thread.windowListeners.get("focus")?.();
-        main.send.mockClear();
-        yield* desktopWindow.summonMain;
-        assert.deepEqual(thread.send.mock.calls, [[MENU_ACTION_CHANNEL, "composer.focus"]]);
-        assert.equal(main.send.mock.calls.length, 0);
+        yield* desktopWindow.runMainContentsCommand("reload");
+        yield* desktopWindow.runMainContentsCommand("toggleDevTools");
+        yield* desktopWindow.zoomMain("in");
+        assert.equal(thread.reload.mock.calls.length, 1);
+        assert.equal(thread.toggleDevTools.mock.calls.length, 1);
+        assert.deepEqual(thread.setZoomLevel.mock.calls, [[0.5]]);
+        assert.equal(main.reload.mock.calls.length, 0);
+        assert.equal(main.toggleDevTools.mock.calls.length, 0);
+        assert.equal(main.setZoomLevel.mock.calls.length, 0);
+
+        main.windowListeners.get("focus")?.();
+        yield* desktopWindow.runMainContentsCommand("reload");
+        assert.equal(main.reload.mock.calls.length, 1);
+        assert.equal(thread.reload.mock.calls.length, 1);
       }).pipe(Effect.provide(layer));
     }),
   );
+
+  describe("when the main window closes", () => {
+    const closeMainWith = (input: {
+      readonly platform?: NodeJS.Platform;
+      readonly openThread: boolean;
+      readonly closeThreadFirst?: boolean;
+    }) =>
+      Effect.gen(function* () {
+        const main = makeFakeBrowserWindow();
+        const thread = makeFakeBrowserWindow();
+        const createCount = yield* Ref.make(0);
+        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+        const quits: number[] = [];
+        const layer = layerTest({
+          window: main.window,
+          createCount,
+          mainWindow,
+          nextWindows: [main.window, thread.window],
+          onQuit: () => void quits.push(1),
+          ...(input.platform === undefined ? {} : { platform: input.platform }),
+        });
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(backendUrl);
+          if (input.openThread) yield* desktopWindow.openThreadWindow(threadRef);
+          if (input.closeThreadFirst === true) {
+            thread.isDestroyed.mockReturnValue(true);
+            thread.windowListeners.get("closed")?.();
+          }
+          main.isDestroyed.mockReturnValue(true);
+          main.windowListeners.get("closed")?.();
+          // The quit is a forked effect.
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+        }).pipe(Effect.provide(layer));
+        return quits.length;
+      });
+
+    it.effect("quits the app, thread windows included, when a thread window is open", () =>
+      Effect.gen(function* () {
+        assert.equal(yield* closeMainWith({ platform: "win32", openThread: true }), 1);
+      }),
+    );
+
+    it.effect("leaves it to the last-window rule when no thread window is open", () =>
+      Effect.gen(function* () {
+        assert.equal(yield* closeMainWith({ platform: "win32", openThread: false }), 0);
+        assert.equal(
+          yield* closeMainWith({ platform: "win32", openThread: true, closeThreadFirst: true }),
+          0,
+        );
+      }),
+    );
+
+    it.effect("keeps the macOS convention: the app stays", () =>
+      Effect.gen(function* () {
+        assert.equal(yield* closeMainWith({ openThread: true }), 0);
+      }),
+    );
+  });
 
   it.effect("sends the settings menu action to the main window even from a thread window", () =>
     Effect.gen(function* () {

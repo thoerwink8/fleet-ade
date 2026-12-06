@@ -23,6 +23,7 @@ import {
   dedupeShellEnrichment,
   omitIdleSubagentShells,
   omitOlderSettledShells,
+  makeThreadFamilyEventFilter,
   scopeShellStreamToThreadFamily,
   coalesceShellApplicationEvents,
   type ShellApplicationEvent,
@@ -894,6 +895,48 @@ describe("nested session parent refreshes", () => {
   });
 });
 
+describe("makeThreadFamilyEventFilter", () => {
+  const threadEvent = (type: string, threadId: string, rootThreadId?: string) =>
+    ({
+      sequence: 1,
+      event: {
+        type,
+        threadId: ThreadId.make(threadId),
+        ...(rootThreadId === undefined
+          ? {}
+          : { payload: { lineage: { rootThreadId: ThreadId.make(rootThreadId) } } }),
+      },
+    }) as unknown as Parameters<ReturnType<typeof makeThreadFamilyEventFilter>>[0];
+  const make = (rootThreadId: string | null = "root") =>
+    makeThreadFamilyEventFilter({
+      threadId: ThreadId.make("open"),
+      rootThreadId: rootThreadId === null ? null : ThreadId.make(rootThreadId),
+      knownThreadIds: [ThreadId.make("known")],
+    });
+
+  it("passes project events and the family's thread events, and drops every other thread's", () => {
+    const allows = make();
+    expect(allows({ aggregateKind: "project", aggregateId: "p", sequence: 1 } as never)).toBe(true);
+    expect(allows(threadEvent("message.updated", "open"))).toBe(true);
+    expect(allows(threadEvent("message.updated", "known"))).toBe(true);
+    expect(allows(threadEvent("message.updated", "stranger"))).toBe(false);
+  });
+
+  it("remembers a thread created into the family, and refuses one created elsewhere", () => {
+    const allows = make();
+    expect(allows(threadEvent("thread.created", "child", "root"))).toBe(true);
+    expect(allows(threadEvent("message.updated", "child"))).toBe(true);
+    expect(allows(threadEvent("thread.created", "foreign", "elsewhere"))).toBe(false);
+    expect(allows(threadEvent("message.updated", "foreign"))).toBe(false);
+  });
+
+  it("follows only the open thread when its root is unknown", () => {
+    const allows = make(null);
+    expect(allows(threadEvent("thread.created", "child", "root"))).toBe(false);
+    expect(allows(threadEvent("thread.created", "open", "root"))).toBe(true);
+  });
+});
+
 describe("scopeShellStreamToThreadFamily", () => {
   const family = (id: string, root: string) =>
     shellFixture({
@@ -926,12 +969,14 @@ describe("scopeShellStreamToThreadFamily", () => {
   const run = (
     items: ReadonlyArray<OrchestrationV2ShellStreamItem>,
     rootThreadId: string | null = "root",
+    knownThreadIds: ReadonlyArray<string> = [],
   ) =>
     Stream.fromIterable(items).pipe(
       (stream) =>
         scopeShellStreamToThreadFamily(stream, {
           threadId: ThreadId.make("open"),
           rootThreadId: rootThreadId === null ? null : ThreadId.make(rootThreadId),
+          knownThreadIds: knownThreadIds.map((id) => ThreadId.make(id)),
         }),
       Stream.runCollect,
       Effect.map((collected) => Array.from(collected)),
@@ -972,6 +1017,18 @@ describe("scopeShellStreamToThreadFamily", () => {
       ]);
       expect(out.map((item) => ("sequence" in item ? item.sequence : 0))).toEqual([0, 1, 3, 5]);
     }),
+  );
+
+  it.effect(
+    "forwards the removal of a family thread on a resumed stream that sent no snapshot",
+    () =>
+      Effect.gen(function* () {
+        const out = yield* run([removed(1, "child"), removed(2, "other")], "root", ["child"]);
+        expect(out.map((item) => ("sequence" in item ? item.sequence : 0))).toEqual([1]);
+        // Without the ids the window holds from before, the removal is taken for a stranger's.
+        const unknown = yield* run([removed(1, "child")]);
+        expect(unknown).toEqual([]);
+      }),
   );
 
   it.effect("follows only the open thread when it has no family rows", () =>

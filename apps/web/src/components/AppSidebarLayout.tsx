@@ -20,6 +20,7 @@ import {
 } from "../lib/workspaceFocus";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
 import { isElectron } from "../env";
+import { isThreadWindow } from "../threadWindow";
 import {
   releaseThreadUndoShortcut,
   threadUndoClaimsShortcut,
@@ -354,7 +355,10 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   const controlEnvironmentId = usePrimaryEnvironmentId();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribe this window to its primary server connection
   useEffect(() => {
-    if (controlEnvironmentId) return watchWindowControl(controlEnvironmentId, router, readSidebar);
+    // A window that shows one thread takes no remote commands: they steer the main window's routes.
+    if (controlEnvironmentId && !isThreadWindow) {
+      return watchWindowControl(controlEnvironmentId, router, readSidebar);
+    }
   }, [controlEnvironmentId, router]);
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
   const stageBackdropVariant = useSidebarStageBackdropVariant(environmentIdentificationMode);

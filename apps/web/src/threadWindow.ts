@@ -43,6 +43,11 @@ export function openInNewWindowLabel(): string {
   return isElectron ? "在新窗口打开" : "在新标签页打开";
 }
 
+/** The error toast names the same surface as the entry that failed. */
+export function openThreadInNewWindowFailureTitle(): string {
+  return isElectron ? "无法在新窗口打开会话" : "无法在新标签页打开会话";
+}
+
 /** Resolves false when the window or tab could not be opened. */
 export async function openThreadInNewWindow(threadRef: ScopedThreadRef): Promise<boolean> {
   const bridge = window.desktopBridge;

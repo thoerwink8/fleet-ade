@@ -12,6 +12,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -29,7 +31,14 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
-import { type EnvironmentShellState, makeEnvironmentShellState } from "./shell.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import {
+  createEnvironmentShellAtoms,
+  EMPTY_SHELL_STATE,
+  type EnvironmentShellState,
+  makeEnvironmentShellState,
+  setThreadWindowScope,
+} from "./shell.ts";
 import * as ShellSnapshotLoader from "./shellSnapshotHttp.ts";
 import { v2Project, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 
@@ -980,7 +989,17 @@ describe("environment shell synchronization", () => {
           target: TARGET,
           state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
           session: activeSession,
-          prepared: yield* SubscriptionRef.make(Option.some(PREPARED)),
+          // A server that names its shell flags is asked for the whole shell over HTTP as soon as
+          // the connection is prepared; a one-thread window must not ask.
+          prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+            Option.some({
+              ...PREPARED,
+              descriptor: {
+                serverVersion: "1.0.0",
+                capabilities: { shellThreadFamilies: true, shellOlderSettled: true },
+              } as ExecutionEnvironmentDescriptor,
+            }),
+          ),
           connect: Effect.void,
           disconnect: Effect.void,
           retryNow: Effect.void,
@@ -988,7 +1007,11 @@ describe("environment shell synchronization", () => {
         const noteCache = (name: string) =>
           Ref.update(cacheCalls, (calls) => [...calls, name]).pipe(Effect.as(undefined));
         const cache = Persistence.EnvironmentCacheStore.of({
-          loadShell: () => noteCache("load").pipe(Effect.as(Option.none())),
+          // A cache that holds rows: a window that read it would start from them.
+          loadShell: () =>
+            noteCache("load").pipe(
+              Effect.as(Option.some({ ...v2ShellSnapshot, snapshotSequence: 3 })),
+            ),
           saveShell: () => noteCache("save"),
           loadThread: () => Effect.succeedNone,
           saveThread: () => Effect.void,
@@ -1027,9 +1050,46 @@ describe("environment shell synchronization", () => {
         // A reconnect resumes from the held rows and stays scoped.
         yield* SubscriptionRef.set(activeSession, Option.some({ ...familySession }));
         expect(yield* Queue.take(subscribeInputs)).toMatchObject({ scopeThreadId: openThread });
+        // Rows that changed are saved after a pause; a window that held them for good would have
+        // saved by now.
+        yield* TestClock.adjust("1 minute");
+        yield* Effect.yieldNow;
         expect(yield* Ref.get(httpLoads)).toBe(0);
         expect(yield* Ref.get(cacheCalls)).toEqual([]);
       }),
+  );
+
+  it.effect("a one-thread window holds no shell for the other environments", () =>
+    Effect.gen(function* () {
+      const followed: Array<EnvironmentId> = [];
+      const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+        followStream: (environmentId: EnvironmentId) => {
+          followed.push(environmentId);
+          return Stream.never;
+        },
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const atoms = createEnvironmentShellAtoms(
+        Atom.runtime(
+          Layer.mergeAll(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+            Layer.mock(Persistence.EnvironmentCacheStore)({}),
+            Layer.mock(ShellSnapshotLoader.ShellSnapshotLoader)({}),
+          ),
+        ),
+      );
+      const open = EnvironmentId.make("environment-open");
+      const other = EnvironmentId.make("environment-other");
+      setThreadWindowScope({ environmentId: open, threadId: ThreadId.make("thread-open") });
+      yield* Effect.addFinalizer(() => Effect.sync(() => setThreadWindowScope(null)));
+
+      const otherResult = registry.get(atoms.stateAtom(other));
+      expect(AsyncResult.isSuccess(otherResult) && otherResult.value).toEqual(EMPTY_SHELL_STATE);
+      expect(followed).toEqual([]);
+      registry.mount(atoms.stateAtom(open));
+      expect(followed).toEqual([open]);
+    }),
   );
 
   it.effect("fills deferred cached pull request links without overwriting newer rows", () =>

@@ -215,7 +215,11 @@ export function startAppServices(): AppRouter {
   startWorkspaceFocus(router);
   // The rest belongs to the main window: toasts, notifications and reports to the desktop shell
   // would repeat in a window that shows one thread.
-  if (isThreadWindow) return router;
+  if (isThreadWindow) {
+    // Its palette is mounted, so it gets the keys that open it.
+    installCommandPaletteCommands(router);
+    return router;
+  }
   startModelPreferencesMigration();
   installChatRouteCommands(router);
   installCommandPaletteCommands(router);

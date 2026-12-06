@@ -863,7 +863,7 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
 
 it.effect("a scoped shell subscription reads only the open thread's family", () =>
   Effect.gen(function* () {
-    const row = (id: string, root: string) =>
+    const row = (id: string, root: string, relationship = "fork") =>
       ({
         id: ThreadId.make(id),
         projectId: "project",
@@ -876,18 +876,27 @@ it.effect("a scoped shell subscription reads only the open thread's family", () 
         settledAt: null,
         lineage: {
           parentThreadId: id === root ? null : ThreadId.make(root),
-          relationshipToParent: id === root ? null : "fork",
+          relationshipToParent: id === root ? null : relationship,
           rootThreadId: ThreadId.make(root),
         },
       }) as unknown as OrchestrationV2ThreadShell;
-    const threads = [row("a", "a"), row("a-fork", "a"), row("b", "b"), row("c", "c")];
+    // a-sub is an idle subagent: a whole-computer window trims it, a one-family window keeps it.
+    const threads = [
+      row("a", "a"),
+      row("a-fork", "a"),
+      row("a-sub", "a", "subagent"),
+      row("b", "b"),
+      row("c", "c"),
+    ];
     const reads: Array<{ readonly familyOf?: string; readonly threadIds?: unknown }> = [];
-    const firstSnapshot = (input: { readonly scopeThreadId?: ThreadId }) =>
+    // `ignoreFamily` models a read that does not narrow to the family by itself.
+    const firstSnapshot = (input: { readonly scopeThreadId?: ThreadId }, ignoreFamily = false) =>
       subscribeOrchestrationV2Shell({ omitIdleSubagents: true, ...input }).pipe(
         Effect.flatMap((stream) => stream.pipe(Stream.take(1), Stream.runCollect)),
         Effect.map(([item]) => (item?.kind === "snapshot" ? item.snapshot : null)),
         Effect.provideService(ThreadManagement.ThreadManagementService, {
           listActiveShellIndex: () => Effect.succeed(threads.map((thread) => ({ ...thread }))),
+          listActiveSubagentThreadIds: () => Effect.succeed(["a-sub"]),
           readShellSnapshot: (options?: {
             readonly familyOf?: string;
             readonly threadIds?: ReadonlyArray<string>;
@@ -900,9 +909,11 @@ it.effect("a scoped shell subscription reads only the open thread's family", () 
                 schemaVersion: 1,
                 snapshotSequence: 0,
                 threads: threads.filter((thread) =>
-                  options?.familyOf === undefined
-                    ? (options?.threadIds?.includes(thread.id) ?? true)
-                    : thread.lineage.rootThreadId === root,
+                  ignoreFamily
+                    ? true
+                    : options?.familyOf === undefined
+                      ? (options?.threadIds?.includes(thread.id) ?? true)
+                      : thread.lineage.rootThreadId === root,
                 ),
                 archivedThreads: [],
               });
@@ -930,13 +941,112 @@ it.effect("a scoped shell subscription reads only the open thread's family", () 
     const scoped = yield* firstSnapshot({ scopeThreadId: ThreadId.make("a-fork") });
     assert.deepEqual(
       scoped?.threads.map((thread) => thread.id),
-      ["a", "a-fork"],
+      ["a", "a-fork", "a-sub"],
     );
     assert.isTrue(reads.every((read) => read.familyOf === "a-fork"));
+    // Whatever the read returns, the stream itself keeps the family and nothing else.
+    const overRead = yield* firstSnapshot({ scopeThreadId: ThreadId.make("a-fork") }, true);
+    assert.deepEqual(
+      overRead?.threads.map((thread) => thread.id),
+      ["a", "a-fork", "a-sub"],
+    );
     reads.length = 0;
     const whole = yield* firstSnapshot({});
-    assert.lengthOf(whole?.threads ?? [], 4);
+    assert.deepEqual(
+      whole?.threads.map((thread) => thread.id),
+      ["a", "a-fork", "b", "c"],
+    );
     assert.isTrue(reads.every((read) => read.familyOf === undefined));
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
+it.effect("a resumed scoped shell stream reads and reports only its own family's threads", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const now = "2026-10-27T00:00:00.000Z";
+    const insert = (streamId: string, version: number) =>
+      sql<{ sequence: number }>`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+        ) VALUES (
+          ${`scoped-resume:${streamId}:${version}`}, 'thread', ${streamId}, ${version},
+          'provider-session.detached', ${now}, 'server',
+          ${JSON.stringify({ providerSessionId: "session:scoped", detachedAt: now })}, '{}', 2
+        ) RETURNING sequence
+      `.pipe(Effect.map(([row]) => row!.sequence));
+    const entry = (id: string, root: string) => ({
+      id: ThreadId.make(id),
+      projectId: "project",
+      lineage: {
+        parentThreadId: id === root ? null : ThreadId.make(root),
+        relationshipToParent: id === root ? null : "fork",
+        rootThreadId: ThreadId.make(root),
+      },
+    });
+    const index = [entry("a", "a"), entry("a-fork", "a"), entry("b", "b")];
+
+    const after = yield* insert("before", 0);
+    const foreign = yield* insert("b", 0);
+    const removedChild = yield* insert("a-fork", 0);
+    yield* insert("c", 0);
+
+    const shellReads: Array<ReadonlyArray<string> | undefined> = [];
+    const items = yield* subscribeOrchestrationV2Shell({
+      afterSequence: after,
+      requestCompletionMarker: true,
+      scopeThreadId: ThreadId.make("a"),
+    }).pipe(
+      Effect.flatMap((stream) =>
+        stream.pipe(
+          Stream.takeUntil((item) => item.kind === "synchronized"),
+          Stream.runCollect,
+        ),
+      ),
+      Effect.provideService(ThreadManagement.ThreadManagementService, {
+        listActiveShellIndex: () => Effect.succeed(index),
+        listActiveSubagentThreadIds: () => Effect.succeed([]),
+        getShellSnapshot: (options?: { readonly threadIds?: ReadonlyArray<string> }) =>
+          Effect.sync(() => {
+            shellReads.push(options?.threadIds);
+            return { schemaVersion: 1, snapshotSequence: 0, threads: [], archivedThreads: [] };
+          }),
+        // A removed thread has no shell any more.
+        getThreadShell: (threadId: string) =>
+          Effect.sync(() => {
+            shellReads.push([`scalar:${threadId}`]);
+            return null;
+          }),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+      Effect.provideService(ProjectStore.ProjectStoreV2, {
+        listShells: () => Effect.succeed([]),
+      } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+      Effect.provideService(ProjectService.ProjectService, {
+        getShell: () => Effect.succeedNone,
+      } as unknown as ProjectService.ProjectService["Service"]),
+      Effect.provideServiceEffect(
+        ProjectEnrichment.ProjectEnrichmentService,
+        PubSub.unbounded().pipe(
+          Effect.map(
+            (changes) =>
+              ({
+                subscribeChanges: PubSub.subscribe(changes),
+              }) as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"],
+          ),
+        ),
+      ),
+    );
+
+    // The window never got a snapshot on this resume, yet it holds a-fork, so its removal is
+    // forwarded; the other computer's threads cost no shell read and send nothing.
+    assert.deepEqual(
+      items.flatMap((item) =>
+        item.kind === "thread.removed" ? [[item.sequence, item.threadId]] : [],
+      ),
+      [[removedChild, "a-fork"]],
+    );
+    assert.deepEqual(shellReads, [["scalar:a-fork"]]);
+    assert.isTrue(foreign < removedChild);
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 

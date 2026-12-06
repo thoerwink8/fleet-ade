@@ -1066,6 +1066,20 @@ export const make = Effect.gen(function* () {
       if (!backendHasStarted) mainClosedDuringStartup = true;
       clearBoundsPersist();
       void runPromise(electronWindow.clearMain(Option.some(window)));
+      // The main window closing for real is the app quitting, which takes the thread windows with
+      // it. Without this, "quit" on close would leave the app running behind a thread window,
+      // because the last-window-closed rule never fires while one is open. macOS keeps its own
+      // convention: closing a window leaves the app.
+      if (
+        environment.platform !== "darwin" &&
+        [...threadWindows.values()].some((threadWindow) => !threadWindow.isDestroyed())
+      ) {
+        void runPromise(
+          Ref.get(desktopState.quitting).pipe(
+            Effect.flatMap((quitting) => (quitting ? Effect.void : electronApp.quit)),
+          ),
+        );
+      }
     });
 
     return Option.some(window);
@@ -1127,6 +1141,14 @@ export const make = Effect.gen(function* () {
     }
     const last = liveLastFocusedWindow();
     return Option.isSome(last) ? last : focused;
+  });
+
+  // Reload, zoom and the developer tools act on the app window the user is in: the main window or a
+  // thread window. A popup (a sign-in page) is neither, so while one has the focus the app window
+  // it came from is still the target.
+  const commandTargetWindow = Effect.gen(function* () {
+    const last = liveLastFocusedWindow();
+    return Option.isSome(last) ? last : yield* electronWindow.main;
   });
 
   const waitingForBackend = Effect.gen(function* () {
@@ -1297,7 +1319,7 @@ export const make = Effect.gen(function* () {
     }),
     zoomMain: Effect.fn("desktop.window.zoomMain")(function* (direction) {
       yield* Effect.annotateCurrentSpan({ direction });
-      const window = yield* electronWindow.main;
+      const window = yield* commandTargetWindow;
       if (Option.isNone(window) || window.value.isDestroyed()) {
         return;
       }
@@ -1306,7 +1328,7 @@ export const make = Effect.gen(function* () {
     runMainContentsCommand: Effect.fn("desktop.window.runMainContentsCommand")(function* (command) {
       yield* Effect.annotateCurrentSpan({ command });
       // A focused OAuth popup must not receive the app's Reload command.
-      const window = yield* electronWindow.main;
+      const window = yield* commandTargetWindow;
       if (Option.isNone(window) || window.value.isDestroyed()) return;
       const webContents = window.value.webContents;
       if (command === "reload") webContents.reload();

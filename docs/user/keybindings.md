@@ -49,15 +49,24 @@ in Settings.
 ## Bring the window forward from any app
 
 In the desktop app, bind **窗口：唤起到前台（全局快捷键）** in Keybindings to a key that works in every
-application, not only in Fleet ADE. Pressing it brings the window to the front and puts the cursor in the
-open session’s input box, including when the window is hidden in the tray, minimized, or on another virtual
-desktop. If the window is already in front with focus, the key does nothing, so it never takes focus away
-from a terminal or a half-typed message. It has no default, so no global key is taken until you set one.
-Remove the binding to turn it off.
+application, not only in Fleet ADE. Pressing it brings the last window you used to the front and puts the
+cursor in that window’s open session input box, including when the window is hidden in the tray, minimized, or
+on another virtual desktop. That window can be the main window or a session you opened in its own window (see
+below). If it is already in front with focus, the key does nothing, so it never takes focus away from a
+terminal or a half-typed message. It has no default, so no global key is taken until you set one. Remove the
+binding to turn it off.
 
 The key needs a modifier such as Ctrl, Alt or Shift (function keys can go without). If another application
 already holds the key, or it cannot be a global shortcut, Settings says so on that row and keeps the previous
 key, or none if there was no previous key. This command is not shown in the browser.
+
+## Open a session in its own window
+
+With a session open, press `mod+alt+o` (**会话：在新窗口打开** in Keybindings) to open it in a window of its
+own. The same entry is in the session’s menu and in the command palette. In the browser the same key opens
+the session in a new tab. The new window shows only that session, without the sidebar, so you can keep two
+sessions side by side. Opening a session that already has a window brings that window forward. Closing it
+leaves the main window as it was.
 
 ## Copy PR references
 
