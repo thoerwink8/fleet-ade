@@ -3,7 +3,9 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type ExecutionEnvironmentDescriptor,
+  type SetEnvironmentNameResult,
 } from "@t3tools/contracts";
+import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -20,6 +22,7 @@ import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
 import { detectServerEnvironmentMachineKind } from "./ServerEnvironmentMachine.ts";
 
@@ -44,6 +47,10 @@ export class ServerEnvironment extends Context.Service<
   {
     readonly getEnvironmentId: Effect.Effect<EnvironmentId>;
     readonly getDescriptor: Effect.Effect<ExecutionEnvironmentDescriptor>;
+    /** Null goes back to the host name. Returns the label the descriptor now carries. */
+    readonly setName: (
+      name: string | null,
+    ) => Effect.Effect<SetEnvironmentNameResult, ServerSettingsError>;
   }
 >()("t3/environment/ServerEnvironment") {}
 
@@ -186,6 +193,7 @@ export const make = Effect.gen(function* () {
   const identity = yield* ServerEnvironmentIdentity;
   const hostPlatform = yield* HostProcess.Platform;
   const hostArchitecture = yield* HostProcess.Architecture;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
   const environmentId = yield* identity.getEnvironmentId;
   const cwdBaseName = path.basename(serverConfig.cwd).trim();
   const label = yield* resolveServerEnvironmentLabel({ cwdBaseName });
@@ -201,7 +209,7 @@ export const make = Effect.gen(function* () {
       : yield* resolveServerInstallation;
 
   const databaseMigration = databaseMigrationHead(serverConfig.dbPath);
-  const descriptor: ExecutionEnvironmentDescriptor = {
+  const baseDescriptor: ExecutionEnvironmentDescriptor = {
     environmentId,
     label,
     platform: {
@@ -268,6 +276,7 @@ export const make = Effect.gen(function* () {
       ...(hostPlatform === "win32" ? {} : { localServerStop: true }),
       mcpServerStatus: true,
       environmentIcon: true,
+      environmentName: true,
       projectCloneTracking: true,
       projectOrganization: true,
       ignoredFileListing: true,
@@ -291,9 +300,24 @@ export const make = Effect.gen(function* () {
     },
   };
 
+  // The saved name is read on every call so a rename shows without a restart.
+  const getDescriptor = serverSettings.getSettings.pipe(
+    Effect.map((settings): ExecutionEnvironmentDescriptor => ({
+      ...baseDescriptor,
+      label: settings.environmentName || label,
+    })),
+    Effect.orElseSucceed(() => baseDescriptor),
+  );
+
+  const setName = Effect.fn("ServerEnvironment.setName")(function* (name: string | null) {
+    const settings = yield* serverSettings.updateSettings({ environmentName: name ?? "" });
+    return { label: settings.environmentName || label };
+  });
+
   return ServerEnvironment.of({
     getEnvironmentId: Effect.succeed(environmentId),
-    getDescriptor: Effect.succeed(descriptor),
+    getDescriptor,
+    setName,
   });
 });
 

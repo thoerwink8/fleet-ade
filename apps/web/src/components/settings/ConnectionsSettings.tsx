@@ -37,6 +37,7 @@ import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsL
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
 import { searchableSetting } from "./settingsSearch";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
+import { EnvironmentRenameMenuItem, RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
 import { usePeerLinkHosts } from "~/state/peerLinks";
@@ -279,6 +280,7 @@ function ConnectionsSettingsContent({
     ...(primaryEnvironment ? [primaryEnvironment] : []),
     ...savedEnvironments.filter((environment) => environment.entry.enabled),
   ].filter((environment) => environment.connection.phase !== "unsupported");
+  const [renameOpen, setRenameOpen] = useState(false);
   const [desktopServerExposureMutationError, setDesktopServerExposureMutationError] = useState<
     string | null
   >(null);
@@ -1105,27 +1107,41 @@ function ConnectionsSettingsContent({
             }
             headerAction={
               accessEnvironmentId !== null ? (
-                <Menu>
-                  <MenuTrigger
-                    render={
-                      <Button
-                        type="button"
-                        variant="muted"
-                        size="xs"
-                        icon
-                        aria-label="这台电脑的更多操作"
+                <>
+                  <RenameEnvironmentDialog
+                    environmentId={accessEnvironmentId}
+                    currentLabel={accessEnvironment?.label ?? ""}
+                    hasCustomName={(accessServerConfig?.settings.environmentName ?? "") !== ""}
+                    open={renameOpen}
+                    onOpenChange={setRenameOpen}
+                  />
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="muted"
+                          size="xs"
+                          icon
+                          aria-label="这台电脑的更多操作"
+                        />
+                      }
+                    >
+                      <EllipsisIcon className="size-3.5" />
+                    </MenuTrigger>
+                    <MenuPopup align="end">
+                      <EnvironmentRenameMenuItem
+                        environmentId={accessEnvironmentId}
+                        serverConfig={accessServerConfig}
+                        onSelect={() => setRenameOpen(true)}
                       />
-                    }
-                  >
-                    <EllipsisIcon className="size-3.5" />
-                  </MenuTrigger>
-                  <MenuPopup align="end">
-                    <EnvironmentIconMenu
-                      environmentId={accessEnvironmentId}
-                      serverConfig={accessServerConfig}
-                    />
-                  </MenuPopup>
-                </Menu>
+                      <EnvironmentIconMenu
+                        environmentId={accessEnvironmentId}
+                        serverConfig={accessServerConfig}
+                      />
+                    </MenuPopup>
+                  </Menu>
+                </>
               ) : null
             }
           >

@@ -56,6 +56,20 @@ another link to share.
 If a link says it was already used, expired, or invalid, choose **Create link** (创建链接) under
 **Settings → Connections** on the computer being connected, or run `t3 pair` there.
 
+### Name a computer
+
+Computers with similar host names are hard to tell apart. Give one a display name under
+**Settings → Connections** (the **⋯** menu, **改名…**), or on the computer itself:
+
+```bash
+t3 name "Studio Mac"
+t3 name --reset
+```
+
+The name is stored on that computer, so every device connected to it shows the new name
+without reloading. Without a saved name, the computer's host name is used. Renaming needs a
+session that can change settings, and a computer on a Fleet ADE version that supports it.
+
 ### Reach one computer several ways
 
 A computer can have more than one route: LAN, Tailscale, another VPN, a public

@@ -31,6 +31,17 @@ export type ExecutionEnvironmentPlatformOs = typeof ExecutionEnvironmentPlatform
 export const ExecutionEnvironmentPlatformArch = Schema.Literals(["arm64", "x64", "other"]);
 export type ExecutionEnvironmentPlatformArch = typeof ExecutionEnvironmentPlatformArch.Type;
 
+export const ENVIRONMENT_NAME_MAX_LENGTH = 64;
+
+/** A display name for the computer; null goes back to its host name. */
+export const SetEnvironmentNameInput = Schema.Struct({
+  name: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(ENVIRONMENT_NAME_MAX_LENGTH))),
+});
+export type SetEnvironmentNameInput = typeof SetEnvironmentNameInput.Type;
+
+export const SetEnvironmentNameResult = Schema.Struct({ label: TrimmedNonEmptyString });
+export type SetEnvironmentNameResult = typeof SetEnvironmentNameResult.Type;
+
 export const ENVIRONMENT_MACHINE_KINDS = [
   "server",
   "cloud",
@@ -166,6 +177,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Server answers projects.listIgnoredFiles. */
   ignoredFileListing: Schema.optionalKey(Schema.Boolean),
   environmentIcon: Schema.optionalKey(Schema.Boolean),
+  /** Server stores a display name and answers server.setEnvironmentName. */
+  environmentName: Schema.optionalKey(Schema.Boolean),
   /** Server runs inside a desktop installation that must be replaced on its host. */
   desktopAppInstall: Schema.optionalKey(Schema.Boolean),
   /** Subscribe to command output only when advertised; older servers never send it. */

@@ -37,6 +37,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Probing the network line opens outbound connections, as the OTLP check does.
   [WS_METHODS.serverNetwork]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckSecretSource]: AuthSettingsWriteScope,
+  // The name shows on every device that connects here, so only those who can change settings may.
+  [WS_METHODS.serverSetEnvironmentName]: AuthSettingsWriteScope,
   // Sends the instance's stored key to the address under test, so only those who can add the instance may.
   [WS_METHODS.serverTestCodexRelay]: AuthProvidersManageScope,
   [WS_METHODS.serverListCodexConfigProviders]: AuthProvidersManageScope,

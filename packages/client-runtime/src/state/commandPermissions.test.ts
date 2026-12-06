@@ -171,6 +171,7 @@ describe("command permissions", () => {
 
   it.effect.each([
     { method: WS_METHODS.serverRunStorageCleanup, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.serverSetEnvironmentName, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
     { method: WS_METHODS.serverTestCodexRelay, scope: AuthProvidersManageScope },
     { method: WS_METHODS.serverListCodexConfigProviders, scope: AuthProvidersManageScope },
