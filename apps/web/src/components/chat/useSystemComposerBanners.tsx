@@ -4,7 +4,10 @@ import { type EnvironmentConnectionPresentation } from "@t3tools/client-runtime/
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useState } from "react";
 import { clearAnnouncements } from "../../lib/announce";
-import { environmentUnavailableTitle } from "./environmentUnavailableTitle.logic";
+import {
+  ENVIRONMENT_UNAVAILABLE_BANNER_PREFIX,
+  environmentUnavailableTitle,
+} from "./environmentUnavailableTitle.logic";
 import { useNavigate } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
@@ -14,7 +17,6 @@ import { WifiOffIcon } from "lucide-react";
 import { withComposerBannerActionFailure } from "./composerBannerActionFailure";
 import type { ComposerBannerActionFailure } from "./composerSendFailure.logic";
 import { environmentCatalog } from "../../connection/catalog";
-import { ConnectionDiagnosisHeadline } from "../settings/ConnectionDiagnosisDetails";
 import {
   useEnvironmentDisconnectDelay,
   useEnvironmentStateHeldFor,
@@ -96,7 +98,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   );
   const handleReconnectActiveEnvironment = async (environmentId: EnvironmentId) => {
     const { dismissActionFailure, reportActionFailure } = input;
-    const id = `environment-unavailable:${environmentId}`;
+    const id = `${ENVIRONMENT_UNAVAILABLE_BANNER_PREFIX}${environmentId}`;
     dismissActionFailure(id);
     // A retry does nothing while the environment is switched off.
     const result =
@@ -214,7 +216,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
       !suppressUnavailableBanner;
     if (showUnavailableBanner) {
       pushItem({
-        id: `environment-unavailable:${activeEnvironmentUnavailableState.environmentId}`,
+        id: `${ENVIRONMENT_UNAVAILABLE_BANNER_PREFIX}${activeEnvironmentUnavailableState.environmentId}`,
         variant: unavailableConnection.phase === "error" ? "error" : "warning",
         group: "environment",
         icon: <WifiOffIcon />,
@@ -222,9 +224,6 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
           label: activeEnvironmentUnavailableState.label,
           reconnecting: environmentReconnecting,
         }),
-        description: activeEnvironment ? (
-          <ConnectionDiagnosisHeadline environment={activeEnvironment} />
-        ) : undefined,
         actions: (
           <>
             {unavailableConnection.phase !== "connecting" ? (
@@ -241,7 +240,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
               </Button>
             ) : null}
             {disconnectAction(
-              `environment-unavailable:${activeEnvironmentUnavailableState.environmentId}`,
+              `${ENVIRONMENT_UNAVAILABLE_BANNER_PREFIX}${activeEnvironmentUnavailableState.environmentId}`,
             )}
           </>
         ),

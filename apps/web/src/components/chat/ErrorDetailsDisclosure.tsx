@@ -6,11 +6,14 @@ import { InlineButton } from "../ui/button";
 export const ErrorDetailsDisclosure = memo(function ErrorDetailsDisclosure({
   detail,
   className,
+  defaultOpen = false,
 }: {
   readonly detail: string | null;
   readonly className?: string;
+  /** Opens with its text showing, for a place the reader already chose to expand. */
+  readonly defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
 
