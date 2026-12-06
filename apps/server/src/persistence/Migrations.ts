@@ -126,6 +126,7 @@ import Migration0115 from "./Migrations/115_BotHeldActions.ts";
 import Migration0116 from "./Migrations/116_QueuedTurnInputIndexJsonValid.ts";
 import Migration0117 from "./Migrations/117_TurnItemMessageOrdinalIndex.ts";
 import Migration0118 from "./Migrations/118_ThreadCreatorIndex.ts";
+import Migration0119 from "./Migrations/119_NodeCheckpointScopeIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -247,6 +248,7 @@ const migrationEntries = [
   [116, "QueuedTurnInputIndexJsonValid", Migration0116],
   [117, "TurnItemMessageOrdinalIndex", Migration0117],
   [118, "ThreadCreatorIndex", Migration0118],
+  [119, "NodeCheckpointScopeIndex", Migration0119],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
