@@ -581,6 +581,26 @@ describe("ClientSettings notifications", () => {
     expect(decodeClientSettingsPatch({})).not.toHaveProperty("inAppNotificationsEnabled");
     expect(decodeClientSettingsPatch({})).not.toHaveProperty("notificationMode");
   });
+
+  it("keeps notification sound on when stored settings omit the switch", () => {
+    const decoded = decodeClientSettings({});
+    expect(decoded.notificationSoundEnabled).toBe(true);
+    expect(
+      decodeClientSettings({ notificationMode: "notifications-and-sound" })
+        .notificationSoundEnabled,
+    ).toBe(true);
+    expect(encodeClientSettings(decoded).notificationSoundEnabled).toBe(true);
+    expect(decodeClientSettingsPatch({})).not.toHaveProperty("notificationSoundEnabled");
+  });
+
+  it("round-trips a muted notification sound", () => {
+    const settings = decodeClientSettings({ notificationSoundEnabled: false });
+    expect(settings.notificationSoundEnabled).toBe(false);
+    expect(encodeClientSettings(settings).notificationSoundEnabled).toBe(false);
+    expect(
+      decodeClientSettingsPatch({ notificationSoundEnabled: false }).notificationSoundEnabled,
+    ).toBe(false);
+  });
 });
 
 describe("ClientSettings quit confirmation", () => {
@@ -699,9 +719,10 @@ describe("ServerSettings.sourceControlWritingStyle", () => {
 });
 
 describe("ServerSettings autoArchiveAfterDays", () => {
-  it("is off when absent, and a stored value out of range or of the wrong kind reads as off", () => {
-    expect(decodeServerSettings({}).autoArchiveAfterDays).toBeNull();
-    expect(DEFAULT_SERVER_SETTINGS.autoArchiveAfterDays).toBeNull();
+  it("defaults a missing key to 14 days, and reads an explicit null or a bad value as off", () => {
+    expect(decodeServerSettings({}).autoArchiveAfterDays).toBe(14);
+    expect(decodeServerSettings({ autoArchiveAfterDays: null }).autoArchiveAfterDays).toBeNull();
+    expect(DEFAULT_SERVER_SETTINGS.autoArchiveAfterDays).toBe(14);
     for (const stored of [1, 14, 365]) {
       expect(decodeServerSettings({ autoArchiveAfterDays: stored }).autoArchiveAfterDays).toBe(
         stored,

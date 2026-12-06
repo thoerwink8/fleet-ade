@@ -548,6 +548,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["notification sound alert completion input approval desktop"],
   },
   {
+    id: "notification-sound",
+    title: "通知声音",
+    to: "/settings/general",
+    searchTerms: ["mute silent alert ding", "静音"],
+  },
+  {
     id: "in-app-notifications",
     title: "应用内通知",
     to: "/settings/general",
@@ -1011,6 +1017,23 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/connections",
     searchTerms: ["vault credentials api key", "凭据提供方 提供方 凭据"],
     secretsFeatureOnly: true,
+  },
+  {
+    id: "auto-archive-idle-threads",
+    title: "停多久自动归档",
+    to: "/settings/threads",
+    searchTerms: ["archive idle days automatic threads", "归档", "自动归档", "闲置"],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
+    id: "days-before-auto-archive",
+    title: "自动归档前的闲置天数",
+    to: "/settings/threads",
+    targetId: "auto-archive-idle-threads",
+    searchTerms: ["archive idle days timeout", "天数", "归档"],
+    environmentOnly: true,
+    scope: "environment-defaults",
   },
   {
     id: "archive",

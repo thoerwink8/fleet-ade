@@ -74,6 +74,8 @@ export class PinnedRuntimeInstallError extends Schema.TaggedError<PinnedRuntimeI
     stderrLength: Schema.optional(Schema.Number),
     httpStatus: Schema.optional(Schema.Number),
     downloadHost: Schema.optional(Schema.String),
+    /** Set when the download arrived but is not the release's: truncated, or not matching its checksum. */
+    integrityFailure: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -121,9 +123,16 @@ interface PinnedRuntimeInstallInput {
 // GitHub release downloads intermittently answer 5xx during incidents; a retry usually lands.
 const DOWNLOAD_RETRY = { times: 3, schedule: Schedule.exponential("2 seconds") } as const;
 
+/** The body ended before the bytes the host announced; a fresh request usually completes it. */
+class TruncatedDownload extends Schema.TaggedError<TruncatedDownload>()("TruncatedDownload", {
+  received: Schema.Number,
+  expected: Schema.Number,
+}) {}
+
 const isTransientDownloadFailure = (
-  error: HttpClientError.HttpClientError | Cause.TimeoutError,
+  error: HttpClientError.HttpClientError | Cause.TimeoutError | TruncatedDownload,
 ): boolean => {
+  if (error._tag === "TruncatedDownload") return true;
   // No answer or a stall means the host cannot reach the release source; retrying only delays that.
   if (error._tag === "TimeoutError") return false;
   // Body bytes are read raw, so a DecodeError is a body that failed after the host answered.
@@ -162,6 +171,9 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
           ),
           Stream.runCollect,
         );
+        if (total !== undefined && received !== total) {
+          return yield* new TruncatedDownload({ received, expected: total });
+        }
         if (total === undefined && received > 0) {
           onProgress?.({ stage: "download", received, total: received });
         }
@@ -179,6 +191,10 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
       (cause) =>
         new PinnedRuntimeInstallError({
           step: cause._tag === "TimeoutError" ? `${step} (timed out)` : step,
+          integrityFailure:
+            cause._tag === "TruncatedDownload"
+              ? `the download is truncated (${cause.received} of ${cause.expected} bytes).`
+              : undefined,
           httpStatus:
             HttpClientError.isHttpClientError(cause) && cause.reason._tag === "StatusCodeError"
               ? cause.reason.response.status
@@ -225,6 +241,7 @@ const installFromArchive = Effect.fn("cloud.pinned_runtime.install_archive")(fun
   if (Hex.encode(new Uint8Array(digest)) !== expected) {
     return yield* new PinnedRuntimeInstallError({
       step: "verifying the t3 release archive checksum",
+      integrityFailure: "the download does not match the SHA-256 the release publishes.",
     });
   }
 

@@ -10,7 +10,12 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as NodePath from "node:path";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
+import {
+  HttpClient,
+  HttpClientError,
+  type HttpClientRequest,
+  HttpClientResponse,
+} from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -28,6 +33,15 @@ import {
   prunePinnedRuntimes,
 } from "./pinnedRuntime.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
+
+// Retry waits register once the failed body is read; step the clock past all of them (2, 4, 8 s).
+const advanceThroughRetries = Effect.gen(function* () {
+  for (let step = 0; step < 20; step += 1) {
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+    yield* TestClock.adjust(Duration.seconds(1));
+  }
+});
 
 const version = "1.2.3";
 const archiveName = `t3-${version}-linux-x64.tar.gz`;
@@ -338,6 +352,93 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       }).pipe(Effect.flip);
       assert.instanceOf(error, PinnedRuntimeInstallError);
       assert.equal(error.step, "verifying the t3 release archive checksum");
+      assert.include(error.integrityFailure, "SHA-256");
+      assert.deepEqual(commands, []);
+      assert.deepEqual(yield* fs.readDirectory(path.join(baseDir, "runtime", "versions")), []);
+    }),
+  );
+
+  // The host announces the full length but the body ends early.
+  const truncatedArchive = (request: HttpClientRequest.HttpClientRequest) =>
+    HttpClientResponse.fromWeb(
+      request,
+      new Response(archiveBytes.slice(0, 4), {
+        headers: { "content-length": String(archiveBytes.length) },
+      }),
+    );
+
+  it.effect("retries an archive that ends short of its announced length", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-short-retry-" });
+      const checksums = yield* validChecksums;
+      let archiveRequests = 0;
+      const truncatedServed = yield* Deferred.make<void>();
+      const install = yield* ensurePinnedRuntimeInstalled({
+        baseDir,
+        releaseBaseUrl: "https://releases.example/download",
+        version,
+        fs,
+        path,
+        platform: "linux",
+        arch: "x64",
+        httpClient: HttpClient.make((request) => {
+          if (request.url.endsWith("/SHA256SUMS")) {
+            return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(checksums)));
+          }
+          if (++archiveRequests === 1) {
+            Deferred.doneUnsafe(truncatedServed, Effect.void);
+            return Effect.succeed(truncatedArchive(request));
+          }
+          return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(archiveBytes)));
+        }),
+        runner: extractingRunner(fs, path),
+        validate: () => Effect.void,
+      }).pipe(Effect.forkScoped);
+      yield* Deferred.await(truncatedServed);
+      yield* advanceThroughRetries;
+      const paths = yield* Fiber.join(install);
+      assert.equal(yield* fs.readFileString(paths.sentinelPath), `${version}\n`);
+      assert.equal(archiveRequests, 2);
+    }),
+  );
+
+  it.effect("installs nothing from an archive that stays truncated", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-short-" });
+      const checksums = yield* validChecksums;
+      const commands: string[] = [];
+      let archiveRequests = 0;
+      const firstServed = yield* Deferred.make<void>();
+      const failing = yield* ensurePinnedRuntimeInstalled({
+        baseDir,
+        releaseBaseUrl: "https://releases.example/download",
+        version,
+        fs,
+        path,
+        platform: "linux",
+        arch: "x64",
+        httpClient: HttpClient.make((request) => {
+          if (request.url.endsWith("/SHA256SUMS")) {
+            return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(checksums)));
+          }
+          archiveRequests += 1;
+          Deferred.doneUnsafe(firstServed, Effect.void);
+          return Effect.succeed(truncatedArchive(request));
+        }),
+        runner: extractingRunner(fs, path, commands),
+        validate: () => Effect.die("must not validate a truncated archive"),
+      }).pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(firstServed);
+      // Retries wait 2, 4, then 8 seconds before the install gives up.
+      yield* advanceThroughRetries;
+      const error = yield* Fiber.join(failing);
+      assert.instanceOf(error, PinnedRuntimeInstallError);
+      assert.equal(error.integrityFailure, "the download is truncated (4 of 20 bytes).");
+      assert.equal(archiveRequests, 4);
       assert.deepEqual(commands, []);
       assert.deepEqual(yield* fs.readDirectory(path.join(baseDir, "runtime", "versions")), []);
     }),
