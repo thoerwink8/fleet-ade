@@ -87,6 +87,8 @@ export const AutoArchiveAfterDays = Schema.Int.check(
   }),
 );
 export type AutoArchiveAfterDays = typeof AutoArchiveAfterDays.Type;
+/** Used when the settings file omits the key. A stored null stays off. */
+const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: AutoArchiveAfterDays = 14;
 
 export const MAX_SNOOZE_PRESET_MINUTES = 30 * 24 * 60;
 export const MAX_SNOOZE_PRESETS = 8;
@@ -208,6 +210,8 @@ export const ClientSettingsSchema = Schema.Struct({
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
+  // Missing on disk means on, so installs from before the switch keep their alert.
+  notificationSoundEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
@@ -1292,9 +1296,9 @@ export const ServerSettings = Schema.Struct({
   sidebarAutoSettleAfterDays: Schema.NullOr(SidebarAutoSettleAfterDays).pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS)),
   ),
-  /** Days a thread sits idle before the server archives it. Null is off; a stored value out of range decodes to off. */
+  /** Days a thread sits idle before the server archives it. Absent decodes to 14; null and out-of-range values are off. */
   autoArchiveAfterDays: ForwardCompatibleNullable(AutoArchiveAfterDays).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AUTO_ARCHIVE_AFTER_DAYS)),
   ),
   compactIdleThreads: LegacyCompactIdleThreads.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -1929,6 +1933,7 @@ export function requiredScopesForProjectMutation(
 
 export const ClientSettingsPatch = Schema.Struct({
   notificationMode: Schema.optionalKey(NotificationMode),
+  notificationSoundEnabled: Schema.optionalKey(Schema.Boolean),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),
   chatWidth: Schema.optionalKey(ChatWidth),

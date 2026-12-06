@@ -13,7 +13,9 @@ import {
 import {
   DEFAULT_UNIFIED_SETTINGS,
   type DiffLayout,
+  MAX_AUTO_ARCHIVE_AFTER_DAYS,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  MIN_AUTO_ARCHIVE_AFTER_DAYS,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   type ResponseStreamingMode,
   type CloseWindowBehavior,
@@ -168,6 +170,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.inAppNotificationsEnabled !== DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled
       ? ["应用内通知"]
       : []),
+    ...(settings.notificationSoundEnabled !== DEFAULT_UNIFIED_SETTINGS.notificationSoundEnabled
+      ? ["通知声音"]
+      : []),
     ...(settings.sidebarProjectGroupingMode !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode
       ? ["项目分组"]
       : []),
@@ -316,6 +321,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
       notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
       inAppNotificationsEnabled: DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled,
+      notificationSoundEnabled: DEFAULT_UNIFIED_SETTINGS.notificationSoundEnabled,
       wordWrap: DEFAULT_UNIFIED_SETTINGS.wordWrap,
       persistComposerContextStrip: DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip,
       diffFilesCollapsed: DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed,
@@ -370,11 +376,17 @@ export function useSettingsRestore(onRestored?: () => void) {
 
 const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays ?? 7;
 
-function AutoSettleDaysInput({
+function BoundedDaysInput({
   value,
+  min,
+  max,
+  label,
   onCommit,
 }: {
   value: number;
+  min: number;
+  max: number;
+  label: string;
   onCommit: (days: number) => void;
 }) {
   const [draft, setDraft] = useState(String(value));
@@ -388,23 +400,19 @@ function AutoSettleDaysInput({
     <Input
       size="sm"
       type="number"
-      min={MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
-      max={MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
+      min={min}
+      max={max}
       className="w-full sm:w-24"
       value={draft}
       onChange={(event) => {
         setDraft(event.target.value);
         const parsed = Number(event.target.value);
-        if (
-          Number.isInteger(parsed) &&
-          parsed >= MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS &&
-          parsed <= MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS
-        ) {
+        if (Number.isInteger(parsed) && parsed >= min && parsed <= max) {
           onCommit(parsed);
         }
       }}
       onBlur={() => setDraft(String(value))}
-      aria-label="自动标为完成前的闲置天数"
+      aria-label={label}
     />
   );
 }
@@ -1564,8 +1572,11 @@ export function ThreadsSettingsPanel() {
               title={searchableSetting("days-before-auto-settle").title}
               description="会话有新活动时会自动取消完成。"
               control={
-                <AutoSettleDaysInput
+                <BoundedDaysInput
                   value={settings.sidebarAutoSettleAfterDays}
+                  min={MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
+                  max={MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS}
+                  label="自动标为完成前的闲置天数"
                   onCommit={(days) => updateSettings({ sidebarAutoSettleAfterDays: days })}
                 />
               }
@@ -1585,6 +1596,61 @@ export function ThreadsSettingsPanel() {
                     updateSettings({ sidebarAutoSettleKeepPullRequests: checked })
                   }
                   aria-label="保留有关联 PR 的会话"
+                />
+              }
+            />
+          ) : null}
+        </SettingsSection>
+      ) : null}
+
+      {hasServerTargets ? (
+        <SettingsSection id="auto-archive" title="自动归档">
+          <SettingsRow
+            serverScoped
+            settingKeys={["autoArchiveAfterDays"]}
+            {...searchableSetting("auto-archive-idle-threads")}
+            description="闲置达到此时长的会话会自动归档。置顶、暂缓未到期、运行中、等你回答、等你批准，或子会话还在运行的，不会归档。改完下一轮检查就生效，不用重启。"
+            resetAction={
+              settings.autoArchiveAfterDays !== DEFAULT_UNIFIED_SETTINGS.autoArchiveAfterDays ? (
+                <SettingResetButton
+                  label="停多久自动归档"
+                  onClick={() =>
+                    updateSettings({
+                      autoArchiveAfterDays: DEFAULT_UNIFIED_SETTINGS.autoArchiveAfterDays,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <ScopedSwitch
+                settingKeys={["autoArchiveAfterDays"]}
+                checked={settings.autoArchiveAfterDays !== null}
+                onCheckedChange={(checked) =>
+                  updateSettings({
+                    autoArchiveAfterDays: checked
+                      ? (DEFAULT_UNIFIED_SETTINGS.autoArchiveAfterDays ??
+                        MIN_AUTO_ARCHIVE_AFTER_DAYS)
+                      : null,
+                  })
+                }
+                aria-label="停多久自动归档"
+              />
+            }
+          />
+          {settings.autoArchiveAfterDays !== null ? (
+            <SettingsRow
+              serverScoped
+              settingKeys={["autoArchiveAfterDays"]}
+              title={searchableSetting("days-before-auto-archive").title}
+              description="从最近一次活动算起。"
+              control={
+                <BoundedDaysInput
+                  value={settings.autoArchiveAfterDays}
+                  min={MIN_AUTO_ARCHIVE_AFTER_DAYS}
+                  max={MAX_AUTO_ARCHIVE_AFTER_DAYS}
+                  label="自动归档前的闲置天数"
+                  onCommit={(days) => updateSettings({ autoArchiveAfterDays: days })}
                 />
               }
             />

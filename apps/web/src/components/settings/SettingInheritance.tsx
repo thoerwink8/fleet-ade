@@ -81,24 +81,28 @@ function formatValue(
       ? "上次选择"
       : key === "sidebarAutoSettleAfterDays"
         ? "从不"
-        : key === "defaultModelSelection"
-          ? "自动"
-          : key === "sourceControlWriterModelSelection"
-            ? "文本生成模型"
-            : key === "dispatchCodeModelSelection" ||
-                key === "dispatchReviewModelSelection" ||
-                key === "dispatchReadonlyModelSelection" ||
-                key === "dispatchPlanModelSelection"
-              ? "跟随默认模型"
-              : key === "dispatchConcurrencyLimit"
-                ? "不限制"
-                : key === "defaultThreadEnvMode" || key === "worktreeSubmodules"
-                  ? "继承"
-                  : "未设置";
+        : key === "autoArchiveAfterDays"
+          ? "关"
+          : key === "defaultModelSelection"
+            ? "自动"
+            : key === "sourceControlWriterModelSelection"
+              ? "文本生成模型"
+              : key === "dispatchCodeModelSelection" ||
+                  key === "dispatchReviewModelSelection" ||
+                  key === "dispatchReadonlyModelSelection" ||
+                  key === "dispatchPlanModelSelection"
+                ? "跟随默认模型"
+                : key === "dispatchConcurrencyLimit"
+                  ? "不限制"
+                  : key === "defaultThreadEnvMode" || key === "worktreeSubmodules"
+                    ? "继承"
+                    : "未设置";
   }
   if (typeof value === "boolean") return value ? "开" : "关";
   if (typeof value === "number") {
-    return key === "sidebarAutoSettleAfterDays" ? `${value} 天` : String(value);
+    return key === "sidebarAutoSettleAfterDays" || key === "autoArchiveAfterDays"
+      ? `${value} 天`
+      : String(value);
   }
   if (typeof value === "string") {
     if (key === "defaultThreadEnvMode" && (value === "local" || value === "worktree")) {
