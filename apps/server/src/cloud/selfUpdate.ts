@@ -263,6 +263,12 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
           if (error._tag === "PinnedRuntimePreflightBlockedError") {
             return failWith(error.reason, error);
           }
+          if (error.integrityFailure !== undefined) {
+            return failWith(
+              `Verification failed for t3@${targetVersion}: ${error.integrityFailure} The download was discarded and this server keeps running its current version.`,
+              error,
+            );
+          }
           const downloadFailure = [
             error.httpStatus === undefined ? undefined : `HTTP ${error.httpStatus}`,
             error.downloadHost === undefined ? undefined : `from ${error.downloadHost}`,
