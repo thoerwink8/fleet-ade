@@ -223,7 +223,7 @@ export function ServerUpdateWait({
         <Tooltip>
           <TooltipTrigger
             render={
-              <Button size="xs" variant="muted" onClick={() => void handleSkip()}>
+              <Button size="xs" variant="secondary" onClick={() => void handleSkip()}>
                 立即更新
               </Button>
             }
