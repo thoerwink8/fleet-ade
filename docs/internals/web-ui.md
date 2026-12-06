@@ -15,6 +15,29 @@ Don't style a raw `<button>`, `<input>`, `<select>`, or `<textarea>` to look lik
 primitive provides. Raw elements are right when the element isn't that control: semantic rows, tabs,
 resize handles, swatches, editor surfaces, anything whose behavior or geometry differs by design.
 
+## UI principles
+
+The system carries the complexity; the user does not. A UI change is checked against all eight, and
+the PR names any it deliberately breaks. Each rule ends with the sentence a reviewer can verify.
+
+1. **The system decides what it can.** Never ask what the app can read or derive. Check: no prompt
+   or setting whose answer follows from state we already hold (login status, number of computers,
+   whether a path exists), and every remaining choice has a default.
+2. **Nothing irrelevant is shown.** Check: with one computer and one project, no scope sentence,
+   fleet entry, or empty group appears, and no disabled control lacks a visible reason.
+3. **Do it for the user.** Check: no failure leaves the user to retry, re-select, or copy something
+   by hand when a button can do it, and every error banner offers one next action.
+4. **The same thing looks the same everywhere.** Check: one action carries one label, from
+   [ui-terms.md](./ui-terms.md), in chat, sidebar, settings, command palette, and keybindings.
+5. **Every press answers, and can be taken back.** Check: a pending state shows at once, a
+   reversible action offers undo, and an irreversible one lists what will be lost before it runs.
+6. **Never interrupt what the user is doing.** Check: system-initiated notices (updates, slow
+   requests, background work) neither take focus nor move the composer, and typed text survives them.
+7. **Common is easy; losing data is hard.** Check: a destructive control is not the default focus
+   or beside the primary one, and a one-click action never discards something undo cannot restore.
+8. **The UI explains itself.** Check: a first-time user can tell what each control does from its
+   label alone, and a blocked or disabled state says why and how to unblock it.
+
 ## Adoption
 
 A slice that paints a control with `@fleet/design` meets every rule here. Numbers come from the

@@ -412,6 +412,7 @@ const cleanupFixture = (
     let sessionLive = true;
     let sessionLiveChecks = 0;
     let onLiveCheck: Effect.Effect<void> = Effect.void;
+    let branchPullRequest: unknown = null;
     let outboxStatus: string | null = null;
     let fullStatusCalls = 0;
     let gitInspections = 0;
@@ -537,6 +538,7 @@ const cleanupFixture = (
         )) as unknown as SqlClient.SqlClient),
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
+        branchPullRequest: () => Effect.sync(() => branchPullRequest),
       } as unknown as GitManager.GitManager["Service"]),
       Effect.provideService(TerminalManager.TerminalManager, {
         subscribeMetadata: (
@@ -598,6 +600,9 @@ const cleanupFixture = (
       },
       setThreads: (next: typeof threads) => {
         threads = next;
+      },
+      setBranchPullRequest: (next: unknown) => {
+        branchPullRequest = next;
       },
       setOnLiveCheck: (hook: Effect.Effect<void>) => {
         onLiveCheck = hook;
@@ -3472,6 +3477,70 @@ describe("storage cleanup reports and local file policies", () => {
         expect(yield* service.latestReport).toBeNull();
       }),
     ),
+  );
+  it.live.each([
+    ["clean", "removed"],
+    ["uncommitted-file", "kept"],
+  ] as const)(
+    "previewWithPatch for worktreeOnMerge lists what a real run removes: %s",
+    ([state, outcome]) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const {
+            service,
+            fs,
+            repo,
+            worktree,
+            command,
+            setThreads,
+            setSettings,
+            setBranchPullRequest,
+          } = yield* cleanupFixture({
+            ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+            worktreeAfterDays: null,
+            worktreeOnDelete: false,
+          });
+          setThreads([
+            shell({ branch: "feature", worktreePath: worktree, archivedAt: at(-DAY_MS) }),
+          ]);
+          const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+          yield* command(remote, ["init", "--bare", "-b", "main"]);
+          yield* command(repo, ["remote", "add", "origin", remote]);
+          yield* command(repo, ["push", "origin", "main"]);
+          setBranchPullRequest({
+            state: "merged",
+            headRef: "feature",
+            baseRef: "main",
+            headSha: null,
+          });
+          if (state === "uncommitted-file")
+            yield* fs.writeFileString(`${worktree}/notes.txt`, "local data\n");
+          const bytes = (yield* Effect.forEach(yield* fs.readDirectory(worktree), (name) =>
+            allocatedBytes(fs, `${worktree}/${name}`),
+          )).reduce((sum, size) => sum + size, 0);
+
+          expect(yield* service.preview).toEqual({ categories: [], failures: [] });
+          const preview = yield* service.previewWithPatch({
+            storageCleanup: { worktreeOnMerge: true },
+          });
+          expect(preview).toEqual({
+            categories:
+              outcome === "removed" ? [{ kind: "worktree", count: 1, bytes, unknownCount: 0 }] : [],
+            failures: [],
+          });
+          expect(yield* fs.exists(worktree)).toBe(true);
+
+          // The real run applies the same rule and must agree with the estimate.
+          setSettings({
+            storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeOnMerge: true },
+          });
+          const report = yield* service.runNow;
+          expect(report.entries.filter((entry) => entry.kind === "worktree")).toMatchObject([
+            { outcome, path: worktree, bytes: outcome === "removed" ? bytes : null },
+          ]);
+          expect(yield* fs.exists(worktree)).toBe(outcome === "kept");
+        }),
+      ),
   );
   it.live("triggers an automatic sweep when settings changes update storageCleanup", () =>
     runCleanupTest(
