@@ -1019,6 +1019,43 @@ export function splitSidebarThreadsByConnection<
   return { connected, disconnected };
 }
 
+/**
+ * The computer the sidebar is filtered to. The stored value only counts while at least two
+ * computers are known and it names one of them, so a removed computer or a lone one lists
+ * everything; the stored value is left alone and applies again when the computer returns.
+ */
+export function resolveSidebarEnvironmentFilter(input: {
+  readonly stored: string | null;
+  readonly environmentIds: readonly EnvironmentId[];
+}): EnvironmentId | null {
+  if (input.stored === null || input.environmentIds.length < 2) return null;
+  return input.environmentIds.find((id) => id === input.stored) ?? null;
+}
+
+/**
+ * Splits rows by the computer filter. The decision is on the top-level row, as for the
+ * connection split, and the open row stays listed. Without a filter the input is returned as is.
+ */
+export function splitSidebarThreadsByEnvironmentFilter<
+  T extends Pick<SidebarThreadSummary, "environmentId" | "id">,
+>(
+  threads: readonly T[],
+  filterId: EnvironmentId | null,
+  routeRowThreadKey: string | null,
+): { readonly shown: readonly T[]; readonly hidden: readonly T[] } {
+  if (filterId === null) return { shown: threads, hidden: [] };
+  const shown: T[] = [];
+  const hidden: T[] = [];
+  for (const thread of threads) {
+    const listed =
+      thread.environmentId === filterId ||
+      (routeRowThreadKey !== null &&
+        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === routeRowThreadKey);
+    (listed ? shown : hidden).push(thread);
+  }
+  return { shown, hidden };
+}
+
 export interface SidebarDisconnectedGroup<TKey> {
   readonly environmentId: EnvironmentId;
   readonly label: string;
