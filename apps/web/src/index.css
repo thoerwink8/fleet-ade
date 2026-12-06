@@ -21,6 +21,7 @@
 @import "@fleet/design/styles/button.css" layer(fleet);
 @import "./styles/fleet-overrides/button.css" layer(fleet);
 @import "@fleet/design/styles/touch.css" layer(fleet);
+@import "./styles/fleet-overrides/touch.css" layer(fleet);
 @import "@fleet/design/styles/toggle.css" layer(fleet);
 @import "@fleet/design/styles/drawer.css" layer(fleet);
 @import "@fleet/design/styles/details-panel.css" layer(fleet);
