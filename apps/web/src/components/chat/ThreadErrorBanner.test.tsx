@@ -1,4 +1,4 @@
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -7,6 +7,7 @@ import {
   getThreadErrorBannerMessage,
   getThreadErrorBannerVariant,
   isThreadErrorBannerDismissedForSession,
+  shouldOfferThreadErrorSignIn,
   shouldShowThreadErrorBanner,
 } from "./ThreadErrorBanner";
 
@@ -74,5 +75,28 @@ describe("ThreadErrorBanner", () => {
         isThreadErrorBannerDismissedForSession(laterRunKey),
       ),
     ).toBe(true);
+  });
+});
+
+describe("shouldOfferThreadErrorSignIn", () => {
+  const claude = (auth: ServerProvider["auth"]): ServerProvider => ({
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    driver: ProviderDriverKind.make("claudeAgent"),
+    displayName: "Claude",
+    enabled: true,
+    installed: true,
+    version: "2.1.300",
+    status: auth.status === "unauthenticated" ? "error" : "ready",
+    auth,
+    checkedAt: "2026-11-24T00:00:00.000Z",
+    models: [],
+    skills: [],
+    slashCommands: [],
+  });
+
+  it("leaves the only sign-in button to the bar under the input while the agent is signed out", () => {
+    expect(shouldOfferThreadErrorSignIn(claude({ status: "unauthenticated" }))).toBe(false);
+    expect(shouldOfferThreadErrorSignIn(claude({ status: "authenticated" }))).toBe(true);
+    expect(shouldOfferThreadErrorSignIn(null)).toBe(true);
   });
 });
