@@ -32,6 +32,10 @@ export const ConnectionCatalogDocument = Schema.Struct({
   disabledEnvironmentIds: Schema.Array(EnvironmentId).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
+  /** Computers this device connects to only when the user asks; the rest connect at startup. */
+  manualConnectEnvironmentIds: Schema.Array(EnvironmentId).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
+  ),
 });
 export type ConnectionCatalogDocument = typeof ConnectionCatalogDocument.Type;
 
@@ -42,6 +46,7 @@ export const EMPTY_CONNECTION_CATALOG_DOCUMENT: ConnectionCatalogDocument = Obje
   credentials: [],
   remoteDpopTokens: [],
   disabledEnvironmentIds: [],
+  manualConnectEnvironmentIds: [],
 });
 
 export function replaceCatalogValue<A>(
@@ -154,6 +159,11 @@ export function removeConnectionFromCatalog(
       (value) => value,
       environmentId,
     ),
+    manualConnectEnvironmentIds: removeCatalogValue(
+      next.manualConnectEnvironmentIds,
+      (value) => value,
+      environmentId,
+    ),
     ...(next.githubRoutingPermissions === undefined
       ? {}
       : {
@@ -178,5 +188,22 @@ export function setConnectionEnabledInCatalog(
   return {
     ...document,
     disabledEnvironmentIds: registered && !enabled ? [...without, environmentId] : without,
+  };
+}
+
+export function setConnectionAutoConnectInCatalog(
+  document: ConnectionCatalogDocument,
+  environmentId: EnvironmentId,
+  autoConnect: boolean,
+): ConnectionCatalogDocument {
+  const registered = document.targets.some((target) => target.environmentId === environmentId);
+  const without = removeCatalogValue(
+    document.manualConnectEnvironmentIds,
+    (value) => value,
+    environmentId,
+  );
+  return {
+    ...document,
+    manualConnectEnvironmentIds: registered && !autoConnect ? [...without, environmentId] : without,
   };
 }

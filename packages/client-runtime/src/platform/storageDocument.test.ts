@@ -28,6 +28,7 @@ import {
   setRoutesInCatalog,
   registerConnectionInCatalog,
   removeConnectionFromCatalog,
+  setConnectionAutoConnectInCatalog,
   setConnectionEnabledInCatalog,
 } from "./storageDocument.ts";
 
@@ -234,6 +235,7 @@ describe("ConnectionCatalogDocument", () => {
     });
 
     expect(decoded.disabledEnvironmentIds).toEqual([]);
+    expect(decoded.manualConnectEnvironmentIds).toEqual([]);
   });
 
   it("drops a saved T3 Connect target a newer document cannot express", () => {
@@ -279,6 +281,32 @@ describe("ConnectionCatalogDocument", () => {
     expect(removeConnectionFromCatalog(disabled, ENVIRONMENT_ID).disabledEnvironmentIds).toEqual(
       [],
     );
+  });
+
+  it("saves connect-on-request per environment, leaving the switched-off list alone", () => {
+    const registered = registerConnectionInCatalog(
+      EMPTY_CONNECTION_CATALOG_DOCUMENT,
+      bearerRegistration(),
+    );
+    const manual = setConnectionAutoConnectInCatalog(registered, ENVIRONMENT_ID, false);
+    expect(manual.manualConnectEnvironmentIds).toEqual([ENVIRONMENT_ID]);
+    expect(manual.disabledEnvironmentIds).toEqual([]);
+    expect(
+      setConnectionAutoConnectInCatalog(manual, ENVIRONMENT_ID, false).manualConnectEnvironmentIds,
+    ).toEqual([ENVIRONMENT_ID]);
+    expect(
+      registerConnectionInCatalog(manual, bearerRegistration()).manualConnectEnvironmentIds,
+    ).toEqual([ENVIRONMENT_ID]);
+    expect(
+      setConnectionAutoConnectInCatalog(manual, ENVIRONMENT_ID, true).manualConnectEnvironmentIds,
+    ).toEqual([]);
+    expect(removeConnectionFromCatalog(manual, ENVIRONMENT_ID).manualConnectEnvironmentIds).toEqual(
+      [],
+    );
+    expect(
+      setConnectionAutoConnectInCatalog(EMPTY_CONNECTION_CATALOG_DOCUMENT, ENVIRONMENT_ID, false)
+        .manualConnectEnvironmentIds,
+    ).toEqual([]);
   });
 
   it("persists the normalized SSH profile and its paired token beside its target", () => {
