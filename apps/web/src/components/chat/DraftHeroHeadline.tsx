@@ -305,7 +305,7 @@ export function DraftHeroHeadline({
         <TooltipTrigger
           render={
             <ComboboxTrigger
-              render={<InlineButton tone="picker" />}
+              render={<InlineButton tone="picker" touchTarget="expand" />}
               data-draft-project-trigger=""
               className="pointer-events-auto min-w-0 max-w-full align-baseline"
             />
@@ -395,6 +395,7 @@ export function DraftHeroHeadline({
           render={
             <InlineButton
               tone="muted"
+              touchTarget="expand"
               className="pointer-events-auto"
               onClick={() =>
                 void startScratch().then((started) => {

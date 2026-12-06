@@ -1,0 +1,82 @@
+/* touch.css in @fleet/design grows the hit area only under pointer: coarse. A window narrower than
+   768px driven by a mouse (a resized desktop window, a devtools phone preview) gets the same ::after
+   at 32px, so a 24px icon button stays at least 32 to click. Painted size and layout do not change. */
+@media (max-width: 767.98px) and (pointer: fine) {
+  .fa-touch {
+    position: relative;
+    --fa-touch-border: var(--fa-bw-1);
+  }
+
+  .fa-btn::after,
+  .fa-touch::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100%;
+    height: 100%;
+    min-width: 32px;
+    min-height: 32px;
+    transform: translate(-50%, -50%);
+  }
+
+  .fa-touch--y::after {
+    min-width: 0;
+  }
+
+  .fa-btn,
+  .fa-toggle,
+  .fa-touch--bordered {
+    --fa-touch-border: var(--fa-bw-1);
+  }
+
+  .fa-touch-row--gap-1 {
+    --fa-touch-gap: 4px;
+  }
+
+  .fa-touch-row--gap-2 {
+    --fa-touch-gap: 8px;
+  }
+
+  .fa-touch-row--gap-3 {
+    --fa-touch-gap: 12px;
+  }
+
+  .fa-touch-row--gap-4 {
+    --fa-touch-gap: 16px;
+  }
+
+  .fa-touch-row--gap-5 {
+    --fa-touch-gap: 20px;
+  }
+
+  .fa-touch-row > :is(.fa-btn, .fa-touch)::after,
+  .fa-touch-row > * :is(.fa-btn, .fa-touch)::after {
+    left: auto;
+    right: auto;
+    inset-inline-start: min(calc(-1 * var(--fa-touch-border, 0px)), calc((100% - 32px) / 2));
+    inset-inline-end: min(calc(-1 * var(--fa-touch-border, 0px)), calc((100% - 32px) / 2));
+    top: 50%;
+    width: auto;
+    min-width: 0;
+    height: max(100%, 32px);
+    min-height: 32px;
+    transform: translateY(-50%);
+  }
+
+  .fa-touch-row > :not(:first-child):is(.fa-btn, .fa-touch)::after,
+  .fa-touch-row > :not(:first-child) :is(.fa-btn, .fa-touch)::after {
+    inset-inline-start: max(
+      min(calc(-1 * var(--fa-touch-border, 0px)), calc((100% - 32px) / 2)),
+      calc(-0.5 * var(--fa-touch-gap, 0px) - var(--fa-touch-border, 0px))
+    );
+  }
+
+  .fa-touch-row > :not(:last-child):is(.fa-btn, .fa-touch)::after,
+  .fa-touch-row > :not(:last-child) :is(.fa-btn, .fa-touch)::after {
+    inset-inline-end: max(
+      min(calc(-1 * var(--fa-touch-border, 0px)), calc((100% - 32px) / 2)),
+      calc(-0.5 * var(--fa-touch-gap, 0px) - var(--fa-touch-border, 0px))
+    );
+  }
+}
