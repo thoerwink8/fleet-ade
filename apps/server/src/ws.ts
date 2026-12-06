@@ -3442,6 +3442,7 @@ export const layer = Layer.unwrap(
               EnvironmentAuth.serverAuthCredentialReason(error),
               EnvironmentAuth.serverAuthDpopFailureReason(error),
               EnvironmentAuth.serverAuthCredentialFailureReason(error),
+              EnvironmentAuth.serverAuthCredentialFailureDetail(error),
             ),
           ),
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>

@@ -38,7 +38,7 @@ it.effect("upgrades a database that already has created sessions, and keeps the 
     yield* insertThread("old-bad", "{not json");
 
     assert.deepEqual(
-      (yield* runMigrations()).map(([id]) => id),
+      (yield* runMigrations({ toMigrationInclusive: 118 })).map(([id]) => id),
       [118],
     );
     // A payload that is not JSON fails no write, before or after the index.

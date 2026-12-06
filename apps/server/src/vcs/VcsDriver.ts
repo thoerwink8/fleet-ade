@@ -53,6 +53,12 @@ export interface VcsDeleteCheckpointRefsInput {
   readonly checkpointRefs: ReadonlyArray<CheckpointRef>;
 }
 
+export interface VcsDeleteCheckpointRefPrefixesInput {
+  readonly cwd: string;
+  /** Each prefix names a ref directory (no trailing slash); every ref under it is deleted. */
+  readonly prefixes: ReadonlyArray<string>;
+}
+
 export interface VcsCheckpointOps {
   readonly captureCheckpoint: (
     input: VcsCaptureCheckpointInput,
@@ -70,6 +76,10 @@ export interface VcsCheckpointOps {
   readonly deleteCheckpointRefs: (
     input: VcsDeleteCheckpointRefsInput,
   ) => Effect.Effect<void, VcsError>;
+  /** Deletes every ref under the prefixes in one transaction and returns how many. Fails when Git does. */
+  readonly deleteCheckpointRefPrefixes: (
+    input: VcsDeleteCheckpointRefPrefixesInput,
+  ) => Effect.Effect<number, VcsError>;
 }
 
 export class VcsDriver extends Context.Service<

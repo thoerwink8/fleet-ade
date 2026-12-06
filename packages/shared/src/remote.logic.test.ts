@@ -20,6 +20,15 @@ describe("pairing rejection copy", () => {
     );
   });
 
+  it("tells a removed device which computer removed it and where to pair again", () => {
+    expect(pairingRejectionMessage("invalid", "that", "revoked")).toBe(
+      "那台电脑已移除这台设备，在那台的 设置 → 连接 重新配对。",
+    );
+    expect(pairingRejectionMessage(undefined, "this", "revoked")).toBe(
+      "这台电脑已移除这台设备，在这台的 设置 → 连接 重新配对。",
+    );
+  });
+
   it("treats a missing reason field from an older server as invalid", () => {
     expect(pairingRejectionMessage(undefined, "this")).toBe(
       pairingRejectionMessage("invalid", "this"),

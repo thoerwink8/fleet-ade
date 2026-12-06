@@ -298,6 +298,7 @@ const authenticateRawRoute = Effect.fn("http.authenticateRawRoute")(function* ()
         EnvironmentAuth.serverAuthCredentialReason(error),
         EnvironmentAuth.serverAuthDpopFailureReason(error),
         EnvironmentAuth.serverAuthCredentialFailureReason(error),
+        EnvironmentAuth.serverAuthCredentialFailureDetail(error),
       ),
     ),
     Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>

@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  CheckpointScopeId,
   CommandId,
   EventId,
   MessageId,
@@ -354,6 +355,7 @@ it.effect("plans purge effects without touching the projection row", () =>
       command: { type: "thread.purge", commandId: command.commandId, threadId },
       projection,
       attachmentIds: ["shared_file", "shared_file"],
+      checkpointScopes: [{ scopeId: CheckpointScopeId.make("scope:purge"), cwd: "/work/repo" }],
       now: deletedAt,
       idAllocator: yield* IdAllocator.IdAllocatorV2,
     });
@@ -370,6 +372,10 @@ it.effect("plans purge effects without touching the projection row", () =>
         { type: "scheduled-tasks.cleanup" },
         { type: "terminal.cleanup" },
         { type: "attachment.cleanup", attachmentIds: ["shared_file"] },
+        {
+          type: "checkpoint-refs.purge",
+          scopes: [{ scopeId: CheckpointScopeId.make("scope:purge"), cwd: "/work/repo" }],
+        },
       ],
     );
     assert.equal(

@@ -4,8 +4,12 @@ import {
   AuthTokenExchangeGrantType,
   AuthEnvironmentBootstrapTokenType,
   AuthAccessTokenType,
+  DpopFailureReason,
+  EnvironmentAuthCredentialFailureReason,
   EnvironmentAuthInvalidError,
+  EnvironmentAuthInvalidReason,
   EnvironmentHttpApi,
+  TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -224,6 +228,19 @@ it.effect("does not route a retired guest redeem", () =>
 
 const decodeAuthInvalid = Schema.decodeSync(Schema.fromJsonString(EnvironmentAuthInvalidError));
 
+// The shape clients decoded before `credentialFailureDetail` existed.
+class LegacyAuthInvalidError extends Schema.TaggedError<LegacyAuthInvalidError>()(
+  "EnvironmentAuthInvalidError",
+  {
+    code: Schema.Literal("auth_invalid"),
+    reason: EnvironmentAuthInvalidReason,
+    dpopFailureReason: Schema.optionalKey(DpopFailureReason),
+    credentialFailureReason: Schema.optionalKey(EnvironmentAuthCredentialFailureReason),
+    traceId: TrimmedNonEmptyString,
+  },
+) {}
+const decodeLegacyAuthInvalid = Schema.decodeSync(Schema.fromJsonString(LegacyAuthInvalidError));
+
 // The wire encodes DateTimeUtc as ISO text, so these decode the transport shape,
 // not the domain schema's structured DateTime representation.
 const decodeAccessTokenResult = Schema.decodeSync(
@@ -374,6 +391,87 @@ it.effect.each([{ endpoint: "browser-session" }, { endpoint: "oauth-token" }])(
         ({ web }) => Effect.promise(() => web.dispose()),
       );
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("a removed device's next request is refused as revoked, a garbage token is not", () =>
+  Effect.gen(function* () {
+    const random = yield* SecureRandom.SecureRandom;
+    const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
+      get: () => Effect.succeedNone,
+      set: () => Effect.void,
+      create: () => Effect.void,
+      getOrCreateRandom: () => Effect.die("Not used by these routes."),
+      remove: () => Effect.void,
+    });
+    const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
+      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
+    );
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
+      (environment) =>
+        Effect.promise(async () => {
+          const mediaTicket = (token: string) =>
+            environment.handler(
+              new Request("http://127.0.0.1/api/auth/websocket-ticket/media", {
+                method: "POST",
+                headers: { authorization: `Bearer ${token}` },
+              }),
+              requestContext,
+            );
+          const adminExchange = await environment.handler(
+            postTokenExchange(DEV_TOKEN),
+            requestContext,
+          );
+          const adminToken = decodeAccessTokenResult(await adminExchange.text()).access_token;
+
+          // The paired device, as a real pairing link and token exchange produce it.
+          const pairingResponse = await environment.handler(
+            postJson("/api/auth/pairing-token", {}, { authorization: `Bearer ${adminToken}` }),
+            requestContext,
+          );
+          const pairing = decodePairingResult(await pairingResponse.text());
+          const deviceExchange = await environment.handler(
+            postTokenExchange(pairing.credential),
+            requestContext,
+          );
+          const deviceToken = decodeAccessTokenResult(await deviceExchange.text()).access_token;
+          expect((await mediaTicket(deviceToken)).status).toBe(200);
+
+          // The computer removes the device from Settings -> Connections.
+          const removed = await environment.handler(
+            postJson(
+              "/api/auth/clients/revoke-others",
+              {},
+              { authorization: `Bearer ${adminToken}` },
+            ),
+            requestContext,
+          );
+          expect(removed.status).toBe(200);
+
+          const refused = await mediaTicket(deviceToken);
+          expect(refused.status).toBe(401);
+          const refusedBody = await refused.text();
+          const refusedError = decodeAuthInvalid(refusedBody);
+          expect(refusedError).toMatchObject({
+            reason: "invalid_credential",
+            credentialFailureDetail: "revoked",
+          });
+          expect(refusedError.credentialFailureReason).toBeUndefined();
+
+          // A client built before the detail key decodes the same body and sees what it
+          // always saw for a removed device: an invalid credential with no reason.
+          const legacy = decodeLegacyAuthInvalid(refusedBody);
+          expect(legacy.reason).toBe("invalid_credential");
+          expect(legacy.credentialFailureReason).toBeUndefined();
+
+          // A token the computer never issued must not read as "removed".
+          const unknown = await mediaTicket("not-a-token-this-computer-issued");
+          expect(unknown.status).toBe(401);
+          expect(decodeAuthInvalid(await unknown.text()).credentialFailureDetail).toBeUndefined();
+        }),
+      (environment) => Effect.promise(() => environment.dispose()),
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("机群票据只发给有机群读权限的会话，票据真实编码带机群用途", () =>

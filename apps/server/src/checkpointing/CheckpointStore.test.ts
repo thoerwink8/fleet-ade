@@ -428,6 +428,53 @@ it.layer(layerTest)("CheckpointStore.layer", (it) => {
       }),
     );
 
+    it.effect("deletes every ref under the prefixes in one batch and leaves the rest", () =>
+      Effect.gen(function* () {
+        const tmp = yield* makeTmpDir();
+        yield* initRepoWithCommit(tmp);
+        const checkpointStore = yield* CheckpointStore.CheckpointStore;
+        const head = yield* git(tmp, ["rev-parse", "HEAD"]);
+        const names = [
+          ...Array.from({ length: 500 }, (_, index) => `refs/t3/scope-a/ordinal/${index}`),
+          "refs/t3/scope-a/undo/one",
+          "refs/t3/scope-b/ordinal/0",
+          // Same leading text, different directory.
+          "refs/t3/scope-ab/ordinal/0",
+        ];
+        const vcsProcess = yield* VcsProcess.VcsProcess;
+        yield* vcsProcess.run({
+          operation: "CheckpointStore.test.seedRefs",
+          command: "git",
+          cwd: tmp,
+          args: ["update-ref", "--stdin"],
+          stdin: names.map((name) => `create ${name} ${head}\n`).join(""),
+          timeoutMs: 20_000,
+        });
+        const deleted = yield* checkpointStore.deleteCheckpointRefPrefixes({
+          cwd: tmp,
+          prefixes: ["refs/t3/scope-a", "refs/t3/missing"],
+        });
+        expect(deleted).toBe(501);
+        const left = yield* git(tmp, ["for-each-ref", "--format=%(refname)", "refs/t3/"]);
+        expect(left.split("\n")).toEqual([
+          "refs/t3/scope-ab/ordinal/0",
+          "refs/t3/scope-b/ordinal/0",
+        ]);
+        expect(yield* git(tmp, ["for-each-ref", "refs/heads/"])).not.toBe("");
+      }),
+    );
+
+    it.effect("fails when Git cannot delete, so the caller can retry", () =>
+      Effect.gen(function* () {
+        const tmp = yield* makeTmpDir();
+        const checkpointStore = yield* CheckpointStore.CheckpointStore;
+        const error = yield* Effect.flip(
+          checkpointStore.deleteCheckpointRefPrefixes({ cwd: tmp, prefixes: ["refs/t3/scope-a"] }),
+        );
+        expect(error).toBeDefined();
+      }),
+    );
+
     it.effect("uses HEAD for a missing baseline only when requested", () =>
       Effect.gen(function* () {
         const tmp = yield* makeTmpDir();

@@ -247,6 +247,7 @@ export const GIT_COMMAND_OPERATION_ACTIONS = {
   // Checkpoints
   "GitVcsDriver.checkpoints.captureCheckpoint": "checkpoint",
   "GitVcsDriver.checkpoints.deleteCheckpointRefs": "checkpoint",
+  "GitVcsDriver.checkpoints.deleteCheckpointRefPrefixes": "checkpoint",
   "GitVcsDriver.checkpoints.diffCheckpoints": "checkpoint",
   "GitVcsDriver.checkpoints.hasHeadCommit": "checkpoint",
   "GitVcsDriver.checkpoints.listAuthoredPaths": "checkpoint",

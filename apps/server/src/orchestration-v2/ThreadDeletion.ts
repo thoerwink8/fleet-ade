@@ -1,4 +1,5 @@
 import type {
+  CheckpointScopeId,
   OrchestrationV2Command,
   OrchestrationV2DomainEvent,
   OrchestrationV2ThreadProjection,
@@ -261,6 +262,11 @@ export const planThreadPurge = Effect.fn("ThreadDeletion.planThreadPurge")(funct
   readonly command: Extract<OrchestrationV2Command, { readonly type: "thread.purge" }>;
   readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "bot">;
   readonly attachmentIds: ReadonlyArray<string>;
+  /** Checkpoint scopes no other thread uses; their refs go with the thread. */
+  readonly checkpointScopes: ReadonlyArray<{
+    readonly scopeId: CheckpointScopeId;
+    readonly cwd: string;
+  }>;
   readonly now: DateTime.Utc;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
   readonly effectScope?: string;
@@ -319,6 +325,14 @@ export const planThreadPurge = Effect.fn("ThreadDeletion.planThreadPurge")(funct
       commandId: command.commandId,
       threadId: command.threadId,
       request: { type: "attachment.cleanup", attachmentIds },
+    });
+  }
+  if (input.checkpointScopes.length > 0) {
+    effects.push({
+      id: `effect:${effectScope}:checkpoint-refs.purge`,
+      commandId: command.commandId,
+      threadId: command.threadId,
+      request: { type: "checkpoint-refs.purge", scopes: input.checkpointScopes },
     });
   }
   return { events, effects };
