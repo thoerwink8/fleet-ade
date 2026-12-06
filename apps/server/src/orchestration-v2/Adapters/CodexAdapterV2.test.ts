@@ -1316,7 +1316,7 @@ describe("CodexAdapterV2 session initialize", () => {
                   data: [
                     {
                       name: "online",
-                      authStatus: "unsupported",
+                      authStatus: "notLoggedIn",
                       runtimeStatus: "connected",
                       tools: { search: { name: "search", inputSchema: { type: "object" } } },
                       resources: [],

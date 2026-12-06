@@ -266,6 +266,7 @@ export const make = Effect.gen(function* () {
       threadRollbackMarkers: true,
       threadRewindUndo: true,
       ...(hostPlatform === "win32" ? {} : { localServerStop: true }),
+      mcpServerStatus: true,
       environmentIcon: true,
       projectCloneTracking: true,
       projectOrganization: true,

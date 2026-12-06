@@ -8951,7 +8951,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 for (const server of response.data) {
                   const status =
                     server.runtimeStatus === "authenticationRequired" ||
-                    server.authStatus === "notLoggedIn"
+                    (server.runtimeStatus == null && server.authStatus === "notLoggedIn")
                       ? "needs-auth"
                       : server.runtimeStatus === "connected"
                         ? "connected"

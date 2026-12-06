@@ -69,6 +69,7 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import {
   searchSlashCommandItems,
   slashCommandItemsForPromptPosition,
+  visibleProviderSlashCommands,
 } from "./composerSlashCommandSearch";
 
 const COMPOSER_PULL_REQUEST_LIST_LIMIT = 99;
@@ -378,11 +379,10 @@ export function useComposerMenuItems({
           skill.shortDescription ?? skill.description ?? (skill.scope ? `${skill.scope} 技能` : ""),
       }));
       // T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live.
-      const visibleProviderSlashCommandItems = providerSlashCommandItems.filter(
-        (item) =>
-          item.command.name !== "mcp" &&
-          (item.command.name !== "compact" || compactSlashCommandAvailable) &&
-          (item.command.name !== "clear" || !freshSessionAvailable),
+      const visibleProviderSlashCommandItems = visibleProviderSlashCommands(
+        providerSlashCommandItems,
+        selectedProvider,
+        { compactSlashCommandAvailable, freshSessionAvailable },
       );
       const slashCommandItems = slashCommandItemsForPromptPosition(
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],

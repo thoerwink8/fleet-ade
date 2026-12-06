@@ -325,7 +325,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 <Fragment key={zone}>{zoneNodes[zone]}</Fragment>
               ))}
 
-              {!props.draftId ? (
+              {props.isServerThread && !props.draftId && visible.mcp ? (
                 <McpServerStatusSection
                   environmentId={props.environmentId}
                   threadId={props.threadId}

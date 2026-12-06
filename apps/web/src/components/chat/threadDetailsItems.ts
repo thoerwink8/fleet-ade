@@ -13,6 +13,7 @@ export const THREAD_DETAILS_ITEMS = [
   { id: "sideChats", label: "侧聊", defaultVisible: true },
   { id: "usage", label: "用量限制", defaultVisible: false },
   { id: "context", label: "上下文窗口", defaultVisible: true },
+  { id: "mcp", label: "MCP 服务器", defaultVisible: true },
 ] as const;
 
 export type ThreadDetailsItemId = (typeof THREAD_DETAILS_ITEMS)[number]["id"];

@@ -8,7 +8,7 @@ import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { McpServerStatusList } from "./McpServerStatus";
-import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
+import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { importPastedComposerText, readPastedComposerContext } from "../composerInlineTokenPaste";
 import {
   questionAttachmentDraftId,
@@ -91,6 +91,7 @@ import {
   isInsideCollapsedComposerControls,
   isInsideRestingComposerControlScope,
   markOpenToEffort,
+  composerFloatingLayerProps,
   markOpenToPermissions,
 } from "./composerEventScope";
 import {
@@ -3883,13 +3884,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {...threadContextDropTargetProps()}
     >
       <Dialog open={isMcpStatusOpen} onOpenChange={setIsMcpStatusOpen}>
-        <DialogPopup>
-          <DialogTitle>MCP 状态</DialogTitle>
-          {isMcpStatusOpen && routeKind !== "draft" && activeThreadId ? (
-            <McpServerStatusList environmentId={environmentId} threadId={activeThreadId} />
-          ) : (
-            <p>会话尚未开始。</p>
-          )}
+        <DialogPopup {...composerFloatingLayerProps}>
+          <DialogHeader>
+            <DialogTitle>MCP 服务器</DialogTitle>
+          </DialogHeader>
+          <DialogPanel>
+            {isMcpStatusOpen && routeKind !== "draft" && activeThreadId ? (
+              <McpServerStatusList environmentId={environmentId} threadId={activeThreadId} />
+            ) : (
+              <p>会话尚未开始。</p>
+            )}
+          </DialogPanel>
         </DialogPopup>
       </Dialog>
       {agentSetupCard ? (

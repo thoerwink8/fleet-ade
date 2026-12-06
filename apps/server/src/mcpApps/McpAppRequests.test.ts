@@ -69,6 +69,9 @@ function makeLayer(input: {
   readonly item: OrchestrationV2TurnItem | null;
   readonly mcpApps?: ProviderAdapter.ProviderAdapterV2McpApps;
   readonly live?: boolean;
+  readonly driver?: string;
+  readonly sessionId?: ProviderSessionId | null;
+  readonly listStatus?: ProviderAdapter.ProviderAdapterV2SessionRuntime["listMcpServerStatus"];
 }) {
   return McpAppRequests.layer.pipe(
     Layer.provide(
@@ -88,6 +91,7 @@ function makeLayer(input: {
           getThreadRecords: (id: ThreadId) =>
             Effect.succeed({
               thread: {
+                activeProviderThreadId: providerThreadId,
                 lineage:
                   deepParent(id) !== null
                     ? {
@@ -104,7 +108,12 @@ function makeLayer(input: {
                       : { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
               },
               providerThreads: [
-                { id: providerThreadId, providerSessionId } as OrchestrationV2ProviderThread,
+                {
+                  id: providerThreadId,
+                  providerSessionId:
+                    input.sessionId === undefined ? providerSessionId : input.sessionId,
+                  driver: input.driver ?? "claudeAgent",
+                } as OrchestrationV2ProviderThread,
               ],
             } as never),
         }),
@@ -113,13 +122,12 @@ function makeLayer(input: {
             Effect.succeed(
               input.live === false
                 ? Option.none()
-                : Option.some(
-                    (input.mcpApps === undefined
+                : Option.some({
+                    ...(input.mcpApps === undefined ? {} : { mcpApps: input.mcpApps }),
+                    ...(input.listStatus === undefined
                       ? {}
-                      : {
-                          mcpApps: input.mcpApps,
-                        }) as ProviderAdapter.ProviderAdapterV2SessionRuntime,
-                  ),
+                      : { listMcpServerStatus: input.listStatus }),
+                  } as ProviderAdapter.ProviderAdapterV2SessionRuntime),
             ),
         }),
       ),
@@ -152,6 +160,55 @@ describe("McpAppRequests", () => {
       }),
     readResource: () => Effect.succeed({ contents: [] }),
   };
+
+  it.effect("reports unavailable when a supported session or runtime is absent", () =>
+    Effect.gen(function* () {
+      const requests = yield* McpAppRequests.McpAppRequests;
+      assert.deepEqual(yield* requests.serverStatus({ threadId }), { status: "unavailable" });
+    }).pipe(Effect.provide(makeLayer({ item: null, live: false }))),
+  );
+
+  it.effect("reports unavailable when the supported thread has no provider session", () =>
+    Effect.gen(function* () {
+      const requests = yield* McpAppRequests.McpAppRequests;
+      assert.deepEqual(yield* requests.serverStatus({ threadId }), { status: "unavailable" });
+    }).pipe(Effect.provide(makeLayer({ item: null, sessionId: null }))),
+  );
+
+  it.effect("reports unsupported when the adapter lacks status support", () =>
+    Effect.gen(function* () {
+      const requests = yield* McpAppRequests.McpAppRequests;
+      assert.deepEqual(yield* requests.serverStatus({ threadId }), { status: "unsupported" });
+    }).pipe(Effect.provide(makeLayer({ item: null }))),
+  );
+
+  it.effect("reports unavailable when the provider session stopped", () =>
+    Effect.gen(function* () {
+      const requests = yield* McpAppRequests.McpAppRequests;
+      assert.deepEqual(yield* requests.serverStatus({ threadId }), { status: "unavailable" });
+    }).pipe(
+      Effect.provide(
+        makeLayer({
+          item: null,
+          listStatus: () =>
+            Effect.fail(
+              new ProviderAdapter.ProviderAdapterSessionStoppedError({
+                driver: ProviderDriverKind.make("claudeAgent"),
+              }),
+            ),
+        }),
+      ),
+    ),
+  );
+
+  it.effect.each(["grok", "antigravity", "acpRegistry"])(
+    "reports unsupported for stopped %s without opening a runtime",
+    (driver) =>
+      Effect.gen(function* () {
+        const requests = yield* McpAppRequests.McpAppRequests;
+        assert.deepEqual(yield* requests.serverStatus({ threadId }), { status: "unsupported" });
+      }).pipe(Effect.provide(makeLayer({ item: null, driver, sessionId: null }))),
+  );
 
   it.effect("calls tools on the app's own server and reports their read-only hint", () =>
     Effect.gen(function* () {

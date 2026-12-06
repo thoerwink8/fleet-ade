@@ -125,6 +125,13 @@ const make = Effect.gen(function* () {
     const providerThread = projection.providerThreads.find(
       (candidate) => candidate.id === projection.thread.activeProviderThreadId,
     );
+    if (
+      providerThread &&
+      providerThread.driver !== "claudeAgent" &&
+      providerThread.driver !== "codex"
+    ) {
+      return { status: "unsupported" as const };
+    }
     if (providerThread?.providerSessionId == null) return { status: "unavailable" as const };
     const runtime = Option.getOrUndefined(
       yield* providerSessions

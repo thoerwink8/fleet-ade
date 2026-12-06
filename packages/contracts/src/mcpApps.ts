@@ -7,6 +7,7 @@ export type McpServerStatusInput = typeof McpServerStatusInput.Type;
 
 export const McpServerStatus = Schema.Struct({
   name: Schema.String,
+  // Map new provider states to unknown so older clients can decode the response.
   status: Schema.Literals([
     "connected",
     "needs-auth",
