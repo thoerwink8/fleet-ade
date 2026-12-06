@@ -3,6 +3,7 @@ import {
   type ProviderInstanceId,
   type ServerConfig,
   type ServerConfigStreamEvent,
+  type ServerLifecycleSelfUpdateWaitPayload,
   type ServerLifecycleWelcomePayload,
   type ServerLifecycleStreamReadyEvent,
   type ServerProvider,
@@ -551,7 +552,7 @@ export function applyServerWelcomeEvent(
   current: EnvironmentServerWelcomeState,
   session: RpcSession,
   event: {
-    readonly type: "welcome" | "ready" | "legacyThreadMigration";
+    readonly type: "welcome" | "ready" | "legacyThreadMigration" | "selfUpdateWait";
     readonly payload: unknown;
   },
 ): EnvironmentServerWelcomeState {
@@ -1564,6 +1565,27 @@ export function createServerEnvironmentAtoms<R, E>(
               : Result.failVoid,
           ),
         ),
+    }),
+    /** Callers pass `input: { selfUpdateWait: true }`; hosts withhold the event from others. */
+    selfUpdateWait: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:self-update-wait",
+      tag: WS_METHODS.subscribeServerLifecycle,
+      transform: (stream) =>
+        stream.pipe(
+          // A host that comes up announces `ready`; whatever it waited on belonged to the process before.
+          Stream.filterMap((event) =>
+            event.type === "selfUpdateWait"
+              ? Result.succeed<ServerLifecycleSelfUpdateWaitPayload | null>(event.payload)
+              : event.type === "ready"
+                ? Result.succeed<ServerLifecycleSelfUpdateWaitPayload | null>(null)
+                : Result.failVoid,
+          ),
+        ),
+    }),
+    skipUpdateWait: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skip-update-wait",
+      tag: WS_METHODS.serverSkipUpdateWait,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
     consumeResetCredit: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:consume-reset-credit",

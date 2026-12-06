@@ -186,7 +186,98 @@ export function canUpdateServer(
   return sessionGrantsScope(result.value, AuthEnvironmentMaintainScope);
 }
 
+/** Runs the host's update is waiting on, or null. Any client of that host reads the same count. */
+export function useServerUpdateWaitingRuns(environmentId: EnvironmentId): number | null {
+  const wait = useAtomValue(
+    serverEnvironment.selfUpdateWait({ environmentId, input: { selfUpdateWait: true } }),
+  );
+  if (wait._tag !== "Success") return null;
+  return wait.value !== null && wait.value.waitingRuns > 0 ? wait.value.waitingRuns : null;
+}
+
+/** The host staged the new version and holds the hand-off until its running turns finish. */
+export function ServerUpdateWait({
+  environmentId,
+  waitingRuns,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly waitingRuns: number;
+}) {
+  const skipWait = useAtomCommand(serverEnvironment.skipUpdateWait, { reportFailure: false });
+  const canSkip = useAtomValue(environmentSession.sessionStateAtom(environmentId), canUpdateServer);
+  const handleSkip = async () => {
+    const result = await skipWait({ environmentId, input: {} });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: "无法立即更新",
+        description: updateFailureMessage(squashAtomCommandFailure(result)),
+      });
+    }
+  };
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-foreground">
+      <span className="size-1.5 shrink-0 rounded-full bg-foreground" aria-hidden="true" />
+      <span>等 {waitingRuns} 个回合跑完再更新</span>
+      {canSkip ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button size="xs" variant="muted" onClick={() => void handleSkip()}>
+                立即更新
+              </Button>
+            }
+          />
+          <TooltipPopup side="top">立即更新会打断正在运行的回合</TooltipPopup>
+        </Tooltip>
+      ) : null}
+    </div>
+  );
+}
+
+/** Shows a wait another client started; the client that started it shows it in its progress. */
+export function ServerUpdateWaitNotice({
+  environmentId,
+}: {
+  readonly environmentId: EnvironmentId;
+}) {
+  const waitingRuns = useServerUpdateWaitingRuns(environmentId);
+  return waitingRuns === null ? null : (
+    <ServerUpdateWait environmentId={environmentId} waitingRuns={waitingRuns} />
+  );
+}
+
 export function ServerUpdateProgress({
+  state,
+  environmentId,
+}: {
+  readonly state: Exclude<ServerUpdateState, { status: "idle" }>;
+  /** With it, a host that holds the hand-off for running turns says so instead of "downloading". */
+  readonly environmentId?: EnvironmentId;
+}) {
+  return environmentId === undefined ? (
+    <ServerUpdateStageLine state={state} />
+  ) : (
+    <ServerUpdateProgressWithWait state={state} environmentId={environmentId} />
+  );
+}
+
+function ServerUpdateProgressWithWait({
+  state,
+  environmentId,
+}: {
+  readonly state: Exclude<ServerUpdateState, { status: "idle" }>;
+  readonly environmentId: EnvironmentId;
+}) {
+  const waitingRuns = useServerUpdateWaitingRuns(environmentId);
+  return state.status === "running" && waitingRuns !== null ? (
+    <ServerUpdateWait environmentId={environmentId} waitingRuns={waitingRuns} />
+  ) : (
+    <ServerUpdateStageLine state={state} />
+  );
+}
+
+function ServerUpdateStageLine({
   state,
 }: {
   readonly state: Exclude<ServerUpdateState, { status: "idle" }>;
