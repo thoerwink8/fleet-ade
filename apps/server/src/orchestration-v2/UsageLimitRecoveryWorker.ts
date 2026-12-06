@@ -13,6 +13,7 @@ import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
 import { providerBillsBySubscription } from "../provider/providerBilling.ts";
+import { providerStatusSince } from "./ProviderReadinessGate.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -122,15 +123,22 @@ const makeSweep = Effect.gen(function* () {
       autoResume: mode !== "never",
       snooze: preferences.snoozeLimitedThreads,
     });
-    const installed =
-      mode === "billing" && candidates.length > 0 ? yield* providers.getProviders : [];
     let acted = false;
     for (const thread of candidates) {
+      const arming =
+        thread.limitRecovery?.runId !== thread.latestRunId ||
+        thread.limitRecovery?.resetAt !== thread.usageLimitResetAt;
+      // The login must be read no earlier than the failure, or a switch to an API key goes unseen.
       const autoResume =
         mode === "always" ||
         (mode === "billing" &&
+          arming &&
           providerBillsBySubscription(
-            installed.find((provider) => provider.instanceId === thread.providerInstanceId),
+            yield* providerStatusSince(
+              providers,
+              thread.providerInstanceId,
+              DateTime.toEpochMillis(thread.latestRunCompletedAt ?? thread.updatedAt),
+            ),
           ));
       const command = limitRecoveryCommand(
         thread,

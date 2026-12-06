@@ -133,8 +133,18 @@ describe("limitRecoveryCommand arming", () => {
 describe("sweep auto-resume by billing", () => {
   const sweepNow = Date.parse("2026-07-01T09:00:00.000Z");
   const instance = (id: string) => ProviderInstanceId.make(id);
-  const provider = (id: string, driver: string, auth: ServerProvider["auth"]) =>
-    ({ instanceId: instance(id), driver: ProviderDriverKind.make(driver), auth }) as ServerProvider;
+  const provider = (
+    id: string,
+    driver: string,
+    auth: ServerProvider["auth"],
+    checkedAtMs = sweepNow,
+  ) =>
+    ({
+      instanceId: instance(id),
+      driver: ProviderDriverKind.make(driver),
+      auth,
+      checkedAt: DateTime.formatIso(DateTime.makeUnsafe(checkedAtMs)),
+    }) as ServerProvider;
   const candidate = (id: string, providerInstanceId: ProviderInstanceId) => {
     const failedAt = DateTime.makeUnsafe(sweepNow - HOUR_MS);
     return {
@@ -159,10 +169,12 @@ describe("sweep auto-resume by billing", () => {
     settings: Record<string, unknown>,
     providers: ReadonlyArray<ServerProvider>,
     candidates: ReadonlyArray<ProjectionStore.ProjectionLimitRecoveryCandidate>,
+    refreshed: Effect.Effect<ReadonlyArray<ServerProvider>> = Effect.succeed(providers),
   ) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(sweepNow);
       const armed: Array<string> = [];
+      const probed: Array<string> = [];
       let askedAutoResume: boolean | undefined;
       const layer = UsageLimitRecoveryWorker.layer.pipe(
         Layer.provide(
@@ -189,6 +201,8 @@ describe("sweep auto-resume by billing", () => {
             }),
             Layer.mock(ProviderRegistry.ProviderRegistry)({
               getProviders: Effect.succeed(providers),
+              refreshInstance: (instanceId) =>
+                Effect.sync(() => probed.push(instanceId)).pipe(Effect.andThen(refreshed)),
               streamChanges: Stream.never,
             }),
           ),
@@ -196,7 +210,7 @@ describe("sweep auto-resume by billing", () => {
       );
       yield* TestClock.adjust("5 seconds").pipe(Effect.provide(layer));
       // The mock never records the arm, so later ticks arm the same threads again.
-      return { armed: [...new Set(armed)], askedAutoResume };
+      return { armed: [...new Set(armed)], askedAutoResume, probed: [...new Set(probed)] };
     });
 
   const providers = [
@@ -212,6 +226,39 @@ describe("sweep auto-resume by billing", () => {
     Effect.gen(function* () {
       const result = yield* armedBy({}, providers, threads);
       assert.deepEqual(result.armed, ["thread:login"]);
+    }),
+  );
+
+  it.effect("billing re-probes a login checked before the failure and trusts the new answer", () =>
+    Effect.gen(function* () {
+      const staleSubscription = [
+        provider(
+          "codex_key",
+          "codex",
+          { status: "authenticated", type: "chatgpt" },
+          sweepNow - 2 * HOUR_MS,
+        ),
+      ];
+      const nowApiKey = [
+        provider("codex_key", "codex", { status: "authenticated", type: "apiKey" }),
+      ];
+      const switched = yield* armedBy(
+        {},
+        staleSubscription,
+        [candidate("thread:key", instance("codex_key"))],
+        Effect.succeed(nowApiKey),
+      );
+      assert.deepEqual(switched.probed, ["codex_key"]);
+      assert.deepEqual(switched.armed, []);
+      const probeFailed = yield* armedBy(
+        {},
+        staleSubscription,
+        [candidate("thread:key", instance("codex_key"))],
+        Effect.die("probe crashed"),
+      );
+      assert.deepEqual(probeFailed.armed, []);
+      const fresh = yield* armedBy({}, providers, threads);
+      assert.deepEqual(fresh.probed, []);
     }),
   );
 
