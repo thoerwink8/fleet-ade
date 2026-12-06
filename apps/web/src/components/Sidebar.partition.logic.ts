@@ -21,6 +21,7 @@ import {
   sortThreadsForSidebar,
   sortWorkingThreadsBySend,
   splitSidebarThreadsByConnection,
+  splitSidebarThreadsByEnvironmentFilter,
   type SidebarSection,
   type ThreadAttention,
 } from "./Sidebar.logic";
@@ -47,6 +48,12 @@ export interface SidebarThreadPartitionInput {
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   /** Threads on these computers are listed in the disconnected column, not in the sections. */
   readonly disconnectedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  /**
+   * The one computer the sidebar lists, or null for all. A view filter only: the other computers'
+   * rows stay in `threads` (still subscribed), are counted by `hiddenAttentionByEnvironment`,
+   * and the open thread keeps its row.
+   */
+  readonly environmentFilterId?: EnvironmentId | null;
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   readonly workingShelfEnabled: boolean;
   /** Boring mode: folders list active threads by the user's latest message. */
@@ -81,10 +88,16 @@ export function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     lastVisitedAtById,
   } = input;
   const preciseNow = new Date().toISOString();
-  const listed = filterSidebarV2VisibleThreads(
+  const projectListed = filterSidebarV2VisibleThreads(
     threads,
     scopedProjectKeys,
     nestedUnderParent,
+    routeRowThreadKey,
+  );
+  // The computer filter runs before the connection split, so the disconnected column follows it.
+  const { shown: listed, hidden: hiddenByEnvironment } = splitSidebarThreadsByEnvironmentFilter(
+    projectListed,
+    input.environmentFilterId ?? null,
     routeRowThreadKey,
   );
   // One split feeds every section, count and header, so they cannot disagree about a row.
@@ -93,6 +106,26 @@ export function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     input.disconnectedEnvironmentIds,
   );
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
+  // Hidden computers keep their state changes: a row that would sit under 等你处理 still counts.
+  const hiddenAttentionByEnvironment = new Map<EnvironmentId, number>();
+  for (const thread of hiddenByEnvironment) {
+    if (input.disconnectedEnvironmentIds.has(thread.environmentId)) continue;
+    const hiddenKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    const state = resolveSidebarThreadState({
+      thread,
+      lastVisitedAt: resolveThreadLastVisitedAt(thread.lastVisitedAt, lastVisitedAtById[hiddenKey]),
+      isRoute: false,
+      configLoaded: serverConfigs.has(thread.environmentId),
+      workingShelfEnabled,
+      isWorkingGrace: workingShelfEnabled && inboxObservation.isWorking(thread),
+      now: preciseNow,
+    });
+    if (state.section !== "attention" || state.attention === null) continue;
+    hiddenAttentionByEnvironment.set(
+      thread.environmentId,
+      (hiddenAttentionByEnvironment.get(thread.environmentId) ?? 0) + 1,
+    );
+  }
   const commander: EnvironmentThreadShell[] = [];
   const pinned: EnvironmentThreadShell[] = [];
   const active: EnvironmentThreadShell[] = [];
@@ -214,6 +247,7 @@ export function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     ),
     settledThreads: sortSettledThreads(settled),
     disconnectedThreads: disconnectedRows,
+    hiddenAttentionByEnvironment,
     visibleThreads: listed,
     snoozeNow: preciseNow,
   };

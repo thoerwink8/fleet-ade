@@ -172,3 +172,61 @@ describe("partitionSidebarThreads with disconnected environments", () => {
     expect(total(result)).toBe(rows.length);
   });
 });
+
+describe("partitionSidebarThreads with a computer filter", () => {
+  const rows = [
+    failed(LOCAL, "local-failed"),
+    thread(LOCAL, "local-idle"),
+    failed(MAC, "mac-failed"),
+    failed(MAC, "mac-failed-2"),
+    thread(MAC, "mac-idle"),
+  ];
+
+  it("lists only the chosen computer's rows and counts the others under 等你处理", () => {
+    const result = partition(rows, [], { environmentFilterId: LOCAL });
+    expect(sections(result)).toMatchObject({
+      attention: ["local:local-failed"],
+      active: ["local:local-idle"],
+    });
+    expect(total(result)).toBe(2);
+    expect([...result.hiddenAttentionByEnvironment]).toEqual([[MAC, 2]]);
+    expect(keys(result.visibleThreads)).toEqual(["local:local-failed", "local:local-idle"]);
+  });
+
+  it("lists everything, and counts nothing hidden, without a filter", () => {
+    const result = partition(rows);
+    expect(total(result)).toBe(rows.length);
+    expect(result.hiddenAttentionByEnvironment.size).toBe(0);
+  });
+
+  it("counts a hidden computer's state change as it happens", () => {
+    const before = partition(rows, [], { environmentFilterId: LOCAL });
+    const visited = rows.map((row) =>
+      row.id === "mac-failed" ? { ...row, lastVisitedAt: "2026-03-09T11:00:00.000Z" } : row,
+    );
+    const after = partition(visited, [], { environmentFilterId: LOCAL });
+    expect(before.hiddenAttentionByEnvironment.get(MAC)).toBe(2);
+    expect(after.hiddenAttentionByEnvironment.get(MAC)).toBe(1);
+  });
+
+  it("makes the disconnected column follow the filter and counts nothing for an unreachable computer", () => {
+    const toMac = partition(rows, [MAC], { environmentFilterId: MAC });
+    expect(sections(toMac).disconnected).toHaveLength(3);
+    expect(total(toMac)).toBe(3);
+    expect(toMac.hiddenAttentionByEnvironment.get(LOCAL)).toBe(1);
+
+    const toLocal = partition(rows, [MAC], { environmentFilterId: LOCAL });
+    expect(toLocal.disconnectedThreads).toEqual([]);
+    expect(toLocal.hiddenAttentionByEnvironment.size).toBe(0);
+  });
+
+  it("keeps the open row of a hidden computer without counting it twice", () => {
+    const result = partition(rows, [], {
+      environmentFilterId: LOCAL,
+      routeRowThreadKey: "mac:mac-idle",
+    });
+    expect(keys(result.visibleThreads)).toContain("mac:mac-idle");
+    expect(total(result)).toBe(3);
+    expect(result.hiddenAttentionByEnvironment.get(MAC)).toBe(2);
+  });
+});

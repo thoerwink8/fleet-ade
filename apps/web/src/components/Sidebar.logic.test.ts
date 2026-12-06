@@ -55,6 +55,8 @@ import {
   threadAttentionDetail,
   groupDisconnectedThreads,
   splitSidebarThreadsByConnection,
+  splitSidebarThreadsByEnvironmentFilter,
+  resolveSidebarEnvironmentFilter,
 } from "./Sidebar.logic";
 import { RELAY_FAILURE_TEXT } from "./chat/relayFailureText";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -2903,6 +2905,31 @@ describe("filterSidebarV2VisibleThreads", () => {
     );
 
     expect(visible.map((thread) => thread.id)).toEqual([emptyRoute.id, messagedA.id, messagedB.id]);
+  });
+});
+
+describe("computer filter", () => {
+  const mac = EnvironmentId.make("mac");
+  const local = EnvironmentId.make("local");
+  const row = (environmentId: EnvironmentId, id: string) => ({
+    environmentId,
+    id: ThreadId.make(id),
+  });
+
+  it("only applies while two computers are known and the stored one is among them", () => {
+    const both = [local, mac];
+    expect(resolveSidebarEnvironmentFilter({ stored: null, environmentIds: both })).toBe(null);
+    expect(resolveSidebarEnvironmentFilter({ stored: "mac", environmentIds: both })).toBe(mac);
+    expect(resolveSidebarEnvironmentFilter({ stored: "mac", environmentIds: [local] })).toBe(null);
+    expect(resolveSidebarEnvironmentFilter({ stored: "gone", environmentIds: both })).toBe(null);
+  });
+
+  it("splits rows by computer, keeps the open row and returns the input without a filter", () => {
+    const rows = [row(local, "a"), row(mac, "b"), row(mac, "c")];
+    const split = splitSidebarThreadsByEnvironmentFilter(rows, local, "mac:c");
+    expect(split.shown).toEqual([rows[0], rows[2]]);
+    expect(split.hidden).toEqual([rows[1]]);
+    expect(splitSidebarThreadsByEnvironmentFilter(rows, null, null).shown).toBe(rows);
   });
 });
 

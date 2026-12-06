@@ -98,6 +98,8 @@ export interface SidebarHeaderActionsProps {
   /** Wraps the scope button so the filter popup can anchor to it. */
   projectScopeAnchorRef: RefObject<HTMLSpanElement | null>;
   onOpenProjectScope: () => void;
+  /** The computer filter; only given while two or more computers are known. */
+  environmentFilter?: ReactNode;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
   newThreadShortcutLabel: string | null | undefined;
@@ -111,6 +113,7 @@ export function SidebarHeaderActions({
   projectScopeLabel,
   projectScopeAnchorRef,
   onOpenProjectScope,
+  environmentFilter,
   onNewThread,
   newThreadDisabled,
   newThreadShortcutLabel,
@@ -147,6 +150,7 @@ export function SidebarHeaderActions({
           {projectScope}
         </span>
       ) : null}
+      {environmentFilter}
       <SidebarHeaderIconButton
         label="新建会话"
         tooltip={
