@@ -87,7 +87,7 @@ const make = Effect.gen(function* () {
 });
 export const layer = Layer.effect(PreviewTunnel, make);
 
-const drained = (connection: NodeNet.Socket) =>
+export const drained = (connection: NodeNet.Socket) =>
   Effect.callback<void>((resume) => {
     if (connection.writableLength <= 1024 * 1024 || connection.destroyed)
       return resume(Effect.void);

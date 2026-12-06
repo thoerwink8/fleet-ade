@@ -1,6 +1,8 @@
 // Adapted from pingdotgg/t3code (MIT): https://github.com/pingdotgg/t3code/pull/37947
 // @effect-diagnostics nodeBuiltinImport:off -- real loopback listeners exercise the transport.
+import * as NodeEvents from "node:events";
 import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import { expect, it } from "@effect/vitest";
@@ -13,11 +15,14 @@ import {
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServer } from "effect/http";
+import * as TestClock from "effect/testing/TestClock";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -167,7 +172,7 @@ it.live.each(["", "0", "65536", "-1", "1.5", "1e3", "0x50", "abc"])(
     }),
 );
 
-it.live.each([
+it.effect.each([
   { auth: "missing", status: 401 },
   { auth: "reader", status: 403 },
 ] as const)("rejects $auth authentication before dialing", ({ auth, status }) =>
@@ -211,6 +216,52 @@ it.live.each(["disable", "revoke"] as const)("closes existing connections on %s"
     if (action === "disable") yield* tunnel.disable;
     else yield* Deferred.succeed(revoked, undefined);
     yield* Effect.promise(() => Promise.all([closed.promise, upstreamClosed.promise]));
+  }),
+);
+
+it.live("never dials a port that listens only on a non-loopback address", () =>
+  Effect.gen(function* () {
+    const external = Object.values(NodeOS.networkInterfaces())
+      .flat()
+      .find((entry) => entry?.family === "IPv4" && !entry.internal)?.address;
+    // A machine without a LAN address has nothing to prove here.
+    if (external === undefined) return;
+    let connections = 0;
+    const upstream = yield* listen((socket) => {
+      connections++;
+      socket.destroy();
+    }, external);
+    const tunnel = yield* serve();
+    const client = yield* open(`${tunnel.origin}/api/preview/tunnel?port=${upstream}`);
+    expect((yield* refusal(client)).status).toBe(502);
+    expect(connections).toBe(0);
+  }),
+);
+
+it.effect.each([
+  { name: "below the limit", writableLength: 1024, destroyed: false, waits: false },
+  { name: "above the limit", writableLength: 4 * 1024 * 1024, destroyed: false, waits: true },
+  {
+    name: "above the limit but destroyed",
+    writableLength: 4 * 1024 * 1024,
+    destroyed: true,
+    waits: false,
+  },
+])("applies backpressure to the client socket $name", ({ writableLength, destroyed, waits }) =>
+  Effect.gen(function* () {
+    const connection = Object.assign(new NodeEvents.EventEmitter(), { writableLength, destroyed });
+    const wait = PreviewTunnel.drained(connection as unknown as NodeNet.Socket).pipe(
+      Effect.timeoutOption("1 second"),
+    );
+    const stalled = yield* Effect.forkChild(wait);
+    yield* TestClock.adjust("1 second");
+    expect(Option.isNone(yield* Fiber.join(stalled))).toBe(waits);
+    if (!waits) return;
+    const released = yield* Effect.forkChild(wait);
+    yield* TestClock.adjust("500 millis");
+    connection.emit("drain");
+    expect(Option.isSome(yield* Fiber.join(released))).toBe(true);
+    expect(connection.listenerCount("drain")).toBe(0);
   }),
 );
 

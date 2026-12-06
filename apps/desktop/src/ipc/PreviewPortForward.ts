@@ -8,8 +8,12 @@ import * as NodeNet from "node:net";
 const MAX_CONNECTIONS = 64;
 const MAX_FORWARDS = 32;
 const TIMEOUT = 10_000;
+const LISTEN_HOST = "127.0.0.1";
+const IDLE_CLOSE_MS = 5 * 60_000;
+export const PREVIEW_TUNNEL_DISABLED = "PREVIEW_TUNNEL_DISABLED";
+export const PREVIEW_SHARES_LOOPBACK = "PREVIEW_SHARES_LOOPBACK";
 
-function procAddress(address: string, port: number): string[] {
+export function procAddress(address: string, port: number): string[] {
   const octets = address
     .replace(/^::ffff:/i, "")
     .split(".")
@@ -75,7 +79,16 @@ function dial(url: string, port: number): Promise<NodeWS.WebSocket> {
   ws.once("error", reject);
   ws.once("unexpected-response", (_req, response) => {
     const refused = response.headers["x-t3-tunnel-port-refused"] !== undefined;
-    reject(new Error(refused ? "PORT_REFUSED" : "Tunnel connection rejected"));
+    const disabled = response.headers["x-t3-tunnel-disabled"] !== undefined;
+    reject(
+      new Error(
+        refused
+          ? "PORT_REFUSED"
+          : disabled
+            ? PREVIEW_TUNNEL_DISABLED
+            : "Tunnel connection rejected",
+      ),
+    );
     ws.terminate();
   });
   ws.once("open", () => resolve(ws));
@@ -86,22 +99,62 @@ export class PreviewPortForward {
   private readonly generations = new Map<string, number>();
   private readonly forwards = new Map<
     string,
-    { server: NodeNet.Server; sockets: Set<NodeNet.Socket>; port: number }
+    {
+      server: NodeNet.Server;
+      sockets: Set<NodeNet.Socket>;
+      port: number;
+      cancelIdle: () => void;
+    }
   >();
   private readonly starting = new Map<string, Promise<number>>();
   private readonly requestAccess: (environmentId: string) => Promise<string | null>;
   private readonly platform: NodeJS.Platform;
   private readonly userId: number | undefined;
+  private readonly scheduleIdle: (callback: () => void, ms: number) => () => void;
+  private readonly idleMs: number;
+  private readonly maxForwards: number;
+  private readonly maxConnections: number;
   private closed = false;
 
   constructor(input: {
     readonly platform: NodeJS.Platform;
     readonly userId: number | undefined;
     readonly requestAccess: (environmentId: string) => Promise<string | null>;
+    // Injected so tests fire expiry by hand instead of sleeping.
+    readonly scheduleIdle?: (callback: () => void, ms: number) => () => void;
+    readonly idleMs?: number;
+    readonly maxForwards?: number;
+    readonly maxConnections?: number;
   }) {
     this.platform = input.platform;
     this.userId = input.userId;
     this.requestAccess = input.requestAccess;
+    this.scheduleIdle =
+      input.scheduleIdle ??
+      ((callback, ms) => {
+        const timer = setTimeout(callback, ms);
+        timer.unref();
+        return () => clearTimeout(timer);
+      });
+    this.idleMs = input.idleMs ?? IDLE_CLOSE_MS;
+    this.maxForwards = input.maxForwards ?? MAX_FORWARDS;
+    this.maxConnections = input.maxConnections ?? MAX_CONNECTIONS;
+  }
+
+  listenAddress(environmentId: string, remotePort: number): string | undefined {
+    const address = this.forwards
+      .get(JSON.stringify([environmentId, remotePort]))
+      ?.server.address();
+    return address && typeof address !== "string" ? address.address : undefined;
+  }
+
+  private closeForward(key: string): void {
+    const forward = this.forwards.get(key);
+    if (!forward) return;
+    this.forwards.delete(key);
+    forward.cancelIdle();
+    forward.server.close();
+    for (const socket of forward.sockets) socket.destroy();
   }
 
   private async probe(environmentId: string): Promise<void> {
@@ -159,7 +212,7 @@ export class PreviewPortForward {
           }
         });
         await result.promise;
-        throw new Error("Environment shares this machine's loopback");
+        throw new Error(`${PREVIEW_SHARES_LOOPBACK}: environment shares this machine's loopback`);
       } finally {
         ws.terminate();
       }
@@ -183,7 +236,7 @@ export class PreviewPortForward {
     if (existing) return Promise.resolve(existing.port);
     const pending = this.starting.get(key);
     if (pending) return pending;
-    if (this.forwards.size + this.starting.size >= MAX_FORWARDS)
+    if (this.forwards.size + this.starting.size >= this.maxForwards)
       return Promise.reject(new Error("Too many preview forwards"));
     const generation = this.generations.get(environmentId) ?? 0;
     const start = (async () => {
@@ -201,26 +254,36 @@ export class PreviewPortForward {
       if (this.closed || (this.generations.get(environmentId) ?? 0) !== generation)
         throw new Error("Preview forwarding closed");
       const sockets = new Set<NodeNet.Socket>();
+      let cancelIdle = () => {};
+      const armIdle = () => {
+        cancelIdle();
+        cancelIdle = this.scheduleIdle(() => {
+          if (sockets.size === 0) this.closeForward(key);
+        }, this.idleMs);
+      };
       const server = NodeNet.createServer({ pauseOnConnect: true }, (socket) => {
-        if (sockets.size >= MAX_CONNECTIONS) {
+        if (sockets.size >= this.maxConnections) {
           socket.destroy();
           return;
         }
+        cancelIdle();
         sockets.add(socket);
-        socket.once("close", () => sockets.delete(socket));
+        socket.once("close", () => {
+          sockets.delete(socket);
+          if (sockets.size === 0) armIdle();
+        });
         socket.on("error", () => {});
         void (async () => {
           if (!(await sameUser(socket, this.platform, this.userId)) || socket.destroyed)
             return socket.destroy();
           const url = await this.requestAccess(environmentId);
-          if (!url) {
-            server.close();
-            this.forwards.delete(key);
-            for (const active of sockets) active.destroy();
-            return;
-          }
+          if (!url) return this.closeForward(key);
           if (socket.destroyed) return;
-          const ws = await dial(url, remotePort);
+          const ws = await dial(url, remotePort).catch((error: unknown) => {
+            if (error instanceof Error && error.message === PREVIEW_TUNNEL_DISABLED)
+              this.closeForward(key);
+            throw error;
+          });
           if (socket.destroyed) return ws.terminate();
           const stream = NodeWS.createWebSocketStream(ws, { highWaterMark: 64 * 1024 });
           stream.on("error", () => socket.destroy());
@@ -235,7 +298,7 @@ export class PreviewPortForward {
         })().catch(() => socket.destroy());
       });
       const listening = Promise.withResolvers<void>();
-      server.once("error", listening.reject).listen(0, "127.0.0.1", () => listening.resolve());
+      server.once("error", listening.reject).listen(0, LISTEN_HOST, () => listening.resolve());
       await listening.promise;
       if (this.closed || (this.generations.get(environmentId) ?? 0) !== generation) {
         server.close();
@@ -246,7 +309,13 @@ export class PreviewPortForward {
         server.close();
         throw new Error("Forward unavailable");
       }
-      this.forwards.set(key, { server, sockets, port: address.port });
+      this.forwards.set(key, {
+        server,
+        sockets,
+        port: address.port,
+        cancelIdle: () => cancelIdle(),
+      });
+      armIdle();
       return address.port;
     })().finally(() => this.starting.delete(key));
     this.starting.set(key, start);
@@ -254,21 +323,14 @@ export class PreviewPortForward {
   }
   closeEnvironment(environmentId: string): void {
     this.generations.set(environmentId, (this.generations.get(environmentId) ?? 0) + 1);
-    for (const [key, forward] of this.forwards) {
-      if (JSON.parse(key)[0] !== environmentId) continue;
-      this.forwards.delete(key);
-      forward.server.close();
-      for (const socket of forward.sockets) socket.destroy();
+    for (const key of this.forwards.keys()) {
+      if (JSON.parse(key)[0] === environmentId) this.closeForward(key);
     }
   }
 
   close(): void {
     this.closed = true;
-    for (const { server, sockets } of this.forwards.values()) {
-      server.close();
-      for (const socket of sockets) socket.destroy();
-    }
-    this.forwards.clear();
+    for (const key of this.forwards.keys()) this.closeForward(key);
   }
 }
 

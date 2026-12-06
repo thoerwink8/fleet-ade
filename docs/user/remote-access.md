@@ -193,7 +193,11 @@ under **Settings → General** for that computer. It is off by default. Then ope
 the link from a conversation or terminal in the desktop app; Fleet ADE forwards the port
 to your computer. The connection must remain available, and your session must be allowed
 to operate terminals. Turn the setting off to prevent remote clients from opening local
-ports. On a phone or in a web browser, use the desktop app for these links instead.
+ports. While a forward is open, any program on your computer can reach its
+`127.0.0.1` port; it closes by itself after a few minutes without connections.
+When the setting is off, or the computer shares your loopback (a WSL or same-machine
+instance), the link opens at its original address. On a phone or in a web browser,
+use the desktop app for these links instead.
 
 To stop listing ports, set `T3CODE_PORT_DISCOVERY=0` in the environment that
 starts the Fleet ADE background service, such as

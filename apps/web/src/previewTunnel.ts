@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { isLoopbackHost } from "@t3tools/shared/hostClassification";
+import { toastManager } from "./components/ui/toast";
 import { readLocalApi } from "./localApi";
 import { appAtomRegistry } from "./rpc/atomRegistry";
 import { clientHostEnvironmentAtom } from "./state/clientHostEnvironment";
@@ -44,12 +45,22 @@ export async function openEnvironmentLink(
       href = url.toString();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "";
-      throw new Error(
-        /^nothing listens on remote port \d+$/i.test(message)
-          ? `远程电脑没有端口 ${url.port || (url.protocol === "https:" ? 443 : 80)} 上运行的本地服务。`
-          : "无法连接远程本地服务。请检查电脑连接，并在该电脑的设置中开启远程本地服务预览。",
-        { cause },
-      );
+      const remotePort = url.port || (url.protocol === "https:" ? 443 : 80);
+      if (message.includes("PREVIEW_TUNNEL_DISABLED")) {
+        toastManager.add({
+          type: "info",
+          title: "远程本地服务预览未开启",
+          description:
+            "已按原地址在本机打开。要打开那台电脑上的服务，请在该电脑的设置中开启远程本地服务预览。",
+        });
+      } else if (!message.includes("PREVIEW_SHARES_LOOPBACK")) {
+        throw new Error(
+          /nothing listens on remote port \d+/i.test(message)
+            ? `远程电脑没有端口 ${remotePort} 上运行的本地服务。`
+            : "无法连接远程本地服务。请检查电脑连接后重试。",
+          { cause },
+        );
+      }
     }
   }
   const api = readLocalApi();

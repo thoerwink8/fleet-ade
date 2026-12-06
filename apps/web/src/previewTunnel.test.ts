@@ -1,7 +1,8 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-const state = vi.hoisted(() => ({ isLocal: false, openExternal: vi.fn() }));
+const state = vi.hoisted(() => ({ isLocal: false, openExternal: vi.fn(), toast: vi.fn() }));
+vi.mock("./components/ui/toast", () => ({ toastManager: { add: state.toast } }));
 vi.mock("./rpc/atomRegistry", () => ({ appAtomRegistry: { get: () => state.isLocal } }));
 vi.mock("./state/clientHostEnvironment", () => ({ clientHostEnvironmentAtom: () => null }));
 vi.mock("./localApi", () => ({
@@ -13,6 +14,7 @@ import { openEnvironmentLink, remotePreviewUrl } from "./previewTunnel";
 afterEach(() => {
   vi.unstubAllGlobals();
   state.openExternal.mockReset();
+  state.toast.mockReset();
   state.isLocal = false;
 });
 
@@ -41,6 +43,27 @@ describe("remote preview links", () => {
     expect(state.openExternal).toHaveBeenCalledWith("http://localhost:3000/");
   });
 
+  it("keeps opening the original address when the tunnel is off or the computer shares this loopback", async () => {
+    const environmentId = EnvironmentId.make("remote");
+    const forwardWith = (message: string) =>
+      vi.stubGlobal("window", {
+        desktopBridge: { forwardPreviewPort: vi.fn().mockRejectedValue(new Error(message)) },
+      });
+    // Electron wraps a handler's error message like this before it reaches the renderer.
+    forwardWith(
+      "Error invoking remote method 'desktop:forward-preview-port': PreviewForwardError: PREVIEW_TUNNEL_DISABLED",
+    );
+    await openEnvironmentLink("http://localhost:3000/a", environmentId);
+    expect(state.openExternal).toHaveBeenLastCalledWith("http://localhost:3000/a");
+    expect(state.toast).toHaveBeenCalledTimes(1);
+    forwardWith(
+      "Error invoking remote method 'desktop:forward-preview-port': PreviewForwardError: PREVIEW_SHARES_LOOPBACK: environment shares this machine's loopback",
+    );
+    await openEnvironmentLink("http://localhost:3000/b", environmentId);
+    expect(state.openExternal).toHaveBeenLastCalledWith("http://localhost:3000/b");
+    expect(state.toast).toHaveBeenCalledTimes(1);
+  });
+
   it("does not open a remote loopback URL when desktop is unavailable or forwarding fails", async () => {
     const environmentId = EnvironmentId.make("remote");
     vi.stubGlobal("window", {});
@@ -57,7 +80,11 @@ describe("remote preview links", () => {
       desktopBridge: {
         forwardPreviewPort: vi
           .fn()
-          .mockRejectedValue(new Error("Nothing listens on remote port 3000")),
+          .mockRejectedValue(
+            new Error(
+              "Error invoking remote method 'desktop:forward-preview-port': PreviewForwardError: Nothing listens on remote port 3000",
+            ),
+          ),
       },
     });
     await expect(openEnvironmentLink("http://localhost:3000/", environmentId)).rejects.toThrow(
