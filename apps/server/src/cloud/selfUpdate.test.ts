@@ -9,6 +9,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -17,6 +18,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ServerLifecycleEvents from "../serverLifecycleEvents.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 import * as ServerSelfUpdate from "./selfUpdate.ts";
@@ -31,6 +33,8 @@ interface HarnessOptions {
   readonly beforeDownload?: Effect.Effect<void>;
   readonly httpClient?: HttpClient.HttpClient;
   readonly requestUpdate?: ServiceLauncherClient.ServiceLauncherClient["Service"]["requestUpdate"];
+  /** Turns the server is running; reads fail with the error, by default none run. */
+  readonly activeRuns?: Ref.Ref<number | ServerSelfUpdate.ActiveRunCountError>;
 }
 
 // Retry waits register once the failed body is read; step the clock past all of them (2, 4, 8 s).
@@ -155,7 +159,35 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
   const config = yield* ServerConfig.ServerConfig.pipe(
     Effect.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
   );
+  const activeRuns =
+    options.activeRuns ?? (yield* Ref.make<number | ServerSelfUpdate.ActiveRunCountError>(0));
+  const waitEvents: Array<{ readonly targetVersion: string; readonly waitingRuns: number }> = [];
+  const waitAnnounced = yield* Deferred.make<void>();
   const selfUpdate = yield* ServerSelfUpdate.make().pipe(
+    Effect.provideService(
+      ServerSelfUpdate.ActiveRunCount,
+      ServerSelfUpdate.ActiveRunCount.of({
+        count: Effect.gen(function* () {
+          const runs = yield* Ref.get(activeRuns);
+          return typeof runs === "number" ? runs : yield* runs;
+        }),
+      }),
+    ),
+    Effect.provideService(
+      ServerLifecycleEvents.ServerLifecycleEvents,
+      ServerLifecycleEvents.ServerLifecycleEvents.of({
+        publish: (event) =>
+          Effect.sync(() => {
+            if (event.type === "selfUpdateWait") {
+              waitEvents.push(event.payload);
+              Deferred.doneUnsafe(waitAnnounced, Effect.void);
+            }
+            return { ...event, sequence: waitEvents.length };
+          }),
+        snapshot: Effect.succeed({ sequence: 0, events: [] }),
+        stream: Stream.empty,
+      }),
+    ),
     Effect.provideService(ProcessRunner.ProcessRunner, runner),
     Effect.provideService(ServiceLauncherClient.ServiceLauncherClient, launcher),
     Effect.provideService(
@@ -176,7 +208,16 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
       ),
     ),
   );
-  return { selfUpdate, order, urls, baseDir, preflightProtocols };
+  return {
+    selfUpdate,
+    order,
+    urls,
+    baseDir,
+    preflightProtocols,
+    activeRuns,
+    waitEvents,
+    waitAnnounced,
+  };
 });
 
 it.layer(NodeServices.layer)("server self update", (it) => {
@@ -345,6 +386,116 @@ it.layer(NodeServices.layer)("server self update", (it) => {
         "launcher handoff",
       );
       expect(order).toEqual(["download", "extract", "preflight", "accept"]);
+    }),
+  );
+
+  // One poll interval per step; the yields let the waiting fiber register its sleep first.
+  const advanceIdlePolls = (polls: number) =>
+    Effect.gen(function* () {
+      for (let step = 0; step < polls; step += 1) {
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("5 seconds");
+      }
+    });
+
+  it.effect("waits for running turns to finish before handing off", () =>
+    Effect.gen(function* () {
+      const accepted = yield* Deferred.make<void>();
+      const activeRuns = yield* Ref.make<number | ServerSelfUpdate.ActiveRunCountError>(2);
+      const { selfUpdate, order, waitEvents, waitAnnounced } = yield* makeHarness({
+        activeRuns,
+        requestUpdate: () =>
+          Effect.sync(() => {
+            order.push("accept");
+          }).pipe(Effect.andThen(Deferred.succeed(accepted, undefined)), Effect.as("launcher-id")),
+      });
+      const update = yield* Effect.forkChild(selfUpdate.update({ targetVersion: "1.1.0" }), {
+        startImmediately: true,
+      });
+
+      yield* Deferred.await(waitAnnounced);
+      yield* advanceIdlePolls(3);
+      // Staged and verified, but the running turns are not cut short.
+      expect(order).toEqual(["download", "extract", "preflight"]);
+      expect(waitEvents).toEqual([{ targetVersion: "1.1.0", waitingRuns: 2 }]);
+
+      yield* Ref.set(activeRuns, 1);
+      yield* advanceIdlePolls(1);
+      expect(order).toEqual(["download", "extract", "preflight"]);
+      expect(waitEvents.at(-1)).toEqual({ targetVersion: "1.1.0", waitingRuns: 1 });
+
+      yield* Ref.set(activeRuns, 0);
+      yield* advanceIdlePolls(1);
+      expect((yield* Fiber.join(update)).updateId).toBe("launcher-id");
+      expect(order).toEqual(["download", "extract", "preflight", "accept"]);
+      // The wait ends before the hand-off so clients stop showing it.
+      expect(waitEvents.at(-1)).toEqual({ targetVersion: "1.1.0", waitingRuns: 0 });
+    }),
+  );
+
+  it.effect("hands off at once when no turn is running", () =>
+    Effect.gen(function* () {
+      const { selfUpdate, order, waitEvents } = yield* makeHarness();
+      expect((yield* selfUpdate.update({ targetVersion: "1.1.0" })).updateId).toBe("launcher-id");
+      expect(order).toEqual(["download", "extract", "preflight", "accept"]);
+      expect(waitEvents).toEqual([]);
+    }),
+  );
+
+  it.effect("hands off immediately when asked to skip the wait", () =>
+    Effect.gen(function* () {
+      const activeRuns = yield* Ref.make<number | ServerSelfUpdate.ActiveRunCountError>(3);
+      const { selfUpdate, order, waitEvents, waitAnnounced } = yield* makeHarness({ activeRuns });
+      const update = yield* Effect.forkChild(selfUpdate.update({ targetVersion: "1.1.0" }), {
+        startImmediately: true,
+      });
+      yield* Deferred.await(waitAnnounced);
+      expect(order).toEqual(["download", "extract", "preflight"]);
+
+      yield* selfUpdate.skipWait;
+      expect((yield* Fiber.join(update)).updateId).toBe("launcher-id");
+      expect(order).toEqual(["download", "extract", "preflight", "accept"]);
+      expect(waitEvents.at(-1)).toEqual({ targetVersion: "1.1.0", waitingRuns: 0 });
+      // Nothing waits any more, so a late click does nothing.
+      yield* selfUpdate.skipWait;
+    }),
+  );
+
+  it.effect("keeps waiting when the running turns cannot be counted", () =>
+    Effect.gen(function* () {
+      const activeRuns = yield* Ref.make<number | ServerSelfUpdate.ActiveRunCountError>(
+        new ServerSelfUpdate.ActiveRunCountError({ cause: "database is locked" }),
+      );
+      const { selfUpdate, order, waitEvents, waitAnnounced } = yield* makeHarness({ activeRuns });
+      const update = yield* Effect.forkChild(selfUpdate.update({ targetVersion: "1.1.0" }), {
+        startImmediately: true,
+      });
+      yield* Deferred.await(waitAnnounced);
+      yield* advanceIdlePolls(3);
+      expect(order).toEqual(["download", "extract", "preflight"]);
+      expect(waitEvents).toEqual([{ targetVersion: "1.1.0", waitingRuns: 1 }]);
+
+      yield* Ref.set(activeRuns, 0);
+      yield* advanceIdlePolls(1);
+      expect((yield* Fiber.join(update)).updateId).toBe("launcher-id");
+    }),
+  );
+
+  it.effect("clears the wait and accepts a new update when a waiting one is interrupted", () =>
+    Effect.gen(function* () {
+      const activeRuns = yield* Ref.make<number | ServerSelfUpdate.ActiveRunCountError>(1);
+      const { selfUpdate, order, waitEvents, waitAnnounced } = yield* makeHarness({ activeRuns });
+      const update = yield* Effect.forkChild(selfUpdate.update({ targetVersion: "1.1.0" }), {
+        startImmediately: true,
+      });
+      yield* Deferred.await(waitAnnounced);
+      yield* Fiber.interrupt(update);
+      expect(waitEvents.at(-1)).toEqual({ targetVersion: "1.1.0", waitingRuns: 0 });
+      expect(order).not.toContain("accept");
+      // Not stuck in progress: the same host can be asked again.
+      yield* Ref.set(activeRuns, 0);
+      expect((yield* selfUpdate.update({ targetVersion: "1.1.0" })).updateId).toBe("launcher-id");
     }),
   );
 

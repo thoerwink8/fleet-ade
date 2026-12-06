@@ -382,3 +382,29 @@ export function storageCleanupFailureMessage(freedBytes: number, reason: string)
   const freed = freedBytes > 0 ? storageCleanupFreedMessage(freedBytes) : "";
   return `${freed}无法删除：${reason}`;
 }
+
+/** Isolates the merged-worktree rule: every other cleanup rule is off, so the figure is this rule's alone. */
+export const MERGED_WORKTREE_ESTIMATE_PATCH = {
+  storageCleanup: {
+    worktreeOnMerge: true,
+    worktreeAfterDays: null,
+    worktreeSettledAfterDays: null,
+    worktreeOnDelete: false,
+    worktreeUnchanged: false,
+  },
+} as const satisfies ServerSettingsPatch;
+
+export function mergedWorktreeEstimateText(input: {
+  readonly categories: readonly StorageCleanupPreviewCategory[];
+  readonly failures: readonly string[];
+}): string {
+  const worktrees = input.categories.filter((category) => category.kind === "worktree");
+  const count = worktrees.reduce((sum, category) => sum + category.count, 0);
+  const bytes = worktrees.reduce((sum, category) => sum + category.bytes, 0);
+  const unknown = worktrees.reduce((sum, category) => sum + category.unknownCount, 0);
+  const failure = input.failures.find((reason) => reason.trim().length > 0);
+  const failed = failure === undefined ? "" : `部分工作树未能检查：${failure}`;
+  if (count === 0) return failure === undefined ? "现在没有可清理的已合并工作树。" : failed;
+  const unknownText = unknown > 0 ? `（另有 ${unknown} 棵大小未知）` : "";
+  return `现在可清理 ${count} 棵已合并的工作树，约 ${formatBytes(bytes)}${unknownText}。${failed}`;
+}

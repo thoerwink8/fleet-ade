@@ -45,6 +45,7 @@ import {
   OutdatedServerUpdateAction,
   ServerUpdateAction,
   ServerUpdateProgress,
+  ServerUpdateWaitNotice,
 } from "../ServerUpdateAction";
 
 type SavedBackendListRowProps = {
@@ -273,11 +274,13 @@ export function SavedBackendListRow({
               onToggle={() => setDiagnosisOpen((open) => !open)}
             />
           ) : null}
-          {serverUpdateState.status !== "idle" ? (
-            <div className="mt-1 max-w-md">
-              <ServerUpdateProgress state={serverUpdateState} />
-            </div>
-          ) : null}
+          <div className="max-w-md">
+            {serverUpdateState.status !== "idle" ? (
+              <ServerUpdateProgress state={serverUpdateState} environmentId={environmentId} />
+            ) : (
+              <ServerUpdateWaitNotice environmentId={environmentId} />
+            )}
+          </div>
         </>
       }
       detail={

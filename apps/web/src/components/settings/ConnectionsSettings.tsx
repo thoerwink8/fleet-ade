@@ -106,6 +106,7 @@ import {
   ServerUpdateProgress,
   ServerUpdatesAction,
   type ServerUpdateTarget,
+  ServerUpdateWaitNotice,
 } from "../ServerUpdateAction";
 import {
   sortDesktopPairingLinks,
@@ -1133,14 +1134,24 @@ function ConnectionsSettingsContent({
                 title="版本"
                 description={
                   primaryServerUpdateState.status !== "idle" ? (
-                    <ServerUpdateProgress state={primaryServerUpdateState} />
+                    <ServerUpdateProgress
+                      state={primaryServerUpdateState}
+                      {...(primaryEnvironmentId === null
+                        ? {}
+                        : { environmentId: primaryEnvironmentId })}
+                    />
                   ) : (
-                    [
-                      primaryServerConfig?.environment.serverVersion ?? null,
-                      primaryEnvironment?.displayUrl ?? null,
-                    ]
-                      .filter((value): value is string => value !== null)
-                      .join(" · ") || "加载中"
+                    <>
+                      {[
+                        primaryServerConfig?.environment.serverVersion ?? null,
+                        primaryEnvironment?.displayUrl ?? null,
+                      ]
+                        .filter((value): value is string => value !== null)
+                        .join(" · ") || "加载中"}
+                      {primaryEnvironmentId === null ? null : (
+                        <ServerUpdateWaitNotice environmentId={primaryEnvironmentId} />
+                      )}
+                    </>
                   )
                 }
                 control={

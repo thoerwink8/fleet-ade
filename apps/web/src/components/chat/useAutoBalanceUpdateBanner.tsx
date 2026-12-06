@@ -100,7 +100,10 @@ export function useAutoBalanceUpdateBanner(
               <div key={machine.environmentId} className="space-y-1">
                 <div className="text-meta font-medium">{machine.serverLabel}</div>
                 {machine.state.status !== "idle" ? (
-                  <ServerUpdateProgress state={machine.state} />
+                  <ServerUpdateProgress
+                    state={machine.state}
+                    environmentId={machine.environmentId}
+                  />
                 ) : !machine.remoteUpdate ? (
                   <>
                     <div className="text-muted-foreground">需要手动更新</div>
