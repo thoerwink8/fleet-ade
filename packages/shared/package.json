@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./localPaths": {
+      "types": "./src/localPaths.ts",
+      "import": "./src/localPaths.ts"
+    },
     "./pullRequestAnchor": {
       "types": "./src/pullRequestAnchor.ts",
       "import": "./src/pullRequestAnchor.ts"

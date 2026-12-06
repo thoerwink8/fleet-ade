@@ -178,9 +178,10 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
     <Alert variant={classified.variant} controlAlignment="first-line">
       {chatGptLimit ? <OpenAI className="size-4" aria-hidden="true" /> : <CircleAlertIcon />}
       <AlertTitle>{classified.message}</AlertTitle>
-      {classified.rawDetail ? (
+      {classified.description || classified.rawDetail ? (
         <AlertDescription>
-          <ErrorDetailsDisclosure detail={classified.rawDetail} />
+          {classified.description ? <p>{classified.description}</p> : null}
+          {classified.rawDetail ? <ErrorDetailsDisclosure detail={classified.rawDetail} /> : null}
         </AlertDescription>
       ) : null}
       {(nextStepAction || chatGptLimit || onDismiss) && (

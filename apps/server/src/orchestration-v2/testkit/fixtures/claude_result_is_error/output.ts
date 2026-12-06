@@ -11,9 +11,8 @@ import {
   projectionFor,
 } from "../shared.ts";
 
-const AUTH_ERROR_TEXT = "Failed to authenticate. API Error: 401 Invalid authentication credentials";
 const AUTH_FAILURE_TEXT =
-  "Claude 无法完成认证。订阅登录请在此环境的机器上运行 `claude auth login`，然后新建会话；API key 认证请检查此实例配置的凭证。";
+  "Claude 无法完成认证（401）。订阅登录请重新登录这个 Claude 账号，然后再发一条消息；API key 认证请检查这个账号配置的密钥。";
 
 export function assertClaudeResultIsErrorOutput(
   result: OrchestratorV2ScenarioResult,
@@ -55,7 +54,8 @@ export function assertClaudeResultIsErrorOutput(
   const run1AssistantTexts = projection.turnItems.flatMap((item) =>
     item.runId === failedRun?.id && item.type === "assistant_message" ? [item.text] : [],
   );
-  assert.deepEqual(run1AssistantTexts, [AUTH_ERROR_TEXT]);
+  // The CLI's English "Failed to authenticate" line is not shown as a reply; the error item says it.
+  assert.deepEqual(run1AssistantTexts, []);
 
   const recoveredRun = projection.runs.find((run) => run.ordinal === 2);
   assert.isDefined(recoveredRun);

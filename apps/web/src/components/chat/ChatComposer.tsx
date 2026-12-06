@@ -1,4 +1,5 @@
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
+import { useProviderSignIn } from "./useProviderSignIn";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
 import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
 import { BackgroundThreadContext } from "./backgroundThread";
@@ -1010,6 +1011,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         (multipleModelSelections === null ? providerSendBlockReason : null)));
   const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
+  const signInProvider = useProviderSignIn({
+    environmentId,
+    onOpenProviderSetup,
+    providers: providerStatuses,
+  });
   const selectedProviderSkills = selectedProviderStatus
     ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
     : NO_PROVIDER_SKILLS;
@@ -2712,8 +2718,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : composerControlsCollapsed
       ? 0
       : expandedControlsIconOnlyBlockCount;
+  // Also while the composer is folded on a phone: the status banner steps aside for this bar,
+  // so hiding the bar there would leave no sign-in entry at all.
   const showInlineReadinessBar =
-    !isComposerCollapsedMobile &&
     multipleModelSelections === null &&
     !projectSelectionRequired &&
     !showProviderUnavailable &&
@@ -4221,9 +4228,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       type="button"
                       size="xs"
                       variant="secondary"
-                      onClick={() =>
-                        onOpenProviderSetup(composerReadiness.block?.instanceId ?? undefined)
-                      }
+                      onClick={() => {
+                        const block = composerReadiness.block;
+                        void signInProvider({
+                          instanceId: block?.instanceId ?? undefined,
+                          startsInAppLogin:
+                            block?.primaryActionMode === "sign_in" &&
+                            selectedProviderStatus?.driver === "claudeAgent",
+                        });
+                      }}
                     >
                       {composerReadiness.block.primaryActionLabel}
                     </Button>

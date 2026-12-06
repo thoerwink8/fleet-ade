@@ -186,6 +186,13 @@ describe("V2 session presentation", () => {
       label: "正在重试智能体（2/10）",
       detail: "Claude API overloaded. 1.5 秒后重试。",
     });
+    // A dropped connection says so and which try it is, not just that the agent is retrying.
+    expect(
+      providerErrorPresentation({
+        ...retryItem,
+        failure: { ...retryItem.failure, class: "transport_error" },
+      }).label,
+    ).toBe("网络不稳，正在第 2 次重试");
     expect(
       providerErrorPresentation({
         ...retryItem,

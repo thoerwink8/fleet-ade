@@ -216,7 +216,8 @@ it("shows who sent a queued message and folds automation and agent prompts", asy
   expect(onOpenThread).toHaveBeenLastCalledWith("thread:linked-lead", "environment:linked");
 
   await expect.element(page.getByText("由 Fleet ADE 发送 ·", { exact: true })).toBeVisible();
-  await expect.element(page.getByText("Continue where you left off.")).toBeVisible();
+  // The model gets the English prompt; the strip shows the Chinese label.
+  await expect.element(page.getByText("继续刚才的工作。")).toBeVisible();
 });
 
 it("stays inside the timeline scroller instead of growing the chat column", async () => {

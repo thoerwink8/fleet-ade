@@ -126,6 +126,10 @@ export const makeClaudeCapabilitiesCacheKey = Effect.fn("makeClaudeCapabilitiesC
   },
 );
 
+/** What a failed turn says about a rejected login: no paths or commands, the client's sign-in button does the work. */
+export const CLAUDE_AUTHENTICATION_FAILURE_MESSAGE =
+  "Claude 无法完成认证（401）。订阅登录请重新登录这个 Claude 账号，然后再发一条消息；API key 认证请检查这个账号配置的密钥。";
+
 /** Separate spawn env from login commands to preserve literal paths, including relative inherited values. */
 export const claudeSignedOutMessage = (input: {
   readonly configDir: string | undefined;

@@ -28,6 +28,10 @@ export const IDLE_COMPACTION_TITLES = {
   onReturn: "已在发送前压缩上下文",
 } satisfies Record<OrchestrationV2IdleCompaction, string>;
 
+/** What resuming a run sends to the agent (the model reads English); the conversation shows the label instead. */
+const CONTINUE_PROMPT = "Continue where you left off.";
+const CONTINUE_PROMPT_LABEL = "继续刚才的工作。";
+
 const LEGACY_AUTOMATION_PREFIX = /^\[Triggered by schedule task: [^\r\n]+\]\r?\n\r?\n/;
 const LEGACY_AUTOMATION_MESSAGE_ID = /^scheduled-task-message:(.+):\d+:(?:scheduled|manual)$/;
 
@@ -93,7 +97,11 @@ export function resolveUserMessagePresentation(message: {
   }
   return {
     // The agent needs words to start a turn; people sent only the attachments.
-    text: isAttachmentOnlyBootstrapPrompt(message.text) ? "" : message.text,
+    text: isAttachmentOnlyBootstrapPrompt(message.text)
+      ? ""
+      : message.text === CONTINUE_PROMPT
+        ? CONTINUE_PROMPT_LABEL
+        : message.text,
     attribution:
       message.createdBy !== "agent"
         ? null

@@ -1,5 +1,6 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { loggableErrorTypes } from "@t3tools/shared/observability";
+import { scrubLocalPaths } from "@t3tools/shared/localPaths";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -200,7 +201,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
-  claudeSignedOutMessage,
+  CLAUDE_AUTHENTICATION_FAILURE_MESSAGE,
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
@@ -894,6 +895,22 @@ const CLAUDE_PROCESS_EXIT_ERROR_CLASSES: ReadonlySet<unknown> = new Set([
   "process_exited_nonzero",
 ]);
 
+const CLAUDE_STDERR_TAIL_MARKER = ". stderr: ";
+const CLAUDE_STDERR_TAIL_LINES = 5;
+
+/** The last lines of Claude's own stderr, with computer paths removed; the failure carries them after its first line. */
+function claudeStderrTail(message: unknown): string {
+  if (typeof message !== "string") return "";
+  const start = message.indexOf(CLAUDE_STDERR_TAIL_MARKER);
+  if (start < 0) return "";
+  return scrubLocalPaths(message.slice(start + CLAUDE_STDERR_TAIL_MARKER.length))
+    .split(/\r?\n/u)
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0)
+    .slice(-CLAUDE_STDERR_TAIL_LINES)
+    .join("\n");
+}
+
 // The SDK's exit Error appends Claude's stderr tail to `message`; `telemetryMessage` omits it.
 function claudeProcessExitFailure(
   cause: Cause.Cause<ClaudeAgentSdkQueryRunnerError>,
@@ -901,12 +918,19 @@ function claudeProcessExitFailure(
   const error = Cause.squash(cause);
   const sdkError = isClaudeAgentSdkQueryRunnerError(error) ? error.cause : error;
   if (typeof sdkError !== "object" || sdkError === null) return undefined;
-  const { errorClass, telemetryMessage } = sdkError as Record<string, unknown>;
-  return typeof errorClass === "string" &&
-    CLAUDE_PROCESS_EXIT_ERROR_CLASSES.has(errorClass) &&
-    typeof telemetryMessage === "string"
-    ? { message: `${telemetryMessage}.`, code: errorClass }
-    : undefined;
+  const { errorClass, telemetryMessage, message } = sdkError as Record<string, unknown>;
+  if (
+    typeof errorClass !== "string" ||
+    !CLAUDE_PROCESS_EXIT_ERROR_CLASSES.has(errorClass) ||
+    typeof telemetryMessage !== "string"
+  ) {
+    return undefined;
+  }
+  const tail = claudeStderrTail(message);
+  return {
+    message: tail.length === 0 ? `${telemetryMessage}.` : `${telemetryMessage}.\n${tail}`,
+    code: errorClass,
+  };
 }
 
 function closeClaudeQuery(queryRuntime: ClaudeQuery) {
@@ -10711,10 +10735,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 }
               }
               if (message.error === "authentication_failed") {
-                context.authenticationFailureMessage = claudeSignedOutMessage({
-                  configDir: adapterOptions.environment.CLAUDE_CONFIG_DIR,
-                  cwd: path.resolve(context.input.runtimePolicy.cwd ?? "."),
-                });
+                context.authenticationFailureMessage = CLAUDE_AUTHENTICATION_FAILURE_MESSAGE;
               }
             }
           }
@@ -10915,11 +10936,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             );
             if (failure.class === "auth_error") {
               const authMessage =
-                context.authenticationFailureMessage ??
-                claudeSignedOutMessage({
-                  configDir: adapterOptions.environment.CLAUDE_CONFIG_DIR,
-                  cwd: path.resolve(context.input.runtimePolicy.cwd ?? "."),
-                });
+                context.authenticationFailureMessage ?? CLAUDE_AUTHENTICATION_FAILURE_MESSAGE;
               context.authenticationFailureMessage = authMessage;
               const authFailure: OrchestrationV2ProviderFailure = {
                 ...failure,
@@ -11550,6 +11567,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             message.type === "assistant" &&
             message.error !== undefined &&
             message.message.model === "<synthetic>"
+          ) {
+            return;
+          }
+          // A rejected login and a reached usage limit are shown by the turn's failure and the
+          // limit notice, in Chinese; the CLI's English line would read as the agent's own reply.
+          // A 403 stays: its text is the only account of why access was denied.
+          if (
+            message.type === "assistant" &&
+            message.message.model === "<synthetic>" &&
+            message.parent_tool_use_id === null &&
+            ((message.error === "authentication_failed" &&
+              !/\b403\b/.test(textFromClaudeContent(message.message.content))) ||
+              (message.error === "rate_limit" && context.latestAssistantRateLimit?.type != null))
           ) {
             return;
           }

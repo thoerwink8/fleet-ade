@@ -214,6 +214,29 @@ describe("resolveUserMessagePresentation", () => {
     }
   });
 
+  it("shows the English continue prompt the app sends to the agent as Chinese", () => {
+    for (const [createdBy, creationSource] of [
+      ["agent", "server"],
+      ["user", undefined],
+    ] as const) {
+      expect(
+        resolveUserMessagePresentation({
+          role: "user",
+          createdBy,
+          ...(creationSource === undefined ? {} : { creationSource }),
+          text: "Continue where you left off.",
+        }),
+      ).toMatchObject({ text: "继续刚才的工作。" });
+    }
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        createdBy: "user",
+        text: "Continue where you left off, then run the tests.",
+      }).text,
+    ).toBe("Continue where you left off, then run the tests.");
+  });
+
   it("recovers the triggering automation from older scheduler message ids", () => {
     for (const trigger of ["scheduled", "manual"]) {
       expect(

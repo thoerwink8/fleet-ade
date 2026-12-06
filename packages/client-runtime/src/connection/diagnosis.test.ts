@@ -36,6 +36,23 @@ describe("presentConnectionDiagnosis", () => {
     expect(results(backoff(failure))).toEqual(["device:ok", "server:failed"]);
   });
 
+  it("puts a removed device's reason and next step in the note, not only in the facts", () => {
+    const detail = "那台电脑已移除这台设备，在那台的 设置 → 连接 重新配对。";
+    const removed = new ConnectionBlockedError({
+      reason: "authentication",
+      detail,
+      hop: "server",
+      credentialFailureDetail: "revoked",
+    });
+    expect(diagnose(backoff(removed))?.note).toBe(detail);
+    const badCode = new ConnectionBlockedError({
+      reason: "authentication",
+      detail: "配对码无效。",
+      hop: "server",
+    });
+    expect(diagnose(backoff(badCode))?.note).toBeNull();
+  });
+
   it("blames this device when a failure hops at it", () => {
     const failure = new ConnectionTransientError({
       reason: "endpoint-unavailable",

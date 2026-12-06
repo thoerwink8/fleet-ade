@@ -12,7 +12,8 @@ import { formatProviderDriverKindLabel } from "../../providerModels";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ErrorDetailsDisclosure } from "./ErrorDetailsDisclosure";
-import { useEnvironment } from "../../state/environments";
+import { useEnvironment, useEnvironments } from "../../state/environments";
+import { useProviderSignIn } from "./useProviderSignIn";
 import { providerSetupGuidance } from "../settings/providerSetupGuidance.logic";
 import { classifyProviderError, type AlternativeReadyAgent } from "./providerErrorClassification";
 
@@ -153,12 +154,18 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     label: "刷新智能体状态",
   });
-  const startProviderAuth = useAtomCommand(serverEnvironment.startProviderAuth, {
-    reportFailure: false,
-    reportDefect: false,
+  const signIn = useProviderSignIn({
+    environmentId,
+    onOpenProviderSetup: (instanceId) => {
+      if (instanceId !== undefined) onOpenProviderSetup?.(instanceId);
+    },
+    providers: status === null ? [] : [status],
   });
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const environmentLabel = useEnvironment(environmentId)?.label ?? "这台电脑";
+  const { environments } = useEnvironments();
+  const ownLabel = useEnvironment(environmentId)?.label ?? "这台电脑";
+  // With one computer there is nothing to tell apart, so its name is left out.
+  const environmentLabel = environments.length > 1 ? ownLabel : null;
 
   const refresh = async () => {
     if (!status || !canRefresh || isRefreshing) return;
@@ -197,9 +204,12 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
     : guidance.action
       ? guidance.message
       : classified!.message;
+  // The sign-in button does the login, so the server's note about commands and folders stays out.
   const rawDetail = incompatible
     ? (incompatible.message ?? status.message ?? null)
-    : classified!.rawDetail;
+    : guidance.action
+      ? null
+      : classified!.rawDetail;
   const variant = incompatible ? getProviderStatusBannerVariant(status) : classified!.variant;
 
   const primaryAction = (() => {
@@ -228,12 +238,8 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
                 // Starts the login on the server, then opens settings where its terminal is shown.
                 label: guidance.action.label,
                 disabled: false,
-                onClick: () => {
-                  void startProviderAuth({
-                    environmentId,
-                    input: { instanceId: status.instanceId },
-                  }).finally(() => onOpenProviderSetup(status.instanceId));
-                },
+                onClick: () =>
+                  void signIn({ instanceId: status.instanceId, startsInAppLogin: true }),
               }
             : {
                 label: action.label,

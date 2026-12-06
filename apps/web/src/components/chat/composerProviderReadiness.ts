@@ -168,6 +168,24 @@ export function evaluateProviderInstanceReadiness(
   return null;
 }
 
+/**
+ * Whether the bar under the input already says what the agent's status banner would: not
+ * installed, or signed out. A signed-out agent reports "error", so that alone does not keep the
+ * banner; any other error does, since the bar says nothing about it.
+ */
+export function isProviderStatusCoveredByInlineReadiness(
+  status: Pick<ServerProvider, "installed" | "auth" | "status" | "compatibilityAdvisory">,
+): boolean {
+  const signedOut = status.installed && status.auth.status === "unauthenticated";
+  return (
+    (!status.installed || status.auth.status === "unauthenticated") &&
+    (status.status !== "error" || signedOut) &&
+    (status.compatibilityAdvisory === undefined ||
+      status.compatibilityAdvisory.status === "supported" ||
+      status.compatibilityAdvisory.status === "unknown")
+  );
+}
+
 function isProviderEntryReadyToSend(entry: ProviderInstanceEntry): boolean {
   if (!entry.enabled || !entry.isAvailable) return false;
   if (!entry.snapshot.installed) return false;

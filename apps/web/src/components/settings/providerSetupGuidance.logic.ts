@@ -11,7 +11,8 @@ export interface ProviderSetupGuidance {
  */
 export function providerSetupGuidance(input: {
   readonly provider: Pick<ServerProvider, "driver" | "auth" | "message" | "setup">;
-  readonly environmentLabel: string;
+  /** Null with a single computer: there is no other one to tell it from. */
+  readonly environmentLabel: string | null;
 }): ProviderSetupGuidance {
   if (
     input.provider.driver === "claudeAgent" &&
@@ -19,7 +20,10 @@ export function providerSetupGuidance(input: {
     input.provider.setup?.canAuthenticate === true
   ) {
     return {
-      message: `在 ${input.environmentLabel} 上登录 Claude。`,
+      message:
+        input.environmentLabel === null
+          ? "Claude 还没登录，无法发送消息。"
+          : `在 ${input.environmentLabel} 上登录 Claude。`,
       action: { kind: "authenticate", label: "登录" },
     };
   }
