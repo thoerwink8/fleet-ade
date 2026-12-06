@@ -30,6 +30,7 @@ export type ThreadActionMenuId =
   | "mark-unread"
   | "dismiss-attention"
   | "export-markdown"
+  | "open-in-new-window"
   | "copy"
   | "copy-path"
   | "copy-branch"
@@ -124,6 +125,8 @@ export interface ThreadActionMenuState {
   readonly canOperate: boolean;
   readonly canFind?: boolean;
   readonly canExport?: boolean;
+  /** The entry's label; absent where the thread cannot open in a window of its own. */
+  readonly newWindowLabel?: string;
   readonly branch: string | null;
   readonly projectFilter: {
     readonly label: string;
@@ -161,6 +164,7 @@ export interface ThreadActionMenuState {
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
   return ![
     "find",
+    "open-in-new-window",
     "new-thread-on-branch",
     "project-settings",
     "mark-unread",
@@ -187,6 +191,9 @@ export function buildThreadActionMenuItems(
     // Chat-header only: opens in-conversation find bar for the active chat.
     ...(state.surface === "chat-header" && state.canFind
       ? [{ id: "find" as const, label: "在会话中查找", icon: "text-search" }]
+      : []),
+    ...(state.newWindowLabel !== undefined
+      ? [{ id: "open-in-new-window" as const, label: state.newWindowLabel, icon: "app-window" }]
       : []),
     ...(state.branch
       ? [

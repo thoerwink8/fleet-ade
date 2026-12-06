@@ -861,6 +861,85 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
+it.effect("a scoped shell subscription reads only the open thread's family", () =>
+  Effect.gen(function* () {
+    const row = (id: string, root: string) =>
+      ({
+        id: ThreadId.make(id),
+        projectId: "project",
+        archivedAt: null,
+        status: "completed",
+        activityRunStatus: null,
+        pendingRuntimeRequest: null,
+        pendingBackgroundTasks: [],
+        settledOverride: null,
+        settledAt: null,
+        lineage: {
+          parentThreadId: id === root ? null : ThreadId.make(root),
+          relationshipToParent: id === root ? null : "fork",
+          rootThreadId: ThreadId.make(root),
+        },
+      }) as unknown as OrchestrationV2ThreadShell;
+    const threads = [row("a", "a"), row("a-fork", "a"), row("b", "b"), row("c", "c")];
+    const reads: Array<{ readonly familyOf?: string; readonly threadIds?: unknown }> = [];
+    const firstSnapshot = (input: { readonly scopeThreadId?: ThreadId }) =>
+      subscribeOrchestrationV2Shell({ omitIdleSubagents: true, ...input }).pipe(
+        Effect.flatMap((stream) => stream.pipe(Stream.take(1), Stream.runCollect)),
+        Effect.map(([item]) => (item?.kind === "snapshot" ? item.snapshot : null)),
+        Effect.provideService(ThreadManagement.ThreadManagementService, {
+          listActiveShellIndex: () => Effect.succeed(threads.map((thread) => ({ ...thread }))),
+          readShellSnapshot: (options?: {
+            readonly familyOf?: string;
+            readonly threadIds?: ReadonlyArray<string>;
+          }) =>
+            Effect.sync(() => {
+              reads.push({ ...options });
+              const root = threads.find((thread) => thread.id === options?.familyOf)?.lineage
+                .rootThreadId;
+              return Effect.succeed({
+                schemaVersion: 1,
+                snapshotSequence: 0,
+                threads: threads.filter((thread) =>
+                  options?.familyOf === undefined
+                    ? (options?.threadIds?.includes(thread.id) ?? true)
+                    : thread.lineage.rootThreadId === root,
+                ),
+                archivedThreads: [],
+              });
+            }),
+        } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+        Effect.provideService(ProjectStore.ProjectStoreV2, {
+          listShells: () => Effect.succeed([]),
+        } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+        Effect.provideService(ProjectService.ProjectService, {
+          getShell: () => Effect.succeedNone,
+        } as unknown as ProjectService.ProjectService["Service"]),
+        Effect.provideServiceEffect(
+          ProjectEnrichment.ProjectEnrichmentService,
+          PubSub.unbounded().pipe(
+            Effect.map(
+              (changes) =>
+                ({
+                  subscribeChanges: PubSub.subscribe(changes),
+                }) as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"],
+            ),
+          ),
+        ),
+      );
+
+    const scoped = yield* firstSnapshot({ scopeThreadId: ThreadId.make("a-fork") });
+    assert.deepEqual(
+      scoped?.threads.map((thread) => thread.id),
+      ["a", "a-fork"],
+    );
+    assert.isTrue(reads.every((read) => read.familyOf === "a-fork"));
+    reads.length = 0;
+    const whole = yield* firstSnapshot({});
+    assert.lengthOf(whole?.threads ?? [], 4);
+    assert.isTrue(reads.every((read) => read.familyOf === undefined));
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
 // Build the production RPC layer; unrelated capabilities fail if this test calls them.
 const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(DocumentText.DocumentText)({}),

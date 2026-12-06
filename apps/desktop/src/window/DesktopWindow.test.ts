@@ -10,6 +10,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Electron from "electron";
 import { vi } from "vite-plus/test";
 
@@ -235,6 +236,9 @@ function layerTest(input: {
   readonly onPopupTemplate?: (input: ElectronMenu.ElectronMenuTemplateInput) => Effect.Effect<void>;
   readonly onReveal?: (window: Electron.BrowserWindow) => void;
   readonly focusedWindow?: Electron.BrowserWindow;
+  /** Handed out by successive creates before falling back to `window`. */
+  readonly nextWindows?: Electron.BrowserWindow[];
+  readonly createdBehaviors?: unknown[];
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const layerDesktopAppSettings = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
@@ -272,14 +276,16 @@ function layerTest(input: {
   } satisfies DesktopAppSettings.DesktopAppSettings["Service"]);
 
   const layerElectronWindow = Layer.succeed(ElectronWindow.ElectronWindow, {
-    create: (options) =>
+    create: (options, behavior) =>
       Effect.sync(() => {
         input.createdWindowOptions?.push(options);
+        input.createdBehaviors?.push(behavior);
       }).pipe(
         Effect.andThen(Ref.update(input.createCount, (count) => count + 1)),
         Effect.andThen(input.onWindowCreate ?? Effect.void),
-        Effect.as(input.window),
+        Effect.andThen(Effect.sync(() => input.nextWindows?.shift() ?? input.window)),
       ),
+    appWindowForSender: () => Effect.succeedNone,
     main: Ref.get(input.mainWindow),
     currentMainOrFirst: Ref.get(input.mainWindow),
     focusedMainOrFirst:
@@ -350,6 +356,7 @@ const makeSplashScenario = (createOutcomes: readonly (Electron.BrowserWindow | n
     });
 
     const electronWindowShape = {
+      appWindowForSender: () => Effect.succeedNone,
       create: () =>
         Effect.gen(function* () {
           const index = yield* Ref.getAndUpdate(createCalls, (count) => count + 1);
@@ -1549,6 +1556,174 @@ describe("DesktopWindow", () => {
         assert.equal(yield* Ref.get(createCount), 1);
         assert.equal(fakeWindow.send.mock.calls.length, 0);
         assert.equal(onReveal.mock.calls.length, 0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+});
+
+describe("DesktopWindow thread windows", () => {
+  const threadRef = {
+    environmentId: EnvironmentId.make("environment-1"),
+    threadId: ThreadId.make("thread-1"),
+  };
+  const backendUrl = new URL("http://127.0.0.1:3773");
+
+  const scenario = Effect.gen(function* () {
+    const main = makeFakeBrowserWindow();
+    const thread = makeFakeBrowserWindow();
+    const reopened = makeFakeBrowserWindow();
+    const createCount = yield* Ref.make(0);
+    const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+    const revealed: Electron.BrowserWindow[] = [];
+    const createdBehaviors: unknown[] = [];
+    const layer = layerTest({
+      window: main.window,
+      createCount,
+      mainWindow,
+      createdBehaviors,
+      nextWindows: [main.window, thread.window, reopened.window],
+      onReveal: (window) => void revealed.push(window),
+    });
+    return { main, thread, reopened, createCount, mainWindow, revealed, createdBehaviors, layer };
+  });
+
+  it("puts the thread in the page address", () => {
+    const url = new URL(DesktopWindow.threadWindowUrl("t3code://app/", threadRef));
+    assert.equal(url.search, "?window=thread");
+    assert.equal(url.hash, "#/environment-1/thread-1");
+    const encoded = DesktopWindow.threadWindowUrl("t3code://app/", {
+      environmentId: EnvironmentId.make("a b"),
+      threadId: ThreadId.make("c/d"),
+    });
+    assert.isTrue(encoded.endsWith("#/a%20b/c%2Fd"));
+  });
+
+  it("cascades a new window from the last one only while it fits on a display", () => {
+    const displays = [{ x: 0, y: 0, width: 1920, height: 1080 }];
+    const size = { width: 1100, height: 780 };
+    assert.deepEqual(
+      DesktopWindow.resolveThreadWindowPosition({ x: 100, y: 50, ...size }, size, displays),
+      { x: 132, y: 82 },
+    );
+    assert.isNull(
+      DesktopWindow.resolveThreadWindowPosition({ x: 900, y: 300, ...size }, size, displays),
+    );
+    assert.isNull(DesktopWindow.resolveThreadWindowPosition(null, size, displays));
+  });
+
+  it.effect("opens a thread in its own window and leaves the main window's state alone", () =>
+    Effect.gen(function* () {
+      const { main, thread, createCount, mainWindow, createdBehaviors, layer } = yield* scenario;
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(backendUrl);
+        yield* desktopWindow.openThreadWindow(threadRef);
+
+        assert.equal(yield* Ref.get(createCount), 2);
+        assert.deepEqual(createdBehaviors, [undefined, { threadWindow: true }]);
+        const loaded = String((thread.loadURL.mock.calls as unknown as string[][])[0]?.[0]);
+        assert.isTrue(loaded.endsWith("?window=thread#/environment-1/thread-1"), loaded);
+        const registered = yield* Ref.get(mainWindow);
+        assert.isTrue(Option.isSome(registered) && registered.value === main.window);
+        assert.equal(main.openDevTools.mock.calls.length, 1);
+        assert.equal(thread.openDevTools.mock.calls.length, 0);
+        for (const event of ["close", "resize", "move", "maximize", "unmaximize"]) {
+          assert.isFalse(thread.windowListeners.has(event), event);
+        }
+        assert.isTrue(main.windowListeners.has("close"));
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("brings an open thread window forward instead of opening a second one", () =>
+    Effect.gen(function* () {
+      const { thread, createCount, revealed, layer } = yield* scenario;
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(backendUrl);
+        yield* desktopWindow.openThreadWindow(threadRef);
+        thread.windowListeners.get("ready-to-show")?.();
+        revealed.length = 0;
+        yield* desktopWindow.openThreadWindow(threadRef);
+        assert.equal(yield* Ref.get(createCount), 2);
+        assert.deepEqual(revealed, [thread.window]);
+
+        thread.windowListeners.get("closed")?.();
+        yield* desktopWindow.openThreadWindow(threadRef);
+        assert.equal(yield* Ref.get(createCount), 3, "a closed thread window is opened again");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("shows the last focused window from the tray, and the main window once it closes", () =>
+    Effect.gen(function* () {
+      const { main, thread, revealed, layer } = yield* scenario;
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(backendUrl);
+        yield* desktopWindow.openThreadWindow(threadRef);
+        main.windowListeners.get("ready-to-show")?.();
+        thread.windowListeners.get("ready-to-show")?.();
+        revealed.length = 0;
+
+        yield* desktopWindow.revealLastFocused;
+        assert.deepEqual(revealed, [main.window], "nothing focused yet: the main window");
+
+        thread.windowListeners.get("focus")?.();
+        yield* desktopWindow.revealLastFocused;
+        assert.equal(revealed.at(-1), thread.window);
+
+        main.windowListeners.get("focus")?.();
+        yield* desktopWindow.revealLastFocused;
+        assert.equal(revealed.at(-1), main.window);
+
+        thread.windowListeners.get("focus")?.();
+        thread.isDestroyed.mockReturnValue(true);
+        thread.windowListeners.get("closed")?.();
+        yield* desktopWindow.revealLastFocused;
+        assert.equal(revealed.at(-1), main.window);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("sends the summon key to the last focused window", () =>
+    Effect.gen(function* () {
+      const { main, thread, layer } = yield* scenario;
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(backendUrl);
+        yield* desktopWindow.openThreadWindow(threadRef);
+        thread.windowListeners.get("focus")?.();
+        main.send.mockClear();
+        yield* desktopWindow.summonMain;
+        assert.deepEqual(thread.send.mock.calls, [[MENU_ACTION_CHANNEL, "composer.focus"]]);
+        assert.equal(main.send.mock.calls.length, 0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("sends the settings menu action to the main window even from a thread window", () =>
+    Effect.gen(function* () {
+      const main = makeFakeBrowserWindow();
+      const thread = makeFakeBrowserWindow();
+      thread.isFocused.mockReturnValue(true);
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const layer = layerTest({
+        window: main.window,
+        createCount,
+        mainWindow,
+        focusedWindow: thread.window,
+        nextWindows: [main.window, thread.window],
+      });
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(backendUrl);
+        yield* desktopWindow.openThreadWindow(threadRef);
+        yield* desktopWindow.dispatchMenuAction("open-settings");
+        yield* desktopWindow.dispatchMenuAction("paste-as-text");
+        assert.deepEqual(main.send.mock.calls, [[MENU_ACTION_CHANNEL, "open-settings"]]);
+        assert.deepEqual(thread.send.mock.calls, [[MENU_ACTION_CHANNEL, "paste-as-text"]]);
       }).pipe(Effect.provide(layer));
     }),
   );

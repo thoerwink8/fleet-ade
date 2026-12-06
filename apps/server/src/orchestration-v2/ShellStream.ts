@@ -32,6 +32,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -797,6 +798,51 @@ export function shellStreamItemFromEnrichmentRefresh(input: {
     },
     resolvedRepositoryIdentityRoots,
   };
+}
+
+/**
+ * What a window that shows one thread keeps of the shell: that thread and the threads sharing its
+ * `lineage.rootThreadId`, with every project. A thread the family does not name is never sent, so
+ * the window's shell traffic follows its own thread, not the whole computer.
+ */
+export function scopeShellStreamToThreadFamily<E, R>(
+  stream: Stream.Stream<OrchestrationV2ShellStreamItem, E, R>,
+  scope: { readonly threadId: ThreadId; readonly rootThreadId: ThreadId | null },
+): Stream.Stream<OrchestrationV2ShellStreamItem, E, R> {
+  return Stream.suspend(() => {
+    const sent = new Set<ThreadId>();
+    const inFamily = (thread: Pick<OrchestrationV2ThreadShell, "id" | "lineage">) =>
+      thread.id === scope.threadId ||
+      (scope.rootThreadId !== null && thread.lineage.rootThreadId === scope.rootThreadId);
+    return stream.pipe(
+      Stream.filterMap((item): Result.Result<OrchestrationV2ShellStreamItem, void> => {
+        switch (item.kind) {
+          case "snapshot": {
+            const threads = item.snapshot.threads.filter(inFamily);
+            for (const thread of threads) sent.add(thread.id);
+            return Result.succeed({
+              ...item,
+              snapshot: {
+                ...item.snapshot,
+                threads,
+                archivedThreads: item.snapshot.archivedThreads.filter(inFamily),
+              },
+            });
+          }
+          case "thread.updated":
+            if (!inFamily(item.thread)) return Result.failVoid;
+            sent.add(item.thread.id);
+            return Result.succeed(item);
+          case "thread.removed":
+            return sent.delete(item.threadId) || item.threadId === scope.threadId
+              ? Result.succeed(item)
+              : Result.failVoid;
+          default:
+            return Result.succeed(item);
+        }
+      }),
+    );
+  });
 }
 
 export function shellStreamItemsFromInitialSnapshot(input: {

@@ -952,6 +952,86 @@ describe("environment shell synchronization", () => {
     }),
   );
 
+  it.effect(
+    "a one-thread window subscribes scoped and never loads the whole shell or the cache",
+    () =>
+      Effect.gen(function* () {
+        const events = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+        const subscribeInputs = yield* Queue.unbounded<unknown>();
+        const httpLoads = yield* Ref.make(0);
+        const cacheCalls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const client = {
+          [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input: unknown) =>
+            Stream.unwrap(
+              Queue.offer(subscribeInputs, input).pipe(Effect.as(Stream.fromQueue(events))),
+            ),
+        } as unknown as WsRpcProtocolClient;
+        const familySession: RpcSession.RpcSession = {
+          ...session(client),
+          initialConfig: Effect.succeed({
+            shellResumeCompletionMarker: true,
+            shellThreadFamilies: true,
+            shellOlderSettled: true,
+            environment: { serverVersion: "1.0.0", databaseMigration: 70 },
+          } as never),
+        };
+        const activeSession = yield* SubscriptionRef.make(Option.some(familySession));
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: TARGET,
+          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+          session: activeSession,
+          prepared: yield* SubscriptionRef.make(Option.some(PREPARED)),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        const noteCache = (name: string) =>
+          Ref.update(cacheCalls, (calls) => [...calls, name]).pipe(Effect.as(undefined));
+        const cache = Persistence.EnvironmentCacheStore.of({
+          loadShell: () => noteCache("load").pipe(Effect.as(Option.none())),
+          saveShell: () => noteCache("save"),
+          loadThread: () => Effect.succeedNone,
+          saveThread: () => Effect.void,
+          removeThread: () => Effect.void,
+          loadServerConfig: () => Effect.succeedNone,
+          saveServerConfig: () => Effect.void,
+          loadVcsRefs: () => Effect.succeedNone,
+          saveVcsRefs: () => Effect.void,
+          removeVcsRefs: () => Effect.void,
+          clearVcsRefs: () => Effect.void,
+          clear: () => Effect.void,
+        });
+        const snapshotLoader = ShellSnapshotLoader.ShellSnapshotLoader.of({
+          load: () => Ref.update(httpLoads, (count) => count + 1).pipe(Effect.as(Option.none())),
+        });
+        const openThread = ThreadId.make("thread-open");
+        const shellState = yield* makeEnvironmentShellState(openThread).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.provideService(Persistence.EnvironmentCacheStore, cache),
+          Effect.provideService(ShellSnapshotLoader.ShellSnapshotLoader, snapshotLoader),
+        );
+
+        const first = yield* Queue.take(subscribeInputs);
+        expect(first).toMatchObject({ scopeThreadId: openThread });
+        expect(first).not.toHaveProperty("omitIdleSubagents");
+        expect(first).not.toHaveProperty("omitOlderSettled");
+        expect(first).not.toHaveProperty("afterSequence");
+
+        yield* Queue.offer(events, { kind: "snapshot", snapshot: LIVE_SHELL_SNAPSHOT });
+        yield* Queue.offer(events, { kind: "synchronized" });
+        yield* SubscriptionRef.changes(shellState).pipe(
+          Stream.filter((state) => state.status === "live"),
+          Stream.runHead,
+        );
+
+        // A reconnect resumes from the held rows and stays scoped.
+        yield* SubscriptionRef.set(activeSession, Option.some({ ...familySession }));
+        expect(yield* Queue.take(subscribeInputs)).toMatchObject({ scopeThreadId: openThread });
+        expect(yield* Ref.get(httpLoads)).toBe(0);
+        expect(yield* Ref.get(cacheCalls)).toEqual([]);
+      }),
+  );
+
   it.effect("fills deferred cached pull request links without overwriting newer rows", () =>
     Effect.gen(function* () {
       const link = (number: number): ThreadPullRequestLink => ({

@@ -133,6 +133,7 @@ import {
   loadSubscriberShellSnapshot,
   canResumeShellFrom,
   resumeIdentityRoots,
+  scopeShellStreamToThreadFamily,
   shellStreamItemsFromResumeSnapshot,
   shouldPublishShellApplicationEvent,
   skipUnchangedThreadShells,
@@ -1089,6 +1090,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     readonly requestCompletionMarker?: boolean;
     readonly omitIdleSubagents?: boolean;
     readonly omitOlderSettled?: boolean;
+    readonly scopeThreadId?: ThreadId;
     readonly shellRefreshes?: true;
   }) {
     const sql = yield* SqlClient.SqlClient;
@@ -1124,13 +1126,18 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         readThreads: (threadIds) =>
           threadManagement.readShellSnapshot({
             location: "active",
-            ...(threadIds === undefined ? {} : { threadIds }),
+            ...(input.scopeThreadId !== undefined
+              ? { familyOf: input.scopeThreadId }
+              : threadIds === undefined
+                ? {}
+                : { threadIds }),
           }),
         listProjects: projects.listShells(),
         latestSequence: applicationEvents.latestApplicationSequence,
+        // A scoped snapshot is one family, which is small enough to send whole.
         options: {
-          omitIdleSubagents: input.omitIdleSubagents === true,
-          omitOlderSettled: input.omitOlderSettled === true,
+          omitIdleSubagents: input.scopeThreadId === undefined && input.omitIdleSubagents === true,
+          omitOlderSettled: input.scopeThreadId === undefined && input.omitOlderSettled === true,
         },
       });
       subagentThreadIds = forSubscriber.subagentThreadIds;
@@ -1377,7 +1384,24 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       ),
     );
 
-    return stream.pipe(
+    const scopedStream =
+      input.scopeThreadId === undefined
+        ? stream
+        : scopeShellStreamToThreadFamily(stream, {
+            threadId: input.scopeThreadId,
+            rootThreadId: yield* threadManagement
+              .readShellSnapshot({ location: "active", familyOf: input.scopeThreadId })
+              .pipe(
+                Effect.flatten,
+                Effect.map(
+                  ({ threads }) =>
+                    (threads.find((thread) => thread.id === input.scopeThreadId) ?? threads[0])
+                      ?.lineage.rootThreadId ?? null,
+                ),
+                Effect.orElseSucceed(() => null),
+              ),
+          });
+    return scopedStream.pipe(
       dedupeShellEnrichment,
       Stream.mapError(
         (cause) =>

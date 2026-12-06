@@ -180,6 +180,8 @@ import { DEFAULT_INTERACTION_MODE, type ChatMessage } from "../types";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { useTheme } from "../hooks/useTheme";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { openThreadInNewWindowOrToast } from "../lib/openThreadInNewWindow";
+import { isThreadWindow } from "../threadWindow";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider";
 import {
@@ -2929,6 +2931,10 @@ export default function ChatView(props: ChatViewProps) {
       ...threadLifecycleShortcuts,
       "thread.copyReference": ({ event }) => {
         if (!event.repeat) copyActiveThreadReference();
+      },
+      "thread.openInNewWindow": ({ event }) => {
+        if (!isServerThread || isThreadWindow || activeThreadRef === null) return false;
+        if (!event.repeat) openThreadInNewWindowOrToast(activeThreadRef);
       },
       "chat.find": () => {
         if (!isServerThread || serverConfig?.threadFind !== true || activeThreadKey === null)

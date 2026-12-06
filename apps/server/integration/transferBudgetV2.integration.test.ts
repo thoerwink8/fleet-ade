@@ -118,7 +118,12 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptCompactIds: true,
   acceptDedupedBodies: true,
 } satisfies Required<Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence">>;
-type ShellResumeField = "afterSequence" | "httpSnapshotFallback" | "knownProjectIdentities";
+// A window that shows one thread scopes its shell; that stream is not the transfer this budget guards.
+type ShellResumeField =
+  | "afterSequence"
+  | "httpSnapshotFallback"
+  | "knownProjectIdentities"
+  | "scopeThreadId";
 const CLIENT_SHELL_SUBSCRIPTION = {
   requestCompletionMarker: true,
   omitIdleSubagents: true,
