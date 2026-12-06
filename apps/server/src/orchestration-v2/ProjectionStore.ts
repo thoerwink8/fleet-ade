@@ -550,6 +550,17 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadAttachmentIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionStoreV2Error>;
+  /**
+   * The checkpoint scopes only this thread (and `excludingThreadIds`, purged with it) uses, with
+   * their workspaces. A scope another live or recently deleted thread still reads is left out.
+   */
+  readonly getThreadPurgeCheckpointScopes: (
+    threadId: ThreadId,
+    excludingThreadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly scopeId: CheckpointScopeId; readonly cwd: string }>,
+    ProjectionStoreV2Error
+  >;
   readonly getThreadHistoryPage: (
     threadId: ThreadId,
     cursor: string,
@@ -6946,6 +6957,44 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
+    const getThreadPurgeCheckpointScopes: ProjectionStoreV2Shape["getThreadPurgeCheckpointScopes"] =
+      Effect.fn("ProjectionStore.getThreadPurgeCheckpointScopes")(
+        function* (threadId, excludingThreadIds) {
+          const owned = yield* sql<{ readonly scope_id: string; readonly cwd: string | null }>`
+            SELECT scope_id, json_extract(payload_json, '$.cwd') AS cwd
+            FROM orchestration_v2_projection_checkpoint_scopes
+            WHERE thread_id = ${threadId}
+          `;
+          if (owned.length === 0) return [];
+          const scopeIds = encodeIdList(owned.map((row) => row.scope_id));
+          // Any node or checkpoint of another thread that names the scope still needs its refs.
+          const holders = yield* sql<{ readonly scope_id: string; readonly thread_id: string }>`
+            SELECT node.checkpoint_scope_id AS scope_id, node.thread_id AS thread_id
+            FROM json_each(${scopeIds}) AS requested
+            JOIN orchestration_v2_projection_nodes AS node
+              ON node.checkpoint_scope_id = requested.value
+            UNION
+            SELECT checkpoint.scope_id, checkpoint.thread_id
+            FROM json_each(${scopeIds}) AS requested
+            JOIN orchestration_v2_projection_checkpoints AS checkpoint
+              ON checkpoint.scope_id = requested.value
+          `;
+          const own = new Set<string>([threadId, ...excludingThreadIds]);
+          const shared = new Set(
+            holders.filter((row) => !own.has(row.thread_id)).map((row) => row.scope_id),
+          );
+          return owned.flatMap((row) =>
+            row.cwd === null || shared.has(row.scope_id)
+              ? []
+              : [{ scopeId: CheckpointScopeId.make(row.scope_id), cwd: row.cwd }],
+          );
+        },
+        (effect, threadId) =>
+          effect.pipe(
+            Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+          ),
+      );
+
     const getMessagesById = Effect.fn("ProjectionStore.getMessagesById")(
       function* (threadId: ThreadId, messageIds: ReadonlyArray<MessageId>) {
         if (messageIds.length === 0)
@@ -10172,6 +10221,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       searchThread: readOnReader(searchThread),
       searchThreadStream,
       getThreadAttachmentIds: readOnReader(getThreadAttachmentIds),
+      getThreadPurgeCheckpointScopes: readOnReader(getThreadPurgeCheckpointScopes),
     } satisfies ProjectionStoreV2Shape;
   }),
 );

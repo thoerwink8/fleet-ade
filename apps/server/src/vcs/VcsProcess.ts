@@ -81,6 +81,7 @@ export const CHECKPOINT_CAPTURE_OPERATION = "GitVcsDriver.checkpoints.captureChe
 const gitMetricOperations = new Set([
   CHECKPOINT_CAPTURE_OPERATION,
   "GitVcsDriver.checkpoints.deleteCheckpointRefs",
+  "GitVcsDriver.checkpoints.deleteCheckpointRefPrefixes",
   "GitVcsDriver.checkpoints.diffCheckpoints",
   "GitVcsDriver.checkpoints.hasHeadCommit",
   "GitVcsDriver.checkpoints.listAuthoredPaths",

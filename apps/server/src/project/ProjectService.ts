@@ -491,6 +491,7 @@ export const make = Effect.gen(function* () {
             },
             projection: { thread: deletedEvent.payload, bot: projection.bot },
             attachmentIds,
+            checkpointScopes: yield* threadProjections.getThreadPurgeCheckpointScopes(threadId, []),
             now,
             idAllocator,
           })
@@ -546,6 +547,7 @@ export const make = Effect.gen(function* () {
       command,
       projection,
       attachmentIds: yield* threadProjections.getThreadAttachmentIds(threadId),
+      checkpointScopes: yield* threadProjections.getThreadPurgeCheckpointScopes(threadId, []),
       now,
       idAllocator,
     });

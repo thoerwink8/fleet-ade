@@ -109,7 +109,21 @@ export class CheckpointRewindUndoError extends Schema.TaggedError<CheckpointRewi
   }
 }
 
+export class CheckpointScopeRefsDeleteError extends Schema.TaggedError<CheckpointScopeRefsDeleteError>()(
+  "CheckpointScopeRefsDeleteError",
+  {
+    scopeIds: Schema.Array(CheckpointScopeId),
+    cwd: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Failed to delete the checkpoint refs of ${this.scopeIds.length} scope(s) in ${this.cwd}.`;
+  }
+}
+
 export const CheckpointServiceV2Error = Schema.Union([
+  CheckpointScopeRefsDeleteError,
   CheckpointRootScopePrepareError,
   CheckpointBaselineCaptureError,
   CheckpointCaptureError,
@@ -179,6 +193,14 @@ export interface CheckpointServiceV2Shape {
     readonly scope: Pick<OrchestrationV2CheckpointScope, "id" | "cwd">;
     readonly requestId: CommandId;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
+  /**
+   * Deletes every checkpoint ref and rewind-undo snapshot ref of these scopes in one Git
+   * transaction, and returns how many. No refs is not an error; a Git failure is.
+   */
+  readonly deleteScopeRefs: (input: {
+    readonly cwd: string;
+    readonly scopeIds: ReadonlyArray<CheckpointScopeId>;
+  }) => Effect.Effect<number, CheckpointServiceV2Error>;
   /** Deletes refs a rewind kept for its undo. Missing refs are not an error. */
   readonly deleteRewindUndoRefs: (input: {
     readonly cwd: string;
@@ -222,6 +244,12 @@ const rewindUndoSnapshotRef = Effect.fn("rewindUndoSnapshotRef")(function* (inpu
   return CheckpointRef.make(
     `${REWIND_UNDO_REFS_PREFIX}/${Base64Url.encode(scopeKey)}/${requestKey}`,
   );
+});
+
+/** The ref directories holding everything one scope kept: its checkpoints and its undo snapshots. */
+const scopeRefPrefixes = Effect.fn("scopeRefPrefixes")(function* (scopeId: CheckpointScopeId) {
+  const scopeKey = Base64Url.encode(yield* sha256Key(scopeId));
+  return [`${CHECKPOINT_REFS_PREFIX}/${scopeKey}`, `${REWIND_UNDO_REFS_PREFIX}/${scopeKey}`];
 });
 
 function checkpointIdForScopeOrdinal(
@@ -756,6 +784,30 @@ export const layer: Layer.Layer<
             checkpointStore.deleteCheckpointRefs({ cwd: input.cwd, checkpointRefs: input.refs }),
           ).pipe(Effect.mapError(rewindUndoError("delete", input.cwd)));
 
+    const deleteScopeRefs: CheckpointServiceV2Shape["deleteScopeRefs"] = (input) =>
+      input.scopeIds.length === 0
+        ? Effect.succeed(0)
+        : Effect.forEach(input.scopeIds, (scopeId) => scopeRefPrefixes(scopeId)).pipe(
+            Effect.provideService(Digest.Digest, crypto),
+            Effect.flatMap((prefixes) =>
+              withWorkspaceLock(
+                input.cwd,
+                checkpointStore.deleteCheckpointRefPrefixes({
+                  cwd: input.cwd,
+                  prefixes: prefixes.flat(),
+                }),
+              ),
+            ),
+            Effect.mapError(
+              (cause) =>
+                new CheckpointScopeRefsDeleteError({
+                  scopeIds: input.scopeIds,
+                  cwd: input.cwd,
+                  cause,
+                }),
+            ),
+          );
+
     return CheckpointServiceV2.of({
       prepareRootRunScope: (input) =>
         makeRootRunScope({ ...input, idAllocator }).pipe(
@@ -778,6 +830,7 @@ export const layer: Layer.Layer<
       restoreRewindUndoSnapshot,
       deleteRewindUndoSnapshot,
       deleteRewindUndoRefs,
+      deleteScopeRefs,
     } satisfies CheckpointServiceV2Shape);
   }),
 );
