@@ -42,7 +42,7 @@ function RestoreDeviceDefaultsButton({ onRestored }: { onRestored: () => void })
       onClick={() => void restoreDefaults()}
     >
       <RotateCcwIcon className="mx-1 size-3.5" />
-      <span className="max-sm:sr-only">恢复设备默认设置</span>
+      <span className="max-sm:sr-only">恢复本机默认设置</span>
     </Button>
   );
 }

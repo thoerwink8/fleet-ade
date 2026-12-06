@@ -17,6 +17,7 @@ import {
   backgroundWorkIndexKey,
   deriveThreadPendingBackgroundTasks,
   presentThreadShellFromProjection,
+  shouldShowScrollToEndButton,
 } from "./ChatView.logic";
 import { usePullRequestDraftThread } from "./chat/usePullRequestDraftThread";
 import { usePullRequestLinking } from "../hooks/usePullRequestLinking";
@@ -3860,7 +3861,11 @@ export default function ChatView(props: ChatViewProps) {
                 />
               </WorkspaceMutationIdContext>
 
-              {showScrollToBottom && !isThreadFindActive && (
+              {shouldShowScrollToEndButton({
+                awayFromEnd: showScrollToBottom,
+                timelineEmpty,
+                findActive: isThreadFindActive,
+              }) && (
                 <ScrollToEndButton
                   bottom={scrollToEndClearance + 4}
                   summary={scrollToEndSummary}

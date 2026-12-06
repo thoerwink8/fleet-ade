@@ -61,6 +61,7 @@ import { useChildThreadInputs, readThreadShell, waitForThreadShell } from "../..
 import { serverEnvironment } from "../../state/server";
 import { environmentShell } from "../../state/shell";
 import { ThreadStatusLine } from "./ThreadStatusLine";
+import { queuedStatusLineLabel } from "./threadStatusLine.logic";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readEnvironmentScope } from "../../state/session";
@@ -627,10 +628,13 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const snoozeWake = snoozedUntil
     ? snoozeWakeLabel(snoozedUntil, { now: `${nowMinute}:00.000Z` })
     : null;
+  const queuedLabel = queuedStatusLineLabel({
+    latestRunStatus: activeLatestRun?.status,
+    runtime: activeThread?.runtime,
+  });
   const threadStatusLine =
-    activeLatestRun?.status === "queued" ||
-    (activeThread?.runtime?.status === "starting" && activeThread.runtime.awaitingSlot === true) ? (
-      <ThreadStatusLine icon={<AlarmClockIcon />} label="等空位" />
+    queuedLabel !== null ? (
+      <ThreadStatusLine icon={<AlarmClockIcon />} label={queuedLabel} />
     ) : activeThreadSnoozed ? (
       limitRecoveryHoldsSnooze ? null : (
         <ThreadStatusLine

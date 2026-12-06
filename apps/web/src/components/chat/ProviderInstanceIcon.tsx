@@ -126,6 +126,9 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
     isAcpRegistry && acpRegistryIconUrl == null && props.displayName.trim().toLowerCase() === "omp";
   const hasInlineBadge =
     badgePlacement === "inline" && !isCustomEndpoint && Boolean(props.showBadge);
+  // The text tile already spells the agent's name; a corner badge with its initials would sit on
+  // top of that text, so the badge shrinks to a dot on the tile's corner.
+  const cornerBadgeIsDot = isOmpTextTile && !hasInlineBadge;
 
   return (
     <span
@@ -144,7 +147,11 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
             className={cn(
               "flex size-5 shrink-0 items-center justify-center rounded-md border bg-card text-4xs font-medium leading-none text-foreground",
               iconClassName,
-              badgePlacement === "inline" && "w-auto min-w-4 px-1",
+              // The name is wider than the 20px tile, so the tile grows with it instead of the text
+              // spilling over the tile's border and onto the next icon in the picker's rail.
+              badgePlacement === "inline"
+                ? "w-auto min-w-4 px-1"
+                : "w-auto min-w-5 px-0.5 text-5xs",
             )}
             aria-hidden
           >
@@ -212,11 +219,14 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
               props.size === "compact" &&
               "right-[-0.1875rem] bottom-[-0.1875rem] h-3 min-w-3 px-0.5 text-5xs",
             props.badgeClassName,
+            cornerBadgeIsDot && "right-[-0.3125rem] bottom-[-0.3125rem] h-2 min-w-2 px-0",
           )}
           style={{ borderColor: indicatorBackground }}
           aria-hidden
         >
-          {badgeContent === "initials" ? providerInstanceInitials(props.displayName) : null}
+          {badgeContent === "initials" && !cornerBadgeIsDot
+            ? providerInstanceInitials(props.displayName)
+            : null}
         </span>
       ) : null}
     </span>

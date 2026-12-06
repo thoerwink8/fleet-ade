@@ -1678,6 +1678,15 @@ export function deriveAvailableRevertTurnCounts(projection: ThreadStructure | nu
 }
 
 /** An imported native session is bound before it has messages or runs, and its cwd is fixed. */
+/** The jump-to-end arrow needs something below the viewport to jump to, so an empty timeline hides it. */
+export function shouldShowScrollToEndButton(input: {
+  readonly awayFromEnd: boolean;
+  readonly timelineEmpty: boolean;
+  readonly findActive: boolean;
+}): boolean {
+  return input.awayFromEnd && !input.timelineEmpty && !input.findActive;
+}
+
 export function isThreadEnvironmentLocked(input: {
   readonly messageCount: number;
   readonly hasRuntime: boolean;

@@ -26,7 +26,7 @@ export function NotificationSettings() {
         {...searchableSetting("thread-notifications")}
         description={
           permissionMessage ??
-          "会话完成、失败或需要输入或批准时发送系统提醒。仅在此设备上打开 Fleet ADE 时生效。"
+          "会话完成、失败或需要输入或批准时发送系统提醒。仅在本机打开 Fleet ADE 时生效。"
         }
         control={
           <Select
