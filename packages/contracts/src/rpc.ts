@@ -231,6 +231,7 @@ import {
   ProjectCreateNewResult,
   ProjectCreateFromThreadInput,
   ProjectCreateFromThreadResult,
+  ThreadMoveProjectError,
   ThreadMoveProjectInput,
   ThreadMoveProjectResult,
   ProjectEnsureScratchResult,
@@ -1311,7 +1312,11 @@ const WsProjectsCreateFromThreadRpc = Rpc.make(WS_METHODS.projectsCreateFromThre
 const WsThreadsMoveProjectRpc = Rpc.make(WS_METHODS.threadsMoveProject, {
   payload: ThreadMoveProjectInput,
   success: ThreadMoveProjectResult,
-  error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+  error: Schema.Union([
+    ThreadMoveProjectError,
+    OrchestrationDispatchCommandError,
+    EnvironmentAuthorizationError,
+  ]),
 });
 
 const WsShellOpenInEditorRpc = Rpc.make(WS_METHODS.shellOpenInEditor, {

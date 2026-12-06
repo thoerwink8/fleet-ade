@@ -164,6 +164,16 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
       },
     },
   ],
+  "folder-input": [
+    { tag: "path", attrs: { d: "M2 12h10" } },
+    { tag: "path", attrs: { d: "m9 9 3 3-3 3" } },
+    {
+      tag: "path",
+      attrs: {
+        d: "M4 8V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.69.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3",
+      },
+    },
+  ],
   "folder-tree": [
     {
       tag: "path",
