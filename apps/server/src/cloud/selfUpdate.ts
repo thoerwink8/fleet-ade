@@ -9,15 +9,18 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import { HttpClient } from "effect/http";
 
 import { CLI_RELEASE_BASE_URL_ENV, crossesReleaseTrack } from "@t3tools/shared/cliRelease";
@@ -26,6 +29,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ServerLifecycleEvents from "../serverLifecycleEvents.ts";
 import {
   ensurePinnedRuntimeInstalled,
   pinnedRuntimeCommand,
@@ -41,6 +45,37 @@ import { decodeServiceUnit, isExactServiceVersion } from "./serviceProtocol.ts";
 
 // A staged runtime's cold start can take over a minute on a loaded, swapping host.
 const PREFLIGHT_TIMEOUT = Duration.minutes(3);
+
+// How often a staged update re-reads the running turns while it waits for them to finish.
+const IDLE_POLL_INTERVAL = Duration.seconds(5);
+
+export class ActiveRunCountError extends Schema.TaggedError<ActiveRunCountError>()(
+  "ActiveRunCountError",
+  { cause: Schema.Defect() },
+) {}
+
+/** Turns the server is working on now. A restart cuts them short, so the update hand-off waits. */
+export class ActiveRunCount extends Context.Service<
+  ActiveRunCount,
+  { readonly count: Effect.Effect<number, ActiveRunCountError> }
+>()("t3/cloud/selfUpdate/ActiveRunCount") {}
+
+/** The same states keep the machine awake; a run waiting on the user does not hold an update. */
+const activeRunCountLayer = Layer.effect(
+  ActiveRunCount,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return ActiveRunCount.of({
+      count: sql<{ readonly active: number }>`
+        SELECT COUNT(*) AS active FROM orchestration_v2_projection_runs
+        WHERE status IN ('preparing', 'starting', 'running')
+      `.pipe(
+        Effect.map((rows) => Number(rows[0]?.active ?? 0)),
+        Effect.mapError((cause) => new ActiveRunCountError({ cause })),
+      ),
+    });
+  }),
+);
 
 export function resolveServerSelfUpdateCapability(input: {
   readonly launcherManaged: boolean;
@@ -58,6 +93,8 @@ export class ServerSelfUpdate extends Context.Service<
       ) => Effect.Effect<void, ServerSelfUpdateError>,
       onHandoffAccepted?: () => Effect.Effect<void>,
     ) => Effect.Effect<ServerSelfUpdateResult, ServerSelfUpdateError>;
+    /** Ends a staged update's wait for running turns now, cutting them short. No-op otherwise. */
+    readonly skipWait: Effect.Effect<void>;
   }
 >()("t3/cloud/selfUpdate/ServerSelfUpdate") {}
 
@@ -137,6 +174,10 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option),
   );
   const inFlight = yield* Ref.make(false);
+  const lifecycle = yield* ServerLifecycleEvents.ServerLifecycleEvents;
+  const activeRuns = yield* ActiveRunCount;
+  // Set only while a staged update waits; `skipWait` completes it.
+  const waitSkip = yield* Ref.make<Deferred.Deferred<void> | undefined>(undefined);
 
   yield* pruneRuntimesOnStart({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
     Effect.forkScoped,
@@ -155,6 +196,62 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
       targetDatabaseMigration: input.targetDatabaseMigration,
       databaseMigration: () => databaseMigrationHead(serverConfig.dbPath),
     });
+
+  const publishWait = (targetVersion: string, waitingRuns: number) =>
+    lifecycle.publish({
+      version: 1,
+      type: "selfUpdateWait",
+      payload: { targetVersion, waitingRuns },
+    });
+
+  // The staged runtime is ready; the hand-off stops this process, which cuts running turns short.
+  const waitForIdleRuns = Effect.fn("cloud.server_self_update.wait_for_idle_runs")(function* (
+    targetVersion: string,
+  ) {
+    const skip = yield* Deferred.make<void>();
+    yield* Ref.set(waitSkip, skip);
+    let announced: number | undefined;
+    let waitingRuns = 1;
+    yield* Effect.gen(function* () {
+      while (!(yield* Deferred.isDone(skip))) {
+        const counted = yield* activeRuns.count.pipe(
+          Effect.map((runs) => ({ runs })),
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not count running turns before the update.", { cause }).pipe(
+              Effect.as(undefined),
+            ),
+          ),
+        );
+        // An unreadable count keeps waiting; `skipWait` still ends it.
+        if (counted !== undefined) {
+          if (counted.runs === 0) return;
+          waitingRuns = counted.runs;
+        }
+        if (announced !== waitingRuns) {
+          announced = waitingRuns;
+          yield* publishWait(targetVersion, waitingRuns);
+        }
+        yield* Deferred.await(skip).pipe(Effect.timeoutOption(IDLE_POLL_INTERVAL));
+      }
+    }).pipe(
+      Effect.ensuring(
+        Ref.set(waitSkip, undefined).pipe(
+          Effect.andThen(
+            Effect.suspend(() =>
+              announced === undefined ? Effect.void : Effect.asVoid(publishWait(targetVersion, 0)),
+            ),
+          ),
+        ),
+      ),
+    );
+  });
+
+  const skipWait = Ref.get(waitSkip).pipe(
+    Effect.flatMap((skip) =>
+      skip === undefined ? Effect.void : Deferred.succeed(skip, undefined),
+    ),
+    Effect.asVoid,
+  );
 
   const update: ServerSelfUpdate["Service"]["update"] = Effect.fn(
     "cloud.server_self_update.update",
@@ -282,6 +379,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         }),
       );
 
+      yield* waitForIdleRuns(targetVersion);
       yield* reportProgress("installing");
       const updateId = yield* Effect.uninterruptible(
         launcher.requestUpdate({ targetVersion, dbPath: serverConfig.dbPath }).pipe(
@@ -306,11 +404,12 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     }).pipe(Effect.onError(() => Ref.set(inFlight, false)));
   });
 
-  return ServerSelfUpdate.of({ update });
+  return ServerSelfUpdate.of({ update, skipWait });
 });
 
 export const layer = Layer.effect(ServerSelfUpdate, make()).pipe(
   Layer.provide(ProcessRunner.layer),
+  Layer.provide(activeRunCountLayer),
 );
 
 // The update outlives client sockets; progress offers to a closed queue are ignored.
