@@ -11543,6 +11543,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   );
 
   it.effect.each([
+    "init only",
     "started",
     "requesting",
     "new request",
@@ -11608,6 +11609,16 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* offerRetry(1);
       } else if (phase === "requesting") {
         yield* offerRequesting;
+      } else if (phase === "init only") {
+        // A CLI that prints init and then goes silent never sends a lifecycle or requesting frame.
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "init",
+            uuid: "00000000-0000-4000-8000-000000000220",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
       } else {
         yield* harness.offerAndWait(
           claudeSdkFrame({
