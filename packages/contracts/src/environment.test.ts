@@ -28,6 +28,16 @@ describe("ExecutionEnvironmentDescriptor", () => {
     ).toEqual({ repositoryIdentity: true });
   });
 
+  it("decodes mcpServerStatus when present and omits it for older servers", () => {
+    expect(decodeDescriptor(descriptor).capabilities.mcpServerStatus).toBeUndefined();
+    expect(
+      decodeDescriptor({
+        ...descriptor,
+        capabilities: { ...descriptor.capabilities, mcpServerStatus: true },
+      }).capabilities.mcpServerStatus,
+    ).toBe(true);
+  });
+
   it("decodes a desktop-managed installation without an updater", () => {
     expect(
       decodeDescriptor({
