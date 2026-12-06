@@ -21,6 +21,9 @@ import {
   exhaustedUsageWindow,
   paceOf,
   paceRemainingPercent,
+  projectUsageExhaustion,
+  staleUsageAccounts,
+  usageWindowSnapshotStale,
   usesChatGptSharing,
   resolveNewThreadModelSelection,
 } from "./usageLimits.ts";
@@ -165,6 +168,72 @@ describe("pace", () => {
     expect(paceOf(window, now)).toBe("under");
     expect(paceOf({ ...window, usedPercent: 62 }, now)).toBe("on");
     expect(paceOf({ ...window, usedPercent: 80 }, now)).toBe("ahead");
+  });
+});
+
+describe("usage exhaustion projection", () => {
+  const checkedAt = "2026-09-03T12:00:00.000Z";
+  // Five-hour window 10:00–15:00, measured at 12:00: each percent costs two minutes of uptime.
+  const timed = {
+    ...window,
+    usedPercent: 50,
+    resetsAt: "2026-09-03T15:00:00.000Z",
+  } as const;
+
+  it("projects the run-out time from consumption since the last reset", () => {
+    expect(projectUsageExhaustion(timed, checkedAt, now)).toEqual({
+      kind: "runsOut",
+      at: Date.parse("2026-09-03T14:00:00.000Z"),
+    });
+  });
+
+  it("reports windows that outlast the reset instead of a run-out time", () => {
+    expect(projectUsageExhaustion({ ...timed, usedPercent: 40 }, checkedAt, now)).toEqual({
+      kind: "lastsUntilReset",
+    });
+    expect(
+      projectUsageExhaustion({ ...timed, usedPercent: 40, collectedAt: checkedAt }, "bad", now),
+    ).toEqual({ kind: "lastsUntilReset" });
+  });
+
+  it("gives no estimate right after a reset", () => {
+    expect(
+      projectUsageExhaustion(
+        { ...timed, usedPercent: 30 },
+        "2026-09-03T10:20:00.000Z",
+        Date.parse("2026-09-03T10:20:00.000Z"),
+      ),
+    ).toBeNull();
+    expect(projectUsageExhaustion({ ...timed, usedPercent: 0 }, checkedAt, now)).toBeNull();
+  });
+
+  it("gives no estimate for snapshots taken before the reset time passed", () => {
+    const staleCheckedAt = "2026-09-03T11:00:00.000Z";
+    const afterReset = Date.parse("2026-09-03T15:30:00.000Z");
+    expect(projectUsageExhaustion(timed, staleCheckedAt, afterReset)).toBeNull();
+    expect(usageWindowSnapshotStale(timed, staleCheckedAt, afterReset)).toBe(true);
+    expect(usageWindowSnapshotStale(timed, checkedAt, now)).toBe(false);
+    // A sparse update of another window must not freshen this window's reading.
+    expect(
+      projectUsageExhaustion(
+        { ...timed, collectedAt: staleCheckedAt },
+        "2026-09-03T15:20:00.000Z",
+        afterReset,
+      ),
+    ).toBeNull();
+    expect(
+      usageWindowSnapshotStale({ ...timed, collectedAt: staleCheckedAt }, "bad", afterReset),
+    ).toBe(true);
+  });
+
+  it.each([
+    ["already exhausted", { usedPercent: 100 }],
+    ["reset already passed", {}],
+    ["missing reset clock", { resetsAt: undefined }],
+    ["missing window length", { windowDurationMins: undefined }],
+  ])("gives no estimate when %s", (_name, overrides) => {
+    const at = _name === "reset already passed" ? Date.parse("2026-09-03T15:30:00.000Z") : now;
+    expect(projectUsageExhaustion({ ...timed, ...overrides }, checkedAt, at)).toBeNull();
   });
 });
 
@@ -1082,8 +1151,8 @@ describe("pooled account columns", () => {
     expect(keys(collectLimitPools(accounts.toReversed(), now)[0]!)).toEqual(keys(pool!));
   });
 
-  it.each([undefined, "invalid", "2026-09-03T11:30:00.000Z"])(
-    "keeps blocked sessions empty without predicting a refill from a missing or stale clock (%s)",
+  it.each([undefined, "invalid"])(
+    "keeps blocked sessions empty without predicting a refill from a missing clock (%s)",
     (resetsAt) => {
       const [pool] = collectLimitPools(
         [
@@ -1102,6 +1171,21 @@ describe("pooled account columns", () => {
       ]);
     },
   );
+
+  it("treats a 100% weekly whose reset already passed as stale, so it neither bars nor suppresses", () => {
+    const [pool] = collectLimitPools(
+      [
+        account("weekly-clock", [
+          window,
+          { ...weekly, usedPercent: 100, resetsAt: "2026-09-03T11:30:00.000Z" },
+        ]),
+      ],
+      now,
+    );
+    expect(pool!.windows.map((row) => row.id)).toEqual(["five_hour"]);
+    expect(pool!.windows[0]).toMatchObject({ remainingPercent: 60, resets: expect.any(Array) });
+    expect(pool!.windows[0]!.members[0]!.window.usedPercent).toBe(40);
+  });
 
   it("orders by usable session refill and clears suppression after a fresh weekly reading", () => {
     const blocked = account("blocked", [
@@ -1158,6 +1242,53 @@ describe("pooled account columns", () => {
       now,
     );
     expect(keys(pool!)).toEqual([["b", "a"]]);
+  });
+
+  it("drops windows whose snapshot predates a passed reset, without suppressing sessions", () => {
+    const afterReset = Date.parse("2026-09-03T15:30:00.000Z");
+    const staleAccount = {
+      ...account("stale", [
+        { ...window, usedPercent: 20 },
+        { ...weekly, usedPercent: 100 },
+      ]),
+      limits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [
+          { ...window, usedPercent: 20 },
+          { ...weekly, usedPercent: 100 },
+        ],
+      },
+    };
+    const [pool] = collectLimitPools([staleAccount], afterReset);
+    expect(pool!.windows).toEqual([]);
+    expect(staleUsageAccounts([staleAccount], afterReset)).toEqual(["stale"]);
+
+    const freshBlocked = {
+      ...staleAccount,
+      limits: {
+        checkedAt: "2026-09-03T16:00:00.000Z",
+        windows: [
+          { ...window, usedPercent: 20, resetsAt: "2026-09-03T18:00:00.000Z" },
+          { ...weekly, usedPercent: 100, resetsAt: "2026-09-04T12:00:00.000Z" },
+        ],
+      },
+    };
+    const [freshPool] = collectLimitPools([freshBlocked], afterReset);
+    expect(freshPool!.windows[0]!.members[0]!.window.usedPercent).toBe(100);
+
+    const staleWeekly = {
+      ...freshBlocked,
+      limits: {
+        checkedAt: freshBlocked.limits.checkedAt,
+        windows: [
+          freshBlocked.limits.windows[0]!,
+          { ...weekly, usedPercent: 100, collectedAt: "2026-09-03T11:00:00.000Z" },
+        ],
+      },
+    };
+    const [unsuppressed] = collectLimitPools([staleWeekly], afterReset);
+    expect(unsuppressed!.windows[0]!.members[0]!.window.usedPercent).toBe(20);
+    expect(unsuppressed!.windows[1]).toBeUndefined();
   });
 });
 

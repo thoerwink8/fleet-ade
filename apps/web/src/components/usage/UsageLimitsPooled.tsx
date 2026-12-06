@@ -11,6 +11,8 @@ import {
   type LimitPoolMember,
   type LimitPoolWindow,
   paceRemainingPercent,
+  projectUsageExhaustion,
+  staleUsageAccounts,
   remainingPercent,
   type ResetCreditChoice,
   resetCreditChoices,
@@ -148,6 +150,7 @@ function SegmentPopover({
   const remaining = remainingPercent(window);
   const timeLeft = paceRemainingPercent(window, now);
   const resetsIn = resetCountdownLabel(formatResetsIn(window, now));
+  const projection = projectUsageExhaustion(window, account.limits.checkedAt, now);
   const where =
     account.environments.length > 0
       ? account.environments.map((environment) => environment.label).join(", ")
@@ -190,6 +193,13 @@ function SegmentPopover({
           </Row>
         ) : null}
         {timeLeft !== null ? <Row label="匀速进度">此刻应还剩 {timeLeft}%</Row> : null}
+        {projection !== null ? (
+          <Row label="按当前速度">
+            {projection.kind === "runsOut"
+              ? `${formatUpcomingTimestamp(new Date(projection.at).toISOString(), timestampFormat, now)} 用完`
+              : "重置前用不完"}
+          </Row>
+        ) : null}
         {reset && reset.restoresPercent > 0 ? (
           <Row label="恢复">+{reset.restoresPercent}%（占额度池）</Row>
         ) : null}
@@ -524,6 +534,12 @@ function PoolWindowCard({
   readonly description?: string | undefined;
 }) {
   const nextRefill = pool.resets.find((reset) => reset.restoresPercent > 0);
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+  // A pool of several accounts has no single run-out time; members carry theirs in the popover.
+  const single = pool.members.length === 1 ? pool.members[0]! : null;
+  const projection = single
+    ? projectUsageExhaustion(single.window, single.account.limits.checkedAt, now)
+    : null;
   return (
     <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
       <div className="flex flex-col gap-1">
@@ -542,6 +558,13 @@ function PoolWindowCard({
         {nextRefill && pool.columns.length > 1 ? (
           <span className="text-xs font-medium text-foreground tabular-nums">
             ↻ +{nextRefill.restoresPercent}%
+          </span>
+        ) : null}
+        {projection !== null ? (
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {projection.kind === "runsOut"
+              ? `按当前速度 ${formatUpcomingTimestamp(new Date(projection.at).toISOString(), timestampFormat, now)} 用完`
+              : "按当前速度重置前用不完"}
           </span>
         ) : null}
       </div>
@@ -585,8 +608,12 @@ export function UsageLimitsPooled({
 }) {
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
-  const pools = collectLimitPools(collectLimitAccounts(presentations), now);
-  const notices = collectLimitNotices(presentations);
+  const accounts = collectLimitAccounts(presentations);
+  const pools = collectLimitPools(accounts, now);
+  const notices = [
+    ...collectLimitNotices(presentations),
+    ...staleUsageAccounts(accounts, now).map((name) => `${name}: 限额数据已过期，正在等待刷新。`),
+  ];
   const externalLinks = collectExternalUsageLinks(presentations);
   return (
     <div className="flex flex-col gap-8">

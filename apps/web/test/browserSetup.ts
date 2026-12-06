@@ -5,6 +5,8 @@ declare module "vite-plus/test/browser" {
   interface BrowserCommands {
     /** Defined in vite.config.ts. Moves Playwright's mouse off the page. */
     resetPointer: () => Promise<void>;
+    /** Defined in vite.config.ts. Stores a base64 png under the worktree's _tmp/677. */
+    savePng: (file: string, base64: string) => Promise<void>;
   }
 }
 

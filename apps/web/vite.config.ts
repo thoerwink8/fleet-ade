@@ -1,5 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Vite config runs before any Effect runtime.
+// @effect-diagnostics nodeBuiltinImport:off -- Vite config runs before any Effect runtime.
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 
 import react from "@vitejs/plugin-react";
@@ -141,6 +142,12 @@ const browserTestProject = {
         // position starts hovered. test/browserSetup.ts parks it off the page before each test.
         resetPointer: async ({ page }) => {
           await page.mouse.move(-1, -1);
+        },
+        // Writes a base64 png beside the worktree so browser tests can keep evidence shots.
+        savePng: async (_context, file: string, base64: string) => {
+          const target = NodePath.resolve(import.meta.dirname, "../../_tmp/677", file);
+          await NodeFSP.mkdir(NodePath.dirname(target), { recursive: true });
+          await NodeFSP.writeFile(target, Buffer.from(base64, "base64"));
         },
       },
     },

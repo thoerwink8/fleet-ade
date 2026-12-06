@@ -56,13 +56,30 @@ export function applyUsageLimitsUpdate(input: {
   if (update.windows.length === 0 || previous?.unavailable?.reason === "unsupported") {
     return previous;
   }
-  const merged = new Map(previous?.windows.map((window) => [window.id, window] as const));
+  // Legacy and probe windows carry no per-window time; backfill from the snapshot they rode in
+  // on so a sparse update of a sibling window cannot freshen them.
+  const backfill =
+    previous !== undefined && Number.isFinite(Date.parse(previous.checkedAt))
+      ? previous.checkedAt
+      : undefined;
+  const merged = new Map(
+    previous?.windows.map(
+      (window) =>
+        [
+          window.id,
+          window.collectedAt === undefined && backfill !== undefined
+            ? { ...window, collectedAt: backfill }
+            : window,
+        ] as const,
+    ),
+  );
   // Codex repeats unchanged limits on token ticks; avoid allocating snapshots for no-ops.
   let changed = false;
   for (const window of update.windows) {
     const existing = merged.get(window.id);
     const next: ServerProviderUsageWindow = {
       ...window,
+      collectedAt: input.checkedAt,
       usedPercent: clampPercent(window.usedPercent),
       ...(window.resetsAt === undefined && existing?.resetsAt !== undefined
         ? { resetsAt: existing.resetsAt }
