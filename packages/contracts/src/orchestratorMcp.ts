@@ -293,12 +293,7 @@ export const OrchestratorMcpCreateThreadRequest = Schema.Struct({
   target: Schema.optional(OrchestratorMcpTarget),
   runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
-  reportBack: Schema.optional(
-    Schema.Boolean.annotate({
-      description:
-        "Tell you when a run you started in it stops: its result arrives as a message here. End your turn after; don't poll.",
-    }),
-  ),
+  reportBack: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpCreateThreadRequest = typeof OrchestratorMcpCreateThreadRequest.Type;
 
