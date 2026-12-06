@@ -142,6 +142,16 @@ describe("composerSubmissionIntentForKey", () => {
     },
   );
 
+  it.each(["enter", "mod-enter", "mod-enter-multiline"] as const)(
+    "sends and goes to the next waiting thread on Mod+Alt+Shift+Enter with %s, not in a new thread",
+    (sendShortcut) => {
+      const event = { ...enter, ctrlKey: true, altKey: true, shiftKey: true };
+      const existing = { ...input, sendShortcut, prompt: "one line", event };
+      expect(composerSubmissionIntentForKey(existing)).toBe("next");
+      expect(composerSubmissionIntentForKey({ ...existing, isDraftThread: true })).toBeNull();
+    },
+  );
+
   it("honors the send preference with an existing install's saved alternate binding", () => {
     const keybindings = mergeWithDefaultKeybindings(
       compileResolvedKeybindingsConfig([

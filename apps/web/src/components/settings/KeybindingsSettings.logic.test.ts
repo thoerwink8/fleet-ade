@@ -345,5 +345,8 @@ describe("KeybindingsSettings.logic", () => {
     );
     expect(commandLabel("thread.steerQueuedMessage")).toBe("排队：立即发送第一条排队消息");
     expect(commandLabel("thread.editQueuedMessage")).toBe("排队：编辑最后一条排队消息");
+    expect(commandLabel("composer.sendAndNextWaiting")).toBe(
+      "输入框：发送并跳到下一个等你处理的会话",
+    );
   });
 });
