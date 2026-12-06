@@ -576,6 +576,14 @@ export interface ProviderAdapterV2ThreadSnapshot {
   readonly reasoningMessageIds?: ReadonlyArray<OrchestrationV2ConversationMessage["id"]>;
   readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
   readonly providerPayload?: unknown;
+  /** Set by a rollback asked to `retainUndo` when the provider kept what its undo needs. */
+  readonly rollbackUndo?: ProviderAdapterV2RollbackUndo;
+}
+
+/** What a provider kept so a rollback can be undone. */
+export interface ProviderAdapterV2RollbackUndo {
+  /** A copy of the conversation as it was before the rollback. */
+  readonly retainedNativeThreadId?: string;
 }
 
 export interface ProviderAdapterV2ReadThreadSnapshotInput {
@@ -600,6 +608,16 @@ export interface ProviderAdapterV2RollbackThreadInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly target: ProviderAdapterV2RollbackTarget;
   readonly providerThreadTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  /** Keep what `undoRollback` needs. Only asked of runtimes that have `undoRollback`. */
+  readonly retainUndo?: boolean;
+}
+
+export interface ProviderAdapterV2UndoRollbackInput {
+  /** The provider thread as the rollback left it. */
+  readonly providerThread: OrchestrationV2ProviderThread;
+  /** The provider thread as it was before the rollback. */
+  readonly providerThreadBefore: OrchestrationV2ProviderThread;
+  readonly undo: ProviderAdapterV2RollbackUndo;
 }
 
 export interface ProviderAdapterV2ForkThreadInput {
@@ -761,6 +779,19 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly rollbackThread: (
     input: ProviderAdapterV2RollbackThreadInput,
   ) => Effect.Effect<ProviderAdapterV2ThreadSnapshot, ProviderAdapterV2Error>;
+  /**
+   * Puts the conversation back as it was before a rollback and returns the provider thread to
+   * keep. Absent where the provider cannot, and then a rollback cannot be undone. Must be safe to
+   * repeat after a crash.
+   */
+  readonly undoRollback?: (
+    input: ProviderAdapterV2UndoRollbackInput,
+  ) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;
+  /** Releases what a rollback kept for its undo once the undo is no longer possible. */
+  readonly discardRollbackUndo?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly undo: ProviderAdapterV2RollbackUndo;
+  }) => Effect.Effect<void, ProviderAdapterV2Error>;
   readonly forkThread: (
     input: ProviderAdapterV2ForkThreadInput,
   ) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;

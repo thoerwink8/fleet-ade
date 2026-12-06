@@ -172,6 +172,53 @@ describe("WebSocket RPC contracts", () => {
     });
     expect(marked.rollbackInProgressRequestId).toBe("rollback-2");
     expect(marked.rollbackCancelledRequestId).toBeNull();
+    // Threads written before undo carry none of its fields.
+    expect(thread.rewindUndo).toBeUndefined();
+    expect(capabilities.threadRewindUndo).toBeUndefined();
+    const undoable = decodeThread({
+      ...JSON.parse(JSON.stringify(thread)),
+      rewindUndo: {
+        requestId: "rollback-3",
+        expiresAt: "2026-01-01T00:01:00.000Z",
+        targetOrdinal: 1,
+        scope: { id: "scope-1", cwd: "/work" },
+        files: { type: "snapshot", ref: "refs/t3/undo", restoredFrom: "refs/t3/checkpoint" },
+        provider: { type: "restorable", retainedNativeThreadId: "copy-1" },
+        runs: [{ runId: "run-2", status: "completed", completedAt: "2026-01-01T00:00:30.000Z" }],
+        nodes: [],
+        staleCheckpoints: [{ id: "checkpoint-2", ref: "refs/t3/checkpoint-2" }],
+        providerThreadBefore: {
+          id: "provider-thread-1",
+          driver: "claudeAgent",
+          providerInstanceId: "claude",
+          providerSessionId: "session-1",
+          appThreadId: "thread-1",
+          ownerNodeId: null,
+          nativeThreadRef: { driver: "claudeAgent", nativeId: "native-1", strength: "strong" },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 2,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:30.000Z",
+        },
+      },
+      rollbackUndoFailure: {
+        requestId: "rollback-3",
+        code: "files-changed-since-rewind",
+        message: "Files changed.",
+      },
+    });
+    expect(undoable.rewindUndo?.provider).toEqual({
+      type: "restorable",
+      retainedNativeThreadId: "copy-1",
+    });
+    expect(undoable.rewindUndo?.runs[0]?.completedAt?.epochMilliseconds).toBe(
+      Date.parse("2026-01-01T00:00:30.000Z"),
+    );
+    expect(undoable.rollbackUndoFailure?.code).toBe("files-changed-since-rewind");
   });
 
   it("registers the recently deleted read RPC", () => {

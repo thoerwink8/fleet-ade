@@ -157,6 +157,9 @@ function layerExecutorFor(input: {
       CheckpointRollbackService.CheckpointRollbackServiceV2.of({
         execute: input.rollback ?? (() => Effect.void),
         checkRestoreSafety: () => Effect.die("unused"),
+        undo: () => Effect.die("unused"),
+        discardUndo: () => Effect.die("unused"),
+        discardFailedRollback: () => Effect.void,
       }),
     ),
     Layer.succeed(

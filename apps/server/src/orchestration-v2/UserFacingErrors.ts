@@ -1,4 +1,5 @@
 import {
+  OrchestrationV2RewindUndoFailureCode,
   OrchestrationV2RollbackFailureCode,
   OrchestrationV2ThreadTrashFailureCode,
   PROVIDER_DISPLAY_NAMES,
@@ -139,12 +140,20 @@ function collectErrorMessages(value: unknown, seen: Set<unknown>): ReadonlyArray
 }
 
 const isDispatchErrorCode = Schema.is(
-  Schema.Union([OrchestrationV2RollbackFailureCode, OrchestrationV2ThreadTrashFailureCode]),
+  Schema.Union([
+    OrchestrationV2RollbackFailureCode,
+    OrchestrationV2ThreadTrashFailureCode,
+    OrchestrationV2RewindUndoFailureCode,
+  ]),
 );
 
 export function dispatchErrorCode(
   cause: unknown,
-): OrchestrationV2RollbackFailureCode | OrchestrationV2ThreadTrashFailureCode | undefined {
+):
+  | OrchestrationV2RollbackFailureCode
+  | OrchestrationV2ThreadTrashFailureCode
+  | OrchestrationV2RewindUndoFailureCode
+  | undefined {
   const seen = new Set<unknown>();
   let value = cause;
   while (Predicate.isObject(value) && !seen.has(value)) {

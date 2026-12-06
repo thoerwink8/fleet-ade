@@ -6,6 +6,8 @@ import {
   type OrchestrationV2CheckCheckpointRestoreInput,
   type OrchestrationV2CheckCheckpointRestoreResult,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2RewindUndo,
+  OrchestrationV2RewindUndoFailureCode,
   type OrchestrationV2RollbackFailureCode,
   ProviderThreadId,
   ThreadId,
@@ -45,6 +47,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { isActiveRun } from "./CommandPolicy.ts";
 
 export const ROLLBACK_FAILED_MESSAGE =
   "The provider could not roll back this conversation. Try again; if it keeps failing, check the provider and server logs.";
@@ -87,6 +90,44 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
   }
 }
 
+/** How long a finished rewind can be undone. Clients offer it for less. */
+const REWIND_UNDO_WINDOW_MS = 60_000;
+
+const REWIND_UNDO_FAILED_MESSAGE =
+  "The rewind could not be undone. Try again; if it keeps failing, check the provider and server logs.";
+
+export class CheckpointRollbackUndoError extends Schema.TaggedError<CheckpointRollbackUndoError>()(
+  "CheckpointRollbackUndoError",
+  {
+    code: OrchestrationV2RewindUndoFailureCode,
+    threadId: ThreadId,
+    requestId: CommandId,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  /** Refusals that a retry cannot change. */
+  get isRefusal(): boolean {
+    return this.code !== "rewind-undo-failed";
+  }
+
+  override get message(): string {
+    switch (this.code) {
+      case "files-changed-since-rewind":
+        return "Files changed after the rewind, so it was not undone. Nothing was changed.";
+      case "rewind-undo-unavailable":
+        return "This rewind can no longer be undone.";
+      case "rewind-undo-expired":
+        return "The time to undo this rewind has passed.";
+      case "thread-busy":
+        return "The thread is working; undo the rewind once it stops.";
+      case "provider-unsupported":
+        return "This provider cannot put a rewound conversation back.";
+      case "rewind-undo-failed":
+        return REWIND_UNDO_FAILED_MESSAGE;
+    }
+  }
+}
+
 class CheckpointRestoreCheckError extends Schema.TaggedError<CheckpointRestoreCheckError>()(
   "CheckpointRestoreCheckError",
   {
@@ -100,6 +141,7 @@ class CheckpointRestoreCheckError extends Schema.TaggedError<CheckpointRestoreCh
 }
 
 const isCheckpointRollbackExecutionError = Schema.is(CheckpointRollbackExecutionError);
+const isCheckpointRollbackUndoError = Schema.is(CheckpointRollbackUndoError);
 const isProviderAdapterRollbackThreadError = Schema.is(
   ProviderAdapter.ProviderAdapterRollbackThreadError,
 );
@@ -183,6 +225,26 @@ export interface CheckpointRollbackServiceV2Shape {
   readonly checkRestoreSafety: (
     input: OrchestrationV2CheckCheckpointRestoreInput,
   ) => Effect.Effect<OrchestrationV2CheckCheckpointRestoreResult, CheckpointRestoreCheckError>;
+  /**
+   * Puts back the rewind `requestId` from the thread's `rewindUndo`: files (when the rewind
+   * restored them and they still match), the provider conversation, and turn and checkpoint
+   * state, in one commit. Safe to repeat after a crash; a rewind already undone succeeds.
+   */
+  readonly undo: (input: {
+    readonly threadId: ThreadId;
+    readonly requestId: CommandId;
+  }) => Effect.Effect<void, CheckpointRollbackUndoError>;
+  /** Deletes what a rewind kept for its undo. Never fails: a failure leaves only unused refs. */
+  readonly discardUndo: (input: {
+    readonly threadId: ThreadId;
+    readonly undo: OrchestrationV2RewindUndo;
+  }) => Effect.Effect<void>;
+  /** Deletes the undo snapshot of a rewind that finally failed. Never fails. */
+  readonly discardFailedRollback: (input: {
+    readonly threadId: ThreadId;
+    readonly scopeId: CheckpointScopeId;
+    readonly requestId: CommandId;
+  }) => Effect.Effect<void>;
 }
 
 export class CheckpointRollbackServiceV2 extends Context.Service<
@@ -426,16 +488,42 @@ export const layer: Layer.Layer<
           (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
       );
 
-      const snapshot =
+      // A rewind its requester can undo keeps what the undo needs. The snapshot comes first: if it
+      // fails, the rewind fails before it changed anything.
+      const retainUndo = input.commandId !== undefined && session.undoRollback !== undefined;
+      const undoFiles: OrchestrationV2RewindUndo["files"] =
+        input.commandId === undefined || !retainUndo
+          ? { type: "untouched", reason: "not-kept" }
+          : restoreFiles
+            ? {
+                type: "snapshot",
+                ref: yield* checkpoints.captureRewindUndoSnapshot({
+                  scope,
+                  requestId: input.commandId,
+                }),
+                restoredFrom: checkpoint.ref,
+              }
+            : {
+                type: "untouched",
+                reason:
+                  context.thread.worktreePath === null ? "project-directory" : "conversation-only",
+              };
+
+      const snapshot: Pick<
+        ProviderAdapter.ProviderAdapterV2ThreadSnapshot,
+        "providerThread" | "rollbackUndo"
+      > =
         runsToRollback.length === 0
           ? { providerThread }
           : yield* session.rollbackThread({
               providerThread,
               target: rollbackTarget,
               providerThreadTurns,
+              ...(retainUndo ? { retainUndo: true } : {}),
             });
       if (input.restoreFiles !== false) yield* checkpoints.restore({ scope, checkpoint });
-      if (staleCheckpoints.length > 0) {
+      // Kept refs are deleted when the undo is no longer possible.
+      if (staleCheckpoints.length > 0 && !retainUndo) {
         yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleCheckpoints });
       }
 
@@ -458,6 +546,38 @@ export const layer: Layer.Layer<
             // Read under the lock: the provider rollback above is slow, and `context.thread`
             // would write back an edit made while it ran.
             const current = yield* projections.getThread(input.threadId);
+            const rewoundRootNodeIds = new Set(runsToRollback.map((run) => run.rootNodeId));
+            const rewindUndo: OrchestrationV2RewindUndo = {
+              requestId: input.commandId,
+              expiresAt: DateTime.add(now, { milliseconds: REWIND_UNDO_WINDOW_MS }),
+              targetOrdinal,
+              scope: { id: scope.id, cwd: scope.cwd },
+              files: undoFiles,
+              provider: retainUndo
+                ? {
+                    type: "restorable",
+                    ...(snapshot.rollbackUndo?.retainedNativeThreadId === undefined
+                      ? {}
+                      : { retainedNativeThreadId: snapshot.rollbackUndo.retainedNativeThreadId }),
+                  }
+                : { type: "unsupported" },
+              runs: runsToRollback.map((run) => ({
+                runId: run.id,
+                status: run.status,
+                completedAt: run.completedAt,
+              })),
+              nodes: context.rootNodes
+                .filter((node) => rewoundRootNodeIds.has(node.id))
+                .map((node) => ({
+                  nodeId: node.id,
+                  status: node.status,
+                  completedAt: node.completedAt,
+                })),
+              staleCheckpoints: retainUndo
+                ? staleCheckpoints.map((stale) => ({ id: stale.id, ref: stale.ref }))
+                : [],
+              providerThreadBefore: providerThread,
+            };
             events.push(
               yield* makeEvent({
                 type: "thread.metadata-updated",
@@ -468,6 +588,8 @@ export const layer: Layer.Layer<
                   ...current,
                   pendingRollback: null,
                   rollbackFailure: null,
+                  rewindUndo,
+                  rollbackUndoFailure: null,
                   rollbackCompletedRequestId: input.commandId,
                   ...(current.rollbackInProgressRequestId === input.commandId
                     ? { rollbackInProgressRequestId: null }
@@ -608,6 +730,255 @@ export const layer: Layer.Layer<
         ),
     );
 
+    const undoRewind = Effect.fn("orchestrationV2.checkpointRollback.undo")(function* (input: {
+      readonly threadId: ThreadId;
+      readonly requestId: CommandId;
+    }) {
+      const refuse = (code: OrchestrationV2RewindUndoFailureCode) =>
+        new CheckpointRollbackUndoError({
+          code,
+          threadId: input.threadId,
+          requestId: input.requestId,
+        });
+      const records = yield* projections.getThreadRecords(input.threadId, [
+        "runs",
+        "providerThreads",
+        "providerSessions",
+      ]);
+      const thread = records.thread;
+      if (thread.rollbackUndoneRequestId === input.requestId) return;
+      const undo = thread.rewindUndo;
+      if (undo == null || undo.requestId !== input.requestId) {
+        return yield* refuse("rewind-undo-unavailable");
+      }
+      if (undo.provider.type === "unsupported") return yield* refuse("provider-unsupported");
+      if (records.runs.some(isActiveRun)) return yield* refuse("thread-busy");
+      const providerThread = records.providerThreads.find(
+        (candidate) => candidate.id === thread.activeProviderThreadId,
+      );
+      const undoRollback = Effect.fnUntraced(function* () {
+        if (providerThread === undefined || providerThread.providerSessionId === null) {
+          return yield* refuse("rewind-undo-unavailable");
+        }
+        // Repeating after a crash finds the files already put back.
+        if (undo.files.type === "snapshot") {
+          const atRewind = yield* checkpoints.workspaceMatches({
+            cwd: undo.scope.cwd,
+            ref: undo.files.restoredFrom,
+          });
+          if (
+            !atRewind &&
+            !(yield* checkpoints.workspaceMatches({ cwd: undo.scope.cwd, ref: undo.files.ref }))
+          ) {
+            return yield* refuse("files-changed-since-rewind");
+          }
+        }
+        const existingSession = records.providerSessions.find(
+          (candidate) => candidate.id === providerThread.providerSessionId,
+        );
+        const session = yield* sessions.open({
+          threadId: input.threadId,
+          providerSessionId: providerThread.providerSessionId,
+          modelSelection: thread.modelSelection,
+          runtimePolicy: yield* runtimePolicy.resolve({
+            thread,
+            modelSelection: thread.modelSelection,
+          }),
+          ...(existingSession === undefined ? {} : { resumeFromSession: existingSession }),
+          ...(providerThread.nativeThreadRef?.nativeId == null
+            ? {}
+            : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
+        });
+        if (session.undoRollback === undefined) return yield* refuse("provider-unsupported");
+        const restoredProviderThread = yield* session.undoRollback({
+          providerThread,
+          providerThreadBefore: undo.providerThreadBefore,
+          undo:
+            undo.provider.type !== "restorable" ||
+            undo.provider.retainedNativeThreadId === undefined
+              ? {}
+              : { retainedNativeThreadId: undo.provider.retainedNativeThreadId },
+        });
+        if (undo.files.type === "snapshot") {
+          yield* checkpoints.restoreRewindUndoSnapshot({
+            cwd: undo.scope.cwd,
+            ref: undo.files.ref,
+          });
+        }
+
+        yield* threadCommands.withLock(
+          input.threadId,
+          Effect.gen(function* () {
+            const current = yield* projections.getThreadRecords(input.threadId, [
+              "runs",
+              "nodes",
+              "checkpoints",
+            ]);
+            if (current.thread.rewindUndo?.requestId !== input.requestId) {
+              // Something ended the undo while the files went back: the records stay rewound, so
+              // the files return to the rewind too.
+              if (undo.files.type === "snapshot") {
+                yield* checkpoints.restoreRewindUndoSnapshot({
+                  cwd: undo.scope.cwd,
+                  ref: undo.files.restoredFrom,
+                });
+              }
+              return yield* refuse("rewind-undo-unavailable");
+            }
+            const now = yield* DateTime.now;
+            const makeEvent = <Event extends OrchestrationV2DomainEvent>(
+              event: Omit<Event, "id">,
+            ) =>
+              Effect.map(
+                ids.allocate.event({ threadId: event.threadId }),
+                (id) => ({ ...event, id }) as Event,
+              );
+            const events: Array<OrchestrationV2DomainEvent> = [];
+            // Before the provider thread: putting it back also points the thread at it again.
+            events.push(
+              yield* makeEvent({
+                type: "thread.metadata-updated",
+                threadId: input.threadId,
+                providerInstanceId: current.thread.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...current.thread,
+                  rewindUndo: null,
+                  rollbackUndoneRequestId: input.requestId,
+                  rollbackUndoInProgressRequestId: null,
+                  rollbackUndoFailure: null,
+                  updatedAt: now,
+                },
+              }),
+            );
+            events.push(
+              yield* makeEvent({
+                type: "provider-thread.updated",
+                threadId: input.threadId,
+                driver: restoredProviderThread.driver,
+                providerInstanceId: restoredProviderThread.providerInstanceId,
+                occurredAt: now,
+                payload: { ...restoredProviderThread, updatedAt: now },
+              }),
+            );
+            const staleIds = new Set(undo.staleCheckpoints.map((stale) => stale.id));
+            for (const checkpoint of current.checkpoints) {
+              if (!staleIds.has(checkpoint.id) || checkpoint.status !== "stale") continue;
+              events.push(
+                yield* makeEvent({
+                  type: "checkpoint.captured",
+                  threadId: input.threadId,
+                  ...(checkpoint.runId === null ? {} : { runId: checkpoint.runId }),
+                  nodeId: checkpoint.nodeId,
+                  providerInstanceId: restoredProviderThread.providerInstanceId,
+                  occurredAt: now,
+                  payload: { ...checkpoint, status: "ready" },
+                }),
+              );
+            }
+            for (const saved of undo.runs) {
+              const run = current.runs.find((candidate) => candidate.id === saved.runId);
+              if (run === undefined || run.status !== "rolled_back") continue;
+              events.push(
+                yield* makeEvent({
+                  type: "run.updated",
+                  threadId: input.threadId,
+                  runId: run.id,
+                  ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+                  providerInstanceId: run.providerInstanceId,
+                  occurredAt: now,
+                  payload: { ...run, status: saved.status, completedAt: saved.completedAt },
+                }),
+              );
+            }
+            for (const saved of undo.nodes) {
+              const node = current.nodes.find((candidate) => candidate.id === saved.nodeId);
+              if (node === undefined || node.status !== "rolled_back") continue;
+              events.push(
+                yield* makeEvent({
+                  type: "node.updated",
+                  threadId: input.threadId,
+                  ...(node.runId === null ? {} : { runId: node.runId }),
+                  nodeId: node.id,
+                  providerInstanceId:
+                    current.runs.find((run) => run.rootNodeId === node.id)?.providerInstanceId ??
+                    restoredProviderThread.providerInstanceId,
+                  occurredAt: now,
+                  payload: { ...node, status: saved.status, completedAt: saved.completedAt },
+                }),
+              );
+            }
+            yield* eventSink.write({ events });
+          }),
+        );
+        if (undo.files.type === "snapshot") {
+          yield* checkpoints
+            .deleteRewindUndoRefs({ cwd: undo.scope.cwd, refs: [undo.files.ref] })
+            .pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("Failed to delete an undone rewind's snapshot", { cause }),
+              ),
+            );
+        }
+      });
+      // Storage cleanup removes worktrees under the same lease; only a file restore reserves it.
+      if (thread.worktreePath === null) return yield* undoRollback();
+      const worktreePath = path.resolve(thread.worktreePath);
+      const leased = withWorkspaceLease(worktreePath, undoRollback());
+      yield* undo.files.type === "snapshot"
+        ? withCheckpointRestoreReservation(fileSystem, path, worktreePath, leased)
+        : leased;
+    });
+
+    const discardUndo = Effect.fn("orchestrationV2.checkpointRollback.discardUndo")(
+      function* (input: { readonly threadId: ThreadId; readonly undo: OrchestrationV2RewindUndo }) {
+        const refs = [
+          ...(input.undo.files.type === "snapshot" ? [input.undo.files.ref] : []),
+          ...input.undo.staleCheckpoints.map((stale) => stale.ref),
+        ];
+        if (refs.length === 0 || !(yield* fileSystem.exists(input.undo.scope.cwd))) return;
+        yield* checkpoints.deleteRewindUndoRefs({ cwd: input.undo.scope.cwd, refs });
+      },
+      (effect, input) =>
+        effect.pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Failed to delete what a rewind kept for its undo", {
+              threadId: input.threadId,
+              requestId: input.undo.requestId,
+              cause,
+            }),
+          ),
+        ),
+    );
+
+    const discardFailedRollback = Effect.fn("orchestrationV2.checkpointRollback.discardFailed")(
+      function* (input: {
+        readonly threadId: ThreadId;
+        readonly scopeId: CheckpointScopeId;
+        readonly requestId: CommandId;
+      }) {
+        const [thread, context] = yield* Effect.all([
+          projections.getThread(input.threadId),
+          projections.getCheckpointContext(input.threadId),
+        ]);
+        // A rewind that committed keeps its snapshot for the undo.
+        if (thread.rewindUndo?.requestId === input.requestId) return;
+        const scope = context.checkpointScopes.find((candidate) => candidate.id === input.scopeId);
+        if (scope === undefined || !(yield* fileSystem.exists(scope.cwd))) return;
+        yield* checkpoints.deleteRewindUndoSnapshot({ scope, requestId: input.requestId });
+      },
+      (effect, input) =>
+        effect.pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Failed to delete a failed rewind's undo snapshot", {
+              threadId: input.threadId,
+              requestId: input.requestId,
+              cause,
+            }),
+          ),
+        ),
+    );
+
     return CheckpointRollbackServiceV2.of({
       // The inner execute owns the rollback span; this wrapper selects the workspace lease.
       execute: Effect.fnUntraced(
@@ -642,6 +1013,26 @@ export const layer: Layer.Layer<
           ),
       ),
       checkRestoreSafety,
+      undo: Effect.fnUntraced(
+        function* (input) {
+          return yield* undoRewind(input);
+        },
+        (effect, input) =>
+          effect.pipe(
+            Effect.mapError((cause) =>
+              isCheckpointRollbackUndoError(cause)
+                ? cause
+                : new CheckpointRollbackUndoError({
+                    code: providerTurnStillActive(cause) ? "thread-busy" : "rewind-undo-failed",
+                    threadId: input.threadId,
+                    requestId: input.requestId,
+                    cause,
+                  }),
+            ),
+          ),
+      ),
+      discardUndo,
+      discardFailedRollback,
     });
   }),
 );

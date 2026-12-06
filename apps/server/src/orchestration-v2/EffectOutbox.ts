@@ -8,6 +8,7 @@ import {
   NonNegativeInt,
   ProviderSessionId,
   OrchestrationV2ProviderThreadJson,
+  OrchestrationV2RewindUndoJson,
   OrchestrationV2ProviderTurnJson,
   RunAttemptId,
   ProviderApprovalDecision,
@@ -108,6 +109,16 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     checkpointId: CheckpointId,
     scopeId: CheckpointScopeId,
   }),
+  /** Undoes the rewind `requestId` from the thread's `rewindUndo`. */
+  Schema.Struct({
+    type: Schema.Literal("provider-thread.rollback-undo"),
+    requestId: CommandId,
+  }),
+  /** Deletes what a rewind kept for its undo once the undo is no longer possible. */
+  Schema.Struct({
+    type: Schema.Literal("rewind-undo.discard"),
+    undo: OrchestrationV2RewindUndoJson,
+  }),
   Schema.Struct({
     type: Schema.Literal("checkpoint.capture"),
     runId: RunId,
@@ -154,6 +165,8 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "provider-runtime.continue",
   "provider-session.detach",
   "provider-thread.rollback",
+  "provider-thread.rollback-undo",
+  "rewind-undo.discard",
   "checkpoint.capture",
   "scheduled-tasks.cleanup",
   "scheduled-tasks.rebind",

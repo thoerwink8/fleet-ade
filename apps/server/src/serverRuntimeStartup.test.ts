@@ -114,6 +114,7 @@ const makeStartupTestDependencies = Effect.fn("makeStartupTestDependencies")(fun
     Layer.mock(Orchestrator.OrchestratorV2)({
       recoverDelegatedTasks: Effect.void,
       resumePendingRollbacks: Effect.succeed(0),
+      expireRewindUndos: Effect.succeed(0),
     }),
     Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
     Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),

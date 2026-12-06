@@ -114,6 +114,7 @@ it.effect("parks automatic pull until activation without delaying command readin
       Layer.mock(Orchestrator.OrchestratorV2)({
         recoverDelegatedTasks: Effect.void,
         resumePendingRollbacks: Effect.succeed(0),
+        expireRewindUndos: Effect.succeed(0),
       }),
       Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
       Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),

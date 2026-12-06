@@ -196,7 +196,8 @@ export type ProjectionRecoveryKind =
   | "restart-continuations"
   | "subagent-results"
   | "delegated-completions"
-  | "pending-rollbacks";
+  | "pending-rollbacks"
+  | "rewind-undos";
 
 export type ProjectionLimitRecoveryCandidate = Pick<
   OrchestrationV2ThreadShell,
@@ -5424,6 +5425,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 SELECT thread_id FROM orchestration_v2_projection_threads
                 WHERE CASE WHEN json_valid(payload_json)
                   THEN json_type(payload_json, '$.pendingRollback') = 'object'
+                  ELSE 0 END
+              `;
+            case "rewind-undos":
+              return sql`
+                SELECT thread_id FROM orchestration_v2_projection_threads
+                WHERE CASE WHEN json_valid(payload_json)
+                  THEN json_type(payload_json, '$.rewindUndo') = 'object'
                   ELSE 0 END
               `;
             case "runtime":

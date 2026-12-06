@@ -439,7 +439,8 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       ),
       resumePendingRollbacks: runStartupPhase(
         "orchestration-v2.pending-rollbacks.resume",
-        orchestrator.resumePendingRollbacks,
+        // Undos that expired while the server was down free what they kept here.
+        orchestrator.resumePendingRollbacks.pipe(Effect.tap(() => orchestrator.expireRewindUndos)),
       ),
       startEffectWorker: runStartupPhase(
         "orchestration-v2.effect-worker.start",

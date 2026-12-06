@@ -41,6 +41,8 @@ import {
   type OrchestrationV2LimitRecoveryUpdate,
   type OrchestrationV2Notification,
   OrchestrationV2RollbackFailureCode,
+  OrchestrationV2RewindUndoFailureCode,
+  type OrchestrationV2RewindUndo,
   type OrchestrationV2ServerCommand,
   type ThreadPullRequestLink,
   type ThreadPullRequestWatch,
@@ -237,7 +239,11 @@ export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDi
     commandId: CommandId,
     commandType: Schema.String,
     code: Schema.optional(
-      Schema.Union([OrchestrationV2RollbackFailureCode, OrchestrationV2ThreadTrashFailureCode]),
+      Schema.Union([
+        OrchestrationV2RollbackFailureCode,
+        OrchestrationV2ThreadTrashFailureCode,
+        OrchestrationV2RewindUndoFailureCode,
+      ]),
     ),
     /** Why a thread.project.move was refused; the move service turns it into a typed error. */
     moveFailure: Schema.optional(ThreadMoveProjectFailureCode),
@@ -557,6 +563,8 @@ export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   /** Dispatches `checkpoint.rollback.resume` once for each thread still waiting on a rewind. */
   readonly resumePendingRollbacks: Effect.Effect<number, OrchestratorV2Error>;
+  /** Dispatches `thread.rewind-undo.expire` for each thread whose rewind undo has expired. */
+  readonly expireRewindUndos: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
     threadId: ThreadId,
@@ -715,6 +723,59 @@ export class OrchestratorV2 extends Context.Service<OrchestratorV2, Orchestrator
   "t3/orchestration-v2/Orchestrator/OrchestratorV2",
 ) {}
 
+function rewindUndoDiscardEffect(
+  commandId: CommandId,
+  threadId: ThreadId,
+  undo: OrchestrationV2RewindUndo,
+): PendingOrchestrationEffectV2 {
+  return {
+    id: `effect:${commandId}:rewind-undo.discard:${threadId}:${undo.requestId}`,
+    commandId,
+    threadId,
+    request: { type: "rewind-undo.discard", undo },
+  };
+}
+
+const REWIND_UNDO_INVALIDATING_EVENT_TYPES: ReadonlySet<OrchestrationV2DomainEvent["type"]> =
+  new Set(["run.created", "checkpoint.rollback-requested", "thread.deleted"]);
+const REWIND_UNDO_INVALIDATING_EFFECT_TYPES: ReadonlySet<OrchestrationEffectRequestV2["type"]> =
+  new Set(["provider-turn.start"]);
+const REWIND_UNDO_INVALIDATING_COMMAND_TYPES: ReadonlySet<OrchestrationV2ServerCommand["type"]> =
+  new Set([
+    "thread.project.move",
+    "thread.project.adopt-folder",
+    // The undo reopens the provider with the thread's current selection.
+    "thread.model-selection.set",
+    "provider.switch",
+  ]);
+
+/**
+ * Threads whose rewind undo this commit makes stale: new or queued work, another rewind,
+ * starting a turn (a queued one included), deleting the thread, or moving its workspace.
+ */
+function rewindUndoInvalidatedThreadIds(input: {
+  readonly events: ReadonlyArray<Pick<OrchestrationV2DomainEvent, "type" | "threadId">>;
+  readonly effects: ReadonlyArray<PendingOrchestrationEffectV2>;
+  readonly command?: OrchestrationV2ServerCommand;
+}): ReadonlySet<ThreadId> {
+  const threadIds = new Set<ThreadId>();
+  for (const event of input.events) {
+    if (REWIND_UNDO_INVALIDATING_EVENT_TYPES.has(event.type)) threadIds.add(event.threadId);
+  }
+  for (const effect of input.effects) {
+    if (REWIND_UNDO_INVALIDATING_EFFECT_TYPES.has(effect.request.type)) {
+      threadIds.add(effect.threadId);
+    }
+  }
+  if (
+    input.command !== undefined &&
+    REWIND_UNDO_INVALIDATING_COMMAND_TYPES.has(input.command.type)
+  ) {
+    threadIds.add(commandThreadId(input.command));
+  }
+  return threadIds;
+}
+
 /** Run ordinals can skip values: a queued run moves past newer runs when it starts. */
 function nextRunOrdinal(projection: Pick<OrchestrationV2ThreadProjection, "runs">): number {
   return projection.runs.reduce((max, run) => Math.max(max, run.ordinal), 0) + 1;
@@ -852,6 +913,9 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "checkpoint.rollback":
     case "checkpoint.rollback.fail":
     case "checkpoint.rollback.resume":
+    case "checkpoint.rollback.undo":
+    case "checkpoint.rollback.undo.fail":
+    case "thread.rewind-undo.expire":
     case "thread.background-work.settle":
     case "thread.interrupt.unresponsive":
     case "thread.stop":
@@ -1836,7 +1900,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: OrchestrationV2ServerCommand,
     thread: OrchestrationV2AppThread,
   ) =>
-    thread.pendingRollback == null
+    // An undo that is putting a rewind back holds new work as a pending rewind does.
+    thread.pendingRollback == null && thread.rollbackUndoInProgressRequestId == null
       ? Effect.void
       : Effect.fail(
           new OrchestratorRollbackRejectedError({
@@ -2042,6 +2107,77 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       } as Event;
     });
 
+  /**
+   * Clears the rewind undo of each thread this commit makes stale, in the same commit, and puts
+   * the deletion of what it kept ahead of the thread's other effects: a turn's baseline may reuse
+   * a kept checkpoint ref, so the deletion must not run after it.
+   */
+  const withRewindUndoInvalidated = Effect.fnUntraced(function* <
+    Event extends Omit<OrchestrationV2DomainEvent, "id">,
+    E,
+  >(input: {
+    readonly events: ReadonlyArray<Event>;
+    readonly effects: ReadonlyArray<PendingOrchestrationEffectV2>;
+    readonly command?: OrchestrationV2ServerCommand;
+    /** Commands wait for an undo under way; system writes record what already happened. */
+    readonly refuseWhileUndoing?: boolean;
+    readonly commandId: (threadId: ThreadId) => CommandId;
+    readonly makeEvent: (event: Omit<OrchestrationV2DomainEvent, "id">) => Effect.Effect<Event, E>;
+  }) {
+    const threadIds = rewindUndoInvalidatedThreadIds(input);
+    if (threadIds.size === 0) {
+      return { events: input.events, effects: input.effects, undoingThreadId: undefined };
+    }
+    const events = Array.from(input.events);
+    const leadingEvents: Array<Event> = [];
+    const leadingEffects: Array<PendingOrchestrationEffectV2> = [];
+    for (const threadId of threadIds) {
+      // A thread this commit creates has nothing to clear.
+      const thread = yield* projectionStore
+        .getThread(threadId)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      // An undo under way is putting files and records back; work that would end it waits.
+      if (input.refuseWhileUndoing === true && thread?.rollbackUndoInProgressRequestId != null) {
+        return { events: input.events, effects: input.effects, undoingThreadId: threadId };
+      }
+      const undo = thread?.rewindUndo;
+      if (thread === undefined || undo == null) continue;
+      let cleared = false;
+      for (const [index, event] of events.entries()) {
+        const payload = (event as { readonly payload?: unknown }).payload;
+        if (
+          event.threadId !== threadId ||
+          typeof payload !== "object" ||
+          payload === null ||
+          (payload as { readonly id?: unknown }).id !== threadId ||
+          !("rewindUndo" in payload)
+        ) {
+          continue;
+        }
+        cleared = true;
+        events[index] = { ...event, payload: { ...payload, rewindUndo: null } };
+      }
+      if (!cleared) {
+        const now = yield* DateTime.now;
+        leadingEvents.push(
+          yield* input.makeEvent({
+            type: "thread.metadata-updated",
+            threadId,
+            providerInstanceId: thread.providerInstanceId,
+            occurredAt: now,
+            payload: { ...thread, rewindUndo: null, updatedAt: now },
+          }),
+        );
+      }
+      leadingEffects.push(rewindUndoDiscardEffect(input.commandId(threadId), threadId, undo));
+    }
+    return {
+      events: leadingEvents.concat(events),
+      effects: leadingEffects.concat(input.effects),
+      undoingThreadId: undefined,
+    };
+  });
+
   const writeSystemEvents =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
     Effect.fnUntraced(function* (
@@ -2049,8 +2185,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       effects: ReadonlyArray<PendingOrchestrationEffectV2> = [],
       options: { readonly updateDelegatedCompletionOnly?: boolean } = {},
     ) {
-      const withIds = yield* Effect.forEach(events, (event) => makeSystemEvent(event));
-      yield* eventSink.writeWithEffects({ events: withIds, effects, ...options });
+      const invalidated = yield* withRewindUndoInvalidated({
+        events,
+        effects,
+        commandId: (threadId) =>
+          effects.find((effect) => effect.threadId === threadId)?.commandId ??
+          CommandId.make(`server:rewind-undo.discard:${threadId}`),
+        makeEvent: (event) => Effect.succeed(event),
+      });
+      const withIds = yield* Effect.forEach(invalidated.events, (event) => makeSystemEvent(event));
+      yield* eventSink.writeWithEffects({
+        events: withIds,
+        effects: invalidated.effects,
+        ...options,
+      });
     });
 
   const completionDeliveryRun = (
@@ -4923,7 +5071,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* reject("failed", "会话只能保留自己的工作树，不能换成别的。");
     }
     // A rewind that is waiting or running still reads this thread's checkpoints and folders.
-    if (thread.pendingRollback != null || thread.rollbackInProgressRequestId != null) {
+    if (
+      thread.pendingRollback != null ||
+      thread.rollbackInProgressRequestId != null ||
+      thread.rollbackUndoInProgressRequestId != null
+    ) {
       return yield* reject("rollback-in-progress", "会话正在回退。请等回退结束再移动。");
     }
     const records = yield* loadProjectionForCommand(command, ["runs", "runtimeRequests"], {
@@ -14581,8 +14733,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         { turnItemTypes: [], messageRoles: ["user"] },
       );
       if (
-        projection.thread.pendingRollback != null &&
-        projection.thread.pendingRollback.requestId !== command.commandId
+        (projection.thread.pendingRollback != null &&
+          projection.thread.pendingRollback.requestId !== command.commandId) ||
+        projection.thread.rollbackUndoInProgressRequestId != null
       ) {
         return yield* new OrchestratorRollbackRejectedError({
           commandId: command.commandId,
@@ -14869,6 +15022,170 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     },
   );
+
+  const dispatchCheckpointRollbackUndo = Effect.fn("Orchestrator.dispatchCheckpointRollbackUndo")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "checkpoint.rollback.undo" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ) {
+      const projection = yield* loadProjectionForCommand(command, ["runs"], {
+        turnItemTypes: [],
+        messageRoles: ["user"],
+      });
+      const thread = projection.thread;
+      // A second device, or a retry under a new id, finds this rewind already undone or undoing.
+      if (
+        thread.rollbackUndoneRequestId === command.requestId ||
+        thread.rollbackUndoInProgressRequestId === command.requestId
+      ) {
+        return;
+      }
+      const reject = (code: OrchestrationV2RewindUndoFailureCode, cause: string) =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          code,
+          cause,
+        });
+      const undo = thread.rewindUndo;
+      if (thread.deletedAt !== null || undo == null || undo.requestId !== command.requestId) {
+        return yield* reject(
+          "rewind-undo-unavailable",
+          `Rewind ${command.requestId} can no longer be undone.`,
+        );
+      }
+      const now = yield* DateTime.now;
+      if (!DateTime.isLessThan(now, undo.expiresAt)) {
+        return yield* reject("rewind-undo-expired", `Undo of rewind ${undo.requestId} expired.`);
+      }
+      if (undo.provider.type === "unsupported") {
+        return yield* reject(
+          "provider-unsupported",
+          "This provider cannot put a rewound conversation back.",
+        );
+      }
+      const rewoundRunIds = new Set(undo.runs.map((run) => run.runId));
+      if (
+        thread.pendingRollback != null ||
+        thread.rollbackInProgressRequestId != null ||
+        projection.runs.some(isActiveRun)
+      ) {
+        return yield* reject("thread-busy", "The thread is working; undo once it stops.");
+      }
+      // Newer work clears the undo in its own commit; this guards what that cannot see.
+      if (
+        projection.runs.some(
+          (run) =>
+            run.ordinal > undo.targetOrdinal &&
+            run.status !== "queued" &&
+            run.status !== "rolled_back" &&
+            !rewoundRunIds.has(run.id),
+        )
+      ) {
+        return yield* reject(
+          "rewind-undo-unavailable",
+          "The thread has newer turns than the rewind it would undo.",
+        );
+      }
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.metadata-updated",
+        threadId: command.threadId,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          ...thread,
+          rollbackUndoInProgressRequestId: undo.requestId,
+          rollbackUndoFailure: null,
+          updatedAt: now,
+        },
+      });
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        {
+          id: `effect:${command.commandId}:provider-thread.rollback-undo:${undo.requestId}`,
+          commandId: command.commandId,
+          threadId: command.threadId,
+          request: { type: "provider-thread.rollback-undo", requestId: undo.requestId },
+        } satisfies PendingOrchestrationEffectV2,
+      ]);
+    },
+  );
+
+  const dispatchCheckpointRollbackUndoFail = Effect.fn(
+    "Orchestrator.dispatchCheckpointRollbackUndoFail",
+  )(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "checkpoint.rollback.undo.fail" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const thread = yield* projectionStore
+      .getThread(command.threadId)
+      .pipe(mapDispatchError(command));
+    if (thread.rollbackUndoInProgressRequestId !== command.requestId) return;
+    const now = yield* DateTime.now;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "thread.metadata-updated",
+      threadId: command.threadId,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: now,
+      payload: {
+        ...thread,
+        rollbackUndoInProgressRequestId: null,
+        rollbackUndoFailure: {
+          requestId: command.requestId,
+          code: command.code,
+          message: command.message,
+        },
+        updatedAt: now,
+      },
+    });
+  });
+
+  const dispatchRewindUndoExpire = Effect.fn("Orchestrator.dispatchRewindUndoExpire")(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "thread.rewind-undo.expire" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) {
+    const thread = yield* projectionStore
+      .getThread(command.threadId)
+      .pipe(mapDispatchError(command));
+    const undo = thread.rewindUndo;
+    const now = yield* DateTime.now;
+    if (
+      undo == null ||
+      undo.requestId !== command.requestId ||
+      thread.rollbackUndoInProgressRequestId != null ||
+      DateTime.isLessThan(now, undo.expiresAt)
+    ) {
+      return;
+    }
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "thread.metadata-updated",
+      threadId: command.threadId,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: now,
+      payload: { ...thread, rewindUndo: null, updatedAt: now },
+    });
+    yield* Ref.update(effects, (existing) => [
+      ...existing,
+      rewindUndoDiscardEffect(command.commandId, command.threadId, undo),
+    ]);
+  });
 
   const ensureProviderCanRollback = Effect.fn("Orchestrator.ensureProviderCanRollback")(function* (
     command: OrchestrationV2ServerCommand,
@@ -16849,6 +17166,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "checkpoint.rollback.resume":
         yield* dispatchCheckpointRollbackResume(command, events, effects);
         break;
+      case "checkpoint.rollback.undo":
+        yield* dispatchCheckpointRollbackUndo(command, events, effects);
+        break;
+      case "checkpoint.rollback.undo.fail":
+        yield* dispatchCheckpointRollbackUndoFail(command, events);
+        break;
+      case "thread.rewind-undo.expire":
+        yield* dispatchRewindUndoExpire(command, events, effects);
+        break;
       case "runtime-request.delivery.fail":
         yield* dispatchRuntimeRequestDeliveryFail(command, events);
         break;
@@ -17013,6 +17339,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.stop" ||
           command.type === "thread.pending-rollback.cancel" ||
           command.type === "checkpoint.rollback.resume" ||
+          // An undo already done or under way, a stale failure, or an undo that is gone or not
+          // yet due leaves the thread as it is.
+          command.type === "checkpoint.rollback.undo" ||
+          command.type === "checkpoint.rollback.undo.fail" ||
+          command.type === "thread.rewind-undo.expire" ||
           command.type === "subagent.stop" ||
           // Marking or unmarking again leaves the thread as it is.
           command.type === "thread.commander.mark" ||
@@ -17142,6 +17473,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.batch === undefined ? {} : { batch: plan.batch }),
       } satisfies OrchestratorV2DispatchResult;
     }
+    const invalidated = yield* withRewindUndoInvalidated({
+      events: plan.events,
+      effects: plan.effects,
+      command,
+      refuseWhileUndoing: true,
+      commandId: () => command.commandId,
+      makeEvent: (event) => makeEvent(command, event),
+    });
+    if (invalidated.undoingThreadId !== undefined) {
+      // Ending the undo now would leave its files put back but its records still rewound.
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        code: "thread-busy",
+        cause: "A rewind is being undone; try again once it finishes.",
+      });
+    }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
     const committed = yield* eventSink
       .commitCommand({
@@ -17151,9 +17499,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         acceptedAt,
         events:
           cancelledTask === undefined
-            ? plan.events
+            ? invalidated.events
             : [
-                ...plan.events,
+                ...invalidated.events,
                 yield* makeSystemEvent({
                   type: "subagent.updated",
                   threadId: cancelledTask.threadId,
@@ -17163,7 +17511,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 }).pipe(mapDispatchError(command)),
               ],
         ...(plan.batch === undefined ? {} : { batch: plan.batch }),
-        effects: plan.effects,
+        effects: invalidated.effects,
         ...(plan.cancelUnsettledEffects === undefined
           ? {}
           : { cancelUnsettledEffects: plan.cancelUnsettledEffects }),
@@ -17967,9 +18315,53 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.withSpan("Orchestrator.resumePendingRollbacks"),
   );
 
+  const expireRewindUndos = Effect.gen(function* () {
+    const threadIds = yield* projectionStore.getRecoveryThreadIds("rewind-undos");
+    let expired = 0;
+    for (const threadId of threadIds) {
+      const expiredThread = yield* Effect.gen(function* () {
+        const undo = (yield* projectionStore.getThread(threadId)).rewindUndo;
+        // The expire command checks the window itself.
+        if (undo == null) return false;
+        // Each sweep is its own command, as for pending rewinds: an undo still under way
+        // leaves a no-op receipt that must not answer a later sweep.
+        const sweepId = yield* random.uuidV4();
+        const result = yield* dispatchWithReceipt({
+          type: "thread.rewind-undo.expire",
+          commandId: CommandId.make(
+            `server:thread.rewind-undo.expire:${threadId}:${undo.requestId}:${sweepId}`,
+          ),
+          threadId,
+          requestId: undo.requestId,
+        });
+        return result.storedEvents.length > 0;
+      }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to expire a rewind undo after startup", {
+            threadId,
+            cause,
+          }).pipe(Effect.as(false)),
+        ),
+      );
+      if (expiredThread) expired += 1;
+    }
+    return expired;
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new OrchestratorDispatchError({
+          commandId: CommandId.make("command:system:expire-rewind-undos"),
+          commandType: "thread.rewind-undo.expire",
+          cause,
+        }),
+    ),
+    Effect.withSpan("Orchestrator.expireRewindUndos"),
+  );
+
   return OrchestratorV2.of({
     resumeQueuedRuns,
     resumePendingRollbacks,
+    expireRewindUndos,
     recoverDelegatedTasks,
     recoverDelegatedTask,
     cancelDelegatedTask,

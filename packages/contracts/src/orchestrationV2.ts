@@ -504,6 +504,17 @@ export const OrchestrationV2RollbackFailureCode = Schema.Literals([
 ]);
 export type OrchestrationV2RollbackFailureCode = typeof OrchestrationV2RollbackFailureCode.Type;
 
+/** Why an undo of a rewind was refused or failed. */
+export const OrchestrationV2RewindUndoFailureCode = Schema.Literals([
+  "rewind-undo-unavailable",
+  "rewind-undo-expired",
+  "thread-busy",
+  "files-changed-since-rewind",
+  "provider-unsupported",
+  "rewind-undo-failed",
+]);
+export type OrchestrationV2RewindUndoFailureCode = typeof OrchestrationV2RewindUndoFailureCode.Type;
+
 /** A rewind that is waiting until no run is active (`preparing`, `starting`, `running`, or `waiting`). */
 export const OrchestrationV2PendingRollback = Schema.Struct({
   requestId: CommandId,
@@ -615,6 +626,32 @@ export const OrchestrationV2AppThread = Schema.Struct({
    * cancel command's id. Cleared when the next rewind is requested.
    */
   rollbackCancelledRequestId: Schema.optional(Schema.NullOr(CommandId)),
+  /**
+   * The latest finished rewind while it can still be undone. Absent on threads written before
+   * undo, and on servers without `threadRewindUndo`.
+   */
+  rewindUndo: Schema.optional(
+    Schema.NullOr(
+      Schema.suspend(
+        (): Schema.Codec<OrchestrationV2RewindUndo, typeof OrchestrationV2RewindUndo.Encoded> =>
+          OrchestrationV2RewindUndo,
+      ),
+    ),
+  ),
+  /** The rewind (by its request id) whose undo was accepted and has not finished. */
+  rollbackUndoInProgressRequestId: Schema.optional(Schema.NullOr(CommandId)),
+  /** The rewind (by its request id) that was last undone. A second undo of it succeeds without effect. */
+  rollbackUndoneRequestId: Schema.optional(Schema.NullOr(CommandId)),
+  /** Why the last undo of the rewind `requestId` failed after it was accepted. */
+  rollbackUndoFailure: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        requestId: CommandId,
+        code: OrchestrationV2RewindUndoFailureCode,
+        message: TrimmedNonEmptyString,
+      }),
+    ),
+  ),
   /**
    * Set when a bot left this thread for a fresh one. Absent on older threads.
    * The thread stays readable and refuses new work; ordinary late messages follow the chain.
@@ -2839,6 +2876,14 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
     Schema.Struct({ afterRunOrdinal: NonNegativeInt, movedAt: Schema.DateTimeUtcFromString }),
   ),
   deletedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  rewindUndo: Schema.optional(
+    Schema.NullOr(
+      Schema.suspend(
+        (): Schema.Codec<OrchestrationV2RewindUndo, typeof OrchestrationV2RewindUndoJson.Encoded> =>
+          OrchestrationV2RewindUndoJson,
+      ),
+    ),
+  ),
 }));
 export type OrchestrationV2AppThreadJson = typeof OrchestrationV2AppThreadJson.Type;
 
@@ -2934,6 +2979,80 @@ export const OrchestrationV2ProviderThreadJson = OrchestrationV2ProviderThread.m
   }),
 );
 export type OrchestrationV2ProviderThreadJson = typeof OrchestrationV2ProviderThreadJson.Type;
+
+/**
+ * What a finished rewind needs to be put back. Written in the rewind's completion commit and
+ * cleared when the rewind is undone, expires, or newer work makes it stale.
+ */
+export const OrchestrationV2RewindUndo = Schema.Struct({
+  /** The rewind's command id; an undo names it. */
+  requestId: CommandId,
+  expiresAt: Schema.DateTimeUtc,
+  targetOrdinal: NonNegativeInt,
+  scope: Schema.Struct({ id: CheckpointScopeId, cwd: Schema.String }),
+  /** Files as they were just before the rewind, or why the rewind left them alone. */
+  files: Schema.Union([
+    Schema.Struct({
+      type: Schema.Literal("snapshot"),
+      ref: CheckpointRef,
+      /** The checkpoint the rewind restored; the files must still match it for an undo. */
+      restoredFrom: CheckpointRef,
+    }),
+    Schema.Struct({
+      type: Schema.Literal("untouched"),
+      /** `not-kept`: the provider cannot undo, so nothing was kept. */
+      reason: Schema.Literals(["project-directory", "conversation-only", "not-kept"]),
+    }),
+  ]),
+  /** The provider cannot put its conversation back; the undo is refused. */
+  provider: Schema.Union([
+    Schema.Struct({
+      type: Schema.Literal("restorable"),
+      /** A copy the provider kept of the conversation before the rewind, when it needs one. */
+      retainedNativeThreadId: Schema.optional(Schema.String),
+    }),
+    Schema.Struct({ type: Schema.Literal("unsupported") }),
+  ]),
+  runs: Schema.Array(
+    Schema.Struct({
+      runId: RunId,
+      status: OrchestrationV2RunStatus,
+      completedAt: Schema.NullOr(Schema.DateTimeUtc),
+    }),
+  ),
+  nodes: Schema.Array(
+    Schema.Struct({
+      nodeId: NodeId,
+      status: OrchestrationV2ExecutionNode.fields.status,
+      completedAt: Schema.NullOr(Schema.DateTimeUtc),
+    }),
+  ),
+  /** Checkpoints the rewind marked stale; their refs are kept until the undo is no longer possible. */
+  staleCheckpoints: Schema.Array(Schema.Struct({ id: CheckpointId, ref: CheckpointRef })),
+  providerThreadBefore: OrchestrationV2ProviderThread,
+});
+export type OrchestrationV2RewindUndo = typeof OrchestrationV2RewindUndo.Type;
+
+export const OrchestrationV2RewindUndoJson = OrchestrationV2RewindUndo.mapFields((fields) => ({
+  ...fields,
+  expiresAt: Schema.DateTimeUtcFromString,
+  runs: Schema.Array(
+    Schema.Struct({
+      runId: RunId,
+      status: OrchestrationV2RunStatus,
+      completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    }),
+  ),
+  nodes: Schema.Array(
+    Schema.Struct({
+      nodeId: NodeId,
+      status: OrchestrationV2ExecutionNode.fields.status,
+      completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    }),
+  ),
+  providerThreadBefore: OrchestrationV2ProviderThreadJson,
+}));
+export type OrchestrationV2RewindUndoJson = typeof OrchestrationV2RewindUndoJson.Type;
 
 export const OrchestrationV2ContextHandoffJson = OrchestrationV2ContextHandoff.mapFields(
   (fields) => ({
@@ -4024,6 +4143,13 @@ export const OrchestrationV2Command = Schema.Union([
     scopeId: CheckpointScopeId,
     checkpointId: CheckpointId,
   }),
+  /** Puts back the rewind `requestId` while the thread still has its `rewindUndo`. */
+  Schema.Struct({
+    type: Schema.Literal("checkpoint.rollback.undo"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: CommandId,
+  }),
   Schema.Struct({
     type: Schema.Literal("thread.fork"),
     ...OrchestrationV2CreationFields,
@@ -4266,6 +4392,25 @@ const OrchestrationV2InternalCommand = Schema.Union([
     requestId: CommandId,
     message: TrimmedNonEmptyString,
     code: Schema.optional(OrchestrationV2RollbackFailureCode),
+  }),
+  /** The undo of the rewind `requestId` failed after it was accepted; its `rewindUndo` stays for a retry. */
+  Schema.Struct({
+    type: Schema.Literal("checkpoint.rollback.undo.fail"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: CommandId,
+    code: OrchestrationV2RewindUndoFailureCode,
+    message: TrimmedNonEmptyString,
+  }),
+  /**
+   * Drops the undo of the rewind `requestId` once it has expired, and deletes what it kept.
+   * A thread whose undo is already gone, newer, or not yet expired is left as it is.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.rewind-undo.expire"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: CommandId,
   }),
   /**
    * Continues a `thread.stop-and-rollback` once no run is active. The command id includes the
@@ -4837,7 +4982,11 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     message: Schema.String,
     detail: Schema.optional(Schema.String),
     code: Schema.optional(
-      Schema.Union([OrchestrationV2RollbackFailureCode, OrchestrationV2ThreadTrashFailureCode]),
+      Schema.Union([
+        OrchestrationV2RollbackFailureCode,
+        OrchestrationV2ThreadTrashFailureCode,
+        OrchestrationV2RewindUndoFailureCode,
+      ]),
     ),
     cause: Schema.optional(Schema.Defect()),
   },
