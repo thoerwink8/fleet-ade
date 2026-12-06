@@ -6,6 +6,7 @@ import { it as effectIt } from "@effect/vitest";
 import {
   CheckpointScopeId,
   ContextHandoffId,
+  EnvironmentId,
   ContextTransferId,
   GitCommandError,
   MessageId,
@@ -38,6 +39,7 @@ import * as Schema from "effect/Schema";
 
 import * as BotHome from "../bot/BotHome.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironmentTestkit from "../environment/ServerEnvironment.testkit.ts";
 import {
   withCheckpointRestoreReservation,
   withWorkspaceLease,
@@ -152,6 +154,7 @@ function startWithMissingWorktree(
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({}),
         Layer.mock(EventSink.EventSinkV2)({ writeIfRunCurrent }),
         IdAllocator.layer,
+        ServerEnvironmentTestkit.layerTestIdentity("environment-turn-start"),
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
         Layer.succeed(FileSystem.FileSystem, {
           exists: () => Effect.succeed(false),
@@ -283,6 +286,8 @@ it.each([
   await harness.start;
   expect(harness.createWorktree).toHaveBeenCalledTimes(input.recreated ? 1 : 0);
 });
+
+const senderThreadId = ThreadId.make("thread-sender");
 
 function makeLocalCommandHarness(input: {
   readonly text: string;
@@ -999,6 +1004,7 @@ function makeLocalCommandHarness(input: {
             }),
         }),
         IdAllocator.layer,
+        ServerEnvironmentTestkit.layerTestIdentity("environment-turn-start"),
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
         // Real temp directories are host paths. Path.layer is POSIX, so on Windows
         // it treats them as relative and never recreates or leases the worktree.
@@ -1027,6 +1033,10 @@ function makeLocalCommandHarness(input: {
           getThreadRecords,
           getTurnStartContext,
           getRuntimeRecoveryProjection,
+          getThreadTitles: (ids) =>
+            Effect.succeed(
+              ids.includes(senderThreadId) ? { [senderThreadId]: "Review\n[notes]" } : {},
+            ),
           getRun: (_threadId, id) =>
             Effect.as(
               failReadIfRunning,
@@ -1365,6 +1375,88 @@ effectIt.effect("a wake with no active bot starts without a preamble", () =>
 
     expect(harness.startRootRun.mock.calls[0]?.[0].botPreambleSections).toBeUndefined();
   }),
+);
+
+const linkedSender = {
+  environmentId: EnvironmentId.make("environment-linked"),
+  threadId: senderThreadId,
+  title: "Remote\nwork [x]",
+};
+const fromSender = (link: string, where = "") =>
+  `[From the agent in thread ${link}${where}, not typed by the user. To answer it: t3_thread_send`;
+
+effectIt.effect.each([
+  {
+    from: "another thread",
+    message: { senderThreadId },
+    expected: `${fromSender("[Review notes](t3-thread://v2/environment-turn-start/thread-sender)", " (threadId thread-sender)")}.]\n\nCheck in`,
+  },
+  {
+    from: "a thread that no longer exists",
+    message: { senderThreadId: ThreadId.make("thread-gone") },
+    expected: `${fromSender("<t3-thread://v2/environment-turn-start/thread-gone>", " (threadId thread-gone)")}.]\n\nCheck in`,
+  },
+  {
+    from: "a linked environment",
+    message: { linkedSender },
+    expected: `${fromSender("[Remote work x](t3-thread://v2/environment-linked/thread-sender)", " on a linked environment (threadId thread-sender, environmentId environment-linked)")} with that environmentId.]\n\nCheck in`,
+  },
+  {
+    from: "a person in the parent's task panel",
+    message: { senderThreadId, createdBy: "user", creationSource: "web" },
+    expected: "Check in",
+  },
+  {
+    from: "the thread that delegated this task",
+    message: { senderThreadId },
+    thread: {
+      lineage: {
+        parentThreadId: senderThreadId,
+        relationshipToParent: "subagent",
+        rootThreadId: senderThreadId,
+      },
+    },
+    expected: "Check in",
+  },
+  {
+    from: "the linked thread that delegated this task",
+    message: { linkedSender },
+    thread: { delegatedFrom: linkedSender },
+    expected: "Check in",
+  },
+  { from: "this thread itself", self: true, message: {}, expected: "Check in" },
+  {
+    from: "another thread, as a slash command",
+    text: "/review the diff",
+    message: { senderThreadId },
+    expected: "/review the diff",
+  },
+] as const)(
+  "names the sending thread above a message its agent sent: $from",
+  ({ expected, message, ...row }) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "text" in row ? row.text : "Check in",
+        previousTurn: { runStatus: "failed", turnStatus: "running" },
+      });
+      harness.tryHandlePromptCommand.mockReturnValue(Effect.succeed(false));
+      const projection = harness.projection();
+      harness.setProjection({
+        ...projection,
+        thread: { ...projection.thread, ...("thread" in row ? row.thread : {}) },
+        messages: projection.messages.map((existing) => ({
+          ...existing,
+          createdBy: "agent",
+          creationSource: "mcp",
+          ...("self" in row ? { senderThreadId: projection.thread.id } : {}),
+          ...message,
+        })),
+      });
+
+      yield* harness.start;
+
+      expect(harness.startRootRun.mock.calls[0]?.[0].message.text).toBe(expected);
+    }),
 );
 
 effectIt.effect.each([

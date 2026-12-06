@@ -1282,6 +1282,75 @@ if (context.update?.status === "pending") {
       }),
   );
 
+  // regression: #607 two servers wrote the database at once while an update handed off
+  it.effect("starts the trial only after the old server has stopped and exited", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-handoff-" });
+      const statePath = path.join(root, "runtime", "service-state.json");
+      const databasePath = path.join(root, "userdata", "state.sqlite");
+      const oldExitedPath = path.join(root, "old-exited");
+      const trialSawPath = path.join(root, "trial-saw-old-exited");
+      yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
+      yield* fs.writeFileString(databasePath, "before trial");
+      const childSource = `
+import { existsSync, writeFileSync } from "node:fs";
+const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
+if (context.update?.status === "pending") {
+  // The trial opens the database now; the old server must be gone by then.
+  writeFileSync(${JSON.stringify(trialSawPath)}, String(existsSync(${JSON.stringify(oldExitedPath)})));
+  process.on("message", (message) => {
+    if (message.type === "committed") process.exit(0);
+  });
+  process.send({ type: "prepared", updateId: context.update.id });
+} else if (context.update === undefined) {
+  process.on("message", (message) => {
+    // A slow shutdown: still writing for a while after the stop request.
+    if (message.type === "stop") {
+      setTimeout(() => {
+        writeFileSync(${JSON.stringify(oldExitedPath)}, "exited");
+        process.exit(0);
+      }, 800);
+    }
+  });
+  process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: ${JSON.stringify(databasePath)} });
+} else {
+  process.exit(0);
+}
+`;
+      for (const version of ["1.0.0", "1.1.0"]) {
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", version),
+          childSource,
+        );
+      }
+      yield* Effect.promise(() =>
+        writeServiceState(statePath, {
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.0.0",
+        }),
+      );
+      const launcher = new Launcher(
+        root,
+        yield* Effect.promise(() => readServiceState(statePath)),
+        { stopChildOverIpc: true },
+      );
+      const failure = yield* Effect.promise(() =>
+        launcher.run().then(
+          () => "launcher unexpectedly completed",
+          (cause: unknown) => String(cause),
+        ),
+      );
+      assert.include(failure, "Active child exited unexpectedly (0)");
+      assert.equal(yield* fs.readFileString(trialSawPath), "true");
+      const state = yield* Effect.promise(() => readServiceState(statePath));
+      assert.equal(state.update?.status, "committed");
+    }),
+  );
+
   it.effect(
     "registers an unrepointed legacy task file as UTF-16LE when a committed update restarts",
     () =>

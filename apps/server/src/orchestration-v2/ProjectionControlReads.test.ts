@@ -24,6 +24,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as ServerEnvironmentTestkit from "../environment/ServerEnvironment.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -390,10 +391,41 @@ it.effect.each(storageCases)(
           "interrupt",
           "interrupt",
         ]);
+        // A steer another thread's agent sent names that thread, as a turn it starts does.
+        const sent = events.find((event) => event.type === "message.updated")!;
+        const sentId = MessageId.make("message:from-agent");
+        yield* store.apply({
+          ...sent,
+          id: EventId.make("control:message-from-agent"),
+          payload: {
+            ...sent.payload,
+            id: sentId,
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread:sender"),
+          },
+        });
+        yield* control.steer({
+          threadId,
+          providerThreadId,
+          providerTurnId,
+          providerSessionId,
+          messageId: sentId,
+        });
+        assert.equal(
+          calls.at(-1),
+          "[From the agent in thread <t3-thread://v2/environment-control/thread:sender> (threadId thread:sender), not typed by the user. To answer it: t3_thread_send.]\n\nUse the smaller fix.",
+        );
       }).pipe(
         Effect.provide(
           Layer.merge(ProviderTurnControlService.layer, RuntimeRequestService.layer).pipe(
-            Layer.provide(Layer.merge(layerSessions, layerEvents)),
+            Layer.provide(
+              Layer.mergeAll(
+                layerSessions,
+                layerEvents,
+                ServerEnvironmentTestkit.layerTestIdentity("environment-control"),
+              ),
+            ),
           ),
         ),
       );

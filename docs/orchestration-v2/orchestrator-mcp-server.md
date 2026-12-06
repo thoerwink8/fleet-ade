@@ -447,6 +447,12 @@ The target runtime and interaction modes may not be broader than the caller's.
 Stable command and message IDs are derived from `clientRequestId` for
 idempotent retries.
 
+The receiving agent reads one line above the message that names the sending
+thread and says the user did not type it, so it can answer with
+`t3_thread_send`. The stored message stays as sent. A delegated task gets no
+such line for its brief or its parent's follow-ups, because it answers through
+its result, and neither does a slash command, which must start the prompt.
+
 ### `t3_thread_wait`
 
 Waits for a selected run to become `completed`, `failed`, `cancelled`,
