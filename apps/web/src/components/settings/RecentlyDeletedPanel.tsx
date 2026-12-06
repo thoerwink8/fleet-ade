@@ -159,7 +159,7 @@ function EnvironmentRecentlyDeleted(props: {
     );
   }
 
-  const totals = loaded.totals;
+  const totals = props.projectKeys === null ? loaded.totals : undefined;
   const sizeNote =
     totals !== undefined
       ? [
@@ -172,10 +172,23 @@ function EnvironmentRecentlyDeleted(props: {
 
   return (
     <>
-      {groups.map((group, index) => (
+      <SettingsSection
+        id={props.isFirst ? searchableSetting("recently-deleted").id : undefined}
+        title={props.environmentLabel ?? searchableSetting("recently-deleted").title}
+      >
+        <SettingsRow
+          title={`${rows.length} 个会话在最近删除里`}
+          description={[
+            "保留 7 天，期间可以恢复；到期后自动永久删除。",
+            sizeNote ? `占用空间：${sizeNote}。` : null,
+          ]
+            .filter((part) => part !== null)
+            .join("")}
+        />
+      </SettingsSection>
+      {groups.map((group) => (
         <SettingsSection
           key={group.key}
-          id={props.isFirst && index === 0 ? searchableSetting("recently-deleted").id : undefined}
           title={
             props.environmentLabel
               ? `${group.projectTitle}（${props.environmentLabel}）`
@@ -248,9 +261,6 @@ function EnvironmentRecentlyDeleted(props: {
               }
             />
           ))}
-          {index === groups.length - 1 && sizeNote ? (
-            <SettingsRow title="占用空间" description={sizeNote} />
-          ) : null}
         </SettingsSection>
       ))}
     </>
