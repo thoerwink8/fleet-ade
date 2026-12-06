@@ -159,6 +159,7 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
     onOpenProviderSetup: (instanceId) => {
       if (instanceId !== undefined) onOpenProviderSetup?.(instanceId);
     },
+    providers: status === null ? [] : [status],
   });
   const [isRefreshing, setIsRefreshing] = useState(false);
   const { environments } = useEnvironments();

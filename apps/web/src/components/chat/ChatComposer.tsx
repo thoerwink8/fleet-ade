@@ -1011,7 +1011,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         (multipleModelSelections === null ? providerSendBlockReason : null)));
   const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
-  const signInProvider = useProviderSignIn({ environmentId, onOpenProviderSetup });
+  const signInProvider = useProviderSignIn({
+    environmentId,
+    onOpenProviderSetup,
+    providers: providerStatuses,
+  });
   const selectedProviderSkills = selectedProviderStatus
     ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
     : NO_PROVIDER_SKILLS;

@@ -17,6 +17,10 @@ describe("scrubLocalPaths", () => {
       "POST https://api.example.com/v1/messages returned 401",
     ],
     ["relative src/index.ts:12 and api/home/x", "relative src/index.ts:12 and api/home/x"],
+    ["open C:\\Users\\John Smith\\proj\\a.ts failed", "open <路径> failed"],
+    ["read /Users/jane/Library/Application Support/Tool/log.txt now", "read <路径> now"],
+    ["file:///Users/me/x.ts is kept", "file:///Users/me/x.ts is kept"],
+    ["at D:\\app\\x.ts and then /usr/bin", "at <路径> and then /usr/bin"],
   ])("%s", (input, expected) => {
     expect(scrubLocalPaths(input)).toBe(expected);
   });

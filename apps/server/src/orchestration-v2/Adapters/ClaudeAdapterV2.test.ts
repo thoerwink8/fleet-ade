@@ -7779,6 +7779,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         makeAssistantErrorFrame({
           uuid: "00000000-0000-4000-8000-000000000608",
           error: "authentication_failed",
+          model: "<synthetic>",
+          text: cliText,
         }),
         makeResultFrame({
           uuid: "00000000-0000-4000-8000-000000000609",
@@ -7795,6 +7797,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.equal(terminal.failure.message, cliText);
       assert.equal(terminal.failure.code, "api_error_403");
       assert.equal(terminal.failure.class, "permission_error");
+      // Unlike a 401, the CLI's own line is the only account of why access was denied.
+      assert.isNotEmpty(
+        harness.events.filter(
+          (event) =>
+            event.type === "message.updated" && event.message.text.includes("API Error: 403"),
+        ),
+      );
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

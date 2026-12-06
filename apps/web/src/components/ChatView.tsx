@@ -3272,6 +3272,7 @@ export default function ChatView(props: ChatViewProps) {
   const signInProviderStable = useProviderSignIn({
     environmentId,
     onOpenProviderSetup: openProviderSetupStable,
+    providers: providerStatuses,
   });
   const switchToAlternativeAgentStable = useStableCallback(
     (targetInstanceId: ProviderInstanceId) => {

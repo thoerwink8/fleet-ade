@@ -9,10 +9,13 @@ const QUOTED_PATH = new RegExp(
   String.raw`(["'\`])(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|/${POSIX_ROOTS}/)[^"'\`\r\n]*\1`,
   "g",
 );
-const WINDOWS_PATH = new RegExp(String.raw`(?<![\w])[A-Za-z]:[\\/][^${END}|*?]*`, "g");
-const UNC_PATH = new RegExp(String.raw`\\\\[^\s\\"'\`]+\\[^${END}|*?]*`, "g");
-const HOME_PATH = new RegExp(String.raw`(?<![\w./-])~[\\/][^${END}]*`, "g");
-const POSIX_PATH = new RegExp(String.raw`(?<![\w./:-])/${POSIX_ROOTS}/[^${END}]*`, "g");
+// A space belongs to an unquoted path only inside a folder name: up to three words, then a separator.
+const WORD = String.raw`[^\s\\/"'\`<>|*?,;]`;
+const BODY = String.raw`(?:[^${END}|*?]| (?=(?:${WORD}+ ){0,2}${WORD}+[\\/]))*`;
+const WINDOWS_PATH = new RegExp(String.raw`(?<![\w])[A-Za-z]:[\\/]${BODY}`, "g");
+const UNC_PATH = new RegExp(String.raw`\\\\[^\s\\"'\`]+\\${BODY}`, "g");
+const HOME_PATH = new RegExp(String.raw`(?<![\w./-])~[\\/]${BODY}`, "g");
+const POSIX_PATH = new RegExp(String.raw`(?<![\w./:-])/${POSIX_ROOTS}/${BODY}`, "g");
 
 /**
  * Replaces absolute paths on the user's computer with a placeholder, so error text can be shown
