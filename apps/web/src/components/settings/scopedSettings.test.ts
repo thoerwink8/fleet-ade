@@ -21,6 +21,7 @@ import {
   planProjectOverridesClear,
   planScopedSettingsClear,
   planScopedSettingsPatch,
+  scopedAutoResumeLimitedThreads,
   scopedIdleCompaction,
   resolveScopedSettingsTargets,
   scopedSettingsAreMixed,
@@ -215,6 +216,28 @@ describe("scoped settings writes", () => {
       scopedIdleCompaction([fixed, { settings: { ...fixed.settings, idleCompaction: "off" } }])
         .mixed,
     ).toBe(true);
+  });
+
+  it("compares auto-resume by the mode each server resolves to", () => {
+    const never = { settings: { ...DEFAULT_SERVER_SETTINGS, autoResumeLimitedThreads: false } };
+    const neverMode = {
+      settings: { ...DEFAULT_SERVER_SETTINGS, autoResumeLimitedThreadsMode: "never" as const },
+    };
+    const unset = { settings: { ...DEFAULT_SERVER_SETTINGS } };
+    // A server from before the mode that stores false reads the same as one storing "never".
+    expect(scopedAutoResumeLimitedThreads([never, neverMode]).mixed).toBe(false);
+    expect(scopedAutoResumeLimitedThreads([never, unset]).mixed).toBe(true);
+    expect(
+      scopedAutoResumeLimitedThreads([
+        unset,
+        {
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            autoResumeLimitedThreadsMode: "billing" as const,
+          },
+        },
+      ]).mixed,
+    ).toBe(false);
   });
 
   it("sends an idle compaction mode in the form each environment's server reads", () => {

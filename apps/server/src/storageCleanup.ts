@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import {
   GitCommandError,
   OrchestrationV2AppThreadJson,
+  resolveAutoResumeLimitedThreads,
   OrchestrationV2ProviderSessionJson,
   type OrchestrationV2RecentlyDeletedThread,
 } from "@t3tools/contracts";
@@ -175,7 +176,7 @@ function sameProjectWorktreePolicies(left: ServerSettings, right: ServerSettings
 
 type LimitRecoverySettings = Pick<
   ServerSettings,
-  "autoResumeLimitedThreads" | "snoozeLimitedThreads"
+  "autoResumeLimitedThreads" | "autoResumeLimitedThreadsMode" | "snoozeLimitedThreads"
 >;
 
 export function storageCleanupThreadIdle(
@@ -235,7 +236,12 @@ function heldForLimitRecovery(
     now - resetMs > MAX_OVERDUE_ARM_MS
   )
     return false;
-  return settings.autoResumeLimitedThreads || (settings.snoozeLimitedThreads && resetMs > now);
+  // "billing" holds the checkout too: the thread's billing is only known once the worker arms it,
+  // and holding errs toward keeping files.
+  return (
+    resolveAutoResumeLimitedThreads(settings) !== "never" ||
+    (settings.snoozeLimitedThreads && resetMs > now)
+  );
 }
 
 /** PR metadata refreshes must not reset the inactivity clock. */
@@ -1553,8 +1559,8 @@ const make = Effect.gen(function* () {
             const currentSettings = yield* settingsService.getSettings;
             const current = resolveWorktreeCleanup(currentSettings, thread.projectId);
             if (
-              currentSettings.autoResumeLimitedThreads !==
-                serverSettings.autoResumeLimitedThreads ||
+              resolveAutoResumeLimitedThreads(currentSettings) !==
+                resolveAutoResumeLimitedThreads(serverSettings) ||
               currentSettings.snoozeLimitedThreads !== serverSettings.snoozeLimitedThreads ||
               Object.keys(settings).some(
                 (key) =>

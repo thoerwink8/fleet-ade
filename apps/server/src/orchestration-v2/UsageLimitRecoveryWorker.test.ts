@@ -1,5 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
-import { RunId, ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  type ServerProvider,
+  ThreadId,
+  type OrchestrationV2DomainEvent,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -8,6 +15,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -49,6 +57,10 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
             } as never),
             streamChanges: Stream.never,
           }),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([]),
+            streamChanges: Stream.never,
+          }),
         ),
       ),
     );
@@ -77,6 +89,7 @@ const failedThread = (failedAgoMs: number, resetAgoMs: number) => {
   const failedAt = DateTime.makeUnsafe(nowMs - failedAgoMs);
   const candidate: ProjectionStore.ProjectionLimitRecoveryCandidate = {
     id: ThreadId.make("thread:limited"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
     status: "failed",
     lastErrorClass: "usage_limit",
     usageLimitResetAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs - resetAgoMs)),
@@ -115,4 +128,123 @@ describe("limitRecoveryCommand arming", () => {
     const thread = failedThread(30 * HOUR_MS, 24 * HOUR_MS + 1);
     assert.isNull(limitRecoveryCommand(thread, true, nowMs));
   });
+});
+
+describe("sweep auto-resume by billing", () => {
+  const sweepNow = Date.parse("2026-07-01T09:00:00.000Z");
+  const instance = (id: string) => ProviderInstanceId.make(id);
+  const provider = (id: string, driver: string, auth: ServerProvider["auth"]) =>
+    ({ instanceId: instance(id), driver: ProviderDriverKind.make(driver), auth }) as ServerProvider;
+  const candidate = (id: string, providerInstanceId: ProviderInstanceId) => {
+    const failedAt = DateTime.makeUnsafe(sweepNow - HOUR_MS);
+    return {
+      id: ThreadId.make(id),
+      providerInstanceId,
+      status: "failed",
+      lastErrorClass: "usage_limit",
+      usageLimitResetAt: DateTime.formatIso(DateTime.makeUnsafe(sweepNow + HOUR_MS)),
+      latestRunId: RunId.make(`run:${id}`),
+      latestRunCompletedAt: failedAt,
+      updatedAt: failedAt,
+      archivedAt: null,
+      settledOverride: null,
+      pendingRuntimeRequest: null,
+      limitRecovery: null,
+      snoozedUntil: null,
+    } satisfies ProjectionStore.ProjectionLimitRecoveryCandidate;
+  };
+
+  // Returns the thread ids the worker armed for auto-resume in its first sweep.
+  const armedBy = (
+    settings: Record<string, unknown>,
+    providers: ReadonlyArray<ServerProvider>,
+    candidates: ReadonlyArray<ProjectionStore.ProjectionLimitRecoveryCandidate>,
+  ) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(sweepNow);
+      const armed: Array<string> = [];
+      let askedAutoResume: boolean | undefined;
+      const layer = UsageLimitRecoveryWorker.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Scheduler.layer,
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getLimitRecoveryCandidates: (options) => {
+                askedAutoResume = options.autoResume;
+                return Effect.succeed(candidates);
+              },
+              getLimitRecoveryWakeAt: () => Effect.succeed(null),
+            }),
+            Layer.mock(ThreadManagement.ThreadManagementService)({}),
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.never,
+              autoArmLimitRecovery: (input) =>
+                Effect.sync(() => {
+                  if (input.limitRecovery.autoResume) armed.push(input.threadId);
+                }),
+            }),
+            Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Effect.succeed({ snoozeLimitedThreads: false, ...settings } as never),
+              streamChanges: Stream.never,
+            }),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed(providers),
+              streamChanges: Stream.never,
+            }),
+          ),
+        ),
+      );
+      yield* TestClock.adjust("5 seconds").pipe(Effect.provide(layer));
+      // The mock never records the arm, so later ticks arm the same threads again.
+      return { armed: [...new Set(armed)], askedAutoResume };
+    });
+
+  const providers = [
+    provider("codex_login", "codex", { status: "authenticated", type: "chatgpt" }),
+    provider("codex_key", "codex", { status: "authenticated", type: "apiKey" }),
+  ];
+  const threads = [
+    candidate("thread:key", instance("codex_key")),
+    candidate("thread:login", instance("codex_login")),
+  ];
+
+  it.effect("billing arms the subscription login and leaves the API key alone", () =>
+    Effect.gen(function* () {
+      const result = yield* armedBy({}, providers, threads);
+      assert.deepEqual(result.armed, ["thread:login"]);
+    }),
+  );
+
+  it.effect("a thread whose provider is gone or has no billing type is not armed", () =>
+    Effect.gen(function* () {
+      const result = yield* armedBy(
+        {},
+        [provider("acp", "acpRegistry", { status: "unknown" })],
+        [
+          candidate("thread:acp", instance("acp")),
+          candidate("thread:missing", instance("removed")),
+        ],
+      );
+      assert.deepEqual(result.armed, []);
+    }),
+  );
+
+  it.effect("always arms both logins, never arms neither", () =>
+    Effect.gen(function* () {
+      const always = yield* armedBy({ autoResumeLimitedThreadsMode: "always" }, providers, threads);
+      assert.sameMembers(always.armed, ["thread:key", "thread:login"]);
+      const never = yield* armedBy({ autoResumeLimitedThreadsMode: "never" }, providers, threads);
+      assert.deepEqual(never.armed, []);
+      assert.equal(never.askedAutoResume, false);
+    }),
+  );
+
+  it.effect("a stored legacy true or false keeps its meaning", () =>
+    Effect.gen(function* () {
+      const on = yield* armedBy({ autoResumeLimitedThreads: true }, providers, threads);
+      assert.sameMembers(on.armed, ["thread:key", "thread:login"]);
+      const off = yield* armedBy({ autoResumeLimitedThreads: false }, providers, threads);
+      assert.deepEqual(off.armed, []);
+    }),
+  );
 });

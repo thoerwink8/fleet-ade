@@ -64,6 +64,33 @@ describe("fallbackTextGenerationModelSelection", () => {
 });
 
 describe("serverSettings helpers", () => {
+  it("translates a shipped client's auto-resume switch into a mode", () => {
+    const always = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      autoResumeLimitedThreadsMode: "always",
+    });
+    expect([always.autoResumeLimitedThreadsMode, always.autoResumeLimitedThreads]).toEqual([
+      "always",
+      true,
+    ]);
+    // An old client switching off lands on "never", not on the billing default.
+    const off = applyServerSettingsPatch(always, { autoResumeLimitedThreads: false });
+    expect([off.autoResumeLimitedThreadsMode, off.autoResumeLimitedThreads]).toEqual([
+      "never",
+      false,
+    ]);
+    const on = applyServerSettingsPatch(off, { autoResumeLimitedThreads: true });
+    expect(on.autoResumeLimitedThreadsMode).toBe("always");
+    const billing = applyServerSettingsPatch(on, { autoResumeLimitedThreadsMode: "billing" });
+    expect([billing.autoResumeLimitedThreadsMode, billing.autoResumeLimitedThreads]).toEqual([
+      "billing",
+      false,
+    ]);
+    // A patch that does not mention it leaves a never-set choice unset.
+    const other = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { snoozeLimitedThreads: true });
+    expect(other.autoResumeLimitedThreadsMode).toBeUndefined();
+    expect(other.autoResumeLimitedThreads).toBeUndefined();
+  });
+
   it("translates a shipped client's idle compaction switch into a mode", () => {
     const off = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { idleCompaction: "off" });
     expect([off.idleCompaction, off.compactIdleThreads]).toEqual(["off", false]);
