@@ -326,6 +326,146 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a queued message that starts after the rewind ends its undo, cleanup first", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const reactor = yield* PendingRollbackReactor.PendingRollbackReactor;
+    const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const rollbackThread = vi.fn(
+      ({ providerThread }: ProviderAdapter.ProviderAdapterV2RollbackThreadInput) =>
+        Effect.succeed({ providerThread }),
+    );
+    const undoRollback = vi.fn(
+      ({ providerThreadBefore }: ProviderAdapter.ProviderAdapterV2UndoRollbackInput) =>
+        Effect.succeed(providerThreadBefore),
+    );
+    const open = vi.spyOn(sessions, "open").mockReturnValue(
+      Effect.succeed({
+        rollbackThread,
+        undoRollback,
+      } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => open.mockRestore()));
+    const threadId = ThreadId.make("thread:stop-rewind-queued-undo");
+    yield* createThread(threadId);
+    yield* send(threadId, "first");
+    yield* send(threadId, "queued");
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send:thread:stop-rewind-queued-undo:held"),
+      threadId,
+      messageId: MessageId.make("message:thread:stop-rewind-queued-undo:held"),
+      text: "held",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const before = yield* orchestrator.getThreadProjection(threadId);
+    const run = before.runs.find((candidate) => candidate.status !== "queued")!;
+    const attempt = before.attempts.find((candidate) => candidate.id === run.activeAttemptId)!;
+    const now = yield* DateTime.now;
+    yield* eventSink.write({
+      commandId: CommandId.make("promote-running-queued-undo"),
+      events: [
+        {
+          id: EventId.make("promote-running-queued-undo-run"),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status: "running", startedAt: now },
+        },
+        {
+          id: EventId.make("promote-running-queued-undo-attempt"),
+          type: "run-attempt.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...attempt, status: "running", startedAt: now },
+        },
+        {
+          id: EventId.make("promote-running-queued-undo-turn"),
+          type: "provider-turn.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: {
+            id: ProviderTurnId.make("turn:stop-rewind-settled"),
+            providerThreadId: run.providerThreadId!,
+            nodeId: run.rootNodeId!,
+            runAttemptId: run.activeAttemptId,
+            nativeTurnRef: null,
+            ordinal: run.ordinal,
+            status: "running",
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+      ],
+    });
+    const commandId = CommandId.make("stop-rewind-queued-undo");
+    yield* orchestrator.dispatch({
+      type: "thread.stop-and-rollback",
+      commandId,
+      threadId,
+      turnCount: 0,
+      restoreFiles: false,
+    });
+    assert.isNotNull((yield* orchestrator.getThreadProjection(threadId)).thread.pendingRollback);
+    assert.notInclude(
+      (yield* effectTypes(threadId)).filter((row) => row.startsWith("provider-thread.rollback")),
+      "provider-thread.rollback:pending",
+    );
+
+    yield* worker.drain();
+    const captured = yield* eventSink
+      .readByCommandId({
+        commandId: CommandId.make(`command:effect:checkpoint.capture:${run.id}`),
+      })
+      .pipe(Stream.runCollect);
+    const checkpointEvent = captured.find((stored) => stored.event.type === "checkpoint.captured");
+    assert.isTrue(checkpointEvent !== undefined);
+    yield* reactor.handle(checkpointEvent!);
+    yield* worker.drain();
+    const rewound = yield* orchestrator.getThreadProjection(threadId);
+    const undo = rewound.thread.rewindUndo;
+    assert.equal(undo?.requestId, rewound.thread.rollbackCompletedRequestId);
+    assert.deepEqual(undo?.files, { type: "untouched", reason: "project-directory" });
+    assert.equal(
+      rewound.runs.filter((candidate) => candidate.status === "queued").length,
+      2,
+      "the messages queued before the rewind are still waiting",
+    );
+
+    yield* orchestrator.dispatch({
+      type: "queue.resume",
+      commandId: CommandId.make("resume-queued-undo"),
+      threadId,
+    });
+    const started = yield* orchestrator.getThreadProjection(threadId);
+    assert.ok(started.runs.some((candidate) => candidate.status === "starting"));
+    assert.isNull(started.thread.rewindUndo);
+    const order = (yield* effectTypes(threadId)).map((row) => row.split(":")[0]);
+    const discardAt = order.indexOf("rewind-undo.discard");
+    assert.isAbove(discardAt, -1);
+    assert.isAbove(order.lastIndexOf("provider-turn.start"), discardAt);
+
+    const refused = yield* orchestrator
+      .dispatch({
+        type: "checkpoint.rollback.undo",
+        commandId: CommandId.make("undo-after-queued-start"),
+        threadId,
+        requestId: undo!.requestId,
+      })
+      .pipe(Effect.flip);
+    assert.include(JSON.stringify(refused), "rewind-undo-unavailable");
+    assert.equal(undoRollback.mock.calls.length, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("rewinds to checkpoint 0 produced by the stopped first turn's capture", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

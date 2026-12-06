@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - the fixture repository is set up with plain git.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -170,9 +171,7 @@ const setup = (input: {
     const write = (file: string, text: string) =>
       fileSystem.writeFileString(path.join(cwd, file), text);
     const read = (file: string) =>
-      fileSystem
-        .readFileString(path.join(cwd, file))
-        .pipe(Effect.catch(() => Effect.succeed(null)));
+      fileSystem.readFileString(path.join(cwd, file)).pipe(Effect.orElseSucceed(() => null));
     yield* write("a.txt", "base\n");
     git(cwd, ["add", "a.txt"]);
     git(cwd, ["commit", "--quiet", "-m", "base"]);

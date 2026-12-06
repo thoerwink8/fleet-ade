@@ -11262,6 +11262,137 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect("keeps an archived copy before rolling back so an undo continues on it", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "undo-source-thread";
+      const copyThreadId = "undo-copy-thread";
+      const runtimeParams = {
+        excludeTurns: true,
+        cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
+        model: CODEX_TEST_MODEL_SELECTION.model,
+        config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+      };
+      const thread = codexReplayThreadResult({ nativeThreadId, forkedFromId: null });
+      const exchange = (
+        id: number,
+        method: string,
+        params: unknown,
+        reply: { readonly result: unknown },
+      ): Array<CodexReplay.CodexAppServerReplayEntry> => [
+        { type: "expect_outbound", label: method, frame: { id, method, params } },
+        { type: "emit_inbound", label: method, frame: { id, ...reply } },
+      ];
+      const transcript = makeCodexReplayTranscript({
+        scenario: "codex-rollback-retains-undo-copy",
+        entries: [
+          ...codexReplayPreamble({
+            nativeThreadId,
+            nativeTurnId: "undo-source-turn",
+            prompt: "unused",
+          }).slice(0, 5),
+          ...exchange(
+            3,
+            "thread/read",
+            { threadId: nativeThreadId, includeTurns: false },
+            {
+              result: {
+                thread: { id: nativeThreadId, historyMode: "paginated", status: { type: "idle" } },
+              },
+            },
+          ),
+          ...exchange(
+            4,
+            "thread/fork",
+            { threadId: nativeThreadId, ...runtimeParams },
+            {
+              result: codexReplayThreadResult({
+                nativeThreadId: copyThreadId,
+                forkedFromId: nativeThreadId,
+              }),
+            },
+          ),
+          ...exchange(5, "thread/archive", { threadId: copyThreadId }, { result: {} }),
+          ...exchange(
+            6,
+            "thread/turns/list",
+            {
+              threadId: nativeThreadId,
+              cursor: null,
+              limit: 1,
+              sortDirection: "desc",
+              itemsView: "summary",
+            },
+            {
+              result: {
+                data: [{ id: "native-turn-second", items: [], status: "completed", error: null }],
+                nextCursor: null,
+              },
+            },
+          ),
+          ...exchange(
+            7,
+            "thread/revert",
+            { threadId: nativeThreadId, beforeTurnId: "native-turn-second" },
+            { result: thread },
+          ),
+        ],
+      });
+      const harness = yield* makeCodexReplayHarness(transcript);
+      const now = yield* DateTime.now;
+      const firstTurn = codexReplaySourceTurn({
+        id: "provider-turn-first",
+        ordinal: 1,
+        nativeId: "native-turn-first",
+        providerThreadId: harness.providerThread.id,
+        now,
+      });
+      const secondTurn = codexReplaySourceTurn({
+        id: "provider-turn-second",
+        ordinal: 2,
+        nativeId: "native-turn-second",
+        providerThreadId: harness.providerThread.id,
+        now,
+      });
+
+      const snapshot = yield* harness.runtime.rollbackThread({
+        providerThread: harness.providerThread,
+        target: {
+          type: "provider_turn",
+          checkpointId: CheckpointId.make("checkpoint-undo-copy"),
+          appRunOrdinal: 1,
+          providerTurn: firstTurn,
+        },
+        providerThreadTurns: [firstTurn, secondTurn],
+        retainUndo: true,
+      });
+      assert.deepEqual(snapshot.rollbackUndo, { retainedNativeThreadId: copyThreadId });
+      assert.equal(snapshot.providerThread.nativeThreadRef?.nativeId, nativeThreadId);
+
+      const undone = yield* harness.runtime.undoRollback!({
+        providerThread: snapshot.providerThread,
+        providerThreadBefore: harness.providerThread,
+        undo: snapshot.rollbackUndo!,
+      });
+      // The next turn resumes the copy, which still has the turns the rollback removed.
+      assert.equal(undone.id, harness.providerThread.id);
+      assert.equal(undone.nativeThreadRef?.nativeId, copyThreadId);
+      assert.deepEqual(
+        undone.nativeConversationHeadRef,
+        harness.providerThread.nativeConversationHeadRef,
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect(
     "falls back to fork-local thread/revert on paginated history when the source turn lacks a native reference",
     () =>
