@@ -244,6 +244,11 @@ export interface StopAndRollbackThreadInput extends ThreadCommandInput {
 
 export type CancelPendingRollbackInput = ThreadCommandInput;
 
+export interface UndoRollbackThreadInput extends ThreadCommandInput {
+  /** The command id of the rewind to put back. */
+  readonly requestId: CommandId;
+}
+
 export type StopThreadSessionInput = ThreadCommandInput;
 
 export interface ForkThreadFromRunInput extends CommandMetadata {
@@ -1164,6 +1169,18 @@ export const cancelPendingRollback = Effect.fn("EnvironmentCommands.cancelPendin
     });
   },
 );
+
+/** Puts back a finished rewind while the thread still holds its undo. */
+export const undoThreadRollback = Effect.fn("EnvironmentCommands.undoThreadRollback")(function* (
+  input: UndoRollbackThreadInput,
+) {
+  return yield* dispatch({
+    type: "checkpoint.rollback.undo",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    requestId: input.requestId,
+  });
+});
 
 export const stopThreadSession = Effect.fn("EnvironmentCommands.stopThreadSession")(function* (
   input: StopThreadSessionInput,

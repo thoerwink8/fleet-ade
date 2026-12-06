@@ -401,3 +401,24 @@ describe("thread undo notice", () => {
     expect(add).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("rewound notice", () => {
+  it("reads 已回退 and shows its own confirmation toast once undone", async () => {
+    const { add, claim } = setup();
+    expect(threadUndoNoticeSummary({ action: "Rewound", count: 1 })).toBe("已回退");
+    showThreadUndoNotice({
+      action: "Rewound",
+      failureTitle: "无法撤销回退",
+      undo: async () => AsyncResult.success(undefined),
+      undoneToast: { title: "已撤销回退", description: "只撤回了会话记录。" },
+      claim,
+    });
+    add.mockClear();
+    vi.mocked(announce).mockClear();
+    await notice().undo();
+    expect(add).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "success", title: "已撤销回退" }),
+    );
+    expect(announce).not.toHaveBeenCalled();
+  });
+});

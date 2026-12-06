@@ -46,6 +46,7 @@ import {
   revertThreadCheckpoint,
   stopAndRollbackThread,
   cancelPendingRollback,
+  undoThreadRollback,
   setThreadInteractionMode,
   setThreadRuntimeMode,
   pinThread,
@@ -363,6 +364,12 @@ export function createThreadEnvironmentAtoms<R, E>(
     cancelPendingRollback: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:cancel-pending-rollback",
       execute: cancelPendingRollback,
+      scheduler,
+      concurrency,
+    }),
+    undoRollback: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:undo-rollback",
+      execute: undoThreadRollback,
       scheduler,
       concurrency,
     }),

@@ -36,6 +36,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { rewindToMessage } from "./chatViewSend";
+import { showRewoundNotice } from "./rewindUndo";
 import { makeThreadErrorSetter } from "../ChatView.logic";
 interface TimelineRewindInput {
   readonly environmentId: EnvironmentId;
@@ -53,6 +54,8 @@ interface TimelineRewindInput {
   readonly supportsStopAndRollback: boolean;
   /** The server marks cancelled and in-progress rewinds on the thread. */
   readonly supportsRollbackMarkers: boolean;
+  /** The server keeps a finished rewind for a minute and serves `checkpoint.rollback.undo`. */
+  readonly supportsRewindUndo: boolean;
   /** A rewind is waiting on this thread for its run to stop. */
   readonly hasPendingRollback: boolean;
   readonly activeEnvironmentUnavailable: boolean;
@@ -82,6 +85,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     supportsConversationRollback,
     supportsStopAndRollback,
     supportsRollbackMarkers,
+    supportsRewindUndo,
     hasPendingRollback,
     activeEnvironmentUnavailable,
     activeEnvironmentUnavailableLabel,
@@ -108,6 +112,9 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     reportFailure: false,
   });
   const stopAndRollbackThread = useOrchestrationCommand(threadEnvironment.stopAndRollback, {
+    reportFailure: false,
+  });
+  const undoRollbackThread = useOrchestrationCommand(threadEnvironment.undoRollback, {
     reportFailure: false,
   });
   const cancelPendingRollbackCommand = useOrchestrationCommand(
@@ -248,6 +255,26 @@ export function useTimelineRewind(input: TimelineRewindInput) {
         if (currentRouteThreadKeyRef.current === routeThreadKey) composerRef.current?.focusAtEnd();
       });
     }
+    showRewoundNotice({
+      environmentId,
+      threadRef: routeThreadRef,
+      threadId: activeThread.id,
+      requestId: rewind.requestId,
+      supportsUndo: supportsRewindUndo,
+      draft: {
+        target: composerDraftTarget,
+        promptBefore: rewind.promptBefore,
+        promptAfter: rewind.prompt,
+        addedImageIds: rewind.addedImageIds,
+        addedFileIds: rewind.addedFileIds,
+      },
+      undoRollback: undoRollbackThread,
+      onDraftRestored: (restored) => {
+        if (currentRouteThreadKeyRef.current !== routeThreadKey) return;
+        promptRef.current = restored;
+        composerRef.current?.resetCursorState({ prompt: restored, cursor: restored.length });
+      },
+    });
   };
   const onRevertToTurnCountStable = useStableCallback(onRevertToTurnCount);
   const onConfirmRevert = (turnCount: number, messageId: MessageId, restoreFiles: boolean) => {

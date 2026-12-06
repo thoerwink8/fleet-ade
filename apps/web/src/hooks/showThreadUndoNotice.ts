@@ -23,13 +23,16 @@ type UndoActionKind =
   | "Archived"
   | "Deleted"
   | "Discarded"
-  | "DismissedAttention";
+  | "DismissedAttention"
+  | "Rewound";
 
 type UndoOptions = {
   action: UndoActionKind;
   title?: string | null | undefined;
   undo: () => Promise<AtomCommandResult<unknown, unknown>>;
   failureTitle: string;
+  /** Shown as a toast once the undo succeeds, in place of the spoken count. */
+  undoneToast?: { readonly title: string; readonly description?: string | undefined };
   claim: ReturnType<typeof ThreadUndo.begin>;
   commit?: () => void;
 };
@@ -56,6 +59,7 @@ const ACTION_TEXT = {
     noun: "会话",
     undone: "已标为未读",
   },
+  Rewound: { label: "已回退", verb: "已回退", noun: "会话", undone: "已撤销回退" },
 } satisfies Record<
   UndoOptions["action"],
   { label: string; verb: string; noun: string; undone: string }
@@ -200,7 +204,7 @@ function refreshNotice() {
       refreshNotice();
       let undone = 0;
       await Promise.all(
-        current.map(async ({ undo, failureTitle }) => {
+        current.map(async ({ undo, failureTitle, undoneToast }) => {
           const reportFailure = (error: unknown) => {
             toastManager.add(
               stackedThreadToast({
@@ -212,8 +216,20 @@ function refreshNotice() {
           };
           try {
             const result = await undo();
-            if (result._tag === "Success") undone++;
-            else if (!isAtomCommandInterrupted(result)) {
+            if (result._tag === "Success") {
+              undone++;
+              if (undoneToast) {
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "success",
+                    title: undoneToast.title,
+                    ...(undoneToast.description === undefined
+                      ? {}
+                      : { description: undoneToast.description }),
+                  }),
+                );
+              }
+            } else if (!isAtomCommandInterrupted(result)) {
               reportFailure(squashAtomCommandFailure(result));
             }
           } catch (error) {
@@ -222,7 +238,7 @@ function refreshNotice() {
         }),
       );
       // Failures already raise a toast, so only what was actually restored is spoken.
-      if (undone > 0) {
+      if (undone > 0 && !current.some((entry) => entry.undoneToast !== undefined)) {
         const text = ACTION_TEXT[latest.action];
         announce(`${text.undone} ${undone} 个${text.noun}`);
       }

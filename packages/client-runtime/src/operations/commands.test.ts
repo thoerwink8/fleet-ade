@@ -50,6 +50,7 @@ import {
   revertThreadCheckpoint,
   stopAndRollbackThread,
   cancelPendingRollback,
+  undoThreadRollback,
   resumeThreadQueue,
   startThreadTurn,
 } from "./commands.ts";
@@ -269,6 +270,28 @@ describe("V2 environment commands", () => {
           type: "thread.pending-rollback.cancel",
           commandId: "cancel-rollback-1",
           threadId: v2ThreadId,
+        },
+      ]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("undoes a finished rewind by its request id", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+
+      yield* undoThreadRollback({
+        commandId: CommandId.make("undo-rollback-1"),
+        threadId: v2ThreadId,
+        requestId: CommandId.make("rollback-1"),
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      expect(commands).toEqual([
+        {
+          type: "checkpoint.rollback.undo",
+          commandId: "undo-rollback-1",
+          threadId: v2ThreadId,
+          requestId: "rollback-1",
         },
       ]);
     }).pipe(Effect.provide(layerTestRandom)),

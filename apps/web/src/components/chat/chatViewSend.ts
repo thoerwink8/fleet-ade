@@ -213,6 +213,16 @@ export async function startFanoutThread(input: {
   }
 }
 
+/** What a finished rewind did to the composer draft, so an undo can put the earlier draft back. */
+interface RewoundDraft {
+  /** The rewind command id; an undo names it. */
+  readonly requestId: CommandId;
+  readonly prompt: string;
+  readonly promptBefore: string;
+  readonly addedImageIds: ReadonlyArray<string>;
+  readonly addedFileIds: ReadonlyArray<string>;
+}
+
 /**
  * Reverts the thread to before `message` and puts that message's text and
  * attachments back in the composer draft. Returns the restored prompt, or the
@@ -255,7 +265,7 @@ export async function rewindToMessage(input: {
   }) => Promise<AtomCommandResult<unknown, unknown>>;
 }): Promise<
   | { readonly error: string; readonly prompt?: never; readonly cancelled?: never }
-  | { readonly error: null; readonly prompt: string; readonly cancelled?: never }
+  | ({ readonly error: null; readonly cancelled?: never } & RewoundDraft)
   | { readonly error: null; readonly cancelled: true; readonly prompt?: never }
 > {
   const { message, environmentId, draftTarget } = input;
@@ -344,9 +354,16 @@ export async function rewindToMessage(input: {
         restoredFiles.push({ ...attachment, type: "file" });
       }
     });
-    store.addImages(draftTarget, images, { allowDuplicates: true });
-    store.addFiles(draftTarget, restoredFiles, { allowDuplicates: true });
-    return { error: null, prompt: nextPrompt };
+    const addedImageIds = store.addImages(draftTarget, images, { allowDuplicates: true });
+    const addedFileIds = store.addFiles(draftTarget, restoredFiles, { allowDuplicates: true });
+    return {
+      error: null,
+      prompt: nextPrompt,
+      requestId: commandId,
+      promptBefore: currentPrompt,
+      addedImageIds,
+      addedFileIds,
+    };
   } catch (error) {
     if (isRewindCancelledError(error)) return { error: null, cancelled: true };
     return { error: formatRollbackFailureMessage(error) };
