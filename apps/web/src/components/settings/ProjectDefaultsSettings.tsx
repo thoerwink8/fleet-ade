@@ -461,7 +461,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
             description={
               isProjectScope
                 ? "此项目的 PR 默认使用此合并方式。"
-                : "PR 默认使用此合并方式。“上次选择”会沿用你在此设备上最近选择的方式。"
+                : "PR 默认使用此合并方式。“上次选择”会沿用你在本机上最近选择的方式。"
             }
             resetAction={
               settings.pullRequestMergeMethod !== null ? (

@@ -116,6 +116,19 @@ describe("retired client settings", () => {
   });
 });
 
+describe("branch name prefix default", () => {
+  it("defaults to the product prefix when nothing is stored", () => {
+    expect(decodeServerSettings({}).branchNamePrefix).toBe("fleet");
+    expect(DEFAULT_SERVER_SETTINGS.branchNamePrefix).toBe("fleet");
+  });
+
+  it("keeps a prefix a user already stored, including the old t3 and an empty one", () => {
+    expect(decodeServerSettings({ branchNamePrefix: "t3" }).branchNamePrefix).toBe("t3");
+    expect(decodeServerSettings({ branchNamePrefix: "" }).branchNamePrefix).toBe("");
+    expect(decodeServerSettings({ branchNamePrefix: "mine" }).branchNamePrefix).toBe("mine");
+  });
+});
+
 describe("storage cleanup settings", () => {
   it("keeps cleanup disabled for existing installations", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();

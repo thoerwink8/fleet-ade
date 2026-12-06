@@ -10,6 +10,7 @@ import {
   deriveAvailableRevertTurnCounts,
   deriveBackgroundWorkIndex,
   deriveThreadPendingBackgroundTasks,
+  shouldShowScrollToEndButton,
 } from "./ChatView.logic";
 import {
   isThreadEnvironmentLocked,
@@ -1896,5 +1897,28 @@ describe("deriveBackgroundWorkIndex", () => {
 
   it("is undefined without a projection", () => {
     expect(deriveBackgroundWorkIndex(null)).toBeUndefined();
+  });
+});
+
+describe("shouldShowScrollToEndButton", () => {
+  it("shows when the user is away from the end of a timeline that has content", () => {
+    expect(
+      shouldShowScrollToEndButton({ awayFromEnd: true, timelineEmpty: false, findActive: false }),
+    ).toBe(true);
+  });
+
+  it("hides on an empty timeline, such as a thread rewound to its first message", () => {
+    expect(
+      shouldShowScrollToEndButton({ awayFromEnd: true, timelineEmpty: true, findActive: false }),
+    ).toBe(false);
+  });
+
+  it("hides while following the end or while find is open", () => {
+    expect(
+      shouldShowScrollToEndButton({ awayFromEnd: false, timelineEmpty: false, findActive: false }),
+    ).toBe(false);
+    expect(
+      shouldShowScrollToEndButton({ awayFromEnd: true, timelineEmpty: false, findActive: true }),
+    ).toBe(false);
   });
 });

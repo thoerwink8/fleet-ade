@@ -76,7 +76,7 @@ export function BranchNamingSettings() {
           serverScoped
           settingKeys={["branchNamePrefix"]}
           title="分支前缀"
-          description="例如，t3 或 t3/ 会生成 t3/add-search。留空则不添加前缀。"
+          description="例如，fleet 或 fleet/ 会生成 fleet/add-search。留空则不添加前缀。"
           resetAction={
             prefixMixed ||
             settings.branchNamePrefix !== DEFAULT_SERVER_SETTINGS.branchNamePrefix ? (

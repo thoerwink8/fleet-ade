@@ -50,6 +50,18 @@ export function announce(message: string, source?: string) {
   scheduleFlush();
 }
 
+/**
+ * Empties both live regions and drops what waits to be spoken. An action's result, such as
+ * "已取消归档 1 个会话", stays in the region after it is spoken; call this when the state it
+ * described has changed so a stale line is not read out beside the new state.
+ */
+export function clearAnnouncements() {
+  clearTimeout(flushTimer);
+  pending = [];
+  if (!regions) return;
+  for (const region of regions) region.textContent = "";
+}
+
 /** Drops a message from `source` that hasn't been spoken yet, once it no longer applies. */
 export function cancelAnnouncement(source: string) {
   pending = pending.filter((entry) => entry.source !== source);

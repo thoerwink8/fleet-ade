@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers } from "../../test/render";
-import { announce, cancelAnnouncement } from "./announce";
+import { announce, cancelAnnouncement, clearAnnouncements } from "./announce";
 
 function spokenText() {
   return Array.from(document.querySelectorAll('[aria-live="polite"]'), (region) =>
@@ -40,6 +40,19 @@ describe("announce", () => {
 
     expect(regionTexts()).toEqual([...first].reverse());
     expect(regionTexts()).toContain("Claude");
+  });
+
+  it("clears a spoken message and one still waiting once the state it described changed", () => {
+    using _timers = fakeTimers();
+
+    announce("已取消归档 1 个会话");
+    vi.runAllTimers();
+    expect(spokenText()).toEqual(["已取消归档 1 个会话"]);
+
+    announce("已置顶 1 个会话");
+    clearAnnouncements();
+    vi.runAllTimers();
+    expect(spokenText()).toEqual([]);
   });
 
   it("replaces a waiting message from the same source", () => {

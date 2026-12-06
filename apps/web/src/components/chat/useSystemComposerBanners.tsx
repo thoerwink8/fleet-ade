@@ -2,7 +2,9 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { type EnvironmentId } from "@t3tools/contracts";
 import { type EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { clearAnnouncements } from "../../lib/announce";
+import { environmentUnavailableTitle } from "./environmentUnavailableTitle.logic";
 import { useNavigate } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
@@ -76,6 +78,11 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     reportFailure: false,
   });
   const activeEnvironmentConnectionPhase = activeEnvironment?.connection.phase ?? "available";
+  // A result spoken before the connection dropped no longer describes what is on screen.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- empties the screen-reader live regions, DOM nodes outside React, when the connection leaves "available"
+  useEffect(() => {
+    if (activeEnvironmentConnectionPhase !== "available") clearAnnouncements();
+  }, [activeEnvironmentConnectionPhase]);
   const activeReconnectingEnvironmentId =
     activeEnvironmentConnectionPhase === "connecting" ||
     activeEnvironmentConnectionPhase === "reconnecting"
@@ -211,7 +218,10 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
         variant: unavailableConnection.phase === "error" ? "error" : "warning",
         group: "environment",
         icon: <WifiOffIcon />,
-        title: `${activeEnvironmentUnavailableState.label} ${environmentReconnecting ? "正在重新连接" : "已离线"}`,
+        title: environmentUnavailableTitle({
+          label: activeEnvironmentUnavailableState.label,
+          reconnecting: environmentReconnecting,
+        }),
         description: activeEnvironment ? (
           <ConnectionDiagnosisHeadline environment={activeEnvironment} />
         ) : undefined,
