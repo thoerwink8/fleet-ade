@@ -120,7 +120,7 @@ import {
   startNewThreadFromContext,
   type CurrentProjectRouteContext,
 } from "../lib/chatThreadActions";
-import { useClientSettings } from "../hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
@@ -164,6 +164,7 @@ import {
   buildSidebarListItems,
   filterSidebarProjectScopeItems,
   groupDisconnectedThreads,
+  resolveSidebarEnvironmentFilter,
   disconnectedMarkerEnvironmentId,
   isSidebarNestedLinkClick,
   isTrailingDoubleClick,
@@ -233,6 +234,7 @@ import {
 } from "./ui/combobox";
 import { SidebarContent, SidebarGroup, useSidebar } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { SidebarEnvironmentFilter } from "./sidebar/SidebarEnvironmentFilter";
 import { SidebarHeaderActions, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipProvider } from "./ui/tooltip";
 import {
@@ -377,6 +379,7 @@ function useSidebarThreads(input: {
   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly disconnectedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly environmentFilterId: EnvironmentId | null;
   readonly environmentLabelById: ReadonlyMap<EnvironmentId, string>;
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   readonly threads: readonly EnvironmentThreadShell[];
@@ -389,6 +392,7 @@ function useSidebarThreads(input: {
     serverConfigs,
     connectedEnvironmentIds,
     disconnectedEnvironmentIds,
+    environmentFilterId,
     environmentLabelById,
     optimisticDrop,
     threads,
@@ -452,6 +456,7 @@ function useSidebarThreads(input: {
     serverConfigs,
     connectedEnvironmentIds,
     disconnectedEnvironmentIds,
+    environmentFilterId,
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend: false,
@@ -495,7 +500,9 @@ function useSidebarThreads(input: {
     // Older settled threads on a computer that cannot be reached are neither counted nor read.
     scopes: olderSettledScopes(
       [...serverConfigs.keys()].filter(
-        (environmentId) => !disconnectedEnvironmentIds.has(environmentId),
+        (environmentId) =>
+          !disconnectedEnvironmentIds.has(environmentId) &&
+          (environmentFilterId === null || environmentId === environmentFilterId),
       ),
       scopedProjectKeys,
     ),
@@ -747,6 +754,7 @@ function useSidebarLookups() {
     serverConfigs,
     projectGroups,
     environmentLabelById,
+    environmentIdentities: environments,
     providerEntriesByEnvironment,
     projectByKey,
     projectDisplayNameByKey,
@@ -814,6 +822,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     serverConfigs,
     projectGroups,
     environmentLabelById,
+    environmentIdentities,
     providerEntriesByEnvironment,
     projectByKey,
     projectDisplayNameByKey,
@@ -927,6 +936,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [searchHighlightKey, setSearchHighlightKey] = useState<string | null>(null);
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const disconnectedEnvironmentIds = useDisconnectedEnvironmentIds();
+  const storedEnvironmentFilter = useClientSettings((s) => s.sidebarEnvironmentFilter);
+  const environmentFilterId = resolveSidebarEnvironmentFilter({
+    stored: storedEnvironmentFilter,
+    environmentIds: environmentIdentities.map((environment) => environment.environmentId),
+  });
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
   const [renamingThreadRef, setRenamingThreadRef] = useState<ScopedThreadRef | null>(null);
@@ -1205,6 +1219,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     attentionByKey,
     attentionCount,
     hiddenAttentionCount,
+    hiddenAttentionByEnvironment,
     showMoreAttention,
     visibleAttentionThreads,
     searchableThreads,
@@ -1243,6 +1258,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     serverConfigs,
     connectedEnvironmentIds,
     disconnectedEnvironmentIds,
+    environmentFilterId,
     environmentLabelById,
     optimisticDrop,
     threads: listedThreads,
@@ -2925,6 +2941,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             projectScopeAnchorRef={projectScopeAnchorRef}
             onOpenProjectScope={() =>
               dispatchProjectScopeMenu({ type: "open-changed", open: true })
+            }
+            environmentFilter={
+              environmentIdentities.length >= 2 ? (
+                <SidebarEnvironmentFilter
+                  options={environmentIdentities.map((environment) => ({
+                    environmentId: environment.environmentId,
+                    label: environment.label,
+                    attentionCount:
+                      hiddenAttentionByEnvironment.get(environment.environmentId) ?? 0,
+                  }))}
+                  selectedId={environmentFilterId}
+                  onSelect={(environmentId) => {
+                    clearSelection();
+                    void updateClientSettings({ sidebarEnvironmentFilter: environmentId });
+                    scrollSidebarToTop(sidebarContentRef.current);
+                  }}
+                />
+              ) : undefined
             }
             onNewThread={handleNewThreadClick}
             newThreadDisabled={projects.length === 0}

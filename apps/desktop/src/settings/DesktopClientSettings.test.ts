@@ -40,6 +40,7 @@ const clientSettings: ClientSettings = {
   sidebarProjectGroupingOverrides: {
     "environment-1:/tmp/project-a": "separate",
   },
+  sidebarEnvironmentFilter: null,
   sidebarProjectSortOrder: "manual",
   sidebarThreadSortOrder: "created_at",
   threadDetailsUsageEnabled: false,
