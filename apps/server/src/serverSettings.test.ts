@@ -468,6 +468,37 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("reads merged-worktree cleanup as on when the saved file never named it", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      // Older builds stripped values equal to the old default, so this is what an old install holds.
+      yield* fs.writeFileString(
+        config.settingsPath,
+        `{ "storageCleanup": { "logsAfterDays": 30 } }`,
+      );
+      assert.isTrue((yield* service.getSettings).storageCleanup.worktreeOnMerge);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("keeps an explicit off for merged-worktree cleanup across a save and a reload", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* service.updateSettings({ storageCleanup: { worktreeOnMerge: false } });
+      const onDisk = JSON.parse(yield* fs.readFileString(config.settingsPath));
+      assert.strictEqual(onDisk.storageCleanup.worktreeOnMerge, false);
+      assert.isFalse((yield* service.getSettings).storageCleanup.worktreeOnMerge);
+      // Turning it back on equals the default, so the key is dropped from the file again.
+      yield* service.updateSettings({ storageCleanup: { worktreeOnMerge: true } });
+      const restored = JSON.parse(yield* fs.readFileString(config.settingsPath));
+      assert.isUndefined(restored.storageCleanup?.worktreeOnMerge);
+      assert.isTrue((yield* service.getSettings).storageCleanup.worktreeOnMerge);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("tells clients it reads idle compaction modes before any settings are saved", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;

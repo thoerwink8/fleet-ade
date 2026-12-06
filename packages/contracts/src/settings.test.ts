@@ -130,18 +130,31 @@ describe("branch name prefix default", () => {
 });
 
 describe("storage cleanup settings", () => {
-  it("keeps cleanup disabled for existing installations", () => {
+  it("turns merged-worktree cleanup on when nothing is stored and leaves other rules off", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();
     expect(decodeServerSettings({}).storageCleanup).toEqual({
       worktreeAfterDays: null,
       worktreeSettledAfterDays: null,
-      worktreeOnMerge: false,
+      worktreeOnMerge: true,
       worktreeOnDelete: false,
       worktreeUnchanged: false,
       worktreeKeepWhen: "uncommitted-changes",
       browserArtifactsAfterDays: null,
       logsAfterDays: null,
     });
+  });
+
+  it("reads a missing worktreeOnMerge key as on and an explicit false as off", () => {
+    expect(decodeServerSettings({ storageCleanup: {} }).storageCleanup.worktreeOnMerge).toBe(true);
+    expect(
+      decodeServerSettings({ storageCleanup: { logsAfterDays: 30 } }).storageCleanup
+        .worktreeOnMerge,
+    ).toBe(true);
+    expect(
+      decodeServerSettings({ storageCleanup: { worktreeOnMerge: false } }).storageCleanup
+        .worktreeOnMerge,
+    ).toBe(false);
+    expect(DEFAULT_SERVER_SETTINGS.storageCleanup.worktreeOnMerge).toBe(true);
   });
 
   it("accepts partial custom patches but requires complete stored project rules", () => {

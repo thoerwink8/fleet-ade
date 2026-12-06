@@ -65,7 +65,7 @@ No. Your code and prompts go from your computer to your model provider (Anthropi
 
 ## Worktrees are eating my disk. How do I clean them up?
 
-Open **Settings → Code → Cleanup** and turn on automatic worktree cleanup. To run it immediately, use **Delete now** in **Settings → Maintenance**. Worktrees add up fast. One user cleared 500 GB. [Storage cleanup](./project-settings.md#storage-cleanup)
+Worktrees whose pull request is merged are deleted automatically by default (no uncommitted changes, nothing using them; the branch stays). Open **Settings → Code → Cleanup** to turn that off or to add rules for old or finished worktrees. To run it immediately, use **Delete now** in **Settings → Maintenance**. Worktrees add up fast. One user cleared 500 GB. [Storage cleanup](./project-settings.md#storage-cleanup)
 
 ## Does it work on Windows, Mac, and Linux?
 
