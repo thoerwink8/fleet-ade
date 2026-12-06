@@ -18321,7 +18321,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const threadId of threadIds) {
       const expiredThread = yield* Effect.gen(function* () {
         const undo = (yield* projectionStore.getThread(threadId)).rewindUndo;
-        if (undo == null || DateTime.isLessThan(yield* DateTime.now, undo.expiresAt)) return false;
+        // The expire command checks the window itself.
+        if (undo == null) return false;
         // Each sweep is its own command, as for pending rewinds: an undo still under way
         // leaves a no-op receipt that must not answer a later sweep.
         const sweepId = yield* random.uuidV4();
