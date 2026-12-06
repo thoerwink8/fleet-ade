@@ -1,9 +1,14 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { ExecutionEnvironmentDescriptor } from "./environment.ts";
+import {
+  ENVIRONMENT_NAME_MAX_LENGTH,
+  ExecutionEnvironmentDescriptor,
+  SetEnvironmentNameInput,
+} from "./environment.ts";
 
 const decodeDescriptor = Schema.decodeUnknownSync(ExecutionEnvironmentDescriptor);
+const decodeSetNameInput = Schema.decodeUnknownSync(SetEnvironmentNameInput);
 
 const descriptor = {
   environmentId: "environment-1",
@@ -26,6 +31,17 @@ describe("ExecutionEnvironmentDescriptor", () => {
         },
       }).capabilities,
     ).toEqual({ repositoryIdentity: true });
+  });
+
+  it("decodes the environment name capability and omits it for older servers", () => {
+    expect(decodeDescriptor(descriptor).capabilities.environmentName).toBeUndefined();
+    expect(
+      decodeDescriptor({
+        ...descriptor,
+        label: "Studio Mac",
+        capabilities: { ...descriptor.capabilities, environmentName: true },
+      }),
+    ).toMatchObject({ label: "Studio Mac", capabilities: { environmentName: true } });
   });
 
   it("decodes mcpServerStatus when present and omits it for older servers", () => {
@@ -80,5 +96,16 @@ describe("ExecutionEnvironmentDescriptor", () => {
         }).capabilities.serverInstallation,
       ).toBeUndefined();
     }
+  });
+});
+
+describe("SetEnvironmentNameInput", () => {
+  it("trims a name, takes null to reset it, and refuses empty or long names", () => {
+    expect(decodeSetNameInput({ name: "  Studio Mac " })).toEqual({ name: "Studio Mac" });
+    expect(decodeSetNameInput({ name: null })).toEqual({ name: null });
+    expect(() => decodeSetNameInput({ name: "   " })).toThrow();
+    expect(() =>
+      decodeSetNameInput({ name: "x".repeat(ENVIRONMENT_NAME_MAX_LENGTH + 1) }),
+    ).toThrow();
   });
 });

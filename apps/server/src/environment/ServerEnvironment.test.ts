@@ -14,11 +14,13 @@ import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 
 const layerServerEnvironment = (baseDir: string) =>
   ServerEnvironment.layer.pipe(
     Layer.provide(ServerSecretStore.layer),
+    Layer.provide(ServerSettings.layerTest()),
     Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
   );
 
@@ -94,6 +96,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           Effect.provide(
             ServerEnvironment.layer.pipe(
               Layer.provide(layerEmptySecretStore),
+              Layer.provide(ServerSettings.layerTest()),
               Layer.provide(ServerConfig.layer({ ...config, mode })),
             ),
           ),
@@ -223,6 +226,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       expect(second.capabilities.threadPullRequestLinking).toBe(true);
       expect(second.capabilities.serverResolvedCommandContext).toBe(true);
       expect(second.capabilities.projectProviderInstanceOverrides).toBe(true);
+    }),
+  );
+
+  it.effect("shows a saved name in the descriptor at once and goes back to the host name", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-server-environment-name-",
+      });
+      yield* Effect.gen(function* () {
+        const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+        const hostLabel = (yield* serverEnvironment.getDescriptor).label;
+        expect(yield* serverEnvironment.setName("Big Box")).toEqual({ label: "Big Box" });
+        const renamed = yield* serverEnvironment.getDescriptor;
+        expect(renamed.label).toBe("Big Box");
+        expect(renamed.capabilities.environmentName).toBe(true);
+        expect(yield* serverEnvironment.setName(null)).toEqual({ label: hostLabel });
+        expect((yield* serverEnvironment.getDescriptor).label).toBe(hostLabel);
+      }).pipe(Effect.provide(layerServerEnvironment(baseDir)));
     }),
   );
 });

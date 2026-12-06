@@ -19,6 +19,7 @@ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
+import { EnvironmentRenameMenuItem, RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
 import {
   ConnectionDiagnosisPanel,
   ConnectionDiagnosisSummary,
@@ -95,6 +96,7 @@ export function SavedBackendListRow({
   onAddRoute,
 }: SavedBackendListRowProps) {
   const [routesOpen, setRoutesOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
   const environmentId = environment.environmentId;
@@ -353,6 +355,13 @@ export function SavedBackendListRow({
           {blocked ? "不支持此客户端" : enabled ? "断开" : "连接"}
         </TooltipPopup>
       </Tooltip>
+      <RenameEnvironmentDialog
+        environmentId={environmentId}
+        currentLabel={environment.label}
+        hasCustomName={(environment.serverConfig?.settings.environmentName ?? "") !== ""}
+        open={renameOpen}
+        onOpenChange={setRenameOpen}
+      />
       <Menu>
         <MenuTrigger
           render={
@@ -372,6 +381,11 @@ export function SavedBackendListRow({
           <EnvironmentIconMenu
             environmentId={environmentId}
             serverConfig={environment.serverConfig}
+          />
+          <EnvironmentRenameMenuItem
+            environmentId={environmentId}
+            serverConfig={environment.serverConfig}
+            onSelect={() => setRenameOpen(true)}
           />
           <MenuItem onClick={() => setRoutesOpen((open) => !open)}>
             <RouteIcon />

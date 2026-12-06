@@ -784,6 +784,16 @@ describe("ServerSettings autoArchiveAfterDays", () => {
   });
 });
 
+describe("ServerSettings environment name", () => {
+  it("defaults to empty for settings saved before the name existed and trims a saved one", () => {
+    expect(decodeServerSettings({}).environmentName).toBe("");
+    expect(decodeServerSettings({ environmentName: "  Studio Mac " }).environmentName).toBe(
+      "Studio Mac",
+    );
+    expect(decodeServerSettingsPatch({ environmentName: "" })).toEqual({ environmentName: "" });
+  });
+});
+
 describe("ServerSettings environment icon", () => {
   it("decodes a kind from a newer server as null instead of failing the snapshot", () => {
     expect(decodeServerSettings({ environmentIcon: "toaster" }).environmentIcon).toBeNull();

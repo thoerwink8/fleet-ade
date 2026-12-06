@@ -97,6 +97,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverLogoutAcpRegistry]: "server",
   [WS_METHODS.serverDiscoverSourceControl]: "server",
   [WS_METHODS.serverCheckSecretSource]: "server",
+  [WS_METHODS.serverSetEnvironmentName]: "server",
   [WS_METHODS.serverTestCodexRelay]: "server",
   [WS_METHODS.serverListCodexConfigProviders]: "server",
   [WS_METHODS.serverImportCodexConfigProvider]: "server",

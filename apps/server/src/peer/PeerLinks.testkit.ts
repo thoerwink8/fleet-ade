@@ -77,6 +77,7 @@ export const servePeer = <E, R>(
     const layerEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
       getEnvironmentId: Ref.get(descriptor).pipe(Effect.map((current) => current.environmentId)),
       getDescriptor: Ref.get(descriptor),
+      setName: () => Effect.die("unused"),
     });
     const linkingContext = yield* layerLinkingEnvironment(initial).pipe(Layer.build);
     const links = Context.get(linkingContext, PeerLinks.PeerLinks);
@@ -203,6 +204,7 @@ export const layerLinkingEnvironment = <E = never>(
       Layer.succeed(ServerEnvironment.ServerEnvironment, {
         getEnvironmentId: Effect.succeed(descriptor.environmentId),
         getDescriptor: Effect.succeed(descriptor),
+        setName: () => Effect.die("unused"),
       }),
     ),
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-link-here-" })),

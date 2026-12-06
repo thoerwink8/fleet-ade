@@ -1841,6 +1841,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:check-secret-source",
       tag: WS_METHODS.serverCheckSecretSource,
     }),
+    setEnvironmentName: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:set-environment-name",
+      tag: WS_METHODS.serverSetEnvironmentName,
+    }),
     testCodexRelay: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:test-codex-relay",
       tag: WS_METHODS.serverTestCodexRelay,
