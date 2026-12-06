@@ -32,6 +32,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -796,6 +797,87 @@ export function shellStreamItemFromEnrichmentRefresh(input: {
       archivedThreads: [],
     },
     resolvedRepositoryIdentityRoots,
+  };
+}
+
+/**
+ * What a window that shows one thread keeps of the shell: that thread and the threads sharing its
+ * `lineage.rootThreadId`, with every project. A thread the family does not name is never sent, so
+ * the window's shell traffic follows its own thread, not the whole computer.
+ */
+export function scopeShellStreamToThreadFamily<E, R>(
+  stream: Stream.Stream<OrchestrationV2ShellStreamItem, E, R>,
+  scope: {
+    readonly threadId: ThreadId;
+    readonly rootThreadId: ThreadId | null;
+    /**
+     * Family threads the window already holds. A resumed stream sends no snapshot, so without
+     * these a removal of one of them would be taken for a thread the window never saw.
+     */
+    readonly knownThreadIds?: Iterable<ThreadId>;
+  },
+): Stream.Stream<OrchestrationV2ShellStreamItem, E, R> {
+  return Stream.suspend(() => {
+    const sent = new Set<ThreadId>(scope.knownThreadIds ?? []);
+    const inFamily = (thread: Pick<OrchestrationV2ThreadShell, "id" | "lineage">) =>
+      thread.id === scope.threadId ||
+      (scope.rootThreadId !== null && thread.lineage.rootThreadId === scope.rootThreadId);
+    return stream.pipe(
+      Stream.filterMap((item): Result.Result<OrchestrationV2ShellStreamItem, void> => {
+        switch (item.kind) {
+          case "snapshot": {
+            const threads = item.snapshot.threads.filter(inFamily);
+            for (const thread of threads) sent.add(thread.id);
+            return Result.succeed({
+              ...item,
+              snapshot: {
+                ...item.snapshot,
+                threads,
+                archivedThreads: item.snapshot.archivedThreads.filter(inFamily),
+              },
+            });
+          }
+          case "thread.updated":
+            if (!inFamily(item.thread)) return Result.failVoid;
+            sent.add(item.thread.id);
+            return Result.succeed(item);
+          case "thread.removed":
+            return sent.delete(item.threadId) || item.threadId === scope.threadId
+              ? Result.succeed(item)
+              : Result.failVoid;
+          default:
+            return Result.succeed(item);
+        }
+      }),
+    );
+  });
+}
+
+/**
+ * Lets a scoped window's shell stream see only the events that can touch its family, before any
+ * of them is projected into a shell: an event on another thread costs a shell read for nothing.
+ * Project events pass. A thread created into the family is remembered, so its later events pass.
+ */
+export function makeThreadFamilyEventFilter(scope: {
+  readonly threadId: ThreadId;
+  readonly rootThreadId: ThreadId | null;
+  readonly knownThreadIds: Iterable<ThreadId>;
+}): (stored: ApplicationStoredEvent) => boolean {
+  const family = new Set<ThreadId>([scope.threadId, ...scope.knownThreadIds]);
+  return (stored) => {
+    if ("aggregateKind" in stored) return true;
+    const { event } = stored;
+    if (event.type === "thread.created") {
+      if (
+        event.threadId === scope.threadId ||
+        (scope.rootThreadId !== null && event.payload.lineage.rootThreadId === scope.rootThreadId)
+      ) {
+        family.add(event.threadId);
+        return true;
+      }
+      return false;
+    }
+    return family.has(event.threadId);
   };
 }
 

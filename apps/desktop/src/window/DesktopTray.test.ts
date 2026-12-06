@@ -49,7 +49,7 @@ function setup(input: {
             }),
         }),
         Layer.succeed(DesktopWindow.DesktopWindow, {
-          revealOrCreateMain: Effect.sync(() => calls.push("reveal")),
+          revealLastFocused: Effect.sync(() => calls.push("reveal")),
         } as unknown as DesktopWindow.DesktopWindow["Service"]),
       ),
     ),

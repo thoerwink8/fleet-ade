@@ -23,6 +23,8 @@ import {
   dedupeShellEnrichment,
   omitIdleSubagentShells,
   omitOlderSettledShells,
+  makeThreadFamilyEventFilter,
+  scopeShellStreamToThreadFamily,
   coalesceShellApplicationEvents,
   type ShellApplicationEvent,
   shellStreamItemFromEnrichmentRefresh,
@@ -891,4 +893,151 @@ describe("nested session parent refreshes", () => {
       }),
     ).toBeNull();
   });
+});
+
+describe("makeThreadFamilyEventFilter", () => {
+  const threadEvent = (type: string, threadId: string, rootThreadId?: string) =>
+    ({
+      sequence: 1,
+      event: {
+        type,
+        threadId: ThreadId.make(threadId),
+        ...(rootThreadId === undefined
+          ? {}
+          : { payload: { lineage: { rootThreadId: ThreadId.make(rootThreadId) } } }),
+      },
+    }) as unknown as Parameters<ReturnType<typeof makeThreadFamilyEventFilter>>[0];
+  const make = (rootThreadId: string | null = "root") =>
+    makeThreadFamilyEventFilter({
+      threadId: ThreadId.make("open"),
+      rootThreadId: rootThreadId === null ? null : ThreadId.make(rootThreadId),
+      knownThreadIds: [ThreadId.make("known")],
+    });
+
+  it("passes project events and the family's thread events, and drops every other thread's", () => {
+    const allows = make();
+    expect(allows({ aggregateKind: "project", aggregateId: "p", sequence: 1 } as never)).toBe(true);
+    expect(allows(threadEvent("message.updated", "open"))).toBe(true);
+    expect(allows(threadEvent("message.updated", "known"))).toBe(true);
+    expect(allows(threadEvent("message.updated", "stranger"))).toBe(false);
+  });
+
+  it("remembers a thread created into the family, and refuses one created elsewhere", () => {
+    const allows = make();
+    expect(allows(threadEvent("thread.created", "child", "root"))).toBe(true);
+    expect(allows(threadEvent("message.updated", "child"))).toBe(true);
+    expect(allows(threadEvent("thread.created", "foreign", "elsewhere"))).toBe(false);
+    expect(allows(threadEvent("message.updated", "foreign"))).toBe(false);
+  });
+
+  it("follows only the open thread when its root is unknown", () => {
+    const allows = make(null);
+    expect(allows(threadEvent("thread.created", "child", "root"))).toBe(false);
+    expect(allows(threadEvent("thread.created", "open", "root"))).toBe(true);
+  });
+});
+
+describe("scopeShellStreamToThreadFamily", () => {
+  const family = (id: string, root: string) =>
+    shellFixture({
+      id: ThreadId.make(id),
+      lineage: {
+        parentThreadId: id === root ? null : ThreadId.make(root),
+        relationshipToParent: id === root ? null : "fork",
+        rootThreadId: ThreadId.make(root),
+      },
+    });
+  const snapshot = (threads: ReadonlyArray<OrchestrationV2ThreadShell>) =>
+    ({
+      kind: "snapshot",
+      snapshot: { ...emptyShellSnapshot, projects: [{ id: "project" } as never], threads },
+    }) satisfies OrchestrationV2ShellStreamItem;
+  const updated = (sequence: number, thread: OrchestrationV2ThreadShell) =>
+    ({
+      kind: "thread.updated",
+      sequence,
+      location: "active",
+      thread,
+    }) satisfies OrchestrationV2ShellStreamItem;
+  const removed = (sequence: number, threadId: string) =>
+    ({
+      kind: "thread.removed",
+      sequence,
+      location: "active",
+      threadId: ThreadId.make(threadId),
+    }) satisfies OrchestrationV2ShellStreamItem;
+  const run = (
+    items: ReadonlyArray<OrchestrationV2ShellStreamItem>,
+    rootThreadId: string | null = "root",
+    knownThreadIds: ReadonlyArray<string> = [],
+  ) =>
+    Stream.fromIterable(items).pipe(
+      (stream) =>
+        scopeShellStreamToThreadFamily(stream, {
+          threadId: ThreadId.make("open"),
+          rootThreadId: rootThreadId === null ? null : ThreadId.make(rootThreadId),
+          knownThreadIds: knownThreadIds.map((id) => ThreadId.make(id)),
+        }),
+      Stream.runCollect,
+      Effect.map((collected) => Array.from(collected)),
+    );
+
+  it.effect("keeps the open thread's family and every project, and drops other threads", () =>
+    Effect.gen(function* () {
+      const out = yield* run([
+        snapshot([family("root", "root"), family("open", "root"), family("other", "other")]),
+        { kind: "synchronized" },
+        { kind: "project.removed", sequence: 1, projectId: ProjectId.make("project") },
+        updated(2, family("other", "other")),
+        updated(3, family("child", "root")),
+        updated(4, family("open", "root")),
+      ]);
+      expect(
+        out.map((item) =>
+          item.kind === "snapshot"
+            ? item.snapshot.threads.map((thread) => thread.id)
+            : item.kind === "thread.updated"
+              ? item.thread.id
+              : item.kind,
+        ),
+      ).toEqual([["root", "open"], "synchronized", "project.removed", "child", "open"]);
+      expect(out[0]?.kind === "snapshot" && out[0].snapshot.projects.length).toBe(1);
+    }),
+  );
+
+  it.effect("forwards a removal only for a thread it sent, and the open thread's own", () =>
+    Effect.gen(function* () {
+      const out = yield* run([
+        snapshot([family("open", "root")]),
+        updated(1, family("child", "root")),
+        removed(2, "other"),
+        removed(3, "child"),
+        removed(4, "child"),
+        removed(5, "open"),
+      ]);
+      expect(out.map((item) => ("sequence" in item ? item.sequence : 0))).toEqual([0, 1, 3, 5]);
+    }),
+  );
+
+  it.effect(
+    "forwards the removal of a family thread on a resumed stream that sent no snapshot",
+    () =>
+      Effect.gen(function* () {
+        const out = yield* run([removed(1, "child"), removed(2, "other")], "root", ["child"]);
+        expect(out.map((item) => ("sequence" in item ? item.sequence : 0))).toEqual([1]);
+        // Without the ids the window holds from before, the removal is taken for a stranger's.
+        const unknown = yield* run([removed(1, "child")]);
+        expect(unknown).toEqual([]);
+      }),
+  );
+
+  it.effect("follows only the open thread when it has no family rows", () =>
+    Effect.gen(function* () {
+      const out = yield* run(
+        [snapshot([]), updated(1, family("sibling", "root")), updated(2, family("open", "root"))],
+        null,
+      );
+      expect(out.map((item) => ("sequence" in item ? item.sequence : 0))).toEqual([0, 2]);
+    }),
+  );
 });

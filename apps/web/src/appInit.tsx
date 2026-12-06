@@ -24,6 +24,8 @@ import { startThreadNotifications } from "./components/ThreadNotificationCoordin
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "./branding";
 import { resolveServerBackedAppDisplayName, resolveWindowTitle } from "./branding.logic";
 import { isElectron } from "./env";
+import { isThreadWindow, threadWindowRef } from "./threadWindow";
+import { setThreadWindowScope } from "@t3tools/client-runtime/state/shell";
 import {
   subscribeComposerDraftModelReconciliation,
   subscribeDraftThreadPromotion,
@@ -190,6 +192,8 @@ function startThreadOverlayRetention(router: AppRouter): void {
  * They run for the life of the page, so their disposers are dropped here.
  */
 export function startAppServices(): AppRouter {
+  // Before anything reads a shell: a window for one thread holds only that thread's rows.
+  if (threadWindowRef !== null) setThreadWindowScope(threadWindowRef);
   // Ahead of the history: the provider auth code must leave the address before anything reads it.
   startProviderAuthDelivery();
 
@@ -207,11 +211,19 @@ export function startAppServices(): AppRouter {
   startDocumentTitle(router);
   startHostEnvironmentLookup();
   startBrowserChromeThemeSync(router);
+  startThreadOverlayRetention(router);
+  startWorkspaceFocus(router);
+  // The rest belongs to the main window: toasts, notifications and reports to the desktop shell
+  // would repeat in a window that shows one thread.
+  if (isThreadWindow) {
+    // Its palette is mounted, so it gets the keys that open it.
+    installCommandPaletteCommands(router);
+    return router;
+  }
   startModelPreferencesMigration();
   installChatRouteCommands(router);
   installCommandPaletteCommands(router);
   registerOpenFavoriteEditorCommand();
-  startThreadOverlayRetention(router);
   // Drafts promote as their server threads arrive, wherever the user is.
   subscribeDraftThreadPromotion({
     registry: appAtomRegistry,
@@ -226,7 +238,6 @@ export function startAppServices(): AppRouter {
     pendingThreadIdsAtom: threadEnvironment.pendingThreadIdsAtom,
   });
   startMainAppLocationTracking(router);
-  startWorkspaceFocus(router);
   startBackgroundThreadAnnouncements(appAtomRegistry, router);
   startThreadVisitedMigration(appAtomRegistry);
   startSshPasswordPromptQueue();

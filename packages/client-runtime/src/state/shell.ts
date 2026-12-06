@@ -171,13 +171,36 @@ interface LiveShell {
   readonly origin: Persistence.ShellCacheOrigin | undefined;
 }
 
-export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")(function* () {
+/**
+ * A window that shows one thread keeps the shell of that thread's family only. It is set once
+ * before any shell state is built, and the other environments of such a window hold no shell.
+ */
+export interface ThreadWindowScope {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}
+
+let threadWindowScope: ThreadWindowScope | null = null;
+
+export function setThreadWindowScope(scope: ThreadWindowScope | null): void {
+  threadWindowScope = scope;
+}
+
+export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")(function* (
+  scopeThreadId?: ThreadId,
+) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
   const snapshotLoader = yield* ShellSnapshotLoader.ShellSnapshotLoader;
   const wakeups = yield* Effect.serviceOption(ConnectionWakeups.ConnectionWakeups);
   const environmentId = supervisor.target.environmentId;
-  const cached = yield* cache.loadShell(environmentId).pipe(
+  // Its rows are a few threads of the whole shell, so they neither come from nor go to the cache.
+  const scoped = scopeThreadId !== undefined;
+  const cached = yield* (
+    scoped
+      ? Effect.succeed(Option.none<Persistence.CachedShellSnapshot>())
+      : cache.loadShell(environmentId)
+  ).pipe(
     Effect.catch((error) =>
       Effect.logWarning("Could not load cached environment shell.").pipe(
         Effect.annotateLogs({
@@ -214,6 +237,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   const persistLatest = Effect.fn("EnvironmentShellState.persistLatest")(function* (
     flush: boolean,
   ) {
+    if (scoped) return;
     while (true) {
       const latest = yield* Ref.get(latestLive);
       if (Option.isNone(latest) || latest.value === lastPersisted) return;
@@ -558,31 +582,38 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   // claims that load, and reloads when the live config disagrees with the descriptor.
   const earlyLoad = yield* SynchronizedRef.make<EarlyShellLoad | null>(null);
   const useEarlyLoad = (prepared: PreparedConnection | null, claim: boolean) =>
-    SynchronizedRef.modifyEffect(
-      earlyLoad,
-      Effect.fnUntraced(function* (current) {
-        // A rotated credential replaces the prepared connection of a session that stays up.
-        if (current !== null && prepared !== null && sameConnection(current.prepared, prepared)) {
-          const next = { ...current, prepared, claimed: current.claimed || claim };
-          // A claimed load that still runs is handed out again. A second request could
-          // answer first, and this one would then replace its rows under a passed cursor.
-          const done = current.fiber.pollUnsafe() !== undefined;
-          return [current.claimed && done ? null : current, next] as const;
-        }
-        if (current !== null) yield* Fiber.interrupt(current.fiber);
-        const identity = descriptorShellIdentity(prepared?.descriptor);
-        if (prepared === null || identity === null) return [null, null] as const;
-        // Items a closed session still has in flight must not land on the rows this loads.
-        yield* Ref.set(activeSubscription, null);
-        const fiber = yield* loadOverHttp(prepared, identity).pipe(Effect.forkIn(stateScope));
-        const next: EarlyShellLoad = { prepared, identity, fiber, claimed: claim };
-        return [next, next] as const;
-      }),
-    ).pipe(
-      // Covers the store too. A cancel that lands during the wait above would otherwise take
-      // effect before the store, and the load just started would run on with no record.
-      Effect.uninterruptible,
-    );
+    // The HTTP route answers with the whole shell, which a scoped window must not download.
+    scoped
+      ? Effect.succeed(null)
+      : SynchronizedRef.modifyEffect(
+          earlyLoad,
+          Effect.fnUntraced(function* (current) {
+            // A rotated credential replaces the prepared connection of a session that stays up.
+            if (
+              current !== null &&
+              prepared !== null &&
+              sameConnection(current.prepared, prepared)
+            ) {
+              const next = { ...current, prepared, claimed: current.claimed || claim };
+              // A claimed load that still runs is handed out again. A second request could
+              // answer first, and this one would then replace its rows under a passed cursor.
+              const done = current.fiber.pollUnsafe() !== undefined;
+              return [current.claimed && done ? null : current, next] as const;
+            }
+            if (current !== null) yield* Fiber.interrupt(current.fiber);
+            const identity = descriptorShellIdentity(prepared?.descriptor);
+            if (prepared === null || identity === null) return [null, null] as const;
+            // Items a closed session still has in flight must not land on the rows this loads.
+            yield* Ref.set(activeSubscription, null);
+            const fiber = yield* loadOverHttp(prepared, identity).pipe(Effect.forkIn(stateScope));
+            const next: EarlyShellLoad = { prepared, identity, fiber, claimed: claim };
+            return [next, next] as const;
+          }),
+        ).pipe(
+          // Covers the store too. A cancel that lands during the wait above would otherwise take
+          // effect before the store, and the load just started would run on with no record.
+          Effect.uninterruptible,
+        );
   /**
    * The subscription waits for the early load, so its answer is applied before the socket
    * moves the rows on. Held rows that can resume wait a limited time only: after that the
@@ -633,10 +664,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           Effect.map((config) => shellIdentity(config.environment, config)),
           Effect.orElseSucceed(() => null),
         );
-        const { omitIdleSubagents, omitOlderSettled } = identity ?? {
-          omitIdleSubagents: false,
-          omitOlderSettled: false,
-        };
+        const { omitIdleSubagents, omitOlderSettled } =
+          scoped || identity === null
+            ? { omitIdleSubagents: false, omitOlderSettled: false }
+            : identity;
         const early = yield* useEarlyLoad(
           Option.getOrNull(yield* SubscriptionRef.get(supervisor.prepared)),
           true,
@@ -664,7 +695,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           loaded?.kind !== "snapshot" &&
           Option.isSome((yield* SubscriptionRef.get(state)).snapshot) &&
           canResumeFrom(yield* Ref.get(origin), identity, yield* Clock.currentTimeMillis);
-        if (!resumingHeldRows && loaded === null) {
+        if (!scoped && !resumingHeldRows && loaded === null) {
           const prepared = yield* SubscriptionRef.get(supervisor.prepared).pipe(
             Effect.flatMap(
               Option.match({
@@ -686,6 +717,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         const options = {
           ...(omitIdleSubagents ? { omitIdleSubagents: true as const } : {}),
           ...(omitOlderSettled ? { omitOlderSettled: true as const } : {}),
+          ...(scoped ? { scopeThreadId } : {}),
           shellRefreshes: true as const,
         };
         if (Option.isNone(current.snapshot) || !(resumingHeldRows || loaded?.kind === "snapshot")) {
@@ -729,9 +761,15 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
 });
 
 function shellStateChanges(environmentId: EnvironmentId) {
+  if (threadWindowScope !== null && threadWindowScope.environmentId !== environmentId) {
+    return Stream.make(EMPTY_SHELL_STATE);
+  }
+  const scopeThreadId = threadWindowScope?.threadId;
   return followStreamInEnvironment(
     environmentId,
-    Stream.unwrap(makeEnvironmentShellState().pipe(Effect.map(SubscriptionRef.changes))),
+    Stream.unwrap(
+      makeEnvironmentShellState(scopeThreadId).pipe(Effect.map(SubscriptionRef.changes)),
+    ),
   );
 }
 

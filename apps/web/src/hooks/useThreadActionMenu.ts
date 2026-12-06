@@ -38,6 +38,8 @@ import {
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { openThreadInNewWindowOrToast } from "../lib/openThreadInNewWindow";
+import { isThreadWindow, openInNewWindowLabel } from "../threadWindow";
 import { exportThreadMarkdown } from "../lib/exportThreadMarkdown";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadEnvironment } from "../state/threads";
@@ -219,6 +221,7 @@ export function useThreadActionMenu(input: {
         canOperate: readEnvironmentScope(targetRef.environmentId, AuthOrchestrationOperateScope),
         canFind: onFind !== undefined,
         canExport: true,
+        ...(isThreadWindow ? {} : { newWindowLabel: openInNewWindowLabel() }),
         branch: thread.branch ?? null,
         projectFilter: override?.projectFilter ?? null,
         isPinned: thread.pinnedAt != null,
@@ -291,6 +294,9 @@ export function useThreadActionMenu(input: {
       switch (action) {
         case "find":
           onFind?.(targetRef);
+          return;
+        case "open-in-new-window":
+          openThreadInNewWindowOrToast(targetRef);
           return;
         case "filter-by-project":
           if (override?.onFilterByProject) {

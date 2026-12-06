@@ -12,6 +12,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -29,7 +31,14 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
-import { type EnvironmentShellState, makeEnvironmentShellState } from "./shell.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import {
+  createEnvironmentShellAtoms,
+  EMPTY_SHELL_STATE,
+  type EnvironmentShellState,
+  makeEnvironmentShellState,
+  setThreadWindowScope,
+} from "./shell.ts";
 import * as ShellSnapshotLoader from "./shellSnapshotHttp.ts";
 import { v2Project, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 
@@ -949,6 +958,137 @@ describe("environment shell synchronization", () => {
       );
       yield* Queue.take(subscribeInputs);
       expect(yield* Ref.get(loadOptions)).toHaveLength(2);
+    }),
+  );
+
+  it.effect(
+    "a one-thread window subscribes scoped and never loads the whole shell or the cache",
+    () =>
+      Effect.gen(function* () {
+        const events = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+        const subscribeInputs = yield* Queue.unbounded<unknown>();
+        const httpLoads = yield* Ref.make(0);
+        const cacheCalls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const client = {
+          [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input: unknown) =>
+            Stream.unwrap(
+              Queue.offer(subscribeInputs, input).pipe(Effect.as(Stream.fromQueue(events))),
+            ),
+        } as unknown as WsRpcProtocolClient;
+        const familySession: RpcSession.RpcSession = {
+          ...session(client),
+          initialConfig: Effect.succeed({
+            shellResumeCompletionMarker: true,
+            shellThreadFamilies: true,
+            shellOlderSettled: true,
+            environment: { serverVersion: "1.0.0", databaseMigration: 70 },
+          } as never),
+        };
+        const activeSession = yield* SubscriptionRef.make(Option.some(familySession));
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: TARGET,
+          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+          session: activeSession,
+          // A server that names its shell flags is asked for the whole shell over HTTP as soon as
+          // the connection is prepared; a one-thread window must not ask.
+          prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+            Option.some({
+              ...PREPARED,
+              descriptor: {
+                serverVersion: "1.0.0",
+                capabilities: { shellThreadFamilies: true, shellOlderSettled: true },
+              } as ExecutionEnvironmentDescriptor,
+            }),
+          ),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        const noteCache = (name: string) =>
+          Ref.update(cacheCalls, (calls) => [...calls, name]).pipe(Effect.as(undefined));
+        const cache = Persistence.EnvironmentCacheStore.of({
+          // A cache that holds rows: a window that read it would start from them.
+          loadShell: () =>
+            noteCache("load").pipe(
+              Effect.as(Option.some({ ...v2ShellSnapshot, snapshotSequence: 3 })),
+            ),
+          saveShell: () => noteCache("save"),
+          loadThread: () => Effect.succeedNone,
+          saveThread: () => Effect.void,
+          removeThread: () => Effect.void,
+          loadServerConfig: () => Effect.succeedNone,
+          saveServerConfig: () => Effect.void,
+          loadVcsRefs: () => Effect.succeedNone,
+          saveVcsRefs: () => Effect.void,
+          removeVcsRefs: () => Effect.void,
+          clearVcsRefs: () => Effect.void,
+          clear: () => Effect.void,
+        });
+        const snapshotLoader = ShellSnapshotLoader.ShellSnapshotLoader.of({
+          load: () => Ref.update(httpLoads, (count) => count + 1).pipe(Effect.as(Option.none())),
+        });
+        const openThread = ThreadId.make("thread-open");
+        const shellState = yield* makeEnvironmentShellState(openThread).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.provideService(Persistence.EnvironmentCacheStore, cache),
+          Effect.provideService(ShellSnapshotLoader.ShellSnapshotLoader, snapshotLoader),
+        );
+
+        const first = yield* Queue.take(subscribeInputs);
+        expect(first).toMatchObject({ scopeThreadId: openThread });
+        expect(first).not.toHaveProperty("omitIdleSubagents");
+        expect(first).not.toHaveProperty("omitOlderSettled");
+        expect(first).not.toHaveProperty("afterSequence");
+
+        yield* Queue.offer(events, { kind: "snapshot", snapshot: LIVE_SHELL_SNAPSHOT });
+        yield* Queue.offer(events, { kind: "synchronized" });
+        yield* SubscriptionRef.changes(shellState).pipe(
+          Stream.filter((state) => state.status === "live"),
+          Stream.runHead,
+        );
+
+        // A reconnect resumes from the held rows and stays scoped.
+        yield* SubscriptionRef.set(activeSession, Option.some({ ...familySession }));
+        expect(yield* Queue.take(subscribeInputs)).toMatchObject({ scopeThreadId: openThread });
+        // Rows that changed are saved after a pause; a window that held them for good would have
+        // saved by now.
+        yield* TestClock.adjust("1 minute");
+        yield* Effect.yieldNow;
+        expect(yield* Ref.get(httpLoads)).toBe(0);
+        expect(yield* Ref.get(cacheCalls)).toEqual([]);
+      }),
+  );
+
+  it.effect("a one-thread window holds no shell for the other environments", () =>
+    Effect.gen(function* () {
+      const followed: Array<EnvironmentId> = [];
+      const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+        followStream: (environmentId: EnvironmentId) => {
+          followed.push(environmentId);
+          return Stream.never;
+        },
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const atoms = createEnvironmentShellAtoms(
+        Atom.runtime(
+          Layer.mergeAll(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+            Layer.mock(Persistence.EnvironmentCacheStore)({}),
+            Layer.mock(ShellSnapshotLoader.ShellSnapshotLoader)({}),
+          ),
+        ),
+      );
+      const open = EnvironmentId.make("environment-open");
+      const other = EnvironmentId.make("environment-other");
+      setThreadWindowScope({ environmentId: open, threadId: ThreadId.make("thread-open") });
+      yield* Effect.addFinalizer(() => Effect.sync(() => setThreadWindowScope(null)));
+
+      const otherResult = registry.get(atoms.stateAtom(other));
+      expect(AsyncResult.isSuccess(otherResult) && otherResult.value).toEqual(EMPTY_SHELL_STATE);
+      expect(followed).toEqual([]);
+      registry.mount(atoms.stateAtom(open));
+      expect(followed).toEqual([open]);
     }),
   );
 

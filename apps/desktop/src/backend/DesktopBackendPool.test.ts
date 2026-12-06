@@ -191,6 +191,8 @@ function layerPool(
           revealOrCreateMain: Effect.die("unexpected window reveal"),
           activate: Effect.die("unexpected window activate"),
           summonMain: Effect.die("unexpected window summon"),
+          openThreadWindow: () => Effect.die("unexpected thread window"),
+          revealLastFocused: Effect.die("unexpected window reveal"),
           createMainIfBackendReady: Effect.die("unexpected window create"),
           showConnectingSplash: Effect.void,
           handleBackendReady: () => options.onReady ?? Effect.void,
