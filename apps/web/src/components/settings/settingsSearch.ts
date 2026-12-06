@@ -432,7 +432,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "preview-tunnel",
     title: "远程本地服务预览",
     to: "/settings/general",
-    searchTerms: ["localhost 端口 转发 远程 预览 preview tunnel port forwarding"],
+    searchTerms: ["localhost", "端口", "转发", "远程", "预览", "tunnel", "port forwarding"],
     environmentOnly: true,
     scope: "environment",
   },
