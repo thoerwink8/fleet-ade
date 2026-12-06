@@ -215,6 +215,10 @@ already completed threads.
 
 By default, a computer archives a thread that has sat idle for 14 days. Pinned threads, threads that are still snoozed, and threads with a turn in progress, a delegated task still running, or waiting for an answer or an approval stay; turn this off or change the number of days in **Settings → Threads**, and the next check uses the new value without a restart.
 
+## Restore a deleted thread
+
+Deleting a thread does not ask first. The thread, its side chats, attachments, scheduled tasks, and worktree are kept for 7 days, and **Undo** in the notice brings it back at once. After that, open **Settings → Threads → Recently deleted** to restore it, or to delete it permanently. Permanent deletion lists what goes with the thread and asks first. A worktree folder is not removed with the thread; the storage cleanup rules decide it. Computers on an older background service have no Recently deleted list, so deleting there is final and still asks first.
+
 ## Link a PR
 
 The server finds the PR for each incomplete thread's saved branch, even when your

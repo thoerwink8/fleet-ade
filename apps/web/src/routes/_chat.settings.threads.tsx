@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { ArchivedThreadsPanel } from "../components/settings/ArchivedThreadsPanel";
+import { RecentlyDeletedPanel } from "../components/settings/RecentlyDeletedPanel";
 import { CommanderSettingsSection } from "../components/settings/CommanderSettings";
 import { ChatSettingsPanel, ThreadsSettingsPanel } from "../components/settings/SettingsPanels";
 import {
@@ -17,6 +18,7 @@ function SettingsThreadsRoute() {
         <CommanderSettingsSection />
       </SettingsEnvironmentScopeGate>
       <ArchivedThreadsPanel />
+      <RecentlyDeletedPanel />
     </SettingsPageContainer>
   );
 }

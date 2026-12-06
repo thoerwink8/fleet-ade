@@ -7,6 +7,7 @@ import {
   moveThreadContextDrag as moveThreadContextDragGhost,
 } from "./chat/threadContextDrag";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
+import { deleteNeedsConfirmation } from "../lib/recentlyDeleted.logic";
 import { batchDeleteConfirmCopy } from "../lib/threadConfirmCopy";
 import { requestCustomSnooze } from "./CustomSnoozeDialog";
 import { useAtomValue } from "@effect/atom-react";
@@ -828,7 +829,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const { isMobile, setOpenMobile } = useSidebar();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const {
@@ -2335,7 +2335,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return;
       }
       if (action !== "delete") return;
-      if (confirmThreadDelete) {
+      if (
+        deleteNeedsConfirmation(
+          threadKeys.flatMap((threadKey) => {
+            const thread = threadByKeyRef.current.get(threadKey);
+            return thread ? [thread.environmentId] : [];
+          }),
+          serverConfigs,
+        )
+      ) {
         const api = readLocalApi();
         if (!api) return;
         const copy = batchDeleteConfirmCopy(count);

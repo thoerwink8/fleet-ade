@@ -73,6 +73,8 @@ import {
 } from "../worktreeCleanup";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useClientSettings } from "./useSettings";
+import { useThreadTrashCommands } from "./useThreadTrashCommands";
+import { environmentKeepsDeletedThreads } from "../lib/recentlyDeleted.logic";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice, showThreadUndoNotices } from "./showThreadUndoNotice";
 import { useThreadSelectionStore } from "../threadSelectionStore";
@@ -376,7 +378,7 @@ export function useThreadActions() {
     reportFailure: false,
   });
   const sidebarThreadSortOrder = useClientSettings((settings) => settings.sidebarThreadSortOrder);
-  const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
+  const { restoreDeletedThread } = useThreadTrashCommands();
   const clearComposerDraftForThread = useComposerDraftStore((store) => store.clearDraftThread);
   const clearProjectDraftThreadById = useComposerDraftStore(
     (store) => store.clearProjectDraftThreadById,
@@ -385,6 +387,10 @@ export function useThreadActions() {
   const markThreadVisited = useUiStateStore((state) => state.markThreadVisited);
   const router = useRouter();
   const handleNewThread = useNewThreadHandler();
+  const keepsDeletedThreads = (environmentId: EnvironmentId) =>
+    environmentKeepsDeletedThreads(
+      appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId),
+    );
 
   const resolveThreadTarget = (target: ScopedThreadRef) => {
     const thread = readThreadShell(target);
@@ -729,14 +735,14 @@ export function useThreadActions() {
     opts: {
       deletedThreadKeys?: ReadonlySet<string>;
       /** Asks inside the delete, so one dialog covers the thread and its worktree; cancelling deletes nothing. */
-      confirmDeletion?: { readonly threadTitle: string; readonly always: boolean };
+      confirmDeletion?: { readonly threadTitle: string };
     } = {},
   ) => {
     const permissionFailure = threadOperationFailure(target);
     if (permissionFailure) return permissionFailure;
     const resolved = resolveThreadTarget(target);
     if (!resolved) {
-      if (opts.confirmDeletion?.always) {
+      if (opts.confirmDeletion && !keepsDeletedThreads(target.environmentId)) {
         const localApi = readLocalApi();
         if (localApi) {
           const copy = threadDeleteConfirmCopy(opts.confirmDeletion.threadTitle, null);
@@ -813,10 +819,11 @@ export function useThreadActions() {
     const environmentConfig = appAtomRegistry
       .get(environmentServerConfigsAtom)
       .get(threadRef.environmentId);
-    let orphanedWorktreePath = getOrphanedWorktreePathForThread(
-      survivingThreads,
-      threadRef.threadId,
-    );
+    const keepsDeleted = environmentKeepsDeletedThreads(environmentConfig);
+    // A kept thread restores with its worktree, and the server's cleanup rules decide the folder later.
+    let orphanedWorktreePath = keepsDeleted
+      ? null
+      : getOrphanedWorktreePathForThread(survivingThreads, threadRef.threadId);
     // A shell that leaves idle subagent children out cannot prove nobody else uses the worktree,
     // so the server's list decides. A failed read keeps the worktree.
     if (orphanedWorktreePath !== null && environmentConfig?.shellThreadFamilies === true) {
@@ -858,7 +865,7 @@ export function useThreadActions() {
       : false;
     const askAboutWorktree = canDeleteWorktree && !automaticWorktreeCleanup;
     const deletion = opts.confirmDeletion;
-    if (localApi && deletion && (deletion.always || askAboutWorktree)) {
+    if (localApi && deletion && (!keepsDeleted || askAboutWorktree)) {
       const copy = threadDeleteConfirmCopy(
         deletion.threadTitle,
         askAboutWorktree
@@ -909,11 +916,13 @@ export function useThreadActions() {
     const stopWatchingHistory = router.history.subscribe(({ action }) => {
       if (action.type !== "REPLACE") navigatedDuringDelete = true;
     });
+    const deleteClaim = ThreadUndo.begin("delete", scopedThreadKey(threadRef));
     const deleteResult = await deleteThreadMutation({
       environmentId: threadRef.environmentId,
       input: { threadId: threadRef.threadId },
     }).finally(stopWatchingHistory);
     if (deleteResult._tag === "Failure") {
+      deleteClaim.finish();
       return deleteResult;
     }
     expireThreadUndos(threadRef, [...LIST_PLACEMENT_UNDO_KINDS, "archive"]);
@@ -937,6 +946,32 @@ export function useThreadActions() {
     );
     clearTerminalUiState(threadRef);
     clearDeletedThreadPanelState(threadRef);
+
+    if (keepsDeleted) {
+      showThreadUndoNotice({
+        action: "Deleted",
+        title: thread.title,
+        claim: deleteClaim,
+        undo: async () => {
+          const restored = await restoreDeletedThread({
+            environmentId: threadRef.environmentId,
+            threadId: threadRef.threadId,
+          });
+          if (restored._tag === "Success" && shouldNavigateToFallback) {
+            await settlePromise(() =>
+              router.navigate({
+                to: "/$environmentId/$threadId",
+                params: buildThreadRouteParams(threadRef),
+              }),
+            );
+          }
+          return restored;
+        },
+        failureTitle: "无法撤销删除",
+      });
+    } else {
+      deleteClaim.finish();
+    }
 
     if (shouldNavigateToFallback && !navigatedDuringDelete) {
       const fallbackThread = fallbackThreadId
@@ -1025,6 +1060,7 @@ export function useThreadActions() {
   }> => {
     const failures: string[] = [];
     const deletedIds = new Set<ThreadId>();
+    const appliedKeys = new Set<string>();
     const shellsByEnvironment = new Map<EnvironmentId, ReadonlyArray<EnvironmentThreadShell>>();
     const groups = new Map<EnvironmentId, ThreadId[]>();
     for (const target of targets) {
@@ -1061,6 +1097,9 @@ export function useThreadActions() {
       for (const item of result.value.batch?.items ?? []) {
         if (item.status === "applied" || item.status === "deleted" || item.status === "not_found") {
           deletedIds.add(item.threadId);
+          if (item.status === "applied") {
+            appliedKeys.add(scopedThreadKey(scopeThreadRef(environmentId, item.threadId)));
+          }
           continue;
         }
         const title =
@@ -1088,6 +1127,7 @@ export function useThreadActions() {
         .get(environmentServerConfigsAtom)
         .get(environmentId);
       const environmentSettings = environmentConfig?.settings;
+      const keepsDeleted = environmentKeepsDeletedThreads(environmentConfig);
       const localApi = readLocalApi();
       const surviving = threads.filter((entry) => !deletedIds.has(entry.id));
       const sessionResult = localApi == null ? null : await loadSessionState(environmentId);
@@ -1131,6 +1171,8 @@ export function useThreadActions() {
             now: new Date().toISOString(),
           });
         }
+        // A kept thread restores with its worktree, and the server's cleanup rules decide the folder later.
+        if (keepsDeleted) continue;
         const orphanedWorktreePath = getOrphanedWorktreePathForThread(surviving, threadId);
         if (orphanedWorktreePath === null) continue;
         const threadProject = readProject({
@@ -1203,6 +1245,27 @@ export function useThreadActions() {
           : router.navigate({ to: "/", replace: true }),
       );
     }
+
+    const undoEntries = [...shellsByEnvironment].flatMap(([environmentId, threads]) =>
+      keepsDeletedThreads(environmentId)
+        ? threads.flatMap((thread) => {
+            const threadRef = scopeThreadRef(environmentId, thread.id);
+            const key = scopedThreadKey(threadRef);
+            return appliedKeys.has(key)
+              ? [
+                  {
+                    action: "Deleted" as const,
+                    title: thread.title,
+                    claim: ThreadUndo.begin("delete", key),
+                    undo: () => restoreDeletedThread({ environmentId, threadId: thread.id }),
+                    failureTitle: "无法撤销删除",
+                  },
+                ]
+              : [];
+          })
+        : [],
+    );
+    showThreadUndoNotices(undoEntries);
 
     const refreshedCwds = new Set<string>();
     for (const removal of worktreeRemovals) {
@@ -1608,7 +1671,6 @@ export function useThreadActions() {
     return deleteThread(target, {
       confirmDeletion: {
         threadTitle: resolved?.thread.title ?? knownTitle ?? "这个会话",
-        always: confirmThreadDelete,
       },
     });
   };

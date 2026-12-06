@@ -24,7 +24,6 @@ const clientSettings: ClientSettings = {
   inAppNotificationsEnabled: true,
   confirmQuit: "double-click",
   confirmThreadArchive: true,
-  confirmThreadDelete: false,
   confirmThreadUnpin: false,
   diffFilesCollapsed: true,
   diffIgnoreWhitespace: true,

@@ -126,7 +126,6 @@ vi.mock("./useHandleNewThread", () => ({
 vi.mock("./useSettings", () => ({
   useClientSettings: (select: (settings: unknown) => unknown) =>
     select({
-      confirmThreadDelete: true,
       timestampFormat: "12-hour",
     }),
 }));
