@@ -63,7 +63,7 @@ export function WorktreesSettingsPanel() {
     <SettingsPageContainer>
       <UnusedSettingsFold
         title="工作树"
-        hint="创建、分支、清理；用到工作树时再来设置"
+        hint="已默认自动删除已合并的工作树；创建、分支、清理也在这里"
         targetIds={WORKTREE_FOLD_TARGET_IDS}
         changedFromDefault={worktreeSettingsChanged(settings)}
       >

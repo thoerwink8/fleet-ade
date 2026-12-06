@@ -187,8 +187,17 @@ are, and cleanup covers both the default folder and the custom one.
 ## Storage cleanup
 
 Open **Settings → Code → Cleanup** to enable automatic cleanup on one computer or all connected
-computers. Policies are off by default and run on the server at startup, when changed, and
-hourly. Offline computers keep their existing policies.
+computers. Policies run on the server at startup, when changed, and hourly. Offline computers keep
+their existing policies.
+
+**Delete merged worktrees** is on by default, including after an update.
+It deletes only worktrees whose pull request is merged and whose commits are already in the remote
+default branch (or still at the PR’s last commit after a squash or rebase merge), with no
+uncommitted changes and no session or terminal using them. If any of those checks cannot be read,
+the worktree is kept. The branch and the thread history stay, and starting another turn recreates
+the checkout. No confirmation appears before the first automatic cleanup; to stop it, turn off
+**Delete merged worktrees** under **Settings → Code → Cleanup** (open the **Worktrees** group
+first if it is folded). Every other cleanup rule is still off by default.
 
 Select a project to set **Automatic worktree cleanup** to **Inherit**, **Off**, or **Custom**.
 Inherit follows each computer's rules; Off keeps that project's worktrees until you remove them

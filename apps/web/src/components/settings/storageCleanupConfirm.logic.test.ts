@@ -83,7 +83,7 @@ describe("storage cleanup confirmation", () => {
     expect(retentionDaysCanDeleteMore(8, 8)).toBe(false);
     expect(retentionDaysCanDeleteMore(8, null)).toBe(false);
 
-    const offRules = DEFAULT_SERVER_SETTINGS.storageCleanup;
+    const offRules = { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeOnMerge: false };
     expect(worktreeRulesCanDeleteMore(offRules, { ...offRules, worktreeOnDelete: true })).toBe(
       true,
     );

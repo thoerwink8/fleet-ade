@@ -542,6 +542,13 @@ type GuardedCleanupPhase =
     }
   | { readonly kind: "blocked"; readonly message: string };
 
+/** The rule ships on, so the on text says so and says where to turn it off. */
+function mergedRuleDescription(enabled: boolean) {
+  const base =
+    "删除 PR 已合并、提交已包含在默认分支中、没有未提交改动的工作树。保留分支和会话历史，正在使用的工作树不会删除。";
+  return enabled ? `${base}默认开启，关闭此开关后不再自动删除。` : base;
+}
+
 /** One server-side dry run through the same sweep a real cleanup uses; read when the page opens, never polled. */
 function useMergedWorktreeEstimate(enabled: boolean): string | null {
   const { connectedEnvironments } = useSettingsScope();
@@ -1289,8 +1296,8 @@ export function WorktreeCleanupSection() {
               status={ruleStatus("worktreeOnMerge")}
               description={
                 mergedEstimate === null
-                  ? "移除 PR 已合并且提交已包含在默认分支中的工作树。"
-                  : `移除 PR 已合并且提交已包含在默认分支中的工作树。${mergedEstimate}`
+                  ? mergedRuleDescription(settings.worktreeOnMerge)
+                  : `${mergedRuleDescription(settings.worktreeOnMerge)}${mergedEstimate}`
               }
               serverScoped={!isProjectScope}
               control={

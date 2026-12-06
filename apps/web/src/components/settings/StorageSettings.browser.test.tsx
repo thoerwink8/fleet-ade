@@ -102,7 +102,7 @@ vi.mock(import("../ui/toast"), async (original) => {
   return { ...actual, toastManager: { ...actual.toastManager, add: vi.fn() } };
 });
 
-import { StorageCleanupSections } from "./StorageSettings";
+import { StorageCleanupSections, WorktreeCleanupSection } from "./StorageSettings";
 
 function setup() {
   state.settings = {
@@ -152,6 +152,11 @@ function setRetentionValues(
 const panel = () => (
   <RegistryProvider>
     <StorageCleanupSections />
+  </RegistryProvider>
+);
+const worktreePanel = () => (
+  <RegistryProvider>
+    <WorktreeCleanupSection />
   </RegistryProvider>
 );
 const deleteButton = (container: HTMLElement) =>
@@ -375,4 +380,26 @@ it("settles mixed retention statuses independently across selected machines", as
   await screen.rerender(panel());
   await advance(300);
   await expect.element(screen.getByTestId("logs-retention-status")).not.toBeInTheDocument();
+});
+
+it("shows merged-worktree cleanup already on by default and turns it off without a confirmation", async () => {
+  setup();
+  state.settings = { ...state.settings, storageCleanup: DEFAULT_SERVER_SETTINGS.storageCleanup };
+  state.targets = state.targets.map((target) => ({
+    ...target,
+    settings: state.settings,
+    sources: {},
+  })) as never;
+  await using screen = await render(worktreePanel());
+  const mergedSwitch = screen.getByRole("switch", { name: "删除已合并的工作树" });
+  await expect.element(mergedSwitch).toBeChecked();
+  await expect.element(screen.getByText(/默认开启，关闭此开关后不再自动删除/)).toBeVisible();
+  // Nothing else was switched on with it.
+  await expect
+    .element(screen.getByRole("switch", { name: "删除会话时删除工作树" }))
+    .not.toBeChecked();
+
+  await userEvent.click(mergedSwitch);
+  await vi.waitFor(() => expect(saves()).toEqual([{ worktreeOnMerge: false }]));
+  expect(page.getByRole("alertdialog").elements()).toHaveLength(0);
 });
