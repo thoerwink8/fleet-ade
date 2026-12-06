@@ -9010,31 +9010,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   }),
                 });
               }
-              // thread/revert replaces the history for good. A fork keeps the source's turns (same
-              // turn ids), so an undo resumes the copy; archived until then so it stays out of lists.
-              const retained =
-                threadInput.retainUndo === true
-                  ? yield* ensureInitialized.pipe(
-                      Effect.andThen(
-                        client.request("thread/fork", {
-                          threadId,
-                          excludeTurns: true,
-                          ...codexThreadRuntimeParams({
-                            threadId: threadInput.providerThread.appThreadId,
-                            mcpSession: yield* readMcpSession(
-                              threadInput.providerThread.appThreadId,
-                            ),
-                            modelSelection: input.modelSelection,
-                            runtimePolicy: input.runtimePolicy,
-                            ...compactLimitParams(),
-                          }),
-                        }),
-                      ),
-                      Effect.tap((fork) =>
-                        client.request("thread/archive", { threadId: fork.thread.id }),
-                      ),
-                    )
-                  : undefined;
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(revertCodexThread(client, threadId, numTurns)),
               );
@@ -9060,9 +9035,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 messages: [],
                 runtimeRequests: [],
                 providerPayload: response.thread,
-                ...(retained === undefined
-                  ? {}
-                  : { rollbackUndo: { retainedNativeThreadId: retained.thread.id } }),
               };
             },
             (effect, threadInput) =>
@@ -9077,22 +9049,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ),
               ),
           ),
-          // The next turn resumes (and so unarchives) the copy the rollback kept.
-          undoRollback: (undoInput) =>
-            Effect.succeed({
-              ...undoInput.providerThreadBefore,
-              ...(undoInput.undo.retainedNativeThreadId === undefined
-                ? {}
-                : {
-                    nativeThreadRef: {
-                      driver: CODEX_PROVIDER,
-                      nativeId: undoInput.undo.retainedNativeThreadId,
-                      strength: "strong" as const,
-                    },
-                  }),
-              providerSessionId: input.providerSessionId,
-              status: "idle" as const,
-            }),
           forkThread: Effect.fn("CodexAdapterV2.forkThread")(
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);

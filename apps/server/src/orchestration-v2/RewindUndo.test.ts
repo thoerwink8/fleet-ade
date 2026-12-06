@@ -151,6 +151,7 @@ const setup = (input: {
   readonly name: string;
   readonly projectDirectory?: boolean;
   readonly undoRollback?: ProviderAdapter.ProviderAdapterV2SessionRuntime["undoRollback"];
+  readonly providerCannotUndo?: boolean;
 }) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -194,7 +195,7 @@ const setup = (input: {
     const open = vi.spyOn(sessions, "open").mockReturnValue(
       Effect.succeed({
         rollbackThread,
-        undoRollback,
+        ...(input.providerCannotUndo === true ? {} : { undoRollback }),
       } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
     );
     yield* Effect.addFinalizer(() => Effect.sync(() => open.mockRestore()));
@@ -564,6 +565,24 @@ it.layer(Layer.merge(layerTest, NodeServices.layer))("rewind undo", (it) => {
         assert.equal(yield* t.read("a.txt"), "edited after the rewind\n");
         assert.equal(undoRefs(t.cwd), "");
       }),
+  );
+
+  it.effect("a provider that cannot undo rewinds as before and refuses the undo", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ name: "provider-cannot-undo", providerCannotUndo: true });
+      const requestId = yield* t.rewind("rewind", t.first.checkpoint);
+      const rewound = yield* t.projection;
+      assert.equal(yield* t.read("a.txt"), "one\n");
+      assert.isUndefined(t.rollbackThread.mock.calls[0]![0].retainUndo);
+      // Nothing is kept: the later checkpoint's ref goes at the rewind, as it always did.
+      assert.isFalse(refExists(t.cwd, t.second.checkpoint.ref));
+      assert.equal(undoRefs(t.cwd), "");
+      assert.deepEqual(rewound.thread.rewindUndo?.provider, { type: "unsupported" });
+      assert.deepEqual(rewound.thread.rewindUndo?.files, { type: "untouched", reason: "not-kept" });
+
+      const refused = yield* t.undo("undo", requestId).pipe(Effect.flip);
+      assert.include(JSON.stringify(refused), "provider-unsupported");
+    }),
   );
 
   it.effect("a rewind whose snapshot cannot be taken fails before it changes anything", () =>
