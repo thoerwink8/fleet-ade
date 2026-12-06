@@ -9,7 +9,8 @@ import type {
 } from "@t3tools/contracts";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
@@ -63,7 +64,9 @@ import {
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
 import {
   DEFAULT_RETENTION_DAYS,
+  MERGED_WORKTREE_ESTIMATE_PATCH,
   STORAGE_CLEANUP_NOTHING_TO_DELETE,
+  mergedWorktreeEstimateText,
   clampRetentionDays,
   cleanupPatchCanDeleteMore,
   decideStorageCleanupRuleConfirm,
@@ -538,6 +541,67 @@ type GuardedCleanupPhase =
       }>;
     }
   | { readonly kind: "blocked"; readonly message: string };
+
+/** One server-side dry run through the same sweep a real cleanup uses; read when the page opens, never polled. */
+function useMergedWorktreeEstimate(enabled: boolean): string | null {
+  const { connectedEnvironments } = useSettingsScope();
+  const previewCleanup = useAtomCommand(serverEnvironment.previewStorageCleanup, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const preview = useStableCallback(previewCleanup);
+  const supportedIds = connectedEnvironments
+    .filter(
+      (environment) =>
+        environment.serverConfig?.environment.capabilities.storageCleanupPatchPreview === true,
+    )
+    .map(({ environmentId }) => environmentId);
+  const permissions = useAtomValue(storageCleanupPermissionsAtom(environmentIdsKey(supportedIds)));
+  const key = supportedIds.filter((_id, index) => permissions[index]).join(",");
+  const [result, setResult] = useState<{ key: string; text: string } | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Runs a server-side dry run once per page open and scope change.
+  useEffect(() => {
+    if (!enabled || key === "") return;
+    let cancelled = false;
+    void Promise.all(
+      key.split(",").map((environmentId) =>
+        preview({
+          environmentId: environmentId as EnvironmentId,
+          input: { patch: MERGED_WORKTREE_ESTIMATE_PATCH },
+        }),
+      ),
+    ).then(
+      (results) => {
+        if (cancelled) return;
+        const categories: StorageCleanupPreview["categories"][number][] = [];
+        const failures: string[] = [];
+        let failed = false;
+        for (const result of results) {
+          if (result._tag === "Failure") {
+            if (!isAtomCommandInterrupted(result)) failed = true;
+            continue;
+          }
+          categories.push(...result.value.categories);
+          failures.push(...result.value.failures.map((failure) => failure.reason));
+        }
+        setResult({
+          key,
+          text:
+            failed && categories.length === 0
+              ? "无法估算可清理的空间。"
+              : mergedWorktreeEstimateText({ categories, failures }),
+        });
+      },
+      () => {
+        if (!cancelled) setResult({ key, text: "无法估算可清理的空间。" });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, key, preview]);
+  return enabled && result?.key === key ? result.text : null;
+}
 
 function useGuardedStorageCleanupUpdate() {
   const { scope, environments, connectedEnvironments } = useSettingsScope();
@@ -1118,6 +1182,9 @@ export function WorktreeCleanupSection() {
     )
       ? "所选电脑的设置多项不同"
       : undefined;
+  const mergedEstimate = useMergedWorktreeEstimate(
+    !isProjectScope && !settings.worktreeOnMerge && !ruleStatus("worktreeOnMerge"),
+  );
   const update = (
     patch: Partial<StorageCleanupSettings>,
     callbacks?: RetentionRuleChangeCallbacks,
@@ -1220,7 +1287,11 @@ export function WorktreeCleanupSection() {
             <SettingsRow
               title="删除已合并的工作树"
               status={ruleStatus("worktreeOnMerge")}
-              description="移除 PR 已合并且提交已包含在默认分支中的工作树。"
+              description={
+                mergedEstimate === null
+                  ? "移除 PR 已合并且提交已包含在默认分支中的工作树。"
+                  : `移除 PR 已合并且提交已包含在默认分支中的工作树。${mergedEstimate}`
+              }
               serverScoped={!isProjectScope}
               control={
                 <Switch

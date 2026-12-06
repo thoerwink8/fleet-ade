@@ -1,9 +1,13 @@
 import { DEFAULT_SERVER_SETTINGS, ProjectId } from "@t3tools/contracts";
+import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   cleanupPatchCanDeleteMore,
   decideStorageCleanupRuleConfirm,
+  MERGED_WORKTREE_ESTIMATE_PATCH,
+  mergedWorktreeEstimateText,
   resolveStorageCleanupSweepFeedback,
   retentionDaysCanDeleteMore,
   runStorageCleanupIfConfirmed,
@@ -311,5 +315,50 @@ describe("storage cleanup confirmation", () => {
         ]),
       ),
     ).toEqual({ kind: "failed", message: "已释放 1.00 KB。无法删除：工作树已锁定" });
+  });
+});
+
+describe("merged worktree estimate", () => {
+  it("sums worktree categories, notes unknown sizes, and surfaces check failures", () => {
+    expect(mergedWorktreeEstimateText({ categories: [], failures: [] })).toBe(
+      "现在没有可清理的已合并工作树。",
+    );
+    expect(mergedWorktreeEstimateText({ categories, failures: [] })).toBe(
+      "现在可清理 2 棵已合并的工作树，约 1.00 MB。",
+    );
+    expect(
+      mergedWorktreeEstimateText({
+        categories: [{ kind: "worktree", count: 3, bytes: 0, unknownCount: 1 }],
+        failures: ["git 超时"],
+      }),
+    ).toContain("另有 1 棵大小未知");
+    expect(mergedWorktreeEstimateText({ categories: [], failures: ["git 超时"] })).toBe(
+      "部分工作树未能检查：git 超时",
+    );
+  });
+
+  it("turns off every other rule so only the merged rule is estimated", () => {
+    const rules = resolveWorktreeCleanup(
+      applyServerSettingsPatch(
+        {
+          ...DEFAULT_SERVER_SETTINGS,
+          storageCleanup: {
+            ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+            worktreeAfterDays: 8,
+            worktreeOnDelete: true,
+            worktreeUnchanged: true,
+          },
+        },
+        MERGED_WORKTREE_ESTIMATE_PATCH,
+      ),
+      null,
+    );
+    expect(rules).toMatchObject({
+      worktreeOnMerge: true,
+      worktreeAfterDays: null,
+      worktreeSettledAfterDays: null,
+      worktreeOnDelete: false,
+      worktreeUnchanged: false,
+    });
   });
 });
