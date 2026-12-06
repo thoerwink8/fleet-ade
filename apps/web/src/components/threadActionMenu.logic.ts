@@ -1,11 +1,17 @@
 import type { ContextMenuItem } from "@t3tools/contracts";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 
+import type { ThreadMoveTarget } from "./threadProjectMove.logic";
+
+export const MOVE_TO_PROJECT_PREFIX = "move-to-project:";
+
 export type ThreadActionMenuId =
   | "find"
   | "new-thread-on-branch"
   | "filter-by-project"
   | "turn-into-project"
+  | "move-to-project"
+  | `move-to-project:${string}`
   | "project-settings"
   | "pin"
   | "unpin"
@@ -145,6 +151,8 @@ export interface ThreadActionMenuState {
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** Other projects the thread can move to; empty or absent hides the entry. */
+  readonly moveTargets?: ReadonlyArray<ThreadMoveTarget>;
   /** In "等你处理" with a non-blocking reason; blocking entries leave only when resolved. */
   readonly attentionDismissible?: boolean;
 }
@@ -269,6 +277,25 @@ export function buildThreadActionMenuItems(
             icon: "folder-plus",
             disabled: state.isRunning,
             ...(state.isRunning ? { detail: "运行中，请先停止" } : {}),
+          },
+        ]
+      : []),
+    ...(state.moveTargets && state.moveTargets.length > 0
+      ? [
+          {
+            id: "move-to-project" as const,
+            label: "挪到其他项目",
+            icon: "folder-input",
+            disabled: state.isRunning,
+            ...(state.isRunning
+              ? { detail: "运行中，请先停止" }
+              : {
+                  children: state.moveTargets.map((target) => ({
+                    id: `${MOVE_TO_PROJECT_PREFIX}${target.projectId}` as const,
+                    label: target.label,
+                    ...(target.detail === undefined ? {} : { detail: target.detail }),
+                  })),
+                }),
           },
         ]
       : []),

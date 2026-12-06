@@ -4119,6 +4119,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     projectId: ProjectId,
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    /** False when the target is another repository: the branch no longer applies. Defaults to `worktreePath !== null`. */
+    keepsBranch: Schema.optionalKey(Schema.Boolean),
     expectedProjectId: ProjectId,
     expectedWorktreePath: Schema.NullOr(TrimmedNonEmptyString),
   }),

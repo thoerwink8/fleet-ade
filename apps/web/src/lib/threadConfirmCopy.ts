@@ -29,6 +29,20 @@ export function threadDeleteConfirmCopy(
   };
 }
 
+/** Asked before a move to another repository, which unbinds the thread's worktree and branch. */
+export function threadMoveUnbindConfirmCopy(
+  threadTitle: string,
+  projectTitle: string,
+): ConfirmCopy {
+  return {
+    message: [
+      `“${threadTitle}”会挪到「${projectTitle}」。那个项目属于另一个仓库，所以这个会话的工作树和分支会解绑。`,
+      "磁盘上的文件不会删除。",
+    ].join("\n"),
+    options: { title: "挪到另一个仓库的项目？", confirmLabel: "挪过去" },
+  };
+}
+
 export function sideChatDeleteConfirmCopy(title: string): ConfirmCopy {
   return {
     message: `“${title}”的所有消息和记录会被永久删除，无法恢复。`,

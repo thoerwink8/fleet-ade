@@ -94,6 +94,7 @@ import {
   type PullRequestRef,
   WS_METHODS,
   WsRpcGroup,
+  ThreadMoveProjectError,
 } from "@t3tools/contracts";
 import {
   HttpRouter,
@@ -2834,13 +2835,17 @@ export const layerWsRpc = (
               ),
             ),
         [WS_METHODS.threadsMoveProject]: (input) =>
-          threadProjectMove
-            .move(input)
-            .pipe(
-              Effect.mapError(
-                (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
-              ),
+          threadProjectMove.move(input).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ThreadMoveProjectError({
+                  code: cause.code ?? "failed",
+                  message: cause.message,
+                  ...(cause.threadTitle === undefined ? {} : { threadTitle: cause.threadTitle }),
+                  ...(cause.partial === true ? { partial: true } : {}),
+                }),
             ),
+          ),
         [WS_METHODS.projectCloneCancel]: (input) =>
           projectCloneTracker.cancel(input.projectId).pipe(Effect.map((applied) => ({ applied }))),
         [WS_METHODS.projectCloneRetry]: (input) =>
