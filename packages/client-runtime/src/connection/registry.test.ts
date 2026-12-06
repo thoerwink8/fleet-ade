@@ -19,6 +19,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tracer from "effect/Tracer";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ClientCapabilities from "../platform/capabilities.ts";
 import {
@@ -173,6 +174,7 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
       target: ConnectionTarget,
     ) => Effect.Effect<ConnectionBlockedError | undefined>;
     readonly initialDisabled?: ReadonlyArray<EnvironmentId>;
+    readonly initialManualConnect?: ReadonlyArray<EnvironmentId>;
     readonly directEndpoints?: ServerConfig["directEndpoints"];
   },
 ) {
@@ -192,9 +194,13 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
   const storedDisabled = yield* Ref.make<ReadonlySet<EnvironmentId>>(
     new Set(options?.initialDisabled ?? []),
   );
+  const storedManualConnect = yield* Ref.make<ReadonlySet<EnvironmentId>>(
+    new Set(options?.initialManualConnect ?? []),
+  );
   const targetStore = Persistence.ConnectionTargetStore.of({
     list: Ref.get(storedTargets),
     listDisabled: Ref.get(storedDisabled).pipe(Effect.map((ids) => [...ids])),
+    listManualConnect: Ref.get(storedManualConnect).pipe(Effect.map((ids) => [...ids])),
   });
   const registrationStore = Persistence.ConnectionRegistrationStore.of({
     register: (registration, routes) =>
@@ -244,6 +250,16 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
       Ref.update(storedDisabled, (current) => {
         const next = new Set(current);
         if (enabled) {
+          next.delete(environmentId);
+        } else {
+          next.add(environmentId);
+        }
+        return next;
+      }),
+    setAutoConnect: (environmentId, autoConnect) =>
+      Ref.update(storedManualConnect, (current) => {
+        const next = new Set(current);
+        if (autoConnect) {
           next.delete(environmentId);
         } else {
           next.add(environmentId);
@@ -443,6 +459,7 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
     profileReadCount,
     storedCredentials,
     storedDisabled,
+    storedManualConnect,
     disconnectedSshTargets,
     networkStatus,
     connectedRoutes,
@@ -621,6 +638,105 @@ describe("EnvironmentRegistry", () => {
       }).pipe(Effect.provide(harness.layer));
     }),
   );
+
+  describe("connect on request", () => {
+    const DEAD_ID = REMOTE_TARGET.environmentId;
+    const LIVE_ID = SECOND_REMOTE_TARGET.environmentId;
+    const layerWith = (initialManualConnect: ReadonlyArray<EnvironmentId>) =>
+      makeHarness([REMOTE_TARGET, SECOND_REMOTE_TARGET], [], [], { initialManualConnect });
+
+    it.effect("makes no connection request at startup, however long the registry runs", () =>
+      Effect.gen(function* () {
+        const harness = yield* layerWith([DEAD_ID]);
+        yield* Effect.gen(function* () {
+          const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+          yield* registry.start;
+          yield* awaitConnectionState(registry, LIVE_ID, (state) => state.phase === "connected");
+          expect(yield* registry.state(DEAD_ID)).toMatchObject({
+            desired: false,
+            phase: "available",
+          });
+          yield* TestClock.adjust("30 minutes");
+          expect(yield* Ref.get(harness.connectedRoutes)).toEqual([
+            connectionRouteId(SECOND_REMOTE_TARGET),
+          ]);
+          expect(yield* Ref.get(harness.sessions)).toHaveLength(1);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    );
+
+    it.effect(
+      "connects when the user retries, and a rebuilt supervisor keeps that connection",
+      () =>
+        Effect.gen(function* () {
+          const harness = yield* layerWith([DEAD_ID]);
+          yield* Effect.gen(function* () {
+            const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+            yield* registry.start;
+            yield* registry.retryNow(DEAD_ID);
+            yield* awaitConnectionState(registry, DEAD_ID, (state) => state.phase === "connected");
+            yield* registry.register(remoteRegistration(REMOTE_TARGET, "Renamed"));
+            yield* awaitConnectionState(registry, DEAD_ID, (state) => state.phase === "connected");
+            expect(yield* registry.state(DEAD_ID)).toMatchObject({ desired: true });
+          }).pipe(Effect.provide(harness.layer));
+        }),
+    );
+
+    it.effect("a switched-off computer is not connected by a retry", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness([REMOTE_TARGET], [], [], {
+          initialDisabled: [DEAD_ID],
+          initialManualConnect: [DEAD_ID],
+        });
+        yield* Effect.gen(function* () {
+          const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+          yield* registry.start;
+          yield* registry.retryNow(DEAD_ID);
+          yield* TestClock.adjust("1 minute");
+          expect(yield* Ref.get(harness.sessions)).toHaveLength(0);
+          expect(yield* registry.state(DEAD_ID)).toMatchObject({ desired: false });
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    );
+
+    it.effect("saves the choice without touching a live connection, and back", () =>
+      Effect.gen(function* () {
+        const harness = yield* layerWith([]);
+        yield* Effect.gen(function* () {
+          const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+          yield* registry.start;
+          yield* awaitConnectionState(registry, LIVE_ID, (state) => state.phase === "connected");
+          yield* registry.setAutoConnect(LIVE_ID, false);
+          expect(yield* Ref.get(harness.storedManualConnect)).toEqual(new Set([LIVE_ID]));
+          expect((yield* SubscriptionRef.get(registry.entries)).get(LIVE_ID)?.autoConnect).toBe(
+            false,
+          );
+          expect(yield* registry.state(LIVE_ID)).toMatchObject({ phase: "connected" });
+          expect(yield* Ref.get(harness.releasedSessions)).toBe(0);
+          yield* registry.setAutoConnect(LIVE_ID, true);
+          expect(yield* Ref.get(harness.storedManualConnect)).toEqual(new Set());
+          expect(
+            (yield* SubscriptionRef.get(registry.entries)).get(LIVE_ID)?.autoConnect,
+          ).toBeUndefined();
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    );
+
+    it.effect("an unreachable computer does not hold back the others", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness([REMOTE_TARGET, SECOND_REMOTE_TARGET], [], [], {
+          beforePrepareRoute: (target) =>
+            target.environmentId === DEAD_ID ? Effect.never : Effect.undefined,
+        });
+        yield* Effect.gen(function* () {
+          const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+          yield* registry.start;
+          yield* awaitConnectionState(registry, LIVE_ID, (state) => state.phase === "connected");
+          expect(yield* registry.state(DEAD_ID)).toMatchObject({ phase: "connecting" });
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    );
+  });
 
   it.effect("a switched-off environment stays off after compatibility clears", () =>
     Effect.gen(function* () {

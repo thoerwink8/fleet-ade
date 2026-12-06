@@ -152,6 +152,20 @@ export function createEnvironmentCatalogAtoms<R, E>(
         Effect.flatMap((registry) => registry.setEnabled(input.environmentId, input.enabled)),
       ),
   });
+  const setAutoConnect = createRuntimeCommand(runtime, {
+    label: "environment-catalog:set-auto-connect",
+    scheduler: commandScheduler,
+    concurrency: serial,
+    execute: (input: {
+      readonly environmentId: EnvironmentIdType;
+      readonly autoConnect: boolean;
+    }) =>
+      EnvironmentRegistry.EnvironmentRegistry.pipe(
+        Effect.flatMap((registry) =>
+          registry.setAutoConnect(input.environmentId, input.autoConnect),
+        ),
+      ),
+  });
   const removeRoute = createRuntimeCommand(runtime, {
     label: "environment-catalog:remove-route",
     scheduler: commandScheduler,
@@ -198,5 +212,6 @@ export function createEnvironmentCatalogAtoms<R, E>(
     reorderRoutes,
     retryNow,
     setEnabled,
+    setAutoConnect,
   };
 }
