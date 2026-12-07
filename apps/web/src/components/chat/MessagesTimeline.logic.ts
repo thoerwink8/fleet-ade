@@ -668,6 +668,8 @@ type MessagesTimelineRowContent =
       groupedWithPrevious?: boolean;
       /** Set when the message above is a steer too, so the label shows once. */
       continuesSteer?: boolean;
+      /** Settled reply with no user message after it; carries the option buttons. */
+      latestAssistantReply?: boolean;
     }
   | {
       kind: "assistant-meta";
@@ -2603,18 +2605,35 @@ export function deriveMessagesTimelineRows(input: {
   const result = attachTrailingToolGroupsToAssistant(
     attachCreatedThreadSummaries(statusRows, timelineEntries, collapsedFoldMemberIds),
   );
+  const latestAssistantIndex = result.findLastIndex(
+    (row) => row.kind === "message" && row.message.role === "assistant",
+  );
+  const userMessageAfterLatestReply =
+    latestAssistantIndex >= 0 &&
+    result.some(
+      (row, index) =>
+        index > latestAssistantIndex && row.kind === "message" && row.message.role === "user",
+    );
+
   return result.map((row, index) => {
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
       return { ...row, continuesWorkLog: true };
     }
-    if (!timelineRowIsOwnUserMessage(row)) return row;
+    const latestAssistantReply =
+      row.kind === "message" &&
+      index === latestAssistantIndex &&
+      !userMessageAfterLatestReply &&
+      !row.message.streaming &&
+      !row.assistantCopyStreaming;
+    const flaggedRow = row.kind === "message" ? { ...row, latestAssistantReply } : row;
+    if (!timelineRowIsOwnUserMessage(flaggedRow)) return flaggedRow;
     const previous = result[index - 1];
     const groupedWithNext = timelineRowIsOwnUserMessage(result[index + 1]);
     const groupedWithPrevious = timelineRowIsOwnUserMessage(previous);
     const continuesSteer =
-      groupedWithPrevious && messageIsSteer(row.message) && messageIsSteer(previous.message);
-    if (!groupedWithNext && !groupedWithPrevious) return row;
-    return { ...row, groupedWithNext, groupedWithPrevious, continuesSteer };
+      groupedWithPrevious && messageIsSteer(flaggedRow.message) && messageIsSteer(previous.message);
+    if (!groupedWithNext && !groupedWithPrevious) return flaggedRow;
+    return { ...flaggedRow, groupedWithNext, groupedWithPrevious, continuesSteer };
   });
 }
 
@@ -3104,7 +3123,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.revertTurnCount === bm.revertTurnCount &&
         a.groupedWithNext === bm.groupedWithNext &&
         a.groupedWithPrevious === bm.groupedWithPrevious &&
-        a.continuesSteer === bm.continuesSteer
+        a.continuesSteer === bm.continuesSteer &&
+        a.latestAssistantReply === bm.latestAssistantReply
       );
     }
   }
