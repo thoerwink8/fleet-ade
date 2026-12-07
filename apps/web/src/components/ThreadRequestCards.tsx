@@ -92,7 +92,7 @@ function ThreadRequestCardStack() {
   return (
     <section
       aria-label="其他会话在等你"
-      className="pointer-events-none fixed inset-x-4 top-[calc(var(--workspace-topbar-height)+0.5rem)] z-50 flex flex-col gap-2 sm:inset-x-auto sm:top-auto sm:right-8 sm:bottom-8 sm:w-[22rem]"
+      className="pointer-events-none fixed inset-x-4 top-[calc(var(--workspace-topbar-height)+0.5rem)] z-50 flex flex-col gap-2 sm:inset-x-auto sm:top-auto sm:right-8 sm:bottom-40 sm:w-[22rem]"
     >
       {cards.map((card) => (
         <RequestCard

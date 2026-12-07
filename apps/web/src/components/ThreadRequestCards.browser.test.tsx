@@ -6,6 +6,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
+import "~/index.css";
 import { render } from "../../test/render";
 
 const env = EnvironmentId.make("env-a");
