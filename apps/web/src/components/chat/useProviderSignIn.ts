@@ -16,10 +16,7 @@ export function useProviderSignIn(input: {
     reportFailure: false,
     reportDefect: false,
   });
-  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
-    label: "刷新智能体状态",
-    reportFailure: false,
-  });
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, "刷新智能体状态");
   const currentProvider = useStableCallback((instanceId: ProviderInstanceId) =>
     providers.find((provider) => provider.instanceId === instanceId),
   );

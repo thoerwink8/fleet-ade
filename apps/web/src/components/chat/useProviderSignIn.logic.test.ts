@@ -40,4 +40,21 @@ describe("runProviderSignIn", () => {
     expect(result.startLogin).not.toHaveBeenCalled();
     expect(result.openSetup).toHaveBeenCalledWith(claude);
   });
+
+  it.each([
+    ["rejects", () => Promise.reject(new Error("offline"))],
+    ["resolves with a failed result", () => Promise.resolve({ _tag: "Failure" })],
+  ])("does not start a login when the status refresh %s", async (_name, refresh) => {
+    const startLogin = vi.fn(async () => undefined);
+    const openSetup = vi.fn();
+    await runProviderSignIn({
+      target: { instanceId: claude, recheckStatus: true, startsInAppLogin: true },
+      refresh,
+      startLogin,
+      openSetup,
+      currentProvider: () => provider(true),
+    });
+    expect(startLogin).not.toHaveBeenCalled();
+    expect(openSetup).toHaveBeenCalledWith(claude);
+  });
 });
