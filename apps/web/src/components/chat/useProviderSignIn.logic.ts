@@ -6,9 +6,21 @@ export interface ProviderSignInTarget {
   readonly recheckStatus?: boolean;
 }
 
+/** A command runner resolves with a failed result instead of rejecting, so both shapes count. */
+function refreshFailed(run: () => Promise<unknown>): Promise<boolean> {
+  return run().then(
+    (result) =>
+      typeof result === "object" &&
+      result !== null &&
+      (result as { readonly _tag?: unknown })._tag === "Failure",
+    () => true,
+  );
+}
+
 /**
  * Starting a login on the server stops every running session of that account on its computer, so
  * it is only started while the account's own status still offers sign-in; otherwise settings opens.
+ * When the status recheck fails that status is stale, so no login is started and settings just opens.
  */
 export async function runProviderSignIn(input: {
   readonly target: ProviderSignInTarget;
@@ -20,7 +32,10 @@ export async function runProviderSignIn(input: {
 }): Promise<void> {
   const { instanceId } = input.target;
   if (instanceId !== undefined && input.target.recheckStatus === true) {
-    await input.refresh(instanceId).catch(() => undefined);
+    if (await refreshFailed(() => input.refresh(instanceId))) {
+      input.openSetup(instanceId);
+      return;
+    }
   }
   if (
     instanceId !== undefined &&
