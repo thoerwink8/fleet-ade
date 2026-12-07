@@ -8,6 +8,7 @@ import { GitForkIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
+import { QuoteReplyButton } from "./QuoteReplyBar";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
@@ -258,6 +259,13 @@ function AssistantMessageMeta({
         ) : null}
         {!message.streaming && projectedItem ? (
           <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
+        ) : null}
+        {!message.streaming ? (
+          <QuoteReplyButton
+            messageId={message.id}
+            text={message.text}
+            onQuote={(quote) => ctx.onQuoteReply?.(quote) ?? false}
+          />
         ) : null}
       </div>
       {!message.streaming && (

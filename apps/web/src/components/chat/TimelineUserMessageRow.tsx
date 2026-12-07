@@ -53,6 +53,7 @@ import {
   buildAttachmentVideoPreview,
   buildExpandedImagePreview,
 } from "./ExpandedImagePreview";
+import { QuoteReplyButton } from "./QuoteReplyBar";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { promptLinkFor } from "../promptLinks/copyPromptLink";
 import { PierreEntryIcon } from "./PierreEntryIcon";
@@ -815,6 +816,11 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             variant="ghost"
           />
         )}
+        <QuoteReplyButton
+          messageId={row.message.id}
+          text={plainText}
+          onQuote={(quote) => ctx.onQuoteReply?.(quote) ?? false}
+        />
       </div>
     </div>
   );

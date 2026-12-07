@@ -259,6 +259,7 @@ interface MessagesTimelineProps {
     sourceAnchor: AssistantCitationSourceAnchor,
   ) => boolean;
   onReplyToResponse?: TimelineRowSharedState["onReplyToResponse"];
+  onQuoteReply?: TimelineRowSharedState["onQuoteReply"];
   isWorking: boolean;
   runlessWorkActive?: boolean;
   activeTurnStartedAt?: string | null;
@@ -389,6 +390,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   citationHistory = CITED_HISTORY_LOADING,
   onCiteAssistantText,
   onReplyToResponse,
+  onQuoteReply,
   isWorking,
   runlessWorkActive = false,
   activeTurnStartedAt = null,
@@ -1277,6 +1279,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onResendLastUserMessage,
     citationRequest: readyCitationRequest,
     onReplyToResponse,
+    onQuoteReply,
     listRef,
     timestampFormat,
     routeThreadKey,

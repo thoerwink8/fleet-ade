@@ -1,3 +1,4 @@
+import { createQuoteReply, prefixQuoteReply } from "./chat/quoteReply.logic";
 import { shouldShowOpenInPicker } from "./chat/OpenInPicker.logic";
 import { summarizeTurnWork } from "./chat/workStepSentence.logic";
 import {
@@ -1201,6 +1202,7 @@ describe("snapshotComposerSend", () => {
       threadContexts: [],
       environmentContexts: [],
       replyTo: null,
+      quoteReply: null,
     });
 
     expect(snapshot.terminalContexts).toEqual([live]);
@@ -1237,11 +1239,35 @@ describe("snapshotComposerSend", () => {
       threadContexts: [],
       environmentContexts: [],
       replyTo,
+      quoteReply: null,
     });
 
     expect(snapshot.messageText).toContain(`t3-context://v1/response/${replyTo.contextId}`);
     expect(snapshot.draftText).toBe("why there?");
     expect(snapshot.replyTo).toBe(replyTo);
+  });
+
+  it("carries the quoted block in the message and restores the quote above the draft", () => {
+    const quoteReply = createQuoteReply("message-1", "\u7b2c\u4e00\u884c\n\u7b2c\u4e8c\u884c")!;
+    const snapshot = snapshotComposerSend({
+      prompt: prefixQuoteReply(quoteReply, "\u8fd9\u91cc\u6539\u4e00\u4e0b"),
+      images: [],
+      files: [],
+      terminalContexts: [],
+      sendableTerminalContexts: [],
+      previewAnnotations: [],
+      reviewComments: [],
+      threadContexts: [],
+      environmentContexts: [],
+      replyTo: null,
+      quoteReply,
+    });
+
+    expect(snapshot.messageText).toBe(
+      "> \u7b2c\u4e00\u884c\n> \u7b2c\u4e8c\u884c\n\n\u8fd9\u91cc\u6539\u4e00\u4e0b",
+    );
+    expect(snapshot.draftText).toBe("\u8fd9\u91cc\u6539\u4e00\u4e0b");
+    expect(snapshot.quoteReply).toEqual(quoteReply);
   });
 });
 

@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import type { SetStateAction } from "react";
 import { applyClaudePromptEffortPrefix, resolvePromptInjectedEffort } from "@t3tools/shared/model";
 import { getProviderModelCapabilities } from "../providerModels";
+import { quoteReplyBlock, type QuoteReply } from "./chat/quoteReply.logic";
 import { RewindFailureError } from "./chat/revertConfirm.logic";
 import { classifyRewindOutcome, hasActiveRun } from "./chat/stopAndRewind.logic";
 import { sanitizeThreadErrorMessage } from "@t3tools/client-runtime/errors";
@@ -1332,6 +1333,8 @@ export interface ComposerSendContents {
   readonly environmentContexts: ReadonlyArray<EnvironmentContextRecord>;
   /** The response the message replies to. `prompt` already leads with its reference. */
   readonly replyTo: ResponseContextRecord | null;
+  /** The quoted message block `prompt` already leads with. A failed send puts it back above the input. */
+  readonly quoteReply: QuoteReply | null;
 }
 
 /**
@@ -1351,6 +1354,10 @@ export function snapshotComposerSend(contents: ComposerSendContents) {
       contents.prompt,
     )
     .trim();
+  const withoutQuote =
+    contents.quoteReply !== null && messageText.startsWith(quoteReplyBlock(contents.quoteReply))
+      ? messageText.slice(quoteReplyBlock(contents.quoteReply).length).trimStart()
+      : messageText;
   return {
     images,
     files,
@@ -1361,11 +1368,12 @@ export function snapshotComposerSend(contents: ComposerSendContents) {
     threadContexts: [...contents.threadContexts],
     environmentContexts: [...contents.environmentContexts],
     replyTo: contents.replyTo,
+    quoteReply: contents.quoteReply,
     messageText,
-    /** What a failed send puts back in the composer: the reply returns above it, not in the text. */
+    /** What a failed send puts back in the composer: the reply and quote return above it, not in the text. */
     draftText: contents.replyTo
-      ? removeInlineContextReference(messageText, contents.replyTo.contextId).prompt.trimStart()
-      : messageText,
+      ? removeInlineContextReference(withoutQuote, contents.replyTo.contextId).prompt.trimStart()
+      : withoutQuote,
   };
 }
 

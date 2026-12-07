@@ -70,6 +70,7 @@ function makeSnapshot(overrides: Partial<ComposerSendSnapshot> = {}): ComposerSe
     threadContexts: [],
     environmentContexts: [],
     replyTo: null,
+    quoteReply: null,
     messageText: "failed prompt",
     draftText: "failed prompt",
     ...overrides,
