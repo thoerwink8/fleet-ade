@@ -157,6 +157,13 @@ describe("parseAssistantReplyOptions", () => {
     ).toBeNull();
   });
 
+  it("keeps a marked recommendation whose explanation mentions what not to do", () => {
+    const options = parseAssistantReplyOptions(
+      ["A. 直接删掉重试", "B. 加锁重试（推荐），不建议直接删"].join("\n"),
+    );
+    expect(options?.find((option) => option.label === "B")?.recommended).toBe(true);
+  });
+
   it("rejects step lists where 推荐 is descriptive, not a marker", () => {
     const text = ["1. 安装 Node 20（推荐版本）", "2. 运行 pnpm install", "3. 运行 pnpm dev"].join(
       "\n",

@@ -16,9 +16,6 @@ const OPTION_LINE =
 // （推荐）/(recommended), or bare 推荐 leading the option's content.
 const BRACKETED_MARKER = /[(（【[]\s*(?:推荐(?:方案)?|recommend(?:ed|ation)?)\s*[)）】\]]/i;
 const LEADING_MARKER = /^推荐(?:方案)?(?=[\s:：.。、,，;；·]|$)/;
-// Negation wins over any positive match; without it "not recommended" would count twice.
-const CHINESE_NEGATION = /不.{0,3}推荐|别推荐|不建议/;
-const ENGLISH_NEGATION = /(?:not|n't|never)\s+(?:\w+\s+)?recommend/i;
 
 function matchOptionLine(line: string): { label: string; content: string } | null {
   const match = OPTION_LINE.exec(line);
@@ -31,7 +28,6 @@ function matchOptionLine(line: string): { label: string; content: string } | nul
 }
 
 function isPositiveRecommendation(content: string): boolean {
-  if (CHINESE_NEGATION.test(content) || ENGLISH_NEGATION.test(content)) return false;
   return BRACKETED_MARKER.test(content) || LEADING_MARKER.test(content);
 }
 
