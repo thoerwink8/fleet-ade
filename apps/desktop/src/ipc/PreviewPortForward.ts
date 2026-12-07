@@ -12,6 +12,13 @@ const LISTEN_HOST = "127.0.0.1";
 const IDLE_CLOSE_MS = 5 * 60_000;
 export const PREVIEW_TUNNEL_DISABLED = "PREVIEW_TUNNEL_DISABLED";
 export const PREVIEW_SHARES_LOOPBACK = "PREVIEW_SHARES_LOOPBACK";
+export const PREVIEW_PROBE_INCONCLUSIVE = "PREVIEW_PROBE_INCONCLUSIVE";
+// New probe port per attempt; 3 keeps a busy remote port from failing the preview without looping forever.
+const PROBE_ATTEMPTS = 3;
+// Once the remote accepted the probe connection, the nonce reaches our port within milliseconds if
+// it is really this machine. 2s is generous for a slow link yet keeps 3 silent attempts near 6s,
+// not 3 x TIMEOUT.
+const PROBE_WAIT_MS = 2_000;
 
 export function procAddress(address: string, port: number): string[] {
   const octets = address
@@ -111,6 +118,8 @@ export class PreviewPortForward {
   private readonly platform: NodeJS.Platform;
   private readonly userId: number | undefined;
   private readonly scheduleIdle: (callback: () => void, ms: number) => () => void;
+  private readonly scheduleProbeWait: (callback: () => void, ms: number) => () => void;
+  private readonly probeWaitMs: number;
   private readonly idleMs: number;
   private readonly maxForwards: number;
   private readonly maxConnections: number;
@@ -122,6 +131,8 @@ export class PreviewPortForward {
     readonly requestAccess: (environmentId: string) => Promise<string | null>;
     // Injected so tests fire expiry by hand instead of sleeping.
     readonly scheduleIdle?: (callback: () => void, ms: number) => () => void;
+    readonly scheduleProbeWait?: (callback: () => void, ms: number) => () => void;
+    readonly probeWaitMs?: number;
     readonly idleMs?: number;
     readonly maxForwards?: number;
     readonly maxConnections?: number;
@@ -136,6 +147,14 @@ export class PreviewPortForward {
         timer.unref();
         return () => clearTimeout(timer);
       });
+    this.scheduleProbeWait =
+      input.scheduleProbeWait ??
+      ((callback, ms) => {
+        const timer = setTimeout(callback, ms);
+        timer.unref();
+        return () => clearTimeout(timer);
+      });
+    this.probeWaitMs = input.probeWaitMs ?? PROBE_WAIT_MS;
     this.idleMs = input.idleMs ?? IDLE_CLOSE_MS;
     this.maxForwards = input.maxForwards ?? MAX_FORWARDS;
     this.maxConnections = input.maxConnections ?? MAX_CONNECTIONS;
@@ -157,10 +176,14 @@ export class PreviewPortForward {
     for (const socket of forward.sockets) socket.destroy();
   }
 
-  private async probe(environmentId: string): Promise<void> {
+  // The only proof of a shared loopback is the nonce reaching our own probe port. A remote that
+  // refuses the port is a separate computer; anything else (stray data, an early close, silence)
+  // means some unrelated process owns that port number remotely, so the caller retries on a new port.
+  private async probeOnce(environmentId: string): Promise<"separate" | "shared" | "unclear"> {
     const nonce = NodeCrypto.randomBytes(32);
     const probe = NodeNet.createServer();
     const arrival = Promise.withResolvers<void>();
+    let arrived = false;
     const sockets = new Set<NodeNet.Socket>();
     probe.on("connection", (socket) => {
       sockets.add(socket);
@@ -169,7 +192,10 @@ export class PreviewPortForward {
       socket.on("data", (chunk: Buffer) => {
         data = Buffer.concat([data, chunk]);
         if (data.length >= nonce.length) {
-          if (data.subarray(0, nonce.length).equals(nonce)) arrival.resolve();
+          if (data.subarray(0, nonce.length).equals(nonce)) {
+            arrived = true;
+            arrival.resolve();
+          }
           socket.destroy();
         }
       });
@@ -187,39 +213,44 @@ export class PreviewPortForward {
       try {
         ws = await dial(url, address.port);
       } catch (error) {
-        if (error instanceof Error && error.message === "PORT_REFUSED") return;
+        if (error instanceof Error && error.message === "PORT_REFUSED") return "separate";
         throw error;
       }
+      let cancelWait = () => {};
       try {
-        const result = Promise.withResolvers<void>();
-        const timer = setTimeout(() => result.reject(new Error("Probe timed out")), TIMEOUT);
-        void arrival.promise.then(() => {
-          clearTimeout(timer);
-          result.resolve();
-        });
-        ws.once("message", () => {
-          clearTimeout(timer);
-          result.reject(new Error("Probe tunnel returned unexpected data"));
-        });
-        ws.once("close", () => {
-          clearTimeout(timer);
-          result.reject(new Error("Probe tunnel closed before verification"));
-        });
+        const result = Promise.withResolvers<"shared" | "unclear">();
+        const settle = (outcome: "shared" | "unclear") => {
+          cancelWait();
+          result.resolve(arrived ? "shared" : outcome);
+        };
+        void arrival.promise.then(() => settle("shared"));
+        ws.once("message", () => settle("unclear"));
+        ws.once("close", () => settle("unclear"));
         ws.send(nonce, (error) => {
-          if (error) {
-            clearTimeout(timer);
-            result.reject(error);
-          }
+          if (error) settle("unclear");
         });
-        await result.promise;
-        throw new Error(`${PREVIEW_SHARES_LOOPBACK}: environment shares this machine's loopback`);
+        cancelWait = this.scheduleProbeWait(() => settle("unclear"), this.probeWaitMs);
+        return await result.promise;
       } finally {
+        cancelWait();
         ws.terminate();
       }
     } finally {
       probe.close();
       for (const socket of sockets) socket.destroy();
     }
+  }
+
+  private async probe(environmentId: string): Promise<void> {
+    for (let attempt = 0; attempt < PROBE_ATTEMPTS; attempt++) {
+      const outcome = await this.probeOnce(environmentId);
+      if (outcome === "separate") return;
+      if (outcome === "shared")
+        throw new Error(`${PREVIEW_SHARES_LOOPBACK}: environment shares this machine's loopback`);
+    }
+    throw new Error(
+      `${PREVIEW_PROBE_INCONCLUSIVE}: could not tell whether the environment shares this machine's loopback`,
+    );
   }
 
   forward(environmentId: string, remotePort: number): Promise<number> {

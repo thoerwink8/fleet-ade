@@ -57,7 +57,9 @@ export async function openEnvironmentLink(
         throw new Error(
           /nothing listens on remote port \d+/i.test(message)
             ? `远程电脑没有端口 ${remotePort} 上运行的本地服务。`
-            : "无法连接远程本地服务。请检查电脑连接后重试。",
+            : message.includes("PREVIEW_PROBE_INCONCLUSIVE")
+              ? "暂时无法确认远程电脑的连接方式，请稍后重试。"
+              : "无法连接远程本地服务。请检查电脑连接后重试。",
           { cause },
         );
       }
