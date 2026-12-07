@@ -2992,6 +2992,69 @@ describe("deriveMessagesTimelineRows", () => {
       (row) => row.kind === "message" && row.id === "assistant-entry",
     );
     expect(streamingRow).toMatchObject({ latestAssistantReply: false });
+
+    const runStillGoing = deriveMessagesTimelineRows({
+      ...input,
+      isWorking: true,
+      runningRunId: "turn-1" as never,
+    });
+    const runStillGoingRow = runStillGoing.find(
+      (row) => row.kind === "message" && row.id === "assistant-entry",
+    );
+    expect(runStillGoingRow).toMatchObject({ latestAssistantReply: false });
+  });
+
+  it("replaces the assistant row when a later user message clears the flag", () => {
+    const at = "2026-01-01T00:00:00Z";
+    const base = {
+      timelineEntries: [
+        {
+          id: "assistant-entry",
+          kind: "message" as const,
+          createdAt: at,
+          message: {
+            id: "assistant" as never,
+            role: "assistant" as const,
+            text: "A. 删掉重试\nB. 限制重试次数（推荐）",
+            runId: "turn-1" as never,
+            createdAt: at,
+            updatedAt: at,
+            streaming: false,
+          },
+        },
+      ],
+      latestRun: null,
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    };
+    const flagged = deriveMessagesTimelineRows(base);
+    const previous = computeStableMessagesTimelineRows(flagged, { byId: new Map(), result: [] });
+    const answered = deriveMessagesTimelineRows({
+      ...base,
+      timelineEntries: [
+        ...base.timelineEntries,
+        {
+          id: "user-followup",
+          kind: "message" as const,
+          createdAt: "2026-01-01T00:00:20Z",
+          message: {
+            id: "user-2" as never,
+            role: "user" as const,
+            text: "按 B",
+            runId: null,
+            createdAt: "2026-01-01T00:00:20Z",
+            updatedAt: "2026-01-01T00:00:20Z",
+            streaming: false,
+          },
+        },
+      ],
+    });
+    const stable = computeStableMessagesTimelineRows(answered, previous);
+    const row = stable.result.find((entry) => entry.id === "assistant-entry");
+    expect(row).toMatchObject({ latestAssistantReply: false });
+    expect(row).not.toBe(previous.byId.get("assistant-entry"));
   });
 });
 

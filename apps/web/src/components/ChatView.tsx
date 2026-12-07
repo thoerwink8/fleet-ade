@@ -2066,6 +2066,12 @@ export default function ChatView(props: ChatViewProps) {
     }
   };
   const sendAppMessageStable = useStableCallback(sendAppMessage);
+  // Read-only sessions (provider subagent, sealed) have no composer, so no option buttons.
+  const replyWithOption = composerMounted && isServerThread ? sendAppMessage : undefined;
+  const sendReplyWithOption = useStableCallback(async (text: string) => {
+    if (replyWithOption === undefined) return;
+    await replyWithOption(text);
+  });
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
 
   const {
@@ -3852,6 +3858,9 @@ export default function ChatView(props: ChatViewProps) {
                   onRevertToTurnCount={onRevertTimelineTurnStable}
                   onUseArtifactTemplate={insertArtifactTemplateStable}
                   onSendAppMessage={sendAppMessageStable}
+                  {...(replyWithOption === undefined
+                    ? {}
+                    : { onReplyWithOption: sendReplyWithOption })}
                   isRevertingCheckpoint={isRevertingCheckpoint}
                   canRewindWhileWorking={supportsStopAndRollback && supportsConversationRollback}
                   onImageExpand={onExpandTimelineImageStable}

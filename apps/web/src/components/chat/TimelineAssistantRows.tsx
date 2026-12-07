@@ -71,8 +71,8 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             />
           </AssistantCitationSource>
         </div>
-        {row.latestAssistantReply && ctx.onSendAppMessage ? (
-          <AssistantReplyOptionsRow text={messageText} onSend={ctx.onSendAppMessage} />
+        {row.latestAssistantReply && ctx.onReplyWithOption ? (
+          <AssistantReplyOptionsRow text={messageText} onSend={ctx.onReplyWithOption} />
         ) : null}
         {ctx.onOpenTurnDiff ? (
           <AssistantChangedFilesSection
@@ -115,15 +115,14 @@ function AssistantReplyOptionsRow({
   const send = (label: string) => {
     if (sending) return;
     setSending(true);
-    void onSend(`按 ${label}`)
-      .catch((error) => {
-        toastManager.add({
-          type: "error",
-          title: "无法发送回复",
-          description: error instanceof Error ? error.message : "请稍后再试。",
-        });
-      })
-      .finally(() => setSending(false));
+    void onSend(`按 ${label}`).catch((error) => {
+      setSending(false);
+      toastManager.add({
+        type: "error",
+        title: "无法发送回复",
+        description: error instanceof Error ? error.message : "请稍后再试。",
+      });
+    });
   };
 
   return (

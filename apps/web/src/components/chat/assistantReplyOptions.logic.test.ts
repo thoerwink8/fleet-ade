@@ -126,4 +126,83 @@ describe("parseAssistantReplyOptions", () => {
     expect(options?.[0]?.title.length).toBeLessThanOrEqual(33);
     expect(options?.[0]?.title.endsWith("…")).toBe(true);
   });
+
+  it("rejects contractions and auxiliary-verb negations", () => {
+    expect(
+      parseAssistantReplyOptions(
+        [
+          "1. Rewrite the module (I wouldn't recommend this) - slowest",
+          "2. Patch the call site - smallest change",
+          "3. Leave it as is - no work",
+        ].join("\n"),
+      ),
+    ).toBeNull();
+    expect(
+      parseAssistantReplyOptions(
+        ["1. Rewrite (don't recommend) - risky", "2. Patch - safe"].join("\n"),
+      ),
+    ).toBeNull();
+  });
+
+  it("rejects qualified Chinese negations", () => {
+    expect(
+      parseAssistantReplyOptions(
+        ["A. 直接删掉重试（不太推荐）：最简单", "B. 限制重试次数", "C. 引入队列"].join("\n"),
+      ),
+    ).toBeNull();
+    expect(
+      parseAssistantReplyOptions(
+        ["A. 直接删（不建议，也不是很推荐）：省事", "B. 限制重试次数"].join("\n"),
+      ),
+    ).toBeNull();
+  });
+
+  it("rejects step lists where 推荐 is descriptive, not a marker", () => {
+    const text = ["1. 安装 Node 20（推荐版本）", "2. 运行 pnpm install", "3. 运行 pnpm dev"].join(
+      "\n",
+    );
+    expect(parseAssistantReplyOptions(text)).toBeNull();
+  });
+
+  it("rejects options inside an indented code block", () => {
+    const text = ["    A. 直接删掉重试", "    B. 限制重试次数（推荐）"].join("\n");
+    expect(parseAssistantReplyOptions(text)).toBeNull();
+    const tabbed = ["\tA. 直接删掉重试", "\tB. 限制重试次数（推荐）"].join("\n");
+    expect(parseAssistantReplyOptions(tabbed)).toBeNull();
+  });
+
+  it("rejects a reply with an unclosed code fence", () => {
+    const text = [
+      "看这段：",
+      "",
+      "```",
+      "code",
+      "",
+      "A. 直接删掉重试",
+      "B. 限制重试次数（推荐）",
+    ].join("\n");
+    expect(parseAssistantReplyOptions(text)).toBeNull();
+    const closed = [
+      "```",
+      "some code",
+      "```",
+      "",
+      "A. 直接删掉重试",
+      "B. 限制重试次数（推荐）",
+    ].join("\n");
+    expect(parseAssistantReplyOptions(closed)).not.toBeNull();
+  });
+
+  it("accepts a bare 推荐 right after the label", () => {
+    const text = ["A. 删掉重试", "B. 推荐：限制重试次数，改动最小"].join("\n");
+    expect(parseAssistantReplyOptions(text)).toEqual([
+      { label: "A", title: "删掉重试" },
+      { label: "B", title: "限制重试次数，改动最小", recommended: true },
+    ]);
+  });
+
+  it("does not treat 推荐使用 as a recommendation marker", () => {
+    const text = ["A. 推荐使用内存缓存，最快落地", "B. 写入数据库"].join("\n");
+    expect(parseAssistantReplyOptions(text)).toBeNull();
+  });
 });

@@ -12,6 +12,14 @@ const OPTION_TITLE_MAX_LENGTH = 32;
 const OPTION_LINE =
   /^\s*(?:(?:[-*+]|\d{1,2}[.)])\s+)?(?:\*\*|__)?\s*(?:(\*\*|__)?([A-Z])|([A-Z])|([1-9]))\s*?(?:(\*\*|__))?([:：.)）]|(?=[\s(（【[])|(?=$))\s*(.+?)\s*$/;
 
+// A recommendation is a label-style marker, not the word appearing anywhere: bracketed
+// （推荐）/(recommended), or bare 推荐 leading the option's content.
+const BRACKETED_MARKER = /[(（【[]\s*(?:推荐(?:方案)?|recommend(?:ed|ation)?)\s*[)）】\]]/i;
+const LEADING_MARKER = /^推荐(?:方案)?(?=[\s:：.。、,，;；·]|$)/;
+// Negation wins over any positive match; without it "not recommended" would count twice.
+const CHINESE_NEGATION = /不.{0,3}推荐|别推荐|不建议/;
+const ENGLISH_NEGATION = /(?:not|n't|never)\s+(?:\w+\s+)?recommend/i;
+
 function matchOptionLine(line: string): { label: string; content: string } | null {
   const match = OPTION_LINE.exec(line);
   if (!match) return null;
@@ -23,29 +31,25 @@ function matchOptionLine(line: string): { label: string; content: string } | nul
 }
 
 function isPositiveRecommendation(content: string): boolean {
-  if (content.includes("推荐") && !content.includes("不推荐")) return true;
-  const lower = content.toLowerCase();
-  if (!lower.includes("recommend")) return false;
-  return !/\b(?:not|n't)\s+(?:really\s+)?recommend/.test(lower);
+  if (CHINESE_NEGATION.test(content) || ENGLISH_NEGATION.test(content)) return false;
+  return BRACKETED_MARKER.test(content) || LEADING_MARKER.test(content);
 }
 
 function parseTitle(content: string): string {
-  const firstSentence =
-    content
-      .split(/[—–\n]|\s+-\s/)[0]
-      ?.split(/(?<=[。！？.!?])\s/)[0]
-      ?.split(/[:：]/)[0] ?? "";
-  const cleaned = firstSentence
+  const withoutMarker = content
+    .replace(BRACKETED_MARKER, "")
+    .replace(LEADING_MARKER, "")
     .replace(/\*\*|__|`/g, "")
-    .replace(/[(（【[]\s*推荐(?:方案|之选)?\s*[)）】\]]/i, "")
-    .replace(/[(（【[]\s*(?:my\s+)?recommend(?:ed|ation)?\s*[)）】\]]/i, "")
-    .replace(/推荐(?:方案|之选)?/, "")
-    .replace(/\b(?:my\s+)?recommend(?:ed|ation)?\b/i, "")
     .replace(/\s+/g, " ")
     .trim()
-    .replace(/[\s,，;；:：.。、]+$/, "")
     .replace(/^[,，;；:：.。、\s]+/, "")
-    .trim();
+    .replace(/[\s,，;；:：.。、]+$/, "");
+  const firstSentence =
+    withoutMarker
+      .split(/[—–\n]|\s+-\s/)[0]
+      ?.split(/(?<=[。！？])|(?<=[.!?])\s/)[0]
+      ?.split(/[:：]/)[0] ?? "";
+  const cleaned = firstSentence.trim().replace(/[\s,，;；:：.。、]+$/, "");
   if (cleaned.length <= OPTION_TITLE_MAX_LENGTH) return cleaned;
   return `${cleaned.slice(0, OPTION_TITLE_MAX_LENGTH)}…`;
 }
@@ -70,18 +74,27 @@ export function parseAssistantReplyOptions(
 ): ReadonlyArray<AssistantReplyOption> | null {
   const trimmedEnd = text.trimEnd();
   if (!trimmedEnd) return null;
+  // An odd number of fences means the tail lines may be inside a code block that
+  // never closes, where blank lines do not separate paragraphs.
+  let inFence = false;
+  for (const line of trimmedEnd.split("\n")) {
+    if (/^\s*```/.test(line)) inFence = !inFence;
+  }
+  if (inFence) return null;
+
   const blocks = trimmedEnd.split(/\n[ \t]*\n/);
   const lastBlock = blocks[blocks.length - 1];
   if (!lastBlock) return null;
   const lines = lastBlock.split("\n");
-  if (lines.length < 2) return null;
 
-  const parsed = lines.map((line) => matchOptionLine(line));
+  const parsed = lines.map((line) => {
+    // Four spaces or a tab is an indented markdown code block, not an option line.
+    if (/^(?: {4}|\t)/.test(line)) return null;
+    return matchOptionLine(line);
+  });
   if (parsed.some((line) => line === null)) return null;
   const entries = parsed as Array<{ label: string; content: string }>;
 
-  const kinds = new Set(entries.map((entry) => (/^[A-Z]$/.test(entry.label) ? "letter" : "digit")));
-  if (kinds.size !== 1) return null;
   if (!labelsSequence(entries.map((entry) => entry.label))) return null;
 
   const recommendedIndexes = entries.flatMap((entry, index) =>

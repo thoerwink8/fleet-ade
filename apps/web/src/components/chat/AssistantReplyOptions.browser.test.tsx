@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import "~/index.css";
 
 import { act, render } from "../../../test/render";
+import { toastManager } from "../ui/toast";
 import { MessagesTimeline } from "./MessagesTimeline";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-local");
@@ -85,13 +86,13 @@ function renderTimeline(entries: ReadonlyArray<Entry>, props: Partial<TimelinePr
 
 describe("assistant reply options", () => {
   it("offers one button per option and clicking one sends 按 + its label", async () => {
-    const onSendAppMessage = vi.fn(async () => {});
+    const onReplyWithOption = vi.fn(async () => {});
     await using screen = await renderTimeline(
       [
         message("帮我想几个方案", {}, "user-1"),
         message(OPTION_REPLY, { role: "assistant", runId: RunId.make("run-1") }, "reply-1"),
       ],
-      { onSendAppMessage },
+      { onReplyWithOption },
     );
 
     const row = await screen.getByTestId("assistant-reply-options");
@@ -104,7 +105,7 @@ describe("assistant reply options", () => {
 
     await act(async () => (buttons[1] as HTMLButtonElement).click());
     await vi.waitFor(() => {
-      expect(onSendAppMessage).toHaveBeenCalledWith("按 B");
+      expect(onReplyWithOption).toHaveBeenCalledWith("按 B");
     });
   });
 
@@ -118,7 +119,7 @@ describe("assistant reply options", () => {
           "reply-1",
         ),
       ],
-      { onSendAppMessage: vi.fn(async () => {}) },
+      { onReplyWithOption: vi.fn(async () => {}) },
     );
     await expect
       .poll(() => screen.container.querySelectorAll("button").length > 0, {
@@ -135,9 +136,59 @@ describe("assistant reply options", () => {
         message(OPTION_REPLY, { role: "assistant", runId: RunId.make("run-1") }, "reply-1"),
         message("按 B", {}, "user-2"),
       ],
-      { onSendAppMessage: vi.fn(async () => {}) },
+      { onReplyWithOption: vi.fn(async () => {}) },
     );
     expect(screen.container.textContent).toContain("按 B");
+    expect(screen.container.querySelector("[data-testid='assistant-reply-options']")).toBeNull();
+  });
+
+  it("keeps the buttons disabled after a send and ignores a second click", async () => {
+    const onReplyWithOption = vi.fn(async () => {});
+    await using screen = await renderTimeline(
+      [
+        message("帮我想几个方案", {}, "user-1"),
+        message(OPTION_REPLY, { role: "assistant", runId: RunId.make("run-1") }, "reply-1"),
+      ],
+      { onReplyWithOption },
+    );
+    const row = await screen.getByTestId("assistant-reply-options");
+    const buttons = row.element().querySelectorAll("button");
+    await act(async () => (buttons[1] as HTMLButtonElement).click());
+    await act(async () => (buttons[0] as HTMLButtonElement).click());
+    await vi.waitFor(() => {
+      expect(onReplyWithOption).toHaveBeenCalledTimes(1);
+    });
+    expect(onReplyWithOption).toHaveBeenCalledWith("按 B");
+    expect((buttons[0] as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows a failure toast and re-enables the buttons when sending fails", async () => {
+    using toast = vi.spyOn(toastManager, "add");
+    const onReplyWithOption = vi.fn(async () => {
+      throw new Error("网络断开");
+    });
+    await using screen = await renderTimeline(
+      [
+        message("帮我想几个方案", {}, "user-1"),
+        message(OPTION_REPLY, { role: "assistant", runId: RunId.make("run-1") }, "reply-1"),
+      ],
+      { onReplyWithOption },
+    );
+    const row = await screen.getByTestId("assistant-reply-options");
+    const button = row.element().querySelectorAll("button")[1] as HTMLButtonElement;
+    await act(async () => button.click());
+    await vi.waitFor(() => {
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "无法发送回复" }));
+    });
+    expect(button.disabled).toBe(false);
+  });
+
+  it("shows no buttons when no reply callback is given", async () => {
+    await using screen = await renderTimeline([
+      message("帮我想几个方案", {}, "user-1"),
+      message(OPTION_REPLY, { role: "assistant", runId: RunId.make("run-1") }, "reply-1"),
+    ]);
+    expect(screen.container.textContent).toContain("限制重试次数");
     expect(screen.container.querySelector("[data-testid='assistant-reply-options']")).toBeNull();
   });
 });
