@@ -194,8 +194,6 @@ export function classifyAnswerRefusal(
  * says nothing. The shell can drop the request before the projection catches up, so a request
  * still listed as pending counts as answered too.
  */
-export function requestLeftAsAnswered(
-  status: "pending" | "resolved" | "cancelled" | "expired" | undefined,
-): boolean {
+export function requestLeftAsAnswered(status: string | undefined): boolean {
   return status === "resolved" || status === "pending";
 }
