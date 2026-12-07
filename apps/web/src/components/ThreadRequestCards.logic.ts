@@ -19,6 +19,9 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 
+/** The custom property the open session's composer publishes: its height, for floating cards to stay above. */
+export const COMPOSER_INSET_BOTTOM_VAR = "--composer-inset-bottom";
+
 /** Cards stacked at once; the rest are counted, not drawn. */
 export const MAX_REQUEST_CARDS = 3;
 
@@ -171,14 +174,18 @@ export function resolveRequestCardContent(
 }
 
 /**
- * A rejected answer is "answered elsewhere" when the request is no longer pending: either the
- * server said so, or this client's own list already dropped it.
+ * What a refused answer means. Only the server saying the request is resolved is "answered
+ * elsewhere"; a request that was cancelled, expired or not found just ended, and so is one this
+ * client's own list already dropped. Any other failure is the answer's own and the card stays.
  */
-export function isAnsweredElsewhere(failureMessage: string, stillPending: boolean): boolean {
-  if (!stillPending) return true;
-  return /Runtime request \S+ (is (resolved|cancelled|expired)|was not found)/u.test(
-    failureMessage,
-  );
+export function classifyAnswerRefusal(
+  failureMessage: string,
+  stillPending: boolean,
+): "answered" | "ended" | "failed" {
+  if (/Runtime request \S+ is resolved/u.test(failureMessage)) return "answered";
+  if (/Runtime request \S+ (is (cancelled|expired)|was not found)/u.test(failureMessage))
+    return "ended";
+  return stillPending ? "failed" : "ended";
 }
 
 /**

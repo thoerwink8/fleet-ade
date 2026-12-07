@@ -17,8 +17,7 @@ import { memo, useEffect, useRef, useState } from "react";
 
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useThreadRouteRef } from "../hooks/useThreadRouteTarget";
-import { appAtomRegistry } from "../rpc/atomRegistry";
-import { readThreadShell, useQuietThreadShells } from "../state/entities";
+import { readThreadShell, useQuietThreadProjection, useQuietThreadShells } from "../state/entities";
 import { useEnvironmentScope } from "../state/session";
 import { liveShellEnvironmentIdsAtom } from "../state/shell";
 import { environmentThreadDetails, threadEnvironment } from "../state/threads";
@@ -27,12 +26,13 @@ import { isThreadWindow } from "../threadWindow";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { ComposerPendingApprovalActions } from "./chat/ComposerPendingApprovalActions";
 import {
-  isAnsweredElsewhere,
+  classifyAnswerRefusal,
   requestLeftAsAnswered,
   selectRequestCards,
   resolveRequestCardContent,
   type ThreadRequestCandidate,
 } from "./ThreadRequestCards.logic";
+import { Badge } from "./ui/badge";
 import { Button, InlineButton } from "./ui/button";
 import { toastManager } from "./ui/toast";
 
@@ -55,6 +55,8 @@ function ThreadRequestCardStack() {
   // Cards the person closed or answered themselves: their going is not news.
   const handledKeys = useRef(new Set<string>());
   const shown = useRef(new Map<string, ThreadRequestCandidate>());
+  // The last state each card saw its request in; the card is gone by the time its going is noticed.
+  const lastStatus = useRef(new Map<string, string | undefined>());
 
   const { cards, overflow } = selectRequestCards({
     threads,
@@ -73,17 +75,16 @@ function ThreadRequestCardStack() {
       // Opening the session answers it there, and a card pushed out by newer ones is still waiting.
       if (scopedThreadKey(ref) === openThreadKey) continue;
       if (readThreadShell(ref)?.source.pendingRuntimeRequest?.id === card.requestId) continue;
-      const projection = appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref));
-      const status = projection?.projection.runtimeRequests.find(
-        (request) => request.id === card.requestId,
-      )?.status;
-      if (requestLeftAsAnswered(status)) {
+      if (requestLeftAsAnswered(lastStatus.current.get(key))) {
         toastManager.add({
           type: "info",
           title: "已在别处回答",
           description: `“${card.title}”的${card.kind === "approval" ? "审批" : "问题"}已经有人回答。`,
         });
       }
+    }
+    for (const key of lastStatus.current.keys()) {
+      if (!current.has(key)) lastStatus.current.delete(key);
     }
     shown.current = current;
   });
@@ -92,12 +93,15 @@ function ThreadRequestCardStack() {
   return (
     <section
       aria-label="其他会话在等你"
-      className="pointer-events-none fixed inset-x-4 top-[calc(var(--workspace-topbar-height)+0.5rem)] z-50 flex flex-col gap-2 sm:inset-x-auto sm:top-auto sm:right-8 sm:bottom-40 sm:w-[22rem]"
+      className="pointer-events-none fixed inset-x-4 top-[calc(var(--workspace-topbar-height)+0.5rem)] z-50 flex max-h-[calc(100dvh-var(--workspace-topbar-height)-var(--composer-inset-bottom,0px)-2rem)] flex-col gap-2 overflow-y-auto p-1 sm:inset-x-auto sm:top-auto sm:right-7 sm:bottom-[calc(var(--composer-inset-bottom,0px)+1rem)] sm:w-[22.5rem]"
     >
       {cards.map((card) => (
         <RequestCard
           key={card.key}
           candidate={card}
+          onStatus={(status) => {
+            lastStatus.current.set(card.key, status);
+          }}
           onHandled={(handled) => {
             if (handled) handledKeys.current.add(card.key);
             else handledKeys.current.delete(card.key);
@@ -109,9 +113,9 @@ function ThreadRequestCardStack() {
         />
       ))}
       {overflow > 0 ? (
-        <p className="pointer-events-auto self-end rounded-full border border-border bg-popover px-3 py-1 text-xs text-muted-foreground shadow-md">
+        <Badge variant="outline" className="pointer-events-auto shrink-0 self-end">
           还有 {overflow} 个待回答
-        </p>
+        </Badge>
       ) : null}
     </section>
   );
@@ -121,8 +125,10 @@ const RequestCard = memo(function RequestCard({
   candidate,
   onHandled,
   onDismiss,
+  onStatus,
 }: {
   readonly candidate: ThreadRequestCandidate;
+  readonly onStatus: (status: string | undefined) => void;
   readonly onHandled: (handled: boolean) => void;
   readonly onDismiss: () => void;
 }) {
@@ -131,6 +137,13 @@ const RequestCard = memo(function RequestCard({
   const ref = scopeThreadRef(environmentId, threadId);
   const pending = useAtomValue(environmentThreadDetails.pendingRequestsAtom(ref));
   const content = resolveRequestCardContent(pending, candidate);
+  const status = useQuietThreadProjection(ref)?.projection.runtimeRequests.find(
+    (request) => request.id === requestId,
+  )?.status;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the stack the request's last state, which it reads after this card is gone
+  useEffect(() => {
+    onStatus(status);
+  }, [onStatus, status]);
   const canRespond = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const respondToApproval = useAtomCommand(threadEnvironment.respondToApproval, {
     reportFailure: false,
@@ -162,11 +175,16 @@ const RequestCard = memo(function RequestCard({
     const failure = squashAtomCommandFailure(result);
     const message = failure instanceof Error ? failure.message : fallback;
     const stillPending = readThreadShell(ref)?.source.pendingRuntimeRequest?.id === requestId;
-    if (isAnsweredElsewhere(message, stillPending)) {
+    const refusal = classifyAnswerRefusal(message, stillPending);
+    if (refusal !== "failed") {
+      const what = candidate.kind === "approval" ? "审批" : "问题";
       toastManager.add({
         type: "info",
-        title: "已在别处回答",
-        description: `“${candidate.title}”的${candidate.kind === "approval" ? "审批" : "问题"}已经有人回答。`,
+        title: refusal === "answered" ? "已在别处回答" : "这个请求已结束",
+        description:
+          refusal === "answered"
+            ? `“${candidate.title}”的${what}已经有人回答。`
+            : `“${candidate.title}”的${what}不再等你了。`,
       });
       return;
     }

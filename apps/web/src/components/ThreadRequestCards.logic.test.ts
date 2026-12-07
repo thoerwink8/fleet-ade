@@ -5,7 +5,7 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  isAnsweredElsewhere,
+  classifyAnswerRefusal,
   requestLeftAsAnswered,
   MAX_REQUEST_CARDS,
   requestCardKey,
@@ -213,19 +213,23 @@ describe("resolveRequestCardContent", () => {
   });
 });
 
-describe("isAnsweredElsewhere", () => {
-  it("reads the server's refusal of a request that is no longer pending", () => {
-    expect(isAnsweredElsewhere("Runtime request abc is resolved.", true)).toBe(true);
-    expect(isAnsweredElsewhere("Runtime request abc is cancelled.", true)).toBe(true);
-    expect(isAnsweredElsewhere("Runtime request abc was not found.", true)).toBe(true);
+describe("classifyAnswerRefusal", () => {
+  it("calls only a resolved request answered elsewhere", () => {
+    expect(classifyAnswerRefusal("Runtime request abc is resolved.", true)).toBe("answered");
   });
 
-  it("also trusts this client's own list once it dropped the request", () => {
-    expect(isAnsweredElsewhere("连接已断开", false)).toBe(true);
+  it("calls a cancelled, expired or missing request ended, not answered", () => {
+    expect(classifyAnswerRefusal("Runtime request abc is cancelled.", true)).toBe("ended");
+    expect(classifyAnswerRefusal("Runtime request abc is expired.", true)).toBe("ended");
+    expect(classifyAnswerRefusal("Runtime request abc was not found.", true)).toBe("ended");
   });
 
-  it("does not call another failure answered elsewhere", () => {
-    expect(isAnsweredElsewhere("连接已断开", true)).toBe(false);
+  it("calls a request this client's own list dropped ended", () => {
+    expect(classifyAnswerRefusal("连接已断开", false)).toBe("ended");
+  });
+
+  it("leaves another failure of a still pending request to the card", () => {
+    expect(classifyAnswerRefusal("连接已断开", true)).toBe("failed");
   });
 });
 
