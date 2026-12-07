@@ -266,7 +266,11 @@ function setup(input?: {
   };
 }
 
-function Canvas(props: { readonly width: number; readonly activeThreadId?: ThreadId }) {
+function Canvas(props: {
+  readonly width: number;
+  readonly activeThreadId?: ThreadId;
+  readonly timeline?: { readonly reveal: (rowId: string) => boolean };
+}) {
   const container = { width: props.width, height: 700 };
   const lane = { padding: 48, minChatWidth: 640 };
   const card = resolveThreadDetailsCardLayout({ container, lane });
@@ -280,7 +284,7 @@ function Canvas(props: { readonly width: number; readonly activeThreadId?: Threa
             lane,
             layout: { chat: { left: 48, width: 600, insetStart: 0, insetEnd: 0 } },
             registerTimeline: () => {},
-            timeline: null,
+            timeline: props.timeline ?? null,
             registerTimelineReveal: () => {},
             measureDetailsCard: () => {},
             detailsCardTopInset: 0,
@@ -400,6 +404,37 @@ it("opens in a column beside the card, with the blocks in order, and closes by b
   expect(detailPane()).toBeNull();
   expect(state.subscribed.size).toBe(0);
   await row.click();
+  expect(detailPane()).not.toBeNull();
+});
+
+it("scrolls a subagent row to its timeline row when the timeline renders it, and opens the detail when it does not", async () => {
+  setup({
+    subagents: [
+      subagent({
+        id: NodeId.make("claude-native"),
+        title: "Claude 子代理",
+        turnItemId: "item-subagent" as never,
+      }),
+    ],
+  });
+  const revealed: Array<string> = [];
+  await using screen = await render(
+    <Canvas width={1200} timeline={{ reveal: (rowId) => (revealed.push(rowId), true) }} />,
+    { router: "/" },
+  );
+  await screen.getByRole("button", { name: "Claude 子代理" }).click();
+  // The timeline has the row: it scrolls there and the detail pane stays closed.
+  expect(revealed).toEqual(["item-subagent"]);
+  expect(detailPane()).toBeNull();
+
+  const missed: Array<string> = [];
+  await using _fallback = await render(
+    <Canvas width={1200} timeline={{ reveal: (rowId) => (missed.push(rowId), false) }} />,
+    { router: "/" },
+  );
+  await page.getByRole("button", { name: "Claude 子代理" }).last().click();
+  // No such timeline row: the click falls back to the detail pane.
+  expect(missed).toEqual(["item-subagent"]);
   expect(detailPane()).not.toBeNull();
 });
 
