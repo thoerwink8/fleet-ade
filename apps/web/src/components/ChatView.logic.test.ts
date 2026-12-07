@@ -1,4 +1,4 @@
-import { createQuoteReply, prefixQuoteReply } from "./chat/quoteReply.logic";
+import { createQuoteReply, prefixQuoteReply, prepareQuotedMessage } from "./chat/quoteReply.logic";
 import { shouldShowOpenInPicker } from "./chat/OpenInPicker.logic";
 import { summarizeTurnWork } from "./chat/workStepSentence.logic";
 import {
@@ -1267,6 +1267,26 @@ describe("snapshotComposerSend", () => {
       "> \u7b2c\u4e00\u884c\n> \u7b2c\u4e8c\u884c\n\n\u8fd9\u91cc\u6539\u4e00\u4e0b",
     );
     expect(snapshot.draftText).toBe("\u8fd9\u91cc\u6539\u4e00\u4e0b");
+    expect(snapshot.quoteReply).toEqual(quoteReply);
+  });
+  it("sends a slash command without the quote block and keeps the quote for the next message", () => {
+    const quoteReply = createQuoteReply("message-1", "\u7ed3\u8bba\u5728\u8fd9\u91cc")!;
+    const snapshot = snapshotComposerSend({
+      prompt: prepareQuotedMessage(quoteReply, "/compact"),
+      images: [],
+      files: [],
+      terminalContexts: [],
+      sendableTerminalContexts: [],
+      previewAnnotations: [],
+      reviewComments: [],
+      threadContexts: [],
+      environmentContexts: [],
+      replyTo: null,
+      quoteReply,
+    });
+
+    expect(snapshot.messageText).toBe("/compact");
+    expect(snapshot.draftText).toBe("/compact");
     expect(snapshot.quoteReply).toEqual(quoteReply);
   });
 });

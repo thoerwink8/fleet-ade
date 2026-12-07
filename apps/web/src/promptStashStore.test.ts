@@ -87,6 +87,11 @@ describe("promptStashStore", () => {
     resetPromptStashStore();
   });
 
+  it("keeps a legacy entry without a quoteReply key", () => {
+    const oldEntry = makeEntry({ id: "legacy", prompt: "old prompt" });
+    writePromptStashStorageForTest(JSON.stringify({ version: 2, state: { entries: [oldEntry] } }));
+    expect(usePromptStashStore.getState().entries).toEqual([oldEntry]);
+  });
   it("restores citations and bound comments from a persisted stash", () => {
     const citation = {
       version: 1 as const,

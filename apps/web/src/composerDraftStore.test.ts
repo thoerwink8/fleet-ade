@@ -790,6 +790,29 @@ describe("composerDraftStore quote replies", () => {
       ),
     ).toBe(false);
   });
+  it("keeps a legacy draft without a quoteReply key", async () => {
+    vi.useFakeTimers();
+    try {
+      const storage = useComposerDraftStore.persist.getOptions().storage;
+      storage?.setItem(COMPOSER_DRAFT_STORAGE_KEY, {
+        version: COMPOSER_DRAFT_STORAGE_VERSION,
+        state: {
+          draftsByThreadKey: {
+            [scopedThreadKey(threadRef)]: { prompt: "old prompt", attachments: [] },
+          },
+          draftThreadsByThreadKey: {},
+          logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+        },
+      } as never);
+      await vi.advanceTimersByTimeAsync(300);
+      await useComposerDraftStore.persist.rehydrate();
+      const draft = useComposerDraftStore.getState().draftsByThreadKey[scopedThreadKey(threadRef)];
+      expect(draft?.prompt).toBe("old prompt");
+      expect(draft?.quoteReply).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("drops an invalid stored quote but keeps the prompt", async () => {
     vi.useFakeTimers();

@@ -127,6 +127,42 @@ describe("recoverFailedComposerSend", () => {
     expect(onRestoredToComposer).toHaveBeenCalledOnce();
     expect(addToast).not.toHaveBeenCalled();
   });
+  it("puts the failed send's quote back above the composer", async () => {
+    const quote = { id: "message-1", text: "\u7ed3\u8bba\u5728\u8fd9\u91cc" };
+    const result = await recoverFailedComposerSend({
+      environmentId: ENV,
+      routeThreadKey: ROUTE_KEY,
+      composerDraftTarget: THREAD_REF,
+      messageId: MessageId.make("msg-quoted"),
+      sendSnapshot: makeSnapshot({
+        draftText: "retry me",
+        messageText: "> \u7ed3\u8bba\u5728\u8fd9\u91cc\n\nretry me",
+        quoteReply: quote,
+      }),
+      interrupted: false,
+    });
+    expect(result.outcome).toBe("restored-to-composer");
+    const draft = useComposerDraftStore.getState().getComposerDraft(THREAD_REF);
+    expect(draft?.prompt).toBe("retry me");
+    expect(draft?.quoteReply).toEqual(quote);
+  });
+
+  it("carries the failed send's quote into the stash when a newer draft exists", async () => {
+    useComposerDraftStore.getState().setPrompt(THREAD_REF, "newer draft");
+    const quote = { id: "message-1", text: "\u7ed3\u8bba\u5728\u8fd9\u91cc" };
+    const result = await recoverFailedComposerSend({
+      environmentId: ENV,
+      routeThreadKey: ROUTE_KEY,
+      composerDraftTarget: THREAD_REF,
+      messageId: MessageId.make("msg-quoted-stash"),
+      sendSnapshot: makeSnapshot({ draftText: "retry me", quoteReply: quote }),
+      interrupted: false,
+    });
+    expect(result.outcome).toBe("stashed");
+    const entry = usePromptStashStore.getState().entries[0];
+    expect(entry?.prompt).toBe("retry me");
+    expect(entry?.quoteReply).toEqual(quote);
+  });
 
   it("stashes failed text, attachments, and contexts when a newer draft exists and offers a Restore action", async () => {
     useComposerDraftStore.getState().setPrompt(THREAD_REF, "newer draft");

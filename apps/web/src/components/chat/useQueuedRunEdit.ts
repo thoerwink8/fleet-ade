@@ -395,6 +395,7 @@ export function useQueuedRunEdit(input: {
     }
     if (
       content.prompt.trim().length === 0 &&
+      content.quoteReply == null &&
       editing.existingAttachments.length === 0 &&
       newAttachments.length === 0
     ) {

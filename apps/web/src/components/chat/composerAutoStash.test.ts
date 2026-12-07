@@ -285,4 +285,38 @@ describe("composerAutoStash", () => {
     expect(text).toContain("20");
     expect(text).toContain("刷新");
   });
+
+  it("stashes a quote on its own and keeps an unstorable quote out of the entry", async () => {
+    const quote = { id: "message-1", text: "\u7ed3\u8bba\u5728\u8fd9\u91cc" };
+    const result = await autoStashDraftContent({
+      dedupeKey: "quote-only",
+      environmentId: ENV,
+      prompt: "",
+      images: [],
+      files: [],
+      quoteReply: quote,
+    });
+    expect(result.status).toBe("stashed");
+    expect(usePromptStashStore.getState().entries[0]?.quoteReply).toEqual(quote);
+
+    const oversized = await autoStashDraftContent({
+      dedupeKey: "quote-oversized",
+      environmentId: ENV,
+      prompt: "\u6b63\u6587",
+      images: [],
+      files: [],
+      quoteReply: { id: "message-2", text: "x".repeat(600) },
+    });
+    expect(oversized.status).toBe("stashed");
+    const entry = usePromptStashStore.getState().entries[0];
+    expect(entry?.prompt).toBe(`> ${"x".repeat(600)}\n\n\u6b63\u6587`);
+    expect(entry?.quoteReply).toBeUndefined();
+    const raw = JSON.stringify({
+      version: 2,
+      state: { entries: usePromptStashStore.getState().entries },
+    });
+    writePromptStashStorageForTest(raw);
+    expect(usePromptStashStore.getState().entries).toHaveLength(2);
+    expect(usePromptStashStore.getState().entries[1]?.quoteReply).toEqual(quote);
+  });
 });

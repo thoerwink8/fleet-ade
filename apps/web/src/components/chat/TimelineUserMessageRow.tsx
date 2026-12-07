@@ -816,11 +816,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             variant="ghost"
           />
         )}
-        <QuoteReplyButton
-          messageId={row.message.id}
-          text={plainText}
-          onQuote={(quote) => ctx.onQuoteReply?.(quote) ?? false}
-        />
+        <QuoteReplyButton messageId={row.message.id} text={plainText} onQuote={ctx.onQuoteReply} />
       </div>
     </div>
   );

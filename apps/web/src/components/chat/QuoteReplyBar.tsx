@@ -14,9 +14,9 @@ export function QuoteReplyButton({
 }: {
   readonly messageId: string;
   readonly text: string;
-  readonly onQuote: (quote: QuoteReply) => boolean;
+  readonly onQuote?: ((quote: QuoteReply) => boolean) | undefined;
 }) {
-  if (!text.trim()) return null;
+  if (!onQuote || !text.trim()) return null;
   return (
     <Tooltip>
       <TooltipTrigger

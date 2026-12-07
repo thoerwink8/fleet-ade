@@ -2,7 +2,7 @@ import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { REWIND_UNDO_KIND } from "./rewindUndo";
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
-import { prefixQuoteReply } from "./quoteReply.logic";
+import { prepareQuotedMessage } from "./quoteReply.logic";
 import {
   mergeDirectPreviewAnnotation,
   resolveBackgroundDraftWorkspaceOptions,
@@ -160,7 +160,7 @@ function readEnvironmentPresentation(environmentId: EnvironmentId) {
 
 function draftHasNonPromptContent(target: ComposerThreadTarget) {
   const draft = useComposerDraftStore.getState().getComposerDraft(target);
-  return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
+  return draft ? composerDraftHasUserContent({ ...draft, prompt: "", quoteReply: null }) : false;
 }
 
 export function reportBackgroundDraftSendFailure(input: {
@@ -606,7 +606,10 @@ export function useComposerSend(input: ComposerSendInput) {
       replyTo && !collectInlineContextIds(draftPrompt).includes(replyTo.contextId)
         ? `${formatInlineContextReference(responseContextReference(replyTo))} ${draftPrompt}`
         : draftPrompt;
-    const promptForSend = prefixQuoteReply(quoteReply, replyPrefixedPrompt);
+    const promptForSend = queuedRunEdit.isEditing
+      ? prepareQuotedMessage(null, replyPrefixedPrompt)
+      : prepareQuotedMessage(quoteReply, replyPrefixedPrompt);
+    const preserveQuote = quoteReply !== null && promptForSend === replyPrefixedPrompt;
     const strandedThread = threadContextsOutsideEnvironment({
       text: promptForSend,
       records: composerThreadContexts,
@@ -691,6 +694,8 @@ export function useComposerSend(input: ComposerSendInput) {
         clearDraft: () => {
           promptRef.current = "";
           clearComposerDraftContent(composerDraftTarget);
+          if (preserveQuote)
+            useComposerDraftStore.getState().setQuoteReply(composerDraftTarget, quoteReply);
           composerRef.current?.resetCursorState();
         },
         onUpdate: (submission) => {
@@ -724,12 +729,13 @@ export function useComposerSend(input: ComposerSendInput) {
       composerReviewComments.length === 0 &&
       composerThreadContexts.length === 0 &&
       composerEnvironmentContexts.length === 0 &&
-      replyTo === null &&
-      quoteReply === null;
+      replyTo === null;
     if (freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {
       armFreshSession(routeThreadKey);
       promptRef.current = "";
       clearComposerDraftContent(composerDraftTarget);
+      if (preserveQuote)
+        useComposerDraftStore.getState().setQuoteReply(composerDraftTarget, quoteReply);
       composerRef.current?.resetCursorState();
       return;
     }
@@ -1172,6 +1178,8 @@ export function useComposerSend(input: ComposerSendInput) {
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
     clearComposerDraftContent(composerDraftTarget);
+    if (preserveQuote)
+      useComposerDraftStore.getState().setQuoteReply(composerDraftTarget, quoteReply);
     resetSentComposerPrompt({
       currentDraftTargetKey: composerRef.current?.getDraftTargetKey() ?? null,
       sentDraftTargetKey: composerTargetKey(composerDraftTarget),

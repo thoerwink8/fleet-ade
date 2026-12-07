@@ -11,6 +11,7 @@ export const QuoteReply = Schema.Struct({
   /** Set once the text was already cut, so sending it again keeps the note without cutting twice. */
   truncated: Schema.optionalKey(Schema.Boolean),
 });
+const isStoredQuoteReply = Schema.is(QuoteReply);
 export type QuoteReply = typeof QuoteReply.Type;
 
 function cutAt(text: string, end: number): number {
@@ -62,11 +63,13 @@ export function prefixQuoteReply(quote: QuoteReply | null, message: string): str
   const block = quoteReplyBlock(quote);
   return message.length === 0 ? block : `${block}\n\n${message}`;
 }
+export function prepareQuotedMessage(quote: QuoteReply | null, message: string): string {
+  return /^\/[a-z][\w-]*(?:\s|$)/i.test(message.trim())
+    ? message
+    : prefixQuoteReply(quote, message);
+}
 
-/**
- * Takes a block this module wrote off the front of a sent message. A blockquote the user typed
- * does not match the block byte for byte, so it stays part of the message.
- */
+/** A standard handwritten block is indistinguishable from a carried quote. */
 export function splitCarriedQuote(text: string): { quote: QuoteReply | null; text: string } {
   if (!text.startsWith("> ")) return { quote: null, text };
   const lines = text.split("\n");
@@ -86,6 +89,9 @@ export function splitCarriedQuote(text: string): { quote: QuoteReply | null; tex
     text: body,
     ...(truncated ? { truncated: true } : {}),
   };
+  // A block this module never stores, such as one longer than the cap, stays in the message:
+  // the draft would reject it and the words would be gone.
+  if (!isStoredQuoteReply(quote)) return { quote: null, text };
   if (quoteReplyBlock(quote) !== lines.slice(0, index).join("\n")) return { quote: null, text };
   return { quote, text: blankLineFollows ? lines.slice(index + 1).join("\n") : "" };
 }

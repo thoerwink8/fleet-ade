@@ -30,6 +30,13 @@ function fixture(width: number) {
     </div>
   );
 }
+it("does not offer quote reply when no callback is available", async () => {
+  // This action has no links and does not need a router.
+  await using screen = await render(<QuoteReplyButton messageId="message-1" text="quoted" />, {
+    router: false,
+  });
+  await expect.element(screen.getByRole("button", { name: "引用回复" })).not.toBeInTheDocument();
+});
 
 it("keeps the preview and cancel button inside the strip at phone width", async () => {
   const root = document.documentElement;

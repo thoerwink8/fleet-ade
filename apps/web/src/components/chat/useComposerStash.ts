@@ -7,6 +7,8 @@ import {
   type PreviewAnnotationPayload,
   type ThreadContextRecord,
 } from "@t3tools/contracts";
+import { QuoteReply, prefixQuoteReply } from "./quoteReply.logic";
+import * as Schema from "effect/Schema";
 import {
   type ComposerFileAttachment,
   type ComposerThreadDraftState,
@@ -74,6 +76,7 @@ import {
 import { BackgroundThreadContext } from "./backgroundThread";
 import { isInSideChatPane } from "../../lib/sideChatPane";
 import { useStableCallback } from "../../hooks/useStableCallback";
+const isStoredQuoteReply = Schema.is(QuoteReply);
 
 /**
  * The prompt stash: saving the draft aside, restoring or deleting an entry, the badge pulse,
@@ -249,10 +252,13 @@ export function useComposerStash(input: {
     ) {
       setComposerDraftReplyTo(composerDraftTarget, stashedReply);
     }
-    if (entry.quoteReply && !getComposerDraft(composerDraftTarget)?.quoteReply) {
-      setComposerDraftQuoteReply(composerDraftTarget, entry.quoteReply);
+    const stashedQuote =
+      entry.quoteReply && isStoredQuoteReply(entry.quoteReply) ? entry.quoteReply : null;
+    const quoteAlreadyPinned = getComposerDraft(composerDraftTarget)?.quoteReply != null;
+    if (stashedQuote && !quoteAlreadyPinned) {
+      setComposerDraftQuoteReply(composerDraftTarget, stashedQuote);
     }
-    const restoredPrompt = replaceComposerContextReferences(entry.prompt, (reference) => {
+    const restoredText = replaceComposerContextReferences(entry.prompt, (reference) => {
       const contextId = rewrittenContextIds.get(reference.contextId);
       return contextId
         ? formatInlineContextReference({
@@ -262,6 +268,11 @@ export function useComposerStash(input: {
           })
         : reference.source;
     });
+    // A quote is already pinned, so this one goes into the text instead of being dropped.
+    const restoredPrompt =
+      stashedQuote && quoteAlreadyPinned
+        ? prefixQuoteReply(stashedQuote, restoredText)
+        : restoredText;
     const currentPrompt = promptRef.current;
     const nextPrompt =
       restoredPrompt.length === 0
@@ -567,7 +578,11 @@ export function useComposerStash(input: {
     const endsWithChip =
       collectComposerPromptInlineTokens(promptRef.current).at(-1)?.end ===
       promptRef.current.trimEnd().length;
-    const prompt = endsWithChip ? `${trimmedPrompt} ` : trimmedPrompt;
+    const trimmedForStash = endsWithChip ? `${trimmedPrompt} ` : trimmedPrompt;
+    const prompt =
+      quoteReply && !isStoredQuoteReply(quoteReply)
+        ? prefixQuoteReply(quoteReply, trimmedForStash)
+        : trimmedForStash;
     const attachmentDraft = readAttachmentDraft();
     const images = [...attachmentDraft.images];
     const files = [...attachmentDraft.files];
@@ -656,7 +671,7 @@ export function useComposerStash(input: {
         unreadableImageNames: [],
         pendingImageCount: images.length,
         ...(stashedRecords.length > 0 ? { records: stashedRecords } : {}),
-        ...(quoteReply ? { quoteReply: { ...quoteReply } } : {}),
+        ...(quoteReply && isStoredQuoteReply(quoteReply) ? { quoteReply: { ...quoteReply } } : {}),
       });
 
       // If it was rejected (quota) the store has already rolled itself back,

@@ -261,11 +261,7 @@ function AssistantMessageMeta({
           <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
         ) : null}
         {!message.streaming ? (
-          <QuoteReplyButton
-            messageId={message.id}
-            text={message.text}
-            onQuote={(quote) => ctx.onQuoteReply?.(quote) ?? false}
-          />
+          <QuoteReplyButton messageId={message.id} text={message.text} onQuote={ctx.onQuoteReply} />
         ) : null}
       </div>
       {!message.streaming && (

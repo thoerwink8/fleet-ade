@@ -201,6 +201,30 @@ const promptOf = (ref: ScopedThreadRef) =>
   useComposerDraftStore.getState().getComposerDraft(ref)?.prompt ?? "";
 
 describe("useQueuedRunEdit", () => {
+  it("saves an unchanged quote-only queued message", async () => {
+    const { hook } = setup();
+    mocks.editQueuedRun.mockResolvedValue({ _tag: "Success" });
+    await using _screen = await render(view(THREAD_A, "queued", hook));
+    await act(() =>
+      requireHook(hook).beginEdit({
+        runId: RUN,
+        messageId: MessageId.make("quote-only"),
+        text: "> quoted",
+        attachments: [],
+      }),
+    );
+    const draft = useComposerDraftStore.getState().getComposerDraft(requireHook(hook).draftTarget);
+    expect(draft?.quoteReply).toEqual({ id: "carried", text: "quoted" });
+    await act(() =>
+      requireHook(hook).saveEdit(
+        { ...savedContent(draft?.prompt ?? ""), quoteReply: draft?.quoteReply ?? null },
+        () => {},
+      ),
+    );
+    expect(mocks.editQueuedRun).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ text: "> quoted" }) }),
+    );
+  });
   it.each(["", "Ultrathink:\n"])(
     "opens attachment-only edits without the placeholder and preserves effort on save (%j)",
     async (prefix) => {

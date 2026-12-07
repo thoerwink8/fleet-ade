@@ -43,7 +43,7 @@ describe("quote replies", () => {
     expect(prefixQuoteReply(null, "\u539f\u6587")).toBe("\u539f\u6587");
   });
 
-  it("round-trips a sent quote back out of the message and leaves a typed blockquote alone", () => {
+  it("round-trips a sent quote back out of the message", () => {
     const quote = createQuoteReply("message-4", "\u7ed3\u8bba\u5728\u8fd9\u91cc");
     const sent = prefixQuoteReply(quote, "\u6539\u8fd9\u4e00\u6bb5");
     expect(splitCarriedQuote(sent)).toEqual({
@@ -56,9 +56,17 @@ describe("quote replies", () => {
       cut && { ...cut, id: "carried" },
     );
 
-    expect(
-      splitCarriedQuote("> \u6211\u81ea\u5df1\u5199\u7684\u5f15\u7528 \n\n\u6b63\u6587").quote,
-    ).toBeNull();
+    // A block the user typed in the standard form is indistinguishable from one this module
+    // wrote, so it comes back as a quote. The text is not lost either way.
+    expect(splitCarriedQuote("> foo\n> bar\n\nmy text")).toEqual({
+      quote: { id: "carried", text: "foo\nbar" },
+      text: "my text",
+    });
     expect(splitCarriedQuote("\u6ca1\u6709\u5f15\u7528").text).toBe("\u6ca1\u6709\u5f15\u7528");
+  });
+
+  it("leaves a hand-written quote block that is too long to store as part of the message", () => {
+    const typed = `> ${"x".repeat(600)}\n\n\u6b63\u6587`;
+    expect(splitCarriedQuote(typed)).toEqual({ quote: null, text: typed });
   });
 });
