@@ -9,6 +9,7 @@ import {
   registerConnectionInCatalog,
   removeCatalogValue,
   removeConnectionFromCatalog,
+  setConnectionAutoConnectInCatalog,
   setConnectionEnabledInCatalog,
   setRoutesInCatalog,
   replaceCatalogValue,
@@ -102,10 +103,12 @@ function persistenceError(
   operation:
     | "list-targets"
     | "list-disabled-targets"
+    | "list-manual-connect-targets"
     | "register-connection"
     | "set-connection-routes"
     | "remove-connection"
     | "set-connection-enabled"
+    | "set-connection-auto-connect"
     | "load-shell"
     | "save-shell"
     | "load-thread"
@@ -723,6 +726,10 @@ export const layer = Layer.effectContext(
         Effect.map((document) => document.disabledEnvironmentIds),
         Effect.mapError((cause) => persistenceError("list-disabled-targets", cause)),
       ),
+      listManualConnect: catalog.read.pipe(
+        Effect.map((document) => document.manualConnectEnvironmentIds),
+        Effect.mapError((cause) => persistenceError("list-manual-connect-targets", cause)),
+      ),
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
       register: Effect.fn("Persistence.ConnectionRegistrationStore.register")(
@@ -749,6 +756,17 @@ export const layer = Layer.effectContext(
           return catalog
             .update((document) => setConnectionEnabledInCatalog(document, environmentId, enabled))
             .pipe(Effect.mapError((cause) => persistenceError("set-connection-enabled", cause)));
+        },
+      ),
+      setAutoConnect: Effect.fn("Persistence.ConnectionRegistrationStore.setAutoConnect")(
+        function (environmentId, autoConnect) {
+          return catalog
+            .update((document) =>
+              setConnectionAutoConnectInCatalog(document, environmentId, autoConnect),
+            )
+            .pipe(
+              Effect.mapError((cause) => persistenceError("set-connection-auto-connect", cause)),
+            );
         },
       ),
     });

@@ -172,6 +172,7 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
     reorderRoutes: () => Effect.die("Unexpected route reorder"),
     retryNow: () => Effect.void,
     setEnabled: () => Effect.die("Unexpected environment toggle"),
+    setAutoConnect: () => Effect.die("Unexpected auto-connect change"),
     setCompatibility: () => Effect.die("Unexpected compatibility update"),
     state: (environmentId) => SubscriptionRef.get(supervisorFor(environmentId).state),
     stateChanges: (environmentId) => SubscriptionRef.changes(supervisorFor(environmentId).state),

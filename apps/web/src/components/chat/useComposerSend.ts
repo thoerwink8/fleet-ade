@@ -63,6 +63,7 @@ import {
 import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { newMessageId, newThreadId } from "~/lib/utils";
+import { planAdvanceToNextWaiting } from "../../advanceToNextWaiting";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
@@ -1226,6 +1227,11 @@ export function useComposerSend(input: ComposerSendInput) {
       }
     }
 
+    // Snapshot the target now; the send moves this thread out of 等你处理.
+    const advanceToNextWaiting =
+      submissionIntent === "next" && !isLocalDraftThread
+        ? planAdvanceToNextWaiting(scopeThreadRef(environmentId, threadIdForSend))
+        : null;
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
@@ -1372,6 +1378,8 @@ export function useComposerSend(input: ComposerSendInput) {
           currentRouteThreadKeyRef.current === routeThreadKey
         ) {
           handleNewThreadInActiveProject();
+        } else if (currentRouteThreadKeyRef.current === routeThreadKey) {
+          advanceToNextWaiting?.();
         }
       }
     }

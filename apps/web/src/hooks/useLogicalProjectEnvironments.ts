@@ -19,6 +19,8 @@ import { useClientSettings } from "./useSettings";
 export function useLogicalProjectEnvironments(
   activeProject: EnvironmentProject | null,
   scratchDraft: boolean,
+  /** Leave out computers that cannot take a session now; the active project stays. */
+  connectedOnly = false,
 ): readonly EnvironmentOption[] {
   const { environments } = useEnvironments();
   const allProjects = useProjects();
@@ -63,6 +65,12 @@ export function useLogicalProjectEnvironments(
     for (const p of allProjects) {
       if (seen.has(p.environmentId)) continue;
       if (deriveLogicalProjectKeyFromSettings(p, projectGroupingSettings) !== logicalKey) continue;
+      if (
+        connectedOnly &&
+        p.environmentId !== activeProject.environmentId &&
+        environmentById.get(p.environmentId)?.connection.phase !== "connected"
+      )
+        continue;
       seen.add(p.environmentId);
       pushEnvironment(p.environmentId, p.id);
     }

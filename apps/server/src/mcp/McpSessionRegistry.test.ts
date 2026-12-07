@@ -21,6 +21,7 @@ const fakeHttpServer = makeFakeHttpServer("127.0.0.1");
 const fakeEnvironment = ServerEnvironment.ServerEnvironment.of({
   getEnvironmentId: Effect.succeed(environmentId),
   getDescriptor: Effect.die("unused"),
+  setName: () => Effect.die("unused"),
 });
 
 // Without `now`, the registry reads the Effect Clock (TestClock in these tests).

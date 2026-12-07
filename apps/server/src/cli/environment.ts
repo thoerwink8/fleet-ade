@@ -1,8 +1,14 @@
-import { AuthMcpClientAccess, EnvironmentId, type PeerLinkSummary } from "@t3tools/contracts";
+import {
+  AuthMcpClientAccess,
+  ENVIRONMENT_NAME_MAX_LENGTH,
+  EnvironmentId,
+  type PeerLinkSummary,
+} from "@t3tools/contracts";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as Argument from "effect/cli/Argument";
@@ -24,6 +30,19 @@ import { authLocationFlags, type CliAuthLocationFlags, resolveCliAuthConfig } fr
  * Links live in this environment's database and secret store, so these
  * commands work whether or not its server is running.
  */
+export class EnvironmentNameUsageError extends Schema.TaggedError<EnvironmentNameUsageError>()(
+  "EnvironmentNameUsageError",
+  { detail: Schema.String },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+const layerSettings = ServerSettings.layer.pipe(
+  Layer.provide(Layer.mergeAll(ServerSecretStore.layer, SqlitePersistence.layerCliConfig)),
+);
+
 const runWithPeerLinks = Effect.fn("environment.runWithPeerLinks")(function* <A, E>(
   flags: CliAuthLocationFlags,
   run: (links: PeerLinks.PeerLinks["Service"]) => Effect.Effect<A, E>,
@@ -44,14 +63,13 @@ const runWithPeerLinks = Effect.fn("environment.runWithPeerLinks")(function* <A,
             FetchHttpClient.layer,
           ),
         ),
-        Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
         Layer.provide(
-          ServerSettings.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(ServerSecretStore.layer, SqlitePersistence.layerCliConfig),
-            ),
+          ServerEnvironment.layer.pipe(
+            Layer.provide(ServerSecretStore.layer),
+            Layer.provide(layerSettings),
           ),
         ),
+        Layer.provide(layerSettings),
         Layer.provide(ServerConfig.layer(config)),
         Layer.provide(
           Layer.succeed(References.MinimumLogLevel, options?.quietLogs ? "Error" : config.logLevel),
@@ -60,6 +78,69 @@ const runWithPeerLinks = Effect.fn("environment.runWithPeerLinks")(function* <A,
     ),
   );
 });
+
+const layerEnvironment = ServerEnvironment.layer.pipe(
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(layerSettings),
+);
+
+/** The name lives in this environment's settings file, so it can be changed with the server stopped. */
+export const nameCommand = Command.make("name", {
+  ...authLocationFlags,
+  name: Argument.String("name").pipe(
+    Argument.withDescription("The new name. Leave it out to show the current one."),
+    Argument.optional,
+  ),
+  reset: Flag.Boolean("reset").pipe(
+    Flag.withDescription("Use the computer's own name again."),
+    Flag.withDefault(false),
+  ),
+}).pipe(
+  Command.withDescription(
+    "Show or change the name every device shows for this computer. A running server picks the change up on its own.",
+  ),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const logLevel = yield* GlobalFlag.LogLevel;
+      const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: true });
+      const requested = Option.map(flags.name, (value) => value.trim());
+      if (flags.reset && Option.isSome(requested)) {
+        return yield* new EnvironmentNameUsageError({
+          detail: "Pass a name or --reset, not both.",
+        });
+      }
+      if (
+        Option.isSome(requested) &&
+        (requested.value.length === 0 || requested.value.length > ENVIRONMENT_NAME_MAX_LENGTH)
+      ) {
+        return yield* new EnvironmentNameUsageError({
+          detail: `Use a name of 1 to ${ENVIRONMENT_NAME_MAX_LENGTH} characters, or --reset.`,
+        });
+      }
+      return yield* Effect.gen(function* () {
+        const environment = yield* ServerEnvironment.ServerEnvironment;
+        if (flags.reset || Option.isSome(requested)) {
+          const { label } = yield* environment.setName(
+            flags.reset ? null : Option.getOrThrow(requested),
+          );
+          yield* Console.log(
+            flags.reset
+              ? `This computer is called ${label} again.
+`
+              : `Renamed this computer to ${label}.
+`,
+          );
+          return;
+        }
+        yield* Console.log(`${(yield* environment.getDescriptor).label}
+`);
+      }).pipe(
+        Effect.provide(layerEnvironment.pipe(Layer.provide(ServerConfig.layer(config)))),
+        Effect.provideService(References.MinimumLogLevel, "Error"),
+      );
+    }),
+  ),
+);
 
 const jsonFlag = Flag.Boolean("json").pipe(
   Flag.withDescription("Emit JSON instead of human-readable output."),

@@ -160,6 +160,17 @@ export class EnvironmentRegistry extends Context.Service<
       | Persistence.ConnectionPersistenceError
       | ConnectionBlockedError
     >;
+    /**
+     * Saves whether this device connects at startup. It changes no live connection: a computer
+     * set to connect only on request connects when the user retries or switches it on.
+     */
+    readonly setAutoConnect: (
+      environmentId: EnvironmentId,
+      autoConnect: boolean,
+    ) => Effect.Effect<
+      void,
+      EnvironmentNotRegisteredError | Persistence.ConnectionPersistenceError
+    >;
     readonly setCompatibility: (
       environmentId: EnvironmentId,
       error: ConnectionBlockedError | null,
@@ -215,6 +226,7 @@ export const make = Effect.gen(function* () {
   const ssh = yield* ClientCapabilities.SshEnvironmentGateway;
   const persistedTargets = yield* storage.list;
   const disabledEnvironmentIds = new Set(yield* storage.listDisabled);
+  const manualConnectEnvironmentIds = new Set(yield* storage.listManualConnect);
   const loadRoute = Effect.fn("EnvironmentRegistry.loadRoute")(function* (
     target: ConnectionTarget,
   ) {
@@ -254,6 +266,7 @@ export const make = Effect.gen(function* () {
               target: first.target,
               profile: first.profile,
               enabled: !disabledEnvironmentIds.has(environmentId),
+              ...(manualConnectEnvironmentIds.has(environmentId) ? { autoConnect: false } : {}),
             },
             routes,
           ),
@@ -280,6 +293,26 @@ export const make = Effect.gen(function* () {
   const leaseLocks = yield* Ref.make<ReadonlyMap<EnvironmentId, LeaseLock>>(new Map());
   const leaseLocksGuard = yield* Semaphore.make(1);
   const started = yield* Ref.make(false);
+  // Computers set to connect only on request that the user has asked to connect this run.
+  // A rebuilt supervisor keeps their connection instead of dropping back to waiting.
+  const connectedOnRequest = yield* Ref.make<ReadonlySet<EnvironmentId>>(new Set());
+  const markConnectedOnRequest = (environmentId: EnvironmentId, requested: boolean) =>
+    Ref.update(connectedOnRequest, (current) => {
+      const next = new Set(current);
+      if (requested) next.add(environmentId);
+      else next.delete(environmentId);
+      return next;
+    });
+  const wantsConnection = Effect.fn("EnvironmentRegistry.wantsConnection")(function* (
+    entry: ConnectionCatalogEntry,
+  ) {
+    return (
+      entry.enabled &&
+      entry.unsupportedReason === undefined &&
+      (entry.autoConnect !== false ||
+        (yield* Ref.get(connectedOnRequest)).has(entry.target.environmentId))
+    );
+  });
 
   const withLeaseLock = <A, E, R>(
     environmentId: EnvironmentId,
@@ -359,10 +392,11 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const environmentId = entry.target.environmentId;
           const scope = yield* Scope.fork(registryScope);
+          const initiallyDesired = yield* wantsConnection(entry);
           const supervisor = yield* EnvironmentSupervisor.make(entry, {
             // Seed the intent to avoid publishing a false switched-off state
-            // before an enabled, compatible environment starts connecting.
-            initiallyDesired: entry.enabled && entry.unsupportedReason === undefined,
+            // before an environment that should connect starts connecting.
+            initiallyDesired,
             learnRoutes: (input) => learnRoutes({ environmentId, ...input }),
           }).pipe(
             Effect.provideService(Connectivity.Connectivity, connectivity),
@@ -1023,7 +1057,23 @@ export const make = Effect.gen(function* () {
 
   const retryNow = (environmentId: EnvironmentId) =>
     acquireSupervisor(environmentId).pipe(
-      Effect.flatMap((supervisor) => supervisor.retryNow),
+      Effect.flatMap((supervisor) =>
+        Effect.gen(function* () {
+          const entry = (yield* SubscriptionRef.get(entries)).get(environmentId);
+          const current = yield* SubscriptionRef.get(supervisor.state);
+          // A computer waiting for the user, not one that is switched off or incompatible.
+          if (
+            entry !== undefined &&
+            entry.enabled &&
+            entry.unsupportedReason === undefined &&
+            !current.desired
+          ) {
+            yield* markConnectedOnRequest(environmentId, true);
+            return yield* supervisor.connect;
+          }
+          return yield* supervisor.retryNow;
+        }),
+      ),
       Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }),
       Effect.withSpan("EnvironmentRegistry.retryNow"),
     );
@@ -1051,6 +1101,7 @@ export const make = Effect.gen(function* () {
         // A cached rejection can outlive a server update.
         const { unsupportedReason: _reason, serverUpdateRequired: _update, ...rest } = entry;
         const next: ConnectionCatalogEntry = { ...(retryUnsupported ? rest : entry), enabled };
+        yield* markConnectedOnRequest(environmentId, enabled);
         // Update the lease in place so the supervisor keeps its generation and
         // durable streams; `installEntryLocked` would tear it down instead.
         const lease = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
@@ -1114,6 +1165,34 @@ export const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
 
+  const setAutoConnect = Effect.fn("EnvironmentRegistry.setAutoConnect")(function* (
+    environmentId: EnvironmentId,
+    autoConnect: boolean,
+  ) {
+    yield* withLeaseLock(
+      environmentId,
+      Effect.gen(function* () {
+        const entry = yield* getEntry(environmentId);
+        if ((entry.autoConnect !== false) === autoConnect) return;
+        if (!(yield* Ref.get(platformEnvironmentIds)).has(environmentId)) {
+          yield* registrations.setAutoConnect(environmentId, autoConnect);
+        }
+        const { autoConnect: _previous, ...rest } = entry;
+        const next: ConnectionCatalogEntry = autoConnect ? rest : { ...rest, autoConnect: false };
+        // In place, like setEnabled: the supervisor keeps its connection and durable streams.
+        const lease = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
+        if (lease !== undefined) {
+          yield* SubscriptionRef.update(serviceScopes, (current) =>
+            new Map(current).set(environmentId, { ...lease, entry: next }),
+          );
+        }
+        yield* SubscriptionRef.update(entries, (current) =>
+          new Map(current).set(environmentId, next),
+        );
+      }),
+    );
+  });
+
   const setCompatibility = Effect.fn("EnvironmentRegistry.setCompatibility")(function* (
     environmentId: EnvironmentId,
     error: ConnectionBlockedError | null,
@@ -1148,7 +1227,7 @@ export const make = Effect.gen(function* () {
             new Map(current).set(environmentId, { ...lease, entry: next }),
           );
           if (error !== null) yield* lease.supervisor.disconnect;
-          else if (next.enabled) yield* lease.supervisor.connect;
+          else if (yield* wantsConnection(next)) yield* lease.supervisor.connect;
         }
         yield* SubscriptionRef.update(entries, (current) =>
           new Map(current).set(environmentId, next),
@@ -1169,6 +1248,7 @@ export const make = Effect.gen(function* () {
     reorderRoutes,
     retryNow,
     setEnabled,
+    setAutoConnect,
     setCompatibility,
     state,
     stateChanges,

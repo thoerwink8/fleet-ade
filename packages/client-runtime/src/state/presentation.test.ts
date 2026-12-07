@@ -98,6 +98,40 @@ describe("environment summary subscriptions", () => {
   });
 });
 
+describe("environment label", () => {
+  const named = (label: string) =>
+    ({
+      cwd: "/workspace",
+      environment: { capabilities: {}, platform: { machine: "desktop" }, label },
+    }) as ServerConfig;
+
+  it("shows the name the server reports and goes back to the saved one without a config", () => {
+    const h = harness();
+    const stop = h.registry.subscribe(h.full.presentationsAtom, () => {});
+    try {
+      h.registry.set(h.configs(FIRST), named("Big Box"));
+      const renamed = h.registry.get(h.full.presentationAtom(FIRST));
+      expect(renamed?.entry.target.label).toBe("Big Box");
+      expect(renamed?.entry.target._tag).toBe("PrimaryConnectionTarget");
+      expect(h.registry.get(h.full.presentationAtom(SECOND))?.entry.target.label).toBe("second");
+      expect(h.registry.get(h.identitiesAtom)).toEqual([
+        { environmentId: FIRST, label: "Big Box" },
+        { environmentId: SECOND, label: "second" },
+      ]);
+      expect(h.registry.get(h.environmentsAtom)[0]?.environmentLabel).toBe("Big Box");
+
+      h.registry.set(h.configs(FIRST), { ...named("Big Box"), cwd: "/elsewhere" });
+      expect(h.registry.get(h.full.presentationAtom(FIRST))?.entry).toBe(renamed?.entry);
+
+      h.registry.set(h.configs(FIRST), null);
+      expect(h.registry.get(h.full.presentationAtom(FIRST))?.entry.target.label).toBe("first");
+    } finally {
+      stop();
+      h.registry.dispose();
+    }
+  });
+});
+
 describe("presentations with providers", () => {
   it("leaves out disabled connections until they are re-enabled", () => {
     const h = harness();

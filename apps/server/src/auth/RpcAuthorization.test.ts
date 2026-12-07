@@ -1,5 +1,6 @@
 import {
   AuthEnvironmentMaintainScope,
+  type AuthEnvironmentScope,
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
   AuthProvidersManageScope,
@@ -900,6 +901,46 @@ it.effect("separates host file URLs from readable attachment URLs", () =>
       });
     }
     expect(handled).toBe(2);
+  }),
+);
+
+it.effect("denies a rename before the handler without settings permission", () =>
+  Effect.gen(function* () {
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.serverSetEnvironmentName
+        > => tag !== WS_METHODS.serverSetEnvironmentName,
+      ),
+    );
+    let handled = 0;
+    const makeClient = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+      RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            group.toLayerHandler(WS_METHODS.serverSetEnvironmentName, () =>
+              Effect.sync(() => {
+                handled++;
+                return { label: "Studio" };
+              }),
+            ),
+            RpcAuthorization.layer(scopes),
+          ),
+        ),
+      );
+    const denied = yield* makeClient([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]);
+    expect(
+      yield* denied[WS_METHODS.serverSetEnvironmentName]({ name: "Studio" }).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthSettingsWriteScope });
+    expect(handled).toBe(0);
+    const allowed = yield* makeClient([AuthSettingsWriteScope]);
+    expect(yield* allowed[WS_METHODS.serverSetEnvironmentName]({ name: "Studio" })).toEqual({
+      label: "Studio",
+    });
+    expect(handled).toBe(1);
   }),
 );
 

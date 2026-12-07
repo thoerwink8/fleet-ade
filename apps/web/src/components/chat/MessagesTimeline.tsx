@@ -324,6 +324,8 @@ interface MessagesTimelineProps {
   onRevertToTurnCount: (targetTurnCount: number, messageId: MessageId) => void;
   onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   onSendAppMessage?: (text: string) => Promise<void>;
+  /** Sends a one-line option reply. Absent in read-only sessions, which show no buttons. */
+  onReplyWithOption?: (text: string) => Promise<void>;
   onRunShellCommand?: (command: string) => void;
   isRevertingCheckpoint: boolean;
   /** The server stops a running thread itself, so Rewind stays on while it works. */
@@ -433,6 +435,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onRevertToTurnCount,
   onUseArtifactTemplate = NOOP_USE_ARTIFACT_TEMPLATE,
   onSendAppMessage,
+  onReplyWithOption,
   onRunShellCommand,
   isRevertingCheckpoint,
   canRewindWhileWorking = false,
@@ -1291,6 +1294,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onFileOpen,
     onUseArtifactTemplate,
     onSendAppMessage,
+    onReplyWithOption,
     onAppFullscreenChange,
     onFileDownload,
     openPullRequest,

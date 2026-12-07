@@ -63,6 +63,37 @@ function withoutProviders(
     : next;
 }
 
+// The server names itself and every device shows that name; the saved label is only the name it
+// had when the device last saved it. A relabelled entry is cached so an unchanged name keeps its identity.
+const relabelledEntries = new WeakMap<
+  EnvironmentPresentation["entry"],
+  Map<string, EnvironmentPresentation["entry"]>
+>();
+
+function withServerLabel(
+  entry: EnvironmentPresentation["entry"],
+  serverConfig: EnvironmentServerConfig | null,
+): EnvironmentPresentation["entry"] {
+  const label = serverConfig?.environment.label;
+  if (label === undefined || label === entry.target.label) {
+    return entry;
+  }
+  const byLabel = relabelledEntries.get(entry) ?? new Map();
+  relabelledEntries.set(entry, byLabel);
+  const cached = byLabel.get(label);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const relabelled = {
+    ...entry,
+    target: Object.assign(Object.create(Object.getPrototypeOf(entry.target)), entry.target, {
+      label,
+    }),
+  };
+  byLabel.set(label, relabelled);
+  return relabelled;
+}
+
 export interface EnvironmentPresentationWithProviders extends Omit<
   EnvironmentPresentation,
   "serverConfig"
@@ -79,8 +110,8 @@ export function createEnvironmentPresentationAtoms<E>(input: {
 }) {
   const presentationAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
-      const entry = get(input.catalogValueAtom).entries.get(environmentId);
-      if (entry === undefined) {
+      const savedEntry = get(input.catalogValueAtom).entries.get(environmentId);
+      if (savedEntry === undefined) {
         return null;
       }
       const state = AsyncResult.getOrElse(
@@ -88,6 +119,11 @@ export function createEnvironmentPresentationAtoms<E>(input: {
         () => AVAILABLE_CONNECTION_STATE,
       );
       const previous = Option.getOrNull(get.self<EnvironmentPresentation | null>());
+      const serverConfig = withoutProviders(
+        get(input.serverConfigValueAtom(environmentId)),
+        previous?.serverConfig ?? null,
+      );
+      const entry = withServerLabel(savedEntry, serverConfig);
       // The supervisor never publishes this placeholder; an enabled one starts out connecting.
       const connection: EnvironmentConnectionPresentation =
         entry.unsupportedReason !== undefined
@@ -101,10 +137,7 @@ export function createEnvironmentPresentationAtoms<E>(input: {
           previous !== null && sameConnection(previous.connection, connection)
             ? previous.connection
             : connection,
-        serverConfig: withoutProviders(
-          get(input.serverConfigValueAtom(environmentId)),
-          previous?.serverConfig ?? null,
-        ),
+        serverConfig,
       } satisfies EnvironmentPresentation;
       return previous !== null &&
         previous.entry === next.entry &&
@@ -238,9 +271,9 @@ export function createEnvironmentSummaryAtoms(input: {
       : next;
   });
   const identitiesAtom = Atom.make((get) => {
-    const next = [...get(input.catalogValueAtom).entries].map(([environmentId, entry]) => ({
+    const next = [...get(input.catalogValueAtom).entries.keys()].map((environmentId) => ({
       environmentId,
-      label: entry.target.label,
+      label: get(input.presentationAtom(environmentId))?.entry.target.label ?? "",
     }));
     const previous = Option.getOrNull(
       get.self<ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly label: string }>>(),

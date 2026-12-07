@@ -429,6 +429,7 @@ function OpenCommandPaletteDialog(props: {
   readonly initialContext: CommandPaletteReturnContext | undefined;
 }) {
   const navigate = useNavigate();
+  const composerHandleRef = useComposerHandleContext();
   const pathname = useLocation({ select: (location) => location.pathname });
   const projectSettingsSearch = useLocation({
     select: (location) =>
@@ -1409,6 +1410,23 @@ function OpenCommandPaletteDialog(props: {
           to: "/$environmentId/$threadId",
           params: buildThreadRouteParams(scopeThreadRef(target.environmentId, target.id)),
         });
+      },
+    });
+  }
+
+  const sendAndNextWaiting = useStableCallback(() => {
+    composerHandleRef?.current?.sendAndNextWaiting();
+  });
+  if (activeThread !== null && !isThreadWindow) {
+    actionItems.push({
+      kind: "action",
+      value: "action:send-and-next-waiting",
+      title: "发送并跳到下一个等你处理的会话",
+      searchTerms: ["send", "next", "waiting", "attention", "reply", "发送", "下一个"],
+      icon: <InboxIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "composer.sendAndNextWaiting",
+      run: async () => {
+        sendAndNextWaiting();
       },
     });
   }
