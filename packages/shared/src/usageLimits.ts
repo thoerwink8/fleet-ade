@@ -628,6 +628,21 @@ export function limitsNotice(limits: ServerProviderUsageLimits): string | null {
   return limits.windows.length === 0 ? "没有上报额度限制。" : null;
 }
 
+/** The sentence every surface shows when a snapshot predates a reset that already passed.
+ * A report row carries `stale`; a raw snapshot falls back to checking every window. */
+export const STALE_LIMITS_NOTICE = "限额数据已过期，正在等待刷新。";
+
+export function staleLimitsNotice(
+  limits: ServerProviderUsageLimits,
+  now: number,
+  stale?: boolean,
+): string | null {
+  const expired =
+    stale ??
+    (limits.windows.length > 0 &&
+      limits.windows.every((window) => usageWindowSnapshotStale(window, limits.checkedAt, now)));
+  return expired ? STALE_LIMITS_NOTICE : null;
+}
 export function remainingPercent(window: ServerProviderUsageWindow): number {
   return Math.round(100 - Math.max(0, Math.min(100, window.usedPercent)));
 }
@@ -1015,6 +1030,9 @@ export function collectProviderUsageLimits(
       ...(provider.displayName ? { displayName: provider.displayName } : {}),
       ...(provider.accentColor ? { accentColor: provider.accentColor } : {}),
       ...(provider.auth.email ? { email: provider.auth.email } : {}),
+      ...(limits.windows.length > 0 && visibleLimits(limits).windows.length === 0
+        ? { stale: true }
+        : {}),
       limits: shownCredits
         ? { ...visibleLimits(limits), resetCredits: shownCredits }
         : visibleLimits(limits),
@@ -1041,6 +1059,10 @@ export function collectProviderUsageLimits(
           : {}),
         ...(account.plan ? { plan: account.plan } : {}),
         ...(account.email ? { email: account.email } : {}),
+        ...(account.usageLimits.windows.length > 0 &&
+        visibleLimits(account.usageLimits).windows.length === 0
+          ? { stale: true }
+          : {}),
         limits: visibleLimits(account.usageLimits),
       });
     }

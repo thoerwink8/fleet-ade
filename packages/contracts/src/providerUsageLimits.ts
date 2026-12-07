@@ -152,6 +152,7 @@ export const UsageLimitsReport = Schema.Struct({
       resetCreditInput: Schema.optional(ProviderConsumeResetCreditInput),
       displayName: Schema.optional(Schema.String),
       accentColor: Schema.optional(Schema.String),
+      stale: Schema.optional(Schema.Boolean),
       limits: ServerProviderUsageLimits,
     }),
   ),

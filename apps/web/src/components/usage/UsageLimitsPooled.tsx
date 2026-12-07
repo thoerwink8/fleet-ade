@@ -12,6 +12,7 @@ import {
   type LimitPoolWindow,
   paceRemainingPercent,
   projectUsageExhaustion,
+  STALE_LIMITS_NOTICE,
   staleUsageAccounts,
   remainingPercent,
   type ResetCreditChoice,
@@ -613,7 +614,7 @@ export function UsageLimitsPooled({
   const notices = [
     ...new Set([
       ...collectLimitNotices(presentations),
-      ...staleUsageAccounts(accounts, now).map((name) => `${name}: 限额数据已过期，正在等待刷新。`),
+      ...staleUsageAccounts(accounts, now).map((name) => `${name}: ${STALE_LIMITS_NOTICE}`),
     ]),
   ];
   const externalLinks = collectExternalUsageLinks(presentations);

@@ -19,7 +19,7 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
-  limitsNotice,
+  staleLimitsNotice,
   paceOf,
   paceRemainingPercent,
   projectUsageExhaustion,
@@ -1355,7 +1355,13 @@ describe("/usage-limits", () => {
       Date.parse("2026-09-03T15:00:00.000Z"),
     );
     expect(report?.accounts[0]?.limits.windows).toEqual([]);
-    expect(limitsNotice(report!.accounts[0]!.limits)).toBe("限额数据已过期，正在等待刷新。");
+    expect(staleLimitsNotice(report!.accounts[0]!.limits, 0, report!.accounts[0]!.stale)).toBe(
+      "限额数据已过期，正在等待刷新。",
+    );
+    // A raw snapshot carries no report flag, so the fallback must still catch it.
+    expect(staleLimitsNotice(limits, Date.parse("2026-09-03T15:00:00.000Z"))).toBe(
+      "限额数据已过期，正在等待刷新。",
+    );
   });
 
   it("shows a matching hub account when all native windows have expired", () => {
