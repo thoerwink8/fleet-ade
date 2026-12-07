@@ -731,13 +731,20 @@ describe("makeManagedServerProvider", () => {
         assert.deepStrictEqual(update?.usageLimits, {
           checkedAt: "2026-04-10T00:05:00.000Z",
           windows: [
-            { id: "five_hour", kind: "session", label: "Session", usedPercent: 10 },
+            {
+              id: "five_hour",
+              kind: "session",
+              label: "Session",
+              usedPercent: 10,
+              collectedAt: "2026-04-10T00:00:01.000Z",
+            },
             {
               id: "seven_day",
               kind: "weekly",
               label: "Weekly",
               usedPercent: 25,
               resetsAt: "2026-04-17T00:00:00.000Z",
+              collectedAt: "2026-04-10T00:05:00.000Z",
             },
           ],
         });
@@ -825,12 +832,17 @@ describe("makeManagedServerProvider", () => {
           Effect.map((chunk) => Array.from(chunk)[0]!),
         );
         assert.deepStrictEqual(enriched.models, enrichedSnapshot.models);
-        assert.deepStrictEqual(enriched.usageLimits?.windows, [liveWindow]);
+        // A complete reading replaces the snapshot whole, so it carries no per-window stamp;
+        // a sparse one stamps the window it touched.
+        const stamped = clearPlan
+          ? liveWindow
+          : { ...liveWindow, collectedAt: "2026-04-10T00:00:02.000Z" };
+        assert.deepStrictEqual(enriched.usageLimits?.windows, [stamped]);
         assert.strictEqual(enriched.auth.label, clearPlan ? undefined : "tier-2");
 
         const refreshed = yield* provider.refresh;
         assert.strictEqual(refreshed.message, refreshedSnapshotSecond.message);
-        assert.deepStrictEqual(refreshed.usageLimits?.windows, [liveWindow]);
+        assert.deepStrictEqual(refreshed.usageLimits?.windows, [stamped]);
         assert.strictEqual(refreshed.auth.workspaceId, "ws-a");
         assert.strictEqual(refreshed.auth.label, clearPlan ? undefined : "tier-2");
 
@@ -962,7 +974,7 @@ describe("makeManagedServerProvider", () => {
         const partial = yield* provider.getSnapshot;
         assert.deepStrictEqual(partial.usageLimits, {
           checkedAt: "2026-04-10T00:00:02.000Z",
-          windows: [weekly],
+          windows: [{ ...weekly, collectedAt: "2026-04-10T00:00:02.000Z" }],
           unavailable: failedLimits.unavailable,
         });
         yield* provider.applyUsageLimits({

@@ -19,8 +19,13 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
+  limitsNotice,
+  staleLimitsNotice,
   paceOf,
   paceRemainingPercent,
+  projectUsageExhaustion,
+  staleUsageAccounts,
+  usageWindowSnapshotStale,
   usesChatGptSharing,
   resolveNewThreadModelSelection,
 } from "./usageLimits.ts";
@@ -165,6 +170,99 @@ describe("pace", () => {
     expect(paceOf(window, now)).toBe("under");
     expect(paceOf({ ...window, usedPercent: 62 }, now)).toBe("on");
     expect(paceOf({ ...window, usedPercent: 80 }, now)).toBe("ahead");
+  });
+});
+
+describe("usage exhaustion projection", () => {
+  const checkedAt = "2026-09-03T12:00:00.000Z";
+  // Five-hour window 10:00–15:00, measured at 12:00: each percent costs two minutes of uptime.
+  const timed = {
+    ...window,
+    usedPercent: 50,
+    resetsAt: "2026-09-03T15:00:00.000Z",
+  } as const;
+
+  it("projects the run-out time from consumption since the last reset", () => {
+    expect(projectUsageExhaustion(timed, checkedAt, now)).toEqual({
+      kind: "runsOut",
+      at: Date.parse("2026-09-03T14:00:00.000Z"),
+    });
+  });
+
+  it("reports windows that outlast the reset instead of a run-out time", () => {
+    expect(projectUsageExhaustion({ ...timed, usedPercent: 40 }, checkedAt, now)).toEqual({
+      kind: "lastsUntilReset",
+    });
+    expect(
+      projectUsageExhaustion({ ...timed, usedPercent: 40, collectedAt: checkedAt }, "bad", now),
+    ).toEqual({ kind: "lastsUntilReset" });
+  });
+
+  it("gives no estimate when the projected run-out time already passed", () => {
+    // Window 10:00–15:00, read at 10:40 with 90% used: the rate puts exhaustion at 10:44,
+    // which is already past at noon, so there is nothing useful left to show.
+    expect(
+      projectUsageExhaustion({ ...timed, usedPercent: 90 }, "2026-09-03T10:40:00.000Z", now),
+    ).toBeNull();
+  });
+
+  it("waits for five percent of a weekly window instead of half an hour", () => {
+    // Seven-day window 2026-08-30T12:00 through 2026-09-06T12:00: five percent is 8.4 hours.
+    const weekly = {
+      ...timed,
+      windowDurationMins: 7 * 24 * 60,
+      resetsAt: "2026-09-06T12:00:00.000Z",
+    } as const;
+    const tooEarly = "2026-08-30T19:00:00.000Z";
+    expect(
+      projectUsageExhaustion({ ...weekly, usedPercent: 20 }, tooEarly, Date.parse(tooEarly)),
+    ).toBeNull();
+    expect(
+      projectUsageExhaustion(
+        { ...weekly, usedPercent: 20 },
+        "2026-08-30T21:00:00.000Z",
+        Date.parse("2026-08-30T21:00:00.000Z"),
+      ),
+    ).toEqual({ kind: "runsOut", at: Date.parse("2026-09-01T09:00:00.000Z") });
+  });
+  it("gives no estimate right after a reset", () => {
+    expect(
+      projectUsageExhaustion(
+        { ...timed, usedPercent: 30 },
+        "2026-09-03T10:20:00.000Z",
+        Date.parse("2026-09-03T10:20:00.000Z"),
+      ),
+    ).toBeNull();
+    expect(projectUsageExhaustion({ ...timed, usedPercent: 0 }, checkedAt, now)).toBeNull();
+  });
+
+  it("gives no estimate for snapshots taken before the reset time passed", () => {
+    const staleCheckedAt = "2026-09-03T11:00:00.000Z";
+    const afterReset = Date.parse("2026-09-03T15:30:00.000Z");
+    expect(projectUsageExhaustion(timed, staleCheckedAt, afterReset)).toBeNull();
+    expect(usageWindowSnapshotStale(timed, staleCheckedAt, afterReset)).toBe(true);
+    expect(usageWindowSnapshotStale(timed, checkedAt, now)).toBe(false);
+    // A sparse update of another window must not freshen this window's reading.
+    expect(
+      projectUsageExhaustion(
+        { ...timed, collectedAt: staleCheckedAt },
+        "2026-09-03T15:20:00.000Z",
+        afterReset,
+      ),
+    ).toBeNull();
+    expect(
+      usageWindowSnapshotStale({ ...timed, collectedAt: staleCheckedAt }, "bad", afterReset),
+    ).toBe(true);
+  });
+
+  it.each([
+    ["already exhausted", { usedPercent: 100 }],
+    ["reset already passed", {}],
+    ["missing reset clock", { resetsAt: undefined }],
+    ["missing window length", { windowDurationMins: undefined }],
+  ])("gives no estimate when %s", (_name, overrides) => {
+    const at = _name === "reset already passed" ? Date.parse("2026-09-03T15:30:00.000Z") : now;
+    expect(projectUsageExhaustion({ ...timed, ...overrides }, checkedAt, at)).toBeNull();
   });
 });
 
@@ -1082,8 +1180,8 @@ describe("pooled account columns", () => {
     expect(keys(collectLimitPools(accounts.toReversed(), now)[0]!)).toEqual(keys(pool!));
   });
 
-  it.each([undefined, "invalid", "2026-09-03T11:30:00.000Z"])(
-    "keeps blocked sessions empty without predicting a refill from a missing or stale clock (%s)",
+  it.each([undefined, "invalid"])(
+    "keeps blocked sessions empty without predicting a refill from a missing clock (%s)",
     (resetsAt) => {
       const [pool] = collectLimitPools(
         [
@@ -1102,6 +1200,21 @@ describe("pooled account columns", () => {
       ]);
     },
   );
+
+  it("treats a 100% weekly whose reset already passed as stale, so it neither bars nor suppresses", () => {
+    const [pool] = collectLimitPools(
+      [
+        account("weekly-clock", [
+          window,
+          { ...weekly, usedPercent: 100, resetsAt: "2026-09-03T11:30:00.000Z" },
+        ]),
+      ],
+      now,
+    );
+    expect(pool!.windows.map((row) => row.id)).toEqual(["five_hour"]);
+    expect(pool!.windows[0]).toMatchObject({ remainingPercent: 60, resets: expect.any(Array) });
+    expect(pool!.windows[0]!.members[0]!.window.usedPercent).toBe(40);
+  });
 
   it("orders by usable session refill and clears suppression after a fresh weekly reading", () => {
     const blocked = account("blocked", [
@@ -1159,6 +1272,54 @@ describe("pooled account columns", () => {
     );
     expect(keys(pool!)).toEqual([["b", "a"]]);
   });
+
+  it("drops windows whose snapshot predates a passed reset, without suppressing sessions", () => {
+    const afterReset = Date.parse("2026-09-03T15:30:00.000Z");
+    const staleAccount = {
+      ...account("stale", [
+        { ...window, usedPercent: 20 },
+        { ...weekly, usedPercent: 100 },
+      ]),
+      limits: {
+        checkedAt: "2026-09-03T11:00:00.000Z",
+        windows: [
+          { ...window, usedPercent: 20 },
+          { ...weekly, usedPercent: 100 },
+        ],
+      },
+    };
+    const [pool] = collectLimitPools([staleAccount], afterReset);
+    expect(pool!.windows).toEqual([]);
+    expect(staleUsageAccounts([staleAccount], afterReset)).toEqual(["stale"]);
+
+    const freshBlocked = {
+      ...staleAccount,
+      limits: {
+        checkedAt: "2026-09-03T16:00:00.000Z",
+        windows: [
+          { ...window, usedPercent: 20, resetsAt: "2026-09-03T18:00:00.000Z" },
+          { ...weekly, usedPercent: 100, resetsAt: "2026-09-04T12:00:00.000Z" },
+        ],
+      },
+    };
+    const [freshPool] = collectLimitPools([freshBlocked], afterReset);
+    expect(freshPool!.windows[0]!.members[0]!.window.usedPercent).toBe(100);
+
+    const staleWeekly = {
+      ...freshBlocked,
+      limits: {
+        checkedAt: freshBlocked.limits.checkedAt,
+        windows: [
+          freshBlocked.limits.windows[0]!,
+          { ...weekly, usedPercent: 100, collectedAt: "2026-09-03T11:00:00.000Z" },
+        ],
+      },
+    };
+    const [unsuppressed] = collectLimitPools([staleWeekly], afterReset);
+    expect(unsuppressed!.windows[0]!.members[0]!.window.usedPercent).toBe(20);
+    expect(unsuppressed!.windows[1]).toBeUndefined();
+    expect(staleUsageAccounts([staleWeekly], afterReset)).toEqual([]);
+  });
 });
 
 describe("/usage-limits", () => {
@@ -1185,6 +1346,90 @@ describe("/usage-limits", () => {
       ],
     },
   ];
+
+  it("removes expired windows from the provider usage report", () => {
+    const expired = { ...selected, usageLimits: limits };
+    const report = collectProviderUsageLimits(
+      expired.instanceId,
+      [expired],
+      [],
+      Date.parse("2026-09-03T15:00:00.000Z"),
+    );
+    expect(report?.accounts[0]?.limits.windows).toEqual([]);
+    expect(staleLimitsNotice(report!.accounts[0]!.limits, 0, report!.accounts[0]!.stale)).toBe(
+      "限额数据已过期，正在等待刷新。",
+    );
+    // A raw snapshot carries no report flag, so the fallback must still catch it.
+    expect(staleLimitsNotice(limits, Date.parse("2026-09-03T15:00:00.000Z"))).toBe(
+      "限额数据已过期，正在等待刷新。",
+    );
+  });
+
+  it("shows a matching hub account when all native windows have expired", () => {
+    const hub = [
+      {
+        ...sources[0]!,
+        accounts: [
+          {
+            ...sources[0]!.accounts[0]!,
+            usageLimits: {
+              ...limits,
+              windows: [{ ...window, resetsAt: "2026-09-03T18:00:00.000Z" }],
+            },
+          },
+        ],
+      },
+    ];
+    const report = collectProviderUsageLimits(
+      selected.instanceId,
+      [selected],
+      hub,
+      Date.parse("2026-09-03T15:00:00.000Z"),
+    );
+    expect(
+      report?.accounts.find((account) => account.id === "hub:duplicate")?.limits.windows,
+    ).toEqual(hub[0]!.accounts[0]!.usageLimits.windows);
+  });
+
+  it("marks a hub account stale when all of its windows have expired", () => {
+    const report = collectProviderUsageLimits(
+      selected.instanceId,
+      [selected],
+      sources,
+      Date.parse("2026-09-03T15:00:00.000Z"),
+    );
+    const hubOss = report?.accounts.find((account) => account.id === "hub:oss");
+    expect(hubOss?.stale).toBe(true);
+    expect(staleLimitsNotice(hubOss!.limits, 0, hubOss?.stale)).toBe(
+      "限额数据已过期，正在等待刷新。",
+    );
+  });
+
+  it("prefers probeFailed over stale notices when a snapshot has expired windows", () => {
+    const probeFailed = {
+      ...selected,
+      usageLimits: {
+        ...limits,
+        unavailable: { reason: "probeFailed" as const },
+      },
+    };
+    const afterReset = Date.parse("2026-09-03T15:00:00.000Z");
+    const report = collectProviderUsageLimits(
+      probeFailed.instanceId,
+      [probeFailed],
+      [],
+      afterReset,
+    );
+    const account = report!.accounts[0]!;
+    expect(account.stale).toBeUndefined();
+    expect(
+      staleLimitsNotice(account.limits, afterReset, account.stale) ?? limitsNotice(account.limits),
+    ).toBe("读取额度限制失败。");
+    expect(
+      staleLimitsNotice(probeFailed.usageLimits, afterReset) ??
+        limitsNotice(probeFailed.usageLimits),
+    ).toBe("读取额度限制失败。");
+  });
 
   it("uses hub credit balances and redemption targets in the composer, including native duplicates", () => {
     const hubs = sources.map((source) => ({

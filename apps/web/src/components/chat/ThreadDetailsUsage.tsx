@@ -11,6 +11,8 @@ import {
   limitsNotice,
   paceOf,
   remainingPercent,
+  staleLimitsNotice,
+  usageWindowSnapshotStale,
 } from "@t3tools/shared/usageLimits";
 import type { ReactNode } from "react";
 
@@ -62,11 +64,12 @@ export function ThreadDetailsUsage({
       : null;
   // Only this instance's data: the report keeps one instance per login, and any other entry may be
   // a different login or workspace, so fall back to the instance's own snapshot.
+  const account = report?.accounts.find((entry) => entry.instanceId === providerInstanceId);
   const limits =
-    report?.accounts.find((entry) => entry.instanceId === providerInstanceId)?.limits ??
+    account?.limits ??
     providers.find((provider) => provider.instanceId === providerInstanceId)?.usageLimits;
   if (!limits) return null;
-  const notice = limitsNotice(limits);
+  const notice = staleLimitsNotice(limits, now, account?.stale) ?? limitsNotice(limits);
 
   return (
     <ThreadDetailsSection
@@ -84,7 +87,9 @@ export function ThreadDetailsUsage({
             tooltip={<span className="text-foreground">{notice}</span>}
           />
         ) : (
-          limits.windows.map((window) => <LimitRow key={window.id} window={window} now={now} />)
+          limits.windows
+            .filter((window) => !usageWindowSnapshotStale(window, limits.checkedAt, now))
+            .map((window) => <LimitRow key={window.id} window={window} now={now} />)
         )}
       </div>
     </ThreadDetailsSection>

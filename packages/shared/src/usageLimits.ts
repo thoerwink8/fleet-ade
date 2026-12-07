@@ -503,6 +503,7 @@ function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, 
       ? account.limits.windows.find(
           (window) =>
             window.usedPercent >= 100 &&
+            !usageWindowSnapshotStale(window, account.limits.checkedAt, now) &&
             (account.driver === "claudeAgent"
               ? window.id === "seven_day"
               : account.driver === "codex" && window.kind === "weekly"),
@@ -545,6 +546,8 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
   const byKey = new Map<string, LimitPoolMember[]>();
   for (const account of accounts) {
     for (const reported of account.limits.windows) {
+      // A reading from before the reset passed is not the current quota; it gets no bar.
+      if (usageWindowSnapshotStale(reported, account.limits.checkedAt, now)) continue;
       const member = poolMember(account, reported, now);
       const { window } = member;
       const pooled = poolKey(account.driver, window);
@@ -625,6 +628,22 @@ export function limitsNotice(limits: ServerProviderUsageLimits): string | null {
   return limits.windows.length === 0 ? "没有上报额度限制。" : null;
 }
 
+/** The sentence every surface shows when a snapshot predates a reset that already passed.
+ * A report row carries `stale`; a raw snapshot falls back to checking every window. */
+export const STALE_LIMITS_NOTICE = "限额数据已过期，正在等待刷新。";
+
+export function staleLimitsNotice(
+  limits: ServerProviderUsageLimits,
+  now: number,
+  stale?: boolean,
+): string | null {
+  if (limits.unavailable) return null;
+  const expired =
+    stale ??
+    (limits.windows.length > 0 &&
+      limits.windows.every((window) => usageWindowSnapshotStale(window, limits.checkedAt, now)));
+  return expired ? STALE_LIMITS_NOTICE : null;
+}
 export function remainingPercent(window: ServerProviderUsageWindow): number {
   return Math.round(100 - Math.max(0, Math.min(100, window.usedPercent)));
 }
@@ -641,6 +660,86 @@ export function elapsedShare(window: ServerProviderUsageWindow, now: number): nu
   const length = window.windowDurationMins * MINUTE;
   if (length <= 0) return null;
   return Math.max(0, Math.min(1, (length - (resetsAt - now)) / length));
+}
+
+function collectedMillis(window: ServerProviderUsageWindow, checkedAt: string): number | null {
+  const at = Date.parse(window.collectedAt ?? checkedAt);
+  return Number.isFinite(at) ? at : null;
+}
+
+/**
+ * A reading taken before the window's reset time passed describes a window that no longer
+ * exists, so showing it as the current quota lies (upstream t3code#49681).
+ */
+export function usageWindowSnapshotStale(
+  window: ServerProviderUsageWindow,
+  checkedAt: string,
+  now: number,
+): boolean {
+  const resetsAt = resetMillis(window);
+  if (resetsAt === null || resetsAt > now) return false;
+  const collected = collectedMillis(window, checkedAt);
+  return collected === null || collected < resetsAt;
+}
+
+export type UsageExhaustionProjection =
+  | { readonly kind: "runsOut"; readonly at: number }
+  | { readonly kind: "lastsUntilReset" };
+
+// The quantized percentages dominate the rate until five percent of the window has passed,
+// with half an hour as the floor for short windows.
+const EXHAUSTION_MIN_ELAPSED_MS = 30 * MINUTE;
+const EXHAUSTION_MIN_ELAPSED_SHARE = 0.05;
+
+/**
+ * When the window runs out at the consumption rate since its last reset, assuming it stays
+ * constant. `checkedAt` is the reading's age; per-window `collectedAt` wins when sparse
+ * updates refreshed the snapshot around it.
+ */
+export function projectUsageExhaustion(
+  window: ServerProviderUsageWindow,
+  checkedAt: string,
+  now: number,
+): UsageExhaustionProjection | null {
+  const resetsAt = resetMillis(window);
+  if (
+    resetsAt === null ||
+    window.windowDurationMins === undefined ||
+    window.usedPercent <= 0 ||
+    window.usedPercent >= 100
+  )
+    return null;
+  const length = window.windowDurationMins * MINUTE;
+  // Past the reset the reading describes a window that no longer exists, fresh or not.
+  if (length <= 0 || now >= resetsAt) return null;
+  const collected = collectedMillis(window, checkedAt);
+  // Readings at or past the reset describe the old window, not the current one.
+  if (collected === null || collected >= resetsAt) return null;
+  const start = resetsAt - length;
+  const measured = collected - start;
+  if (measured < Math.max(EXHAUSTION_MIN_ELAPSED_MS, length * EXHAUSTION_MIN_ELAPSED_SHARE))
+    return null;
+  const exhaustAt = start + (measured * 100) / window.usedPercent;
+  if (exhaustAt >= resetsAt) return { kind: "lastsUntilReset" };
+  return exhaustAt > now ? { kind: "runsOut", at: exhaustAt } : null;
+}
+
+/** Accounts whose every reported window predates a passed reset, for the notice that replaces
+ * their bars. Naming follows the popover: display name, then email, then driver. */
+export function staleUsageAccounts(
+  accounts: readonly LimitAccount[],
+  now: number,
+): readonly string[] {
+  return accounts
+    .filter(
+      (account) =>
+        !account.limits.unavailable &&
+        account.limits.windows.length > 0 &&
+        account.limits.windows.every((window) =>
+          usageWindowSnapshotStale(window, account.limits.checkedAt, now),
+        ),
+    )
+    .map((account) => account.displayName ?? account.email ?? String(account.driver));
 }
 
 // Bars show quota remaining, so even pace tracks time remaining.
@@ -873,10 +972,18 @@ export function collectProviderUsageLimits(
     });
   }
   const native = [...nativeByAccount.values()];
+  // Readings from before a passed reset are not the current quota; rows go empty instead.
+  const visibleLimits = (limits: ServerProviderUsageLimits): ServerProviderUsageLimits => {
+    const windows = limits.windows.filter(
+      (window) => !usageWindowSnapshotStale(window, limits.checkedAt, now),
+    );
+    return windows.length === limits.windows.length ? limits : { ...limits, windows };
+  };
   const nativeAccountKeys = new Set(
     native.flatMap(({ usage: { provider, limits } }) => {
       const key = resolveKey(nativeReport(provider));
-      return key && limits.windows.length && !limits.unavailable ? [key] : [];
+      const visible = visibleLimits(limits);
+      return key && visible.windows.length && !limits.unavailable ? [key] : [];
     }),
   );
   const accounts: Array<UsageLimitsReport["accounts"][number]> = [];
@@ -925,7 +1032,14 @@ export function collectProviderUsageLimits(
       ...(provider.displayName ? { displayName: provider.displayName } : {}),
       ...(provider.accentColor ? { accentColor: provider.accentColor } : {}),
       ...(provider.auth.email ? { email: provider.auth.email } : {}),
-      limits: shownCredits ? { ...limits, resetCredits: shownCredits } : limits,
+      ...(!limits.unavailable &&
+      limits.windows.length > 0 &&
+      visibleLimits(limits).windows.length === 0
+        ? { stale: true }
+        : {}),
+      limits: shownCredits
+        ? { ...visibleLimits(limits), resetCredits: shownCredits }
+        : visibleLimits(limits),
     });
   }
   for (const source of sources) {
@@ -949,7 +1063,12 @@ export function collectProviderUsageLimits(
           : {}),
         ...(account.plan ? { plan: account.plan } : {}),
         ...(account.email ? { email: account.email } : {}),
-        limits: account.usageLimits,
+        ...(!account.usageLimits.unavailable &&
+        account.usageLimits.windows.length > 0 &&
+        visibleLimits(account.usageLimits).windows.length === 0
+          ? { stale: true }
+          : {}),
+        limits: visibleLimits(account.usageLimits),
       });
     }
     if (source.error && (matching.length > 0 || source.accounts.length === 0)) {
