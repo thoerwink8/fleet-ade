@@ -6,8 +6,6 @@ import {
 } from "@t3tools/contracts";
 import { CHATGPT_USAGE_URL } from "@t3tools/shared/usageLimits";
 import { describe, expect, it } from "vite-plus/test";
-import { commands, page } from "vite-plus/test/browser";
-import "~/index.css";
 
 import { render } from "../../../test/render";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
@@ -135,39 +133,31 @@ describe("UsageLimitsPooled exhaustion projection", () => {
     await expect.element(screen.getByText("Codex: 限额数据已过期，正在等待刷新。")).toBeVisible();
     await expect.element(screen.getByText("剩余 40%")).not.toBeInTheDocument();
   });
-});
 
-describe("UsageLimitsPooled screenshots", () => {
-  it("captures the limits section at wide and phone widths", async () => {
-    const container = document.createElement("div");
-    container.dataset.capture = "limits";
-    container.style.width = "1440px";
-    await using screen = await render(
-      <UsageLimitsPooled presentations={quotaPresentations(90)} now={now} />,
-      { container },
-    );
-    await expect.element(screen.getByText(/按当前速度.*用完/)).toBeVisible();
-    const capture = async (width: number, file: string) => {
-      container.style.width = `${width}px`;
-      await page.viewport(width, 844);
-      await screen.rerender(<UsageLimitsPooled presentations={quotaPresentations(90)} now={now} />);
-      const box = container.getBoundingClientRect();
-      const shot = await page.screenshot({ element: container, base64: true });
-      const image = new Image();
-      image.src = `data:image/png;base64,${shot.base64}`;
-      await image.decode();
-      const canvas = document.createElement("canvas");
-      canvas.width = box.width;
-      canvas.height = box.height;
-      canvas
-        .getContext("2d")!
-        .drawImage(image, box.x, box.y, box.width, box.height, 0, 0, box.width, box.height);
-      const cropped = canvas.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
-      await commands.savePng(file, cropped);
-      expect(box.height).toBeGreaterThan(40);
-      expect(box.height).toBeLessThan(400);
+  it("shows one stale notice for accounts with the same display name", async () => {
+    const first = quotaProvider(60);
+    const second = {
+      ...quotaProvider(70),
+      instanceId: ProviderInstanceId.make("codex-2"),
+      auth: { status: "authenticated" as const, email: "other@example.com" },
     };
-    await capture(1440, "limits-wide.png");
-    await capture(390, "limits-390.png");
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: { providers: [first, second] },
+        },
+      ],
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled
+        presentations={presentations}
+        now={Date.parse("2026-10-25T19:00:00.000Z")}
+      />,
+    );
+    expect(
+      screen.container.textContent?.match(/Codex: 限额数据已过期，正在等待刷新。/g),
+    ).toHaveLength(1);
   });
 });

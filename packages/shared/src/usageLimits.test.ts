@@ -19,6 +19,7 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
+  limitsNotice,
   paceOf,
   paceRemainingPercent,
   projectUsageExhaustion,
@@ -196,6 +197,33 @@ describe("usage exhaustion projection", () => {
     ).toEqual({ kind: "lastsUntilReset" });
   });
 
+  it("gives no estimate when the projected run-out time already passed", () => {
+    // Window 10:00–15:00, read at 10:40 with 90% used: the rate puts exhaustion at 10:44,
+    // which is already past at noon, so there is nothing useful left to show.
+    expect(
+      projectUsageExhaustion({ ...timed, usedPercent: 90 }, "2026-09-03T10:40:00.000Z", now),
+    ).toBeNull();
+  });
+
+  it("waits for five percent of a weekly window instead of half an hour", () => {
+    // Seven-day window 2026-08-30T12:00 through 2026-09-06T12:00: five percent is 8.4 hours.
+    const weekly = {
+      ...timed,
+      windowDurationMins: 7 * 24 * 60,
+      resetsAt: "2026-09-06T12:00:00.000Z",
+    } as const;
+    const tooEarly = "2026-08-30T19:00:00.000Z";
+    expect(
+      projectUsageExhaustion({ ...weekly, usedPercent: 20 }, tooEarly, Date.parse(tooEarly)),
+    ).toBeNull();
+    expect(
+      projectUsageExhaustion(
+        { ...weekly, usedPercent: 20 },
+        "2026-08-30T21:00:00.000Z",
+        Date.parse("2026-08-30T21:00:00.000Z"),
+      ),
+    ).toEqual({ kind: "runsOut", at: Date.parse("2026-09-01T09:00:00.000Z") });
+  });
   it("gives no estimate right after a reset", () => {
     expect(
       projectUsageExhaustion(
@@ -1289,6 +1317,7 @@ describe("pooled account columns", () => {
     const [unsuppressed] = collectLimitPools([staleWeekly], afterReset);
     expect(unsuppressed!.windows[0]!.members[0]!.window.usedPercent).toBe(20);
     expect(unsuppressed!.windows[1]).toBeUndefined();
+    expect(staleUsageAccounts([staleWeekly], afterReset)).toEqual([]);
   });
 });
 
@@ -1316,6 +1345,44 @@ describe("/usage-limits", () => {
       ],
     },
   ];
+
+  it("removes expired windows from the provider usage report", () => {
+    const expired = { ...selected, usageLimits: limits };
+    const report = collectProviderUsageLimits(
+      expired.instanceId,
+      [expired],
+      [],
+      Date.parse("2026-09-03T15:00:00.000Z"),
+    );
+    expect(report?.accounts[0]?.limits.windows).toEqual([]);
+    expect(limitsNotice(report!.accounts[0]!.limits)).toBe("限额数据已过期，正在等待刷新。");
+  });
+
+  it("shows a matching hub account when all native windows have expired", () => {
+    const hub = [
+      {
+        ...sources[0]!,
+        accounts: [
+          {
+            ...sources[0]!.accounts[0]!,
+            usageLimits: {
+              ...limits,
+              windows: [{ ...window, resetsAt: "2026-09-03T18:00:00.000Z" }],
+            },
+          },
+        ],
+      },
+    ];
+    const report = collectProviderUsageLimits(
+      selected.instanceId,
+      [selected],
+      hub,
+      Date.parse("2026-09-03T15:00:00.000Z"),
+    );
+    expect(
+      report?.accounts.find((account) => account.id === "hub:duplicate")?.limits.windows,
+    ).toEqual(hub[0]!.accounts[0]!.usageLimits.windows);
+  });
 
   it("uses hub credit balances and redemption targets in the composer, including native duplicates", () => {
     const hubs = sources.map((source) => ({

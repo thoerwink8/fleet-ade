@@ -670,8 +670,10 @@ export type UsageExhaustionProjection =
   | { readonly kind: "runsOut"; readonly at: number }
   | { readonly kind: "lastsUntilReset" };
 
-// Below half an hour of post-reset consumption the quantized percentages dominate the rate.
+// The quantized percentages dominate the rate until five percent of the window has passed,
+// with half an hour as the floor for short windows.
 const EXHAUSTION_MIN_ELAPSED_MS = 30 * MINUTE;
+const EXHAUSTION_MIN_ELAPSED_SHARE = 0.05;
 
 /**
  * When the window runs out at the consumption rate since its last reset, assuming it stays
@@ -699,9 +701,11 @@ export function projectUsageExhaustion(
   if (collected === null || collected >= resetsAt) return null;
   const start = resetsAt - length;
   const measured = collected - start;
-  if (measured < EXHAUSTION_MIN_ELAPSED_MS) return null;
+  if (measured < Math.max(EXHAUSTION_MIN_ELAPSED_MS, length * EXHAUSTION_MIN_ELAPSED_SHARE))
+    return null;
   const exhaustAt = start + (measured * 100) / window.usedPercent;
-  return exhaustAt < resetsAt ? { kind: "runsOut", at: exhaustAt } : { kind: "lastsUntilReset" };
+  if (exhaustAt >= resetsAt) return { kind: "lastsUntilReset" };
+  return exhaustAt > now ? { kind: "runsOut", at: exhaustAt } : null;
 }
 
 /** Accounts whose every reported window predates a passed reset, for the notice that replaces

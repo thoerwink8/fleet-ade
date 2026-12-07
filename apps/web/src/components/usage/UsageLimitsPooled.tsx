@@ -611,8 +611,10 @@ export function UsageLimitsPooled({
   const accounts = collectLimitAccounts(presentations);
   const pools = collectLimitPools(accounts, now);
   const notices = [
-    ...collectLimitNotices(presentations),
-    ...staleUsageAccounts(accounts, now).map((name) => `${name}: 限额数据已过期，正在等待刷新。`),
+    ...new Set([
+      ...collectLimitNotices(presentations),
+      ...staleUsageAccounts(accounts, now).map((name) => `${name}: 限额数据已过期，正在等待刷新。`),
+    ]),
   ];
   const externalLinks = collectExternalUsageLinks(presentations);
   return (
