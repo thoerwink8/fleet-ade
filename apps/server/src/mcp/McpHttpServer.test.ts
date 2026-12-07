@@ -604,6 +604,7 @@ it.effect("admits provider and OAuth client credentials and points only clients 
           Layer.succeed(ServerEnvironment.ServerEnvironment, {
             getEnvironmentId: Effect.succeed(environmentId),
             getDescriptor: Effect.succeed(coordinator),
+            setName: () => Effect.die("unused"),
           }),
         ),
         Layer.provide(

@@ -1,3 +1,4 @@
+import { SetEnvironmentNameInput, SetEnvironmentNameResult } from "./environment.ts";
 import { WindowControlRequest, WindowControlResult } from "./windowControl.ts";
 import {
   OrchestrationV2SearchThreadError,
@@ -490,6 +491,7 @@ export const WS_METHODS = {
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
+  serverSetEnvironmentName: "server.setEnvironmentName",
   serverTestCodexRelay: "server.testCodexRelay",
   serverListCodexConfigProviders: "server.listCodexConfigProviders",
   serverImportCodexConfigProvider: "server.importCodexConfigProvider",
@@ -850,6 +852,12 @@ const WsServerCheckSecretSourceRpc = Rpc.make(WS_METHODS.serverCheckSecretSource
   payload: Schema.Struct({ source: SecretReference }),
   success: SecretSourceCheckResult,
   error: EnvironmentAuthorizationError,
+});
+
+const WsServerSetEnvironmentNameRpc = Rpc.make(WS_METHODS.serverSetEnvironmentName, {
+  payload: SetEnvironmentNameInput,
+  success: SetEnvironmentNameResult,
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
 });
 
 const WsServerTestCodexRelayRpc = Rpc.make(WS_METHODS.serverTestCodexRelay, {
@@ -2069,6 +2077,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksAnswerRequestRpc,
   WsServerDiscoverSourceControlRpc,
   WsServerCheckSecretSourceRpc,
+  WsServerSetEnvironmentNameRpc,
   WsServerTestCodexRelayRpc,
   WsServerListCodexConfigProvidersRpc,
   WsServerImportCodexConfigProviderRpc,

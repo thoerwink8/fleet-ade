@@ -56,6 +56,20 @@ another link to share.
 If a link says it was already used, expired, or invalid, choose **Create link** (创建链接) under
 **Settings → Connections** on the computer being connected, or run `t3 pair` there.
 
+### Name a computer
+
+Computers with similar host names are hard to tell apart. Give one a display name under
+**Settings → Connections** (the **⋯** menu, **改名…**), or on the computer itself:
+
+```bash
+t3 name "Studio Mac"
+t3 name --reset
+```
+
+The name is stored on that computer, so every device connected to it shows the new name
+without reloading. Without a saved name, the computer's host name is used. Renaming needs a
+session that can change settings, and a computer on a Fleet ADE version that supports it.
+
 ### Reach one computer several ways
 
 A computer can have more than one route: LAN, Tailscale, another VPN, a public
@@ -94,6 +108,19 @@ computer. For a remote computer, this is in its route details. Permissions
 shown there apply only to the route marked **In use**; other routes are not
 checked. Routes can have separate sessions and may grant
 different permissions.
+
+### Computers that are often offline
+
+Each saved computer connects on its own, so one that is asleep or unreachable
+does not hold up the others. Its threads move to the disconnected group, and
+new threads do not offer it as a place to run until it connects.
+
+For a laptop that is usually closed, open the computer's **More actions** menu in
+**Settings → Connections** and turn off **Connect at startup** (启动时自动连接).
+Fleet ADE then makes no connection request to it when the app starts, and it
+stays disconnected until you choose **Connect** (连接) on its row or retry from
+the banner of one of its threads. The choice is saved on this device only and applies the
+same way over LAN, Tailscale, and SSH routes.
 
 ### Balance new threads across computers
 

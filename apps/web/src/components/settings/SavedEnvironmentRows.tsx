@@ -19,6 +19,7 @@ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
+import { EnvironmentRenameMenuItem, RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
 import {
   ConnectionDiagnosisPanel,
   ConnectionDiagnosisSummary,
@@ -26,7 +27,14 @@ import {
 } from "./ConnectionDiagnosisDetails";
 import { usePreparedConnection } from "~/state/session";
 import { EnvironmentRow, environmentTransportLabel } from "./EnvironmentRow";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -95,6 +103,7 @@ export function SavedBackendListRow({
   onAddRoute,
 }: SavedBackendListRowProps) {
   const [routesOpen, setRoutesOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
   const environmentId = environment.environmentId;
@@ -152,6 +161,9 @@ export function SavedBackendListRow({
   const status = savedBackendStatus(environment);
   const serverVersion = environment.serverConfig?.environment.serverVersion ?? null;
   const retryNow = useAtomCommand(environmentCatalog.retryNow);
+  const setAutoConnect = useAtomCommand(environmentCatalog.setAutoConnect);
+  const autoConnect = environment.entry.autoConnect !== false;
+  const waitingForUser = enabled && environment.connection.phase === "available";
   const { diagnosis: currentDiagnosis, state: connectionState } =
     useConnectionDiagnosis(environment);
   const diagnosis = resumingServerUpdate ? null : currentDiagnosis;
@@ -337,6 +349,17 @@ export function SavedBackendListRow({
           appearance="icon"
         />
       ) : null}
+      {waitingForUser ? (
+        <Button
+          type="button"
+          variant="secondary"
+          size="xs"
+          disabled={isRemoving}
+          onClick={() => void retryNow(environmentId)}
+        >
+          连接
+        </Button>
+      ) : null}
       <Tooltip>
         <TooltipTrigger
           render={
@@ -353,6 +376,13 @@ export function SavedBackendListRow({
           {blocked ? "不支持此客户端" : enabled ? "断开" : "连接"}
         </TooltipPopup>
       </Tooltip>
+      <RenameEnvironmentDialog
+        environmentId={environmentId}
+        currentLabel={environment.label}
+        hasCustomName={(environment.serverConfig?.settings.environmentName ?? "") !== ""}
+        open={renameOpen}
+        onOpenChange={setRenameOpen}
+      />
       <Menu>
         <MenuTrigger
           render={
@@ -373,6 +403,19 @@ export function SavedBackendListRow({
             environmentId={environmentId}
             serverConfig={environment.serverConfig}
           />
+          <EnvironmentRenameMenuItem
+            environmentId={environmentId}
+            serverConfig={environment.serverConfig}
+            onSelect={() => setRenameOpen(true)}
+          />
+          <MenuCheckboxItem
+            checked={autoConnect}
+            onCheckedChange={(checked) =>
+              void setAutoConnect({ environmentId, autoConnect: checked })
+            }
+          >
+            启动时自动连接
+          </MenuCheckboxItem>
           <MenuItem onClick={() => setRoutesOpen((open) => !open)}>
             <RouteIcon />
             {routesOpen ? "隐藏线路" : "线路"}

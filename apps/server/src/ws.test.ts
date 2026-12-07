@@ -236,7 +236,12 @@ const layerWsRpc = (...args: Parameters<typeof makeLayerWsRpc>) =>
   );
 
 const snapshotConfig = (fields: Partial<ServerConfig>) =>
-  ({ availableEditors: [], settings: {}, ...fields }) as unknown as ServerConfig;
+  ({
+    availableEditors: [],
+    settings: {},
+    environment: { label: "Studio" },
+    ...fields,
+  }) as unknown as ServerConfig;
 
 const settingsUpdated = (settings: object): ServerConfigStreamEvent => ({
   version: 1,
@@ -257,6 +262,7 @@ it.effect("resends late editors without rolling back updates already sent", () =
       },
       { resolveTargets: () => Effect.succeed([]) },
       { resolve: () => Effect.succeed([]) },
+      Effect.succeed("Studio"),
     ).pipe(
       Stream.tap((event) =>
         event.type === "settingsUpdated" ? Deferred.succeed(settingsSent, undefined) : Effect.void,
@@ -276,6 +282,37 @@ it.effect("resends late editors without rolling back updates already sent", () =
   }),
 );
 
+it.effect(
+  "resends a snapshot with the new label when a settings change renames the environment",
+  () =>
+    Effect.gen(function* () {
+      const events = yield* withLateConfigDiscovery(
+        snapshotConfig({}),
+        Stream.make(
+          settingsUpdated({ environmentName: "Studio" }),
+          settingsUpdated({ environmentName: "Big Box" }),
+          settingsUpdated({ environmentName: "Big Box", enableProviderUpdateChecks: false }),
+        ),
+        {
+          resolveAvailableEditors: () => Effect.succeed([]),
+          resolveFileManagerRevealKind: () => Effect.undefined,
+        },
+        { resolveTargets: () => Effect.succeed([]) },
+        { resolve: () => Effect.succeed([]) },
+        Effect.succeed("Big Box"),
+      ).pipe(Stream.runCollect);
+
+      const [first, second, third] = Array.from(events);
+      assert.equal(events.length, 3);
+      assert.equal(first?.type, "snapshot");
+      if (first?.type === "snapshot") {
+        assert.equal(first.config.environment.label, "Big Box");
+      }
+      assert.equal(second?.type, "settingsUpdated");
+      assert.equal(third?.type, "settingsUpdated");
+    }),
+);
+
 it.effect("resends a reveal kind and remote targets that outlast the snapshot timeout", () =>
   Effect.gen(function* () {
     const targets = [{ kind: "mdns" as const, host: "test.local" }];
@@ -289,6 +326,7 @@ it.effect("resends a reveal kind and remote targets that outlast the snapshot ti
       },
       { resolveTargets: () => Deferred.await(finishDiscovery) },
       { resolve: () => Effect.succeed([]) },
+      Effect.succeed("Studio"),
     ).pipe(Stream.runCollect, Effect.forkScoped({ startImmediately: true }));
     yield* TestClock.adjust("6 seconds");
     yield* Deferred.succeed(finishDiscovery, targets);
