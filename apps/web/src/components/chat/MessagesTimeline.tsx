@@ -20,7 +20,7 @@ import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import { AudioPreviewUnmountContext } from "../files/AudioPreview";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { MarkdownFindContext } from "./markdownFindContext";
-import { useChatCanvas } from "./ChatCanvasContext";
+import { useChatCanvas, type TimelineReveal } from "./ChatCanvasContext";
 import { WorkLogBlock } from "./WorkLog";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
@@ -1480,29 +1480,44 @@ const ConversationTimeline = memo(function ConversationTimeline({
 
   const canvas = useChatCanvas();
   const registerTimeline = canvas?.registerTimeline;
+  const registerTimelineReveal = canvas?.registerTimelineReveal;
+  const timelineReveal = useRef<TimelineReveal>({
+    reveal: (rowId) => {
+      const current = listRef.current;
+      const index = current?.getState().indexByKey(rowId);
+      if (current === null || index === undefined) return false;
+      void current.scrollToKey({ key: rowId, animated: false, viewPosition: 0.3 });
+      return true;
+    },
+  });
   // Stable so the list attaches once per mount, not on every render.
   const setTimelineList = useStableCallback((list: LegendListRef | null) => {
-    listRef.current = list
+    const attached = list
       ? {
           ...list,
-          scrollToIndex: (params) =>
+          scrollToIndex: (params: Parameters<LegendListRef["scrollToIndex"]>[0]) =>
             scrollWithWindowExpansion(list, params.index, (target, index) =>
               target.scrollToIndex({ ...params, index }),
             ),
-          scrollIndexIntoView: (params) =>
+          scrollIndexIntoView: (params: Parameters<LegendListRef["scrollIndexIntoView"]>[0]) =>
             scrollWithWindowExpansion(list, params.index, (target, index) =>
               target.scrollIndexIntoView({ ...params, index }),
             ),
-          scrollToKey: (params) => scrollToWindowKey(list, params),
-          scrollToItem: (params) => scrollToWindowItem(list, params),
+          scrollToKey: (params: Parameters<LegendListRef["scrollToKey"]>[0]) =>
+            scrollToWindowKey(list, params),
+          scrollToItem: (params: Parameters<LegendListRef["scrollToItem"]>[0]) =>
+            scrollToWindowItem(list, params),
           cancelScroll: () => {
             clearPendingWindowScroll();
             list.cancelScroll();
           },
         }
       : null;
+    listRef.current = attached;
     const scrollNode: HTMLElement | null = list?.getScrollableNode() ?? null;
     registerTimeline?.(scrollNode);
+    registerTimelineReveal?.(attached === null ? null : timelineReveal.current);
+
     const viewport = scrollNode
       ? attachTimelineViewport(scrollNode, (frame) => {
           const rowId = frame.closest<HTMLElement>("[data-timeline-row-id]")?.dataset.timelineRowId;
@@ -1560,6 +1575,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       clearPendingWindowScroll();
       listRef.current = null;
       registerTimeline?.(null);
+      registerTimelineReveal?.(null);
     };
   });
 

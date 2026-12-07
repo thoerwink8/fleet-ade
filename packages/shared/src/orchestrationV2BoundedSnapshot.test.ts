@@ -112,3 +112,23 @@ describe("compact bounded snapshot turnItems", () => {
     expect(omitLocalVisibleTurnItems(projection({ visible, turnItems: [first] }))).toBe(null);
   });
 });
+
+it("stamps each subagent with the timeline row of its own turn item", () => {
+  const subagentId = "node-subagent";
+  const itemId = "item-subagent";
+  const subagentItem = {
+    ...item(CHILD, itemId, 4),
+    type: "subagent",
+    subagentId,
+  } as OrchestrationV2TurnItem;
+  const full = {
+    ...projection({ visible: [], turnItems: [subagentItem] }),
+    subagents: [{ id: subagentId } as never],
+  };
+
+  const restored = boundedSnapshotProjection({ projection: full });
+  expect(restored.subagents[0]).toMatchObject({ id: subagentId, turnItemId: itemId });
+  // Nothing to stamp leaves the projection as it came in.
+  const plain = projection({ visible: [], turnItems: [] });
+  expect(boundedSnapshotProjection({ projection: plain })).toBe(plain);
+});

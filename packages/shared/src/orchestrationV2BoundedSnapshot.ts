@@ -1,8 +1,8 @@
+import { TurnItemId } from "@t3tools/contracts";
 import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
-
 import { restoreSnapshotBodies } from "./orchestrationV2DedupedBodies.ts";
 
 function isLocalTimelineRow(
@@ -42,9 +42,30 @@ export function boundedSnapshotProjection(snapshot: {
   readonly projection: OrchestrationV2ThreadProjection;
   readonly turnItemsOmitLocalVisible?: true | undefined;
 }): OrchestrationV2ThreadProjection {
-  return restoreSnapshotBodies(
+  const restored = restoreSnapshotBodies(
     snapshot.turnItemsOmitLocalVisible === true
       ? restoreLocalVisibleTurnItems(snapshot.projection)
       : snapshot.projection,
   );
+  return stampSubagentTurnItems(restored);
+}
+
+/** A subagent's own turn item is the timeline row a click reveals. */
+function stampSubagentTurnItems(
+  projection: OrchestrationV2ThreadProjection,
+): OrchestrationV2ThreadProjection {
+  if ((projection.subagents?.length ?? 0) === 0) return projection;
+  const turnItemIdBySubagent = new Map<string, string>();
+  for (const item of projection.turnItems) {
+    if (item.type === "subagent") turnItemIdBySubagent.set(item.subagentId, item.id);
+  }
+  if (turnItemIdBySubagent.size === 0) return projection;
+  let changed = false;
+  const subagents = projection.subagents.map((subagent) => {
+    const turnItemId = turnItemIdBySubagent.get(subagent.id);
+    if (turnItemId === undefined || subagent.turnItemId === turnItemId) return subagent;
+    changed = true;
+    return { ...subagent, turnItemId: TurnItemId.make(turnItemId) };
+  });
+  return changed ? { ...projection, subagents } : projection;
 }

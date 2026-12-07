@@ -280,6 +280,8 @@ function Canvas(props: { readonly width: number; readonly activeThreadId?: Threa
             lane,
             layout: { chat: { left: 48, width: 600, insetStart: 0, insetEnd: 0 } },
             registerTimeline: () => {},
+            timeline: null,
+            registerTimelineReveal: () => {},
             measureDetailsCard: () => {},
             detailsCardTopInset: 0,
             preferredDetailsCard: card,
