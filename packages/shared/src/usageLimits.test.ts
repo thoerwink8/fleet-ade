@@ -19,6 +19,7 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
+  limitsNotice,
   staleLimitsNotice,
   paceOf,
   paceRemainingPercent,
@@ -1388,6 +1389,46 @@ describe("/usage-limits", () => {
     expect(
       report?.accounts.find((account) => account.id === "hub:duplicate")?.limits.windows,
     ).toEqual(hub[0]!.accounts[0]!.usageLimits.windows);
+  });
+
+  it("marks a hub account stale when all of its windows have expired", () => {
+    const report = collectProviderUsageLimits(
+      selected.instanceId,
+      [selected],
+      sources,
+      Date.parse("2026-09-03T15:00:00.000Z"),
+    );
+    const hubOss = report?.accounts.find((account) => account.id === "hub:oss");
+    expect(hubOss?.stale).toBe(true);
+    expect(staleLimitsNotice(hubOss!.limits, 0, hubOss?.stale)).toBe(
+      "限额数据已过期，正在等待刷新。",
+    );
+  });
+
+  it("prefers probeFailed over stale notices when a snapshot has expired windows", () => {
+    const probeFailed = {
+      ...selected,
+      usageLimits: {
+        ...limits,
+        unavailable: { reason: "probeFailed" as const },
+      },
+    };
+    const afterReset = Date.parse("2026-09-03T15:00:00.000Z");
+    const report = collectProviderUsageLimits(
+      probeFailed.instanceId,
+      [probeFailed],
+      [],
+      afterReset,
+    );
+    const account = report!.accounts[0]!;
+    expect(account.stale).toBeUndefined();
+    expect(
+      staleLimitsNotice(account.limits, afterReset, account.stale) ?? limitsNotice(account.limits),
+    ).toBe("读取额度限制失败。");
+    expect(
+      staleLimitsNotice(probeFailed.usageLimits, afterReset) ??
+        limitsNotice(probeFailed.usageLimits),
+    ).toBe("读取额度限制失败。");
   });
 
   it("uses hub credit balances and redemption targets in the composer, including native duplicates", () => {

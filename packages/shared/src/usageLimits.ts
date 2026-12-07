@@ -637,6 +637,7 @@ export function staleLimitsNotice(
   now: number,
   stale?: boolean,
 ): string | null {
+  if (limits.unavailable) return null;
   const expired =
     stale ??
     (limits.windows.length > 0 &&
@@ -732,6 +733,7 @@ export function staleUsageAccounts(
   return accounts
     .filter(
       (account) =>
+        !account.limits.unavailable &&
         account.limits.windows.length > 0 &&
         account.limits.windows.every((window) =>
           usageWindowSnapshotStale(window, account.limits.checkedAt, now),
@@ -1030,7 +1032,9 @@ export function collectProviderUsageLimits(
       ...(provider.displayName ? { displayName: provider.displayName } : {}),
       ...(provider.accentColor ? { accentColor: provider.accentColor } : {}),
       ...(provider.auth.email ? { email: provider.auth.email } : {}),
-      ...(limits.windows.length > 0 && visibleLimits(limits).windows.length === 0
+      ...(!limits.unavailable &&
+      limits.windows.length > 0 &&
+      visibleLimits(limits).windows.length === 0
         ? { stale: true }
         : {}),
       limits: shownCredits
@@ -1059,7 +1063,8 @@ export function collectProviderUsageLimits(
           : {}),
         ...(account.plan ? { plan: account.plan } : {}),
         ...(account.email ? { email: account.email } : {}),
-        ...(account.usageLimits.windows.length > 0 &&
+        ...(!account.usageLimits.unavailable &&
+        account.usageLimits.windows.length > 0 &&
         visibleLimits(account.usageLimits).windows.length === 0
           ? { stale: true }
           : {}),

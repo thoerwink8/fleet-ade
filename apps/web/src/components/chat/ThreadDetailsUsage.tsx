@@ -12,6 +12,7 @@ import {
   paceOf,
   remainingPercent,
   staleLimitsNotice,
+  usageWindowSnapshotStale,
 } from "@t3tools/shared/usageLimits";
 import type { ReactNode } from "react";
 
@@ -86,7 +87,9 @@ export function ThreadDetailsUsage({
             tooltip={<span className="text-foreground">{notice}</span>}
           />
         ) : (
-          limits.windows.map((window) => <LimitRow key={window.id} window={window} now={now} />)
+          limits.windows
+            .filter((window) => !usageWindowSnapshotStale(window, limits.checkedAt, now))
+            .map((window) => <LimitRow key={window.id} window={window} now={now} />)
         )}
       </div>
     </ThreadDetailsSection>
