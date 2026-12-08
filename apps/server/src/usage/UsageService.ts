@@ -51,7 +51,13 @@ import type {
   TranscriptUsageFormat,
   UsageRecord,
 } from "@t3tools/provider-core/server/usage";
-import { readAgyQuota, readMagpieQuotas, readMagpieUsage } from "./externalQuotas.ts";
+import { makeAgyQuotaReader, readMagpieQuotas, readMagpieUsage } from "./externalQuotas.ts";
+
+/** `allowed`: the Antigravity agent is enabled and signed in, read from the provider snapshot. */
+export interface ExternalQuotaReadInput {
+  readonly allowed: boolean;
+  readonly refresh?: boolean;
+}
 import {
   aggregateSessionUsage,
   aggregateThreadUsage,
@@ -171,7 +177,7 @@ export class UsageService extends Context.Service<
     readonly readSessionUsage: (
       input: SessionUsageInput,
     ) => Effect.Effect<SessionUsage, UsageReadError>;
-    readonly readExternalQuotas: () => Effect.Effect<ExternalQuotas>;
+    readonly readExternalQuotas: (input: ExternalQuotaReadInput) => Effect.Effect<ExternalQuotas>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
     readonly readThreadTurnUsage: (
       input: ThreadTurnUsageInput,
@@ -1334,20 +1340,12 @@ export const make = Effect.gen(function* () {
     return yield* runDedupedScan(inflightSessionScans, key, scanSessionUsage(input, settings));
   });
 
-  const AGY_CACHE_MS = 10 * 60 * 1000;
-  let agyCache: { readonly at: number; readonly value: ExternalQuotas["agy"] } | null = null;
-  const readExternalQuotas = Effect.fn("UsageService.readExternalQuotas")(function* () {
+  const readAgyQuotaCached = makeAgyQuotaReader();
+  const readExternalQuotas = Effect.fn("UsageService.readExternalQuotas")(function* (
+    input: ExternalQuotaReadInput,
+  ) {
     const now = yield* Clock.currentTimeMillis;
-    const agy =
-      agyCache !== null && now - agyCache.at < AGY_CACHE_MS
-        ? agyCache.value
-        : yield* readAgyQuota().pipe(
-            Effect.tap((value) =>
-              Effect.sync(() => {
-                if (value.ok) agyCache = { at: now, value };
-              }),
-            ),
-          );
+    const agy = yield* readAgyQuotaCached({ ...input, now });
     const [magpieQuotas, magpieUsage] = yield* Effect.all([readMagpieQuotas(), readMagpieUsage()], {
       concurrency: 2,
     });
