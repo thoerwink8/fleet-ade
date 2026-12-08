@@ -124,6 +124,25 @@ describe("recoverWithdrawnQueuedRun", () => {
     expect(keptDraft?.quoteReply ?? null).toBeNull();
   });
 
+  it("puts a withdrawn quote-only message back above the composer", async () => {
+    const result = await recoverWithdrawnQueuedRun({
+      environmentId: ENV,
+      threadId: THREAD,
+      threadDraftTarget: THREAD_REF,
+      isComposerOccupied: false,
+      request: {
+        runId: RunId.make("run-quote-only"),
+        messageId: MessageId.make("msg-quote-only"),
+        text: "> foo",
+        attachments: [],
+      },
+    });
+    expect(result.destination).toBe("composer");
+    const draft = useComposerDraftStore.getState().getComposerDraft(THREAD_REF);
+    expect(draft?.prompt ?? "").toBe("");
+    expect(draft?.quoteReply).toEqual({ id: "carried", text: "foo" });
+  });
+
   it("carries the withdrawn quote into the stash when the composer is occupied", async () => {
     useComposerDraftStore.getState().setPrompt(THREAD_REF, "typing another message");
     const result = await recoverWithdrawnQueuedRun({
