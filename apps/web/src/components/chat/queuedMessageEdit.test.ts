@@ -218,6 +218,18 @@ describe("queued message file edits", () => {
     expect(stashed[0]?.attachments).toHaveLength(1);
     expect(stashed[0]?.files).toHaveLength(1);
   });
+  it("carries the displaced edit's quote into the stash", async () => {
+    const quote = { id: "message-1", text: "\u7ed3\u8bba\u5728\u8fd9\u91cc" };
+    useComposerDraftStore.getState().setQuoteReply(editTarget, quote);
+    const result = await recoverQueuedMessageEdit({
+      environmentId,
+      editTarget,
+      dedupeKey: `edit:${RunId.make("run-quoted")}`,
+      originalText: "orig",
+    });
+    expect(result).toMatchObject({ outcome: "stashed" });
+    expect(usePromptStashStore.getState().entries[0]?.quoteReply).toEqual(quote);
+  });
 
   it("stashes once per displaced edit key and keeps existing entries when full", async () => {
     for (let index = 0; index < MAX_STASH_ENTRIES; index += 1) {

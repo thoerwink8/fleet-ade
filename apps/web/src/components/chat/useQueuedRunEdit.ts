@@ -41,6 +41,7 @@ import {
   releaseDraftAttachments,
   startAttachmentUpload,
 } from "../../lib/attachmentUploadQueue";
+import { prefixQuoteReply, splitCarriedQuote, type QuoteReply } from "./quoteReply.logic";
 import { buildMessageContext, isResponseContextRecord } from "../../lib/composerContextRecords";
 import {
   collectInlineContextIds,
@@ -92,6 +93,7 @@ interface QueuedRunEditContent {
   readonly threadContexts: ReadonlyArray<ThreadContextRecord>;
   readonly environmentContexts: ReadonlyArray<EnvironmentContextRecord>;
   readonly replyTo?: ResponseContextRecord | null;
+  readonly quoteReply?: QuoteReply | null;
 }
 
 const isDraftOwnedRecord = (record: ComposerContextRecord) =>
@@ -162,7 +164,10 @@ async function submitQueuedRunEdit(input: {
       input: {
         threadId: editing.threadId,
         runId: editing.runId,
-        text: restoreAttachmentOnlyBootstrapPrompt(editText, uploads.length > 0),
+        text: restoreAttachmentOnlyBootstrapPrompt(
+          prefixQuoteReply(content.quoteReply ?? null, editText),
+          uploads.length > 0,
+        ),
         edit: {
           messageId: editing.messageId,
           attachments: uploads,
@@ -244,15 +249,21 @@ export function useQueuedRunEdit(input: {
     if (editing !== null && editing.runId !== request.runId) clearEditDraft(editing.runId);
     const target = queuedRunEditDraftId(routeThreadRef, request.runId);
     const sentText = stripAttachmentOnlyBootstrapPrompt(request.text);
+    // The quote block the message was sent with comes back as a quote above the input. A block
+    // the user typed in the same standard form comes back as a quote too; its words are kept either way.
+    const carried = splitCarriedQuote(sentText);
+    const unquotedText = carried.text;
     const context = serverProjection?.messages.find(
       (message) => message.id === request.messageId,
     )?.context;
-    const referenced = new Set(collectInlineContextIds(sentText));
+    const referenced = new Set(collectInlineContextIds(unquotedText));
     const records = (context?.records ?? []).filter((record) => referenced.has(record.contextId));
     // A reply shows above the composer while its message is edited, not as a chip in the text.
     // Only the reply the text still points at: a removed or replaced one stays behind as a record.
     const reply = records.find(isResponseContextRecord);
-    const text = reply ? removeInlineContextReference(sentText, reply.contextId).prompt : sentText;
+    const text = reply
+      ? removeInlineContextReference(unquotedText, reply.contextId).prompt
+      : unquotedText;
     const store = useComposerDraftStore.getState();
     store.clearComposerContent(target);
     store.setPrompt(target, text);
@@ -265,6 +276,7 @@ export function useQueuedRunEdit(input: {
       records.filter((record): record is EnvironmentContextRecord => record.kind === "environment"),
     );
     if (reply) store.setReplyTo(target, reply);
+    if (carried.quote) store.setQuoteReply(target, carried.quote);
     const threadRef = { environmentId, threadId: activeThreadId };
     queuedRunEdits.begin(
       editKey,
@@ -383,6 +395,7 @@ export function useQueuedRunEdit(input: {
     }
     if (
       content.prompt.trim().length === 0 &&
+      content.quoteReply == null &&
       editing.existingAttachments.length === 0 &&
       newAttachments.length === 0
     ) {

@@ -1,5 +1,6 @@
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import { ContextThresholdNotice } from "./chat/ContextThresholdNotice";
+import { type QuoteReply } from "./chat/quoteReply.logic";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -702,6 +703,17 @@ export default function ChatView(props: ChatViewProps) {
         type: "warning",
         title: "输入框尚未就绪",
         description: "请等连接或待处理的输入解决后再回复。",
+      });
+    }
+    return accepted;
+  });
+  const quoteReplyStable = useStableCallback((quote: QuoteReply) => {
+    const accepted = composerRef.current?.quoteReply(quote) ?? false;
+    if (!accepted) {
+      toastManager.add({
+        type: "warning",
+        title: "输入框尚未就绪",
+        description: "请等连接或待处理的输入解决后再引用。",
       });
     }
     return accepted;
@@ -3807,6 +3819,7 @@ export default function ChatView(props: ChatViewProps) {
                   citationHistory={citationHistory}
                   onCiteAssistantText={citeAssistantTextStable}
                   onReplyToResponse={replyToResponseStable}
+                  onQuoteReply={quoteReplyStable}
                   {...(activeProject
                     ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
                     : {})}

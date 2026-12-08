@@ -383,6 +383,7 @@ export function restoreComposerDraft(
   const images = snapshot.images.map(cloneComposerImageForRetry);
   store.setPrompt(draftTarget, snapshot.draftText);
   store.setReplyTo(draftTarget, snapshot.replyTo);
+  store.setQuoteReply(draftTarget, snapshot.quoteReply);
   store.addImages(draftTarget, images);
   store.addFiles(draftTarget, snapshot.files);
   store.setTerminalContexts(draftTarget, snapshot.terminalContexts);

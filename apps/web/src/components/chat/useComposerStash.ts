@@ -7,6 +7,7 @@ import {
   type PreviewAnnotationPayload,
   type ThreadContextRecord,
 } from "@t3tools/contracts";
+import { restoreStashedQuote } from "./quoteReply.logic";
 import {
   type ComposerFileAttachment,
   type ComposerThreadDraftState,
@@ -140,6 +141,7 @@ export function useComposerStash(input: {
   const getComposerDraft = useComposerDraftStore((store) => store.getComposerDraft);
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const setComposerDraftReplyTo = useComposerDraftStore((store) => store.setReplyTo);
+  const setComposerDraftQuoteReply = useComposerDraftStore((store) => store.setQuoteReply);
   const addComposerDraftImages = useComposerDraftStore((store) => store.addImages);
   const addComposerDraftFiles = useComposerDraftStore((store) => store.addFiles);
   const removeComposerDraftPreviewAnnotation = useComposerDraftStore(
@@ -248,7 +250,7 @@ export function useComposerStash(input: {
     ) {
       setComposerDraftReplyTo(composerDraftTarget, stashedReply);
     }
-    const restoredPrompt = replaceComposerContextReferences(entry.prompt, (reference) => {
+    const restoredText = replaceComposerContextReferences(entry.prompt, (reference) => {
       const contextId = rewrittenContextIds.get(reference.contextId);
       return contextId
         ? formatInlineContextReference({
@@ -258,6 +260,13 @@ export function useComposerStash(input: {
           })
         : reference.source;
     });
+    const restoredQuote = restoreStashedQuote(
+      entry.quoteReply ?? null,
+      getComposerDraft(composerDraftTarget)?.quoteReply ?? null,
+      restoredText,
+    );
+    if (restoredQuote.pin) setComposerDraftQuoteReply(composerDraftTarget, restoredQuote.pin);
+    const restoredPrompt = restoredQuote.text;
     const currentPrompt = promptRef.current;
     const nextPrompt =
       restoredPrompt.length === 0
@@ -557,6 +566,7 @@ export function useComposerStash(input: {
 
     const latestDraft = getComposerDraft(stashTarget);
     const replyTo = latestDraft?.replyTo;
+    const quoteReply = latestDraft?.quoteReply ?? null;
     const trimmedPrompt = promptRef.current.trim();
     // A trailing chip only parses with whitespace after it, so keep one space to restore it.
     const endsWithChip =
@@ -585,7 +595,7 @@ export function useComposerStash(input: {
         }),
       ),
     ];
-    if (prompt.length === 0 && images.length === 0 && files.length === 0) {
+    if (prompt.length === 0 && images.length === 0 && files.length === 0 && !quoteReply) {
       const entries = usePromptStashStore.getState().entries;
       const entry = entries.length === 1 ? entries[0] : undefined;
       if (entry && !entry.pendingImageCount) {
@@ -629,7 +639,9 @@ export function useComposerStash(input: {
       .map((image) => `image:${image.id}`)
       .concat(files.map((file) => `file:${file.id}`))
       .join(",");
-    const snapshotKey = [String(stashTarget), prompt, attachmentKey].join("\n");
+    const snapshotKey = [String(stashTarget), prompt, attachmentKey, quoteReply?.text ?? ""].join(
+      "\n",
+    );
     if (stashInFlightRef.current.has(snapshotKey)) return;
     stashInFlightRef.current.add(snapshotKey);
 
@@ -649,6 +661,7 @@ export function useComposerStash(input: {
         unreadableImageNames: [],
         pendingImageCount: images.length,
         ...(stashedRecords.length > 0 ? { records: stashedRecords } : {}),
+        ...(quoteReply ? { quoteReply: { ...quoteReply } } : {}),
       });
 
       // If it was rejected (quota) the store has already rolled itself back,
@@ -678,6 +691,7 @@ export function useComposerStash(input: {
       setComposerDraftThreadContexts(stashTarget, []);
       setComposerDraftEnvironmentContexts(stashTarget, []);
       setComposerDraftReplyTo(stashTarget, null);
+      setComposerDraftQuoteReply(stashTarget, null);
       for (const comment of latestReviewComments) {
         removeComposerDraftReviewComment(stashTarget, comment.id);
       }
