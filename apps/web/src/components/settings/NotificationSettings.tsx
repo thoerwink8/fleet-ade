@@ -19,6 +19,7 @@ export function NotificationSettings() {
   const updateSettings = useUpdateScopedSettings({ deviceOnly: true });
   const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
+  const soundLocked = mode === "off";
 
   return (
     <>
@@ -81,10 +82,16 @@ export function NotificationSettings() {
       />
       <SettingsRow
         {...searchableSetting("notification-sound")}
-        description="关掉后，完成和等你处理的通知照常弹出，只是不响。"
+        aria-disabled={soundLocked || undefined}
+        description={
+          soundLocked
+            ? "会话通知已关闭，此开关暂不起作用。选择其他通知方式后可调整。"
+            : "关掉后，完成和等你处理的通知照常弹出，只是不响。"
+        }
         control={
           <Switch
             checked={soundEnabled}
+            disabled={soundLocked}
             onCheckedChange={(checked) => {
               if (checked) unlockNotificationAudio();
               updateSettings({ notificationSoundEnabled: checked });

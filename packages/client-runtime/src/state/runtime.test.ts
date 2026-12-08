@@ -108,7 +108,12 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     rpcSession,
     isFinal,
     onAnswer,
+    connectionReportTimeoutMs,
+    silentConnection,
   }: {
+    /** The registry never reports this environment's connection, as for one it does not hold. */
+    readonly silentConnection?: boolean;
+    readonly connectionReportTimeoutMs?: number;
     readonly refreshTrigger?: Atom.Atom<unknown>;
     readonly onAnswer?: QueryAnswerHandler<undefined, A>;
     readonly isFinal?: (value: A) => boolean;
@@ -138,11 +143,13 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     _environmentId,
     stream,
   ) =>
-    SubscriptionRef.changes(streamGeneration).pipe(
-      Stream.switchMap(() =>
-        Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-      ),
-    );
+    silentConnection === true
+      ? Stream.never
+      : SubscriptionRef.changes(streamGeneration).pipe(
+          Stream.switchMap(() =>
+            Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          ),
+        );
   const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
     run,
     followStream,
@@ -158,6 +165,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     execute: () => execute,
     ...(refreshTrigger === undefined ? {} : { refreshTrigger: () => refreshTrigger }),
     ...(idleTtlMs === undefined ? {} : { idleTtlMs }),
+    ...(connectionReportTimeoutMs === undefined ? {} : { connectionReportTimeoutMs }),
     ...(isFinal === undefined ? {} : { isFinal }),
     ...(onAnswer === undefined ? {} : { onAnswer }),
   });
@@ -682,6 +690,26 @@ describe("environment query lifecycle", () => {
       ).toBe("recovered");
       expect(observed.some(AsyncResult.isFailure)).toBe(false);
     }),
+  );
+
+  it.live(
+    "fails a query whose environment never reports its connection instead of loading for good",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeEnvironmentQueryHarness(Effect.succeed("never reached"), {
+          silentConnection: true,
+          connectionReportTimeoutMs: 30,
+        });
+        const registry = yield* mountEnvironmentQuery(harness.atom);
+        expect(AsyncResult.isInitial(registry.get(harness.atom))).toBe(true);
+        const settled = yield* AtomRegistry.getResult(registry, harness.atom, {
+          suspendOnWaiting: true,
+        }).pipe(Effect.exit);
+        expect(Exit.isFailure(settled)).toBe(true);
+        if (Exit.isFailure(settled)) {
+          expect(Cause.squash(settled.cause)).toBeInstanceOf(EnvironmentRpcUnavailableError);
+        }
+      }),
   );
 
   it.effect("fails a query that reports unavailable while its session is still live", () =>

@@ -57,6 +57,24 @@ export function isConnectedWithConfig(
   return environment.connection.phase === "connected" && environment.serverConfig !== null;
 }
 
+/**
+ * Whether settings that need a connected environment may still show up: the catalog has not
+ * listed its environments yet, or one of them is connecting or has connected without its config.
+ */
+export function isAwaitingScopedEnvironment(
+  environments: ReadonlyArray<Pick<ScopedSettingsEnvironment, "connection" | "serverConfig">>,
+  catalogReady: boolean,
+) {
+  return (
+    !catalogReady ||
+    environments.some(
+      (environment) =>
+        environment.connection.phase === "connecting" ||
+        (environment.connection.phase === "connected" && environment.serverConfig === null),
+    )
+  );
+}
+
 /** The representative supplies display values, never the set of write targets. */
 export function selectScopedSettingsEnvironments<T extends ScopedSettingsEnvironment>(
   scope: ResolvedSettingsScope,

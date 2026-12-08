@@ -9,7 +9,7 @@ import {
   type EnvironmentId as EnvironmentIdType,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import type * as Duration from "effect/Duration";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -55,6 +55,13 @@ export function provideEnvironmentStreamPermissions<R, ER, A, E, Services>(
   );
 }
 const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
+
+/**
+ * A query reads its environment's connection from a stream that only speaks once the
+ * registry holds that environment's supervisor. An environment the registry does not (or no
+ * longer) hold never reports, and a query that waited for it would show loading for good.
+ */
+export const CONNECTION_REPORT_TIMEOUT_MS = 10_000;
 
 /**
  * Holds back the unavailable failure of a query whose session went away. The
@@ -114,6 +121,11 @@ interface EnvironmentQueryAtomOptions<Input, A, E, R> extends Omit<
   readonly persistence?: QueryPersistence<A>;
   readonly staleTimeMs?: number;
   readonly idleTtlMs?: number;
+  /**
+   * How long a query with nothing to show waits for its environment to report a usable
+   * connection before it fails. Defaults to `CONNECTION_REPORT_TIMEOUT_MS`.
+   */
+  readonly connectionReportTimeoutMs?: number;
   readonly refreshIntervalMs?: number;
   readonly refreshTrigger?: (target: {
     readonly environmentId: EnvironmentIdType;
@@ -779,7 +791,27 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
           | AtomRegistry.AtomRegistry
           | Exclude<R, EnvironmentSupervisor.EnvironmentSupervisor>
         > => {
-          if (connection === null) return Effect.never;
+          // One with an answer keeps showing it while the connection settles.
+          const unreported = (what: string) =>
+            Option.isSome(
+              Option.flatMap(get.self<AsyncResult.AsyncResult<A, unknown>>(), AsyncResult.value),
+            )
+              ? Effect.never
+              : Effect.sleep(
+                  Duration.millis(
+                    options.connectionReportTimeoutMs ?? CONNECTION_REPORT_TIMEOUT_MS,
+                  ),
+                ).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      new EnvironmentRpcUnavailableError({
+                        environmentId: target.environmentId,
+                        message: `Environment ${target.environmentId} ${what}.`,
+                      }),
+                    ),
+                  ),
+                );
+          if (connection === null) return unreported("has not reported its connection");
           const [connectionState, session] = connection;
           switch (connectionState.phase) {
             case "connected":
@@ -797,7 +829,7 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
                       )
                       .pipe(pendingOnceSessionReplaced(session.value)),
                   )
-                : Effect.never;
+                : unreported("is connected without a session");
             case "connecting":
             case "backoff":
               // A retry can take minutes. A query with an answer keeps showing it while it
@@ -979,6 +1011,11 @@ export function createEnvironmentRpcQueryAtomFamily<
     readonly persistence?: QueryPersistence<EnvironmentRpcSuccess<TTag>>;
     readonly staleTimeMs?: number;
     readonly idleTtlMs?: number;
+    /**
+     * How long a query with nothing to show waits for its environment to report a usable
+     * connection before it fails. Defaults to `CONNECTION_REPORT_TIMEOUT_MS`.
+     */
+    readonly connectionReportTimeoutMs?: number;
     readonly refreshIntervalMs?: number;
     readonly refreshTrigger?: (target: {
       readonly environmentId: EnvironmentIdType;
@@ -993,6 +1030,9 @@ export function createEnvironmentRpcQueryAtomFamily<
     ...(options.persistence === undefined ? {} : { persistence: options.persistence }),
     ...(options.staleTimeMs === undefined ? {} : { staleTimeMs: options.staleTimeMs }),
     ...(options.idleTtlMs === undefined ? {} : { idleTtlMs: options.idleTtlMs }),
+    ...(options.connectionReportTimeoutMs === undefined
+      ? {}
+      : { connectionReportTimeoutMs: options.connectionReportTimeoutMs }),
     ...(options.refreshIntervalMs === undefined
       ? {}
       : { refreshIntervalMs: options.refreshIntervalMs }),
