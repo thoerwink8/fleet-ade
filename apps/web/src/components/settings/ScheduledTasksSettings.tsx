@@ -1772,6 +1772,136 @@ function ScheduledTaskEditorDialog({
                 }
               />
             </Field>
+            <div className="space-y-3">
+              {task?.schedule.type === "interval" &&
+              task.schedule.everyMs < MIN_SCHEDULED_TASK_INTERVAL_MS ? (
+                <p className="text-sm text-muted-foreground" role="status">
+                  此任务使用旧版间隔，不到一分钟。保存后会调整为至少一分钟。
+                </p>
+              ) : null}
+              {/* Wraps the toggle below the label when both don't fit, as on phones. */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label>定时规则</Label>
+                <ToggleGroup
+                  aria-label="定时方式"
+                  value={[draft.scheduleMode]}
+                  onValueChange={(values) => {
+                    const mode = values[0] as ScheduleMode | undefined;
+                    if (
+                      mode === "fixed" ||
+                      mode === "once" ||
+                      mode === "interval" ||
+                      mode === "webhook"
+                    )
+                      setDraft((current) => {
+                        const suggested =
+                          mode === "once" && !current.runAt
+                            ? new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000)
+                            : null;
+                        return {
+                          ...current,
+                          scheduleMode: mode,
+                          // Keep the instant too, so an hour that repeats when clocks go back stays exact.
+                          ...(suggested === null
+                            ? {}
+                            : {
+                                runAt: toDateTimeLocalValue(suggested),
+                                savedRunAt: suggested.toISOString(),
+                              }),
+                          prompt:
+                            mode === "webhook" && !current.prompt.trim()
+                              ? DEFAULT_WEBHOOK_PROMPT
+                              : current.prompt,
+                        };
+                      });
+                  }}
+                >
+                  <Toggle value="fixed">固定时间</Toggle>
+                  {offersOnce || draft.scheduleMode === "once" ? (
+                    <Toggle value="once">单次</Toggle>
+                  ) : null}
+                  <Toggle value="interval">按间隔</Toggle>
+                  <Toggle value="webhook">收到 webhook 时</Toggle>
+                </ToggleGroup>
+              </div>
+              {draft.scheduleMode === "once" ? (
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="scheduled-task-run-at">运行日期</Label>
+                  <Input
+                    type="datetime-local"
+                    id="scheduled-task-run-at"
+                    nativeInput
+                    className="w-56"
+                    value={draft.runAt}
+                    onChange={(event) =>
+                      setDraft((current) => ({ ...current, runAt: event.target.value }))
+                    }
+                  />
+                </div>
+              ) : draft.scheduleMode === "fixed" ? (
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-2">
+                    <Label htmlFor="scheduled-task-time">运行时间</Label>
+                    <Input
+                      type="time"
+                      id="scheduled-task-time"
+                      aria-describedby={
+                        runAtZone === undefined ? undefined : "scheduled-task-time-zone"
+                      }
+                      nativeInput
+                      className="w-32"
+                      value={draft.timeOfDay}
+                      onChange={(event) =>
+                        setDraft((current) => ({ ...current, timeOfDay: event.target.value }))
+                      }
+                    />
+                    {runAtZone === undefined ? null : (
+                      <span id="scheduled-task-time-zone" className="text-xs text-muted-foreground">
+                        {runAtZone}
+                      </span>
+                    )}
+                    <span className="text-xs text-muted-foreground">星期</span>
+                  </div>
+                  <ToggleGroup
+                    multiple
+                    variant="outline"
+                    size="sm"
+                    aria-label="运行日期"
+                    value={[...draft.weekdays].map(String)}
+                    onValueChange={(values) => {
+                      if (values.length === 0) return;
+                      setDraft((current) => ({
+                        ...current,
+                        weekdays: new Set(values.map(Number)),
+                      }));
+                    }}
+                  >
+                    {WEEKDAY_ORDER.map((day) => (
+                      <Toggle key={day} value={String(day)} aria-label={WEEKDAY_LABELS[day]}>
+                        {WEEKDAY_SHORT[day]}
+                      </Toggle>
+                    ))}
+                  </ToggleGroup>
+                </div>
+              ) : draft.scheduleMode === "interval" ? (
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="scheduled-task-interval">运行间隔</Label>
+                  <Input
+                    type="number"
+                    id="scheduled-task-interval"
+                    nativeInput
+                    min={1}
+                    step="any"
+                    className="w-24"
+                    value={draft.intervalMinutes}
+                    onChange={(event) =>
+                      setDraft((current) => ({ ...current, intervalMinutes: event.target.value }))
+                    }
+                  />
+                  <span className="text-xs text-muted-foreground">分钟</span>
+                </div>
+              ) : null}
+            </div>
 
             <ScheduledTaskDestination
               environmentId={environmentId}
@@ -1914,298 +2044,164 @@ function ScheduledTaskEditorDialog({
               </div>
             </Field>
 
-            <div className="space-y-3">
-              {task?.schedule.type === "interval" &&
-              task.schedule.everyMs < MIN_SCHEDULED_TASK_INTERVAL_MS ? (
-                <p className="text-sm text-muted-foreground" role="status">
-                  此任务使用旧版间隔，不到一分钟。保存后会调整为至少一分钟。
+            {draft.scheduleMode === "webhook" ? (
+              <div className="space-y-4">
+                <WebhookEndpointField environmentId={environmentId} task={liveTask} />
+                <p className="text-xs text-muted-foreground">
+                  {
+                    "每个请求都会运行提示词。在提示词中使用 {{body.path}}、{{headers.name}}、{{query.name}}、{{body}} 或 {{request}}，只有引用的内容会发给智能体。"
+                  }
                 </p>
-              ) : null}
-              {/* Wraps the toggle below the label when both don't fit, as on phones. */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label>定时规则</Label>
-                <ToggleGroup
-                  aria-label="定时方式"
-                  value={[draft.scheduleMode]}
-                  onValueChange={(values) => {
-                    const mode = values[0] as ScheduleMode | undefined;
-                    if (
-                      mode === "fixed" ||
-                      mode === "once" ||
-                      mode === "interval" ||
-                      mode === "webhook"
-                    )
-                      setDraft((current) => {
-                        const suggested =
-                          mode === "once" && !current.runAt
-                            ? new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000)
-                            : null;
-                        return {
-                          ...current,
-                          scheduleMode: mode,
-                          // Keep the instant too, so an hour that repeats when clocks go back stays exact.
-                          ...(suggested === null
-                            ? {}
-                            : {
-                                runAt: toDateTimeLocalValue(suggested),
-                                savedRunAt: suggested.toISOString(),
-                              }),
-                          prompt:
-                            mode === "webhook" && !current.prompt.trim()
-                              ? DEFAULT_WEBHOOK_PROMPT
-                              : current.prompt,
-                        };
-                      });
-                  }}
+                <Field
+                  label="跳过超过此时长的请求"
+                  hint="分钟，可选"
+                  htmlFor="scheduled-task-max-age"
                 >
-                  <Toggle value="fixed">固定时间</Toggle>
-                  {offersOnce || draft.scheduleMode === "once" ? (
-                    <Toggle value="once">单次</Toggle>
-                  ) : null}
-                  <Toggle value="interval">按间隔</Toggle>
-                  <Toggle value="webhook">收到 webhook 时</Toggle>
-                </ToggleGroup>
-              </div>
-
-              {draft.scheduleMode === "webhook" ? (
-                <div className="space-y-4">
-                  <WebhookEndpointField environmentId={environmentId} task={liveTask} />
-                  <p className="text-xs text-muted-foreground">
-                    {
-                      "每个请求都会运行提示词。在提示词中使用 {{body.path}}、{{headers.name}}、{{query.name}}、{{body}} 或 {{request}}，只有引用的内容会发给智能体。"
-                    }
-                  </p>
-                  <Field
-                    label="跳过超过此时长的请求"
-                    hint="分钟，可选"
-                    htmlFor="scheduled-task-max-age"
-                  >
-                    <Input
-                      id="scheduled-task-max-age"
-                      type="number"
-                      nativeInput
-                      min={1}
-                      max={MAX_WEBHOOK_DELIVERY_AGE_MINUTES}
-                      placeholder="运行每个请求"
-                      value={draft.maxDeliveryAgeMinutes}
-                      onChange={(event) =>
-                        setDraft((current) => ({
-                          ...current,
-                          maxDeliveryAgeMinutes: event.target.value,
-                        }))
-                      }
-                    />
-                  </Field>
-                  <WebhookFiltersField
-                    filters={draft.filters}
-                    onChange={(filters) => setDraft((current) => ({ ...current, filters }))}
-                  />
-                  <Field label="重复请求键" hint="模板，可选" htmlFor="scheduled-task-replay-key">
-                    <Input
-                      id="scheduled-task-replay-key"
-                      placeholder="{{headers.delivery-id}}"
-                      value={draft.replayKey}
-                      onChange={(event) =>
-                        setDraft((current) => ({ ...current, replayKey: event.target.value }))
-                      }
-                    />
-                  </Field>
-                  <p className="text-xs text-muted-foreground">键相同的请求在 7 天内只运行一次。</p>
-                  <Field label="合并键" hint="模板，可选" htmlFor="scheduled-task-coalesce-key">
-                    <Input
-                      id="scheduled-task-coalesce-key"
-                      placeholder="{{body.id}}"
-                      value={draft.coalesceKey}
-                      onChange={(event) =>
-                        setDraft((current) => ({ ...current, coalesceKey: event.target.value }))
-                      }
-                    />
-                  </Field>
-                  <Field
-                    label="合并窗口"
-                    hint="秒，10–3600"
-                    htmlFor="scheduled-task-coalesce-window"
-                  >
-                    <Input
-                      id="scheduled-task-coalesce-window"
-                      type="number"
-                      nativeInput
-                      min={10}
-                      max={3600}
-                      placeholder="120"
-                      value={draft.coalesceWindowSeconds}
-                      onChange={(event) =>
-                        setDraft((current) => ({
-                          ...current,
-                          coalesceWindowSeconds: event.target.value,
-                        }))
-                      }
-                    />
-                  </Field>
-                  <p className="text-xs text-muted-foreground">
-                    从首次投递开始计算合并窗口，窗口结束时仅使用最新请求内容运行一次。键为空时正常运行。
-                  </p>
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="min-w-0 space-y-1">
-                      <Label htmlFor="scheduled-task-signature">要求签名</Label>
-                      <p className="text-sm text-muted-foreground">
-                        拒绝请求体缺少有效HMAC-SHA256签名的请求。
-                      </p>
-                    </div>
-                    <Switch
-                      id="scheduled-task-signature"
-                      checked={draft.signatureEnabled}
-                      onCheckedChange={(signatureEnabled) =>
-                        setDraft((current) => ({ ...current, signatureEnabled }))
-                      }
-                    />
-                  </div>
-                  {draft.signatureEnabled ? (
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <Field label="请求头" htmlFor="scheduled-task-signature-header">
-                        <Input
-                          id="scheduled-task-signature-header"
-                          value={draft.signatureHeader}
-                          onChange={(event) =>
-                            setDraft((current) => ({
-                              ...current,
-                              signatureHeader: event.target.value,
-                            }))
-                          }
-                        />
-                      </Field>
-                      <Field label="前缀" htmlFor="scheduled-task-signature-prefix">
-                        <Input
-                          id="scheduled-task-signature-prefix"
-                          value={draft.signaturePrefix}
-                          placeholder="无"
-                          onChange={(event) =>
-                            setDraft((current) => ({
-                              ...current,
-                              signaturePrefix: event.target.value,
-                            }))
-                          }
-                        />
-                      </Field>
-                      <Field label="编码" htmlFor="scheduled-task-signature-encoding">
-                        <Select
-                          value={draft.signatureEncoding}
-                          onValueChange={(value) =>
-                            setDraft((current) => ({
-                              ...current,
-                              signatureEncoding: value === "base64" ? "base64" : "hex",
-                            }))
-                          }
-                        >
-                          <SelectTrigger size="sm" id="scheduled-task-signature-encoding">
-                            <SelectValue>{draft.signatureEncoding}</SelectValue>
-                          </SelectTrigger>
-                          <SelectPopup>
-                            <SelectItem value="hex">十六进制</SelectItem>
-                            <SelectItem value="base64">base64</SelectItem>
-                          </SelectPopup>
-                        </Select>
-                      </Field>
-                      <Field label="凭据" htmlFor="scheduled-task-signature-secret">
-                        <Input
-                          id="scheduled-task-signature-secret"
-                          type="password"
-                          autoComplete="off"
-                          value={draft.signatureSecret}
-                          placeholder={
-                            liveTask?.schedule.type === "webhook" && liveTask.webhook?.hasSecret
-                              ? "保持不变"
-                              : "共享凭据"
-                          }
-                          onChange={(event) =>
-                            setDraft((current) => ({
-                              ...current,
-                              signatureSecret: event.target.value,
-                            }))
-                          }
-                        />
-                      </Field>
-                    </div>
-                  ) : null}
-                </div>
-              ) : draft.scheduleMode === "once" ? (
-                <div className="flex items-center gap-2">
-                  <Label htmlFor="scheduled-task-run-at">运行日期</Label>
                   <Input
-                    type="datetime-local"
-                    id="scheduled-task-run-at"
-                    nativeInput
-                    className="w-56"
-                    value={draft.runAt}
-                    onChange={(event) =>
-                      setDraft((current) => ({ ...current, runAt: event.target.value }))
-                    }
-                  />
-                </div>
-              ) : draft.scheduleMode === "fixed" ? (
-                <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-2">
-                    <Label htmlFor="scheduled-task-time">运行时间</Label>
-                    <Input
-                      type="time"
-                      id="scheduled-task-time"
-                      aria-describedby={
-                        runAtZone === undefined ? undefined : "scheduled-task-time-zone"
-                      }
-                      nativeInput
-                      className="w-32"
-                      value={draft.timeOfDay}
-                      onChange={(event) =>
-                        setDraft((current) => ({ ...current, timeOfDay: event.target.value }))
-                      }
-                    />
-                    {runAtZone === undefined ? null : (
-                      <span id="scheduled-task-time-zone" className="text-xs text-muted-foreground">
-                        {runAtZone}
-                      </span>
-                    )}
-                    <span className="text-xs text-muted-foreground">星期</span>
-                  </div>
-                  <ToggleGroup
-                    multiple
-                    variant="outline"
-                    size="sm"
-                    aria-label="运行日期"
-                    value={[...draft.weekdays].map(String)}
-                    onValueChange={(values) => {
-                      if (values.length === 0) return;
-                      setDraft((current) => ({
-                        ...current,
-                        weekdays: new Set(values.map(Number)),
-                      }));
-                    }}
-                  >
-                    {WEEKDAY_ORDER.map((day) => (
-                      <Toggle key={day} value={String(day)} aria-label={WEEKDAY_LABELS[day]}>
-                        {WEEKDAY_SHORT[day]}
-                      </Toggle>
-                    ))}
-                  </ToggleGroup>
-                </div>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <Label htmlFor="scheduled-task-interval">运行间隔</Label>
-                  <Input
+                    id="scheduled-task-max-age"
                     type="number"
-                    id="scheduled-task-interval"
                     nativeInput
                     min={1}
-                    step="any"
-                    className="w-24"
-                    value={draft.intervalMinutes}
+                    max={MAX_WEBHOOK_DELIVERY_AGE_MINUTES}
+                    placeholder="运行每个请求"
+                    value={draft.maxDeliveryAgeMinutes}
                     onChange={(event) =>
-                      setDraft((current) => ({ ...current, intervalMinutes: event.target.value }))
+                      setDraft((current) => ({
+                        ...current,
+                        maxDeliveryAgeMinutes: event.target.value,
+                      }))
                     }
                   />
-                  <span className="text-xs text-muted-foreground">分钟</span>
+                </Field>
+                <WebhookFiltersField
+                  filters={draft.filters}
+                  onChange={(filters) => setDraft((current) => ({ ...current, filters }))}
+                />
+                <Field label="重复请求键" hint="模板，可选" htmlFor="scheduled-task-replay-key">
+                  <Input
+                    id="scheduled-task-replay-key"
+                    placeholder="{{headers.delivery-id}}"
+                    value={draft.replayKey}
+                    onChange={(event) =>
+                      setDraft((current) => ({ ...current, replayKey: event.target.value }))
+                    }
+                  />
+                </Field>
+                <p className="text-xs text-muted-foreground">键相同的请求在 7 天内只运行一次。</p>
+                <Field label="合并键" hint="模板，可选" htmlFor="scheduled-task-coalesce-key">
+                  <Input
+                    id="scheduled-task-coalesce-key"
+                    placeholder="{{body.id}}"
+                    value={draft.coalesceKey}
+                    onChange={(event) =>
+                      setDraft((current) => ({ ...current, coalesceKey: event.target.value }))
+                    }
+                  />
+                </Field>
+                <Field label="合并窗口" hint="秒，10–3600" htmlFor="scheduled-task-coalesce-window">
+                  <Input
+                    id="scheduled-task-coalesce-window"
+                    type="number"
+                    nativeInput
+                    min={10}
+                    max={3600}
+                    placeholder="120"
+                    value={draft.coalesceWindowSeconds}
+                    onChange={(event) =>
+                      setDraft((current) => ({
+                        ...current,
+                        coalesceWindowSeconds: event.target.value,
+                      }))
+                    }
+                  />
+                </Field>
+                <p className="text-xs text-muted-foreground">
+                  从首次投递开始计算合并窗口，窗口结束时仅使用最新请求内容运行一次。键为空时正常运行。
+                </p>
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0 space-y-1">
+                    <Label htmlFor="scheduled-task-signature">要求签名</Label>
+                    <p className="text-sm text-muted-foreground">
+                      拒绝请求体缺少有效HMAC-SHA256签名的请求。
+                    </p>
+                  </div>
+                  <Switch
+                    id="scheduled-task-signature"
+                    checked={draft.signatureEnabled}
+                    onCheckedChange={(signatureEnabled) =>
+                      setDraft((current) => ({ ...current, signatureEnabled }))
+                    }
+                  />
                 </div>
-              )}
-            </div>
+                {draft.signatureEnabled ? (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="请求头" htmlFor="scheduled-task-signature-header">
+                      <Input
+                        id="scheduled-task-signature-header"
+                        value={draft.signatureHeader}
+                        onChange={(event) =>
+                          setDraft((current) => ({
+                            ...current,
+                            signatureHeader: event.target.value,
+                          }))
+                        }
+                      />
+                    </Field>
+                    <Field label="前缀" htmlFor="scheduled-task-signature-prefix">
+                      <Input
+                        id="scheduled-task-signature-prefix"
+                        value={draft.signaturePrefix}
+                        placeholder="无"
+                        onChange={(event) =>
+                          setDraft((current) => ({
+                            ...current,
+                            signaturePrefix: event.target.value,
+                          }))
+                        }
+                      />
+                    </Field>
+                    <Field label="编码" htmlFor="scheduled-task-signature-encoding">
+                      <Select
+                        value={draft.signatureEncoding}
+                        onValueChange={(value) =>
+                          setDraft((current) => ({
+                            ...current,
+                            signatureEncoding: value === "base64" ? "base64" : "hex",
+                          }))
+                        }
+                      >
+                        <SelectTrigger size="sm" id="scheduled-task-signature-encoding">
+                          <SelectValue>{draft.signatureEncoding}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="hex">十六进制</SelectItem>
+                          <SelectItem value="base64">base64</SelectItem>
+                        </SelectPopup>
+                      </Select>
+                    </Field>
+                    <Field label="凭据" htmlFor="scheduled-task-signature-secret">
+                      <Input
+                        id="scheduled-task-signature-secret"
+                        type="password"
+                        autoComplete="off"
+                        value={draft.signatureSecret}
+                        placeholder={
+                          liveTask?.schedule.type === "webhook" && liveTask.webhook?.hasSecret
+                            ? "保持不变"
+                            : "共享凭据"
+                        }
+                        onChange={(event) =>
+                          setDraft((current) => ({
+                            ...current,
+                            signatureSecret: event.target.value,
+                          }))
+                        }
+                      />
+                    </Field>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <div className="flex items-center justify-between gap-4">
               <div className="min-w-0 space-y-1">
