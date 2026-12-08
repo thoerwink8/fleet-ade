@@ -112,12 +112,10 @@ export function ExternalQuotaCards({
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-title font-medium">额度与今日用量</h2>
         <Button size="sm" variant="secondary" disabled={reading} onClick={retry}>
-          {reading ? "正在读取" : "刷新"}
+          刷新
         </Button>
       </div>
-      {reading && agy === null && magpieQuotas === null && magpieUsage === null ? (
-        <p className="text-sm text-muted-foreground">正在读取</p>
-      ) : null}
+      {reading ? <p className="text-sm text-muted-foreground">正在读取</p> : null}
       {failure ? (
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-sm text-muted-foreground">{failure}</p>
@@ -132,10 +130,12 @@ export function ExternalQuotaCards({
       <section className="flex flex-col gap-1">
         <h3 className="text-row font-medium">本机日志用量</h3>
         {localLines.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            这段时间没有读到本机日志用量。先用本机 Claude、Codex 或 Grok
-            跑一次会话，再点「刷新」；已有会话仍读不到，说明本机日志目录不可用。
-          </p>
+          reading || failure ? null : (
+            <p className="text-sm text-muted-foreground">
+              这段时间没有读到本机日志用量。先用本机 Claude、Codex 或 Grok
+              跑一次会话，再点「刷新」；已有会话仍读不到，说明本机日志目录不可用。
+            </p>
+          )
         ) : (
           localLines.map((line) => (
             <p key={line} className="text-sm">
