@@ -80,6 +80,8 @@ function Card({
           lane: { padding: 48, minChatWidth: 640 },
           layout: resolveChatCanvasLayout({ container }),
           registerTimeline: () => {},
+          timeline: null,
+          registerTimelineReveal: () => {},
           measureDetailsCard: () => {},
           detailsCardTopInset: 0,
           preferredDetailsCard: placement,

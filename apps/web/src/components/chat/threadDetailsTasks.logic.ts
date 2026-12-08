@@ -117,6 +117,11 @@ export interface BackgroundWorkRowInput {
   readonly stop: BackgroundWorkStopTarget | null;
   /** The child session a row click opens when one exists. */
   readonly childThreadId: ThreadId | null;
+  /**
+   * The subagent a row click reveals in the timeline, matched by the subagent's own id. Null for
+   * a command or a child session only the summary list knows about: those have no timeline item.
+   */
+  readonly timelineRowId: string | null;
   /** Repo name, set on child rows whose summary names one. Drives the per-repo filter. */
   readonly repo: string | null;
   /** Computer name, set only on rows running on another computer. */
@@ -180,6 +185,20 @@ export function isNarrowTaskSection(width: number): boolean {
 
 export function isActiveBackgroundWork(status: string): boolean {
   return ACTIVE_STATUSES[status] === true;
+}
+/**
+ * The section renders only when it has rows. A provider that never spawns subagents and a session
+ * with no background work both produce no rows, so the block stays out of the card either way.
+ */
+export function backgroundWorkShown(rows: ReadonlyArray<unknown>): boolean {
+  return rows.length > 0;
+}
+
+/** The timeline row a click reveals, or null when the row has none of its own. */
+export function backgroundWorkTimelineTarget(
+  row: Pick<BackgroundWorkRowInput, "timelineRowId">,
+): string | null {
+  return row.timelineRowId;
 }
 
 export interface BackgroundWorkCounts {
@@ -448,6 +467,7 @@ export function backgroundWorkRowsFromSubagents(
       errorReason: failed ? resultText : null,
       stop,
       childThreadId: subagent.childThreadId,
+      timelineRowId: subagent.id,
       repo: null,
       machine: null,
       grandchildCount: 0,
@@ -516,6 +536,7 @@ export function backgroundWorkRowsFromCommands(
       errorReason: null,
       stop: null,
       childThreadId: null,
+      timelineRowId: null,
       repo: null,
       machine: null,
       grandchildCount: 0,
@@ -723,6 +744,7 @@ export function backgroundWorkRowsFromChildren(
               environmentId: child.environmentId ?? null,
             },
       childThreadId: child.threadId,
+      timelineRowId: null,
       summaryThreadId: child.threadId,
       detail: childDetailSource(child),
       ...childRowFields(child),

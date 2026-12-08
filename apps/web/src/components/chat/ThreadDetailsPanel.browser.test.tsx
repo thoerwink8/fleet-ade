@@ -139,6 +139,8 @@ function Panel({ fixture }: { fixture: ReturnType<typeof setup> }) {
         lane: { padding: 48, minChatWidth: 640 },
         layout: resolveChatCanvasLayout({ container }),
         registerTimeline: noop,
+        timeline: null,
+        registerTimelineReveal: noop,
         measureDetailsCard: noop,
         detailsCardTopInset: 0,
         preferredDetailsCard: placement,
