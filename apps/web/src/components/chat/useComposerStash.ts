@@ -7,8 +7,7 @@ import {
   type PreviewAnnotationPayload,
   type ThreadContextRecord,
 } from "@t3tools/contracts";
-import { QuoteReply, prefixQuoteReply } from "./quoteReply.logic";
-import * as Schema from "effect/Schema";
+import { prefixQuoteReply } from "./quoteReply.logic";
 import {
   type ComposerFileAttachment,
   type ComposerThreadDraftState,
@@ -76,7 +75,6 @@ import {
 import { BackgroundThreadContext } from "./backgroundThread";
 import { isInSideChatPane } from "../../lib/sideChatPane";
 import { useStableCallback } from "../../hooks/useStableCallback";
-const isStoredQuoteReply = Schema.is(QuoteReply);
 
 /**
  * The prompt stash: saving the draft aside, restoring or deleting an entry, the badge pulse,
@@ -252,8 +250,7 @@ export function useComposerStash(input: {
     ) {
       setComposerDraftReplyTo(composerDraftTarget, stashedReply);
     }
-    const stashedQuote =
-      entry.quoteReply && isStoredQuoteReply(entry.quoteReply) ? entry.quoteReply : null;
+    const stashedQuote = entry.quoteReply ?? null;
     const quoteAlreadyPinned = getComposerDraft(composerDraftTarget)?.quoteReply != null;
     if (stashedQuote && !quoteAlreadyPinned) {
       setComposerDraftQuoteReply(composerDraftTarget, stashedQuote);
@@ -578,11 +575,7 @@ export function useComposerStash(input: {
     const endsWithChip =
       collectComposerPromptInlineTokens(promptRef.current).at(-1)?.end ===
       promptRef.current.trimEnd().length;
-    const trimmedForStash = endsWithChip ? `${trimmedPrompt} ` : trimmedPrompt;
-    const prompt =
-      quoteReply && !isStoredQuoteReply(quoteReply)
-        ? prefixQuoteReply(quoteReply, trimmedForStash)
-        : trimmedForStash;
+    const prompt = endsWithChip ? `${trimmedPrompt} ` : trimmedPrompt;
     const attachmentDraft = readAttachmentDraft();
     const images = [...attachmentDraft.images];
     const files = [...attachmentDraft.files];
@@ -671,7 +664,7 @@ export function useComposerStash(input: {
         unreadableImageNames: [],
         pendingImageCount: images.length,
         ...(stashedRecords.length > 0 ? { records: stashedRecords } : {}),
-        ...(quoteReply && isStoredQuoteReply(quoteReply) ? { quoteReply: { ...quoteReply } } : {}),
+        ...(quoteReply ? { quoteReply: { ...quoteReply } } : {}),
       });
 
       // If it was rejected (quota) the store has already rolled itself back,

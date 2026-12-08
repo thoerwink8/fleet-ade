@@ -31,10 +31,8 @@ import {
   partitionStashAttachments,
   usePromptStashStore,
 } from "../../promptStashStore";
-import { QuoteReply, prefixQuoteReply } from "./quoteReply.logic";
-import * as Schema from "effect/Schema";
+import { type QuoteReply } from "./quoteReply.logic";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
-const isStoredQuoteReply = Schema.is(QuoteReply);
 
 const MAX_CLAIMED_DEDUPE_KEYS = 200;
 const claimedDedupeKeys = new Set<string>();
@@ -138,10 +136,7 @@ export async function autoStashDraftContent(
   payload: AutoStashPayload,
   deps?: AutoStashDeps,
 ): Promise<AutoStashResult> {
-  const prompt =
-    payload.quoteReply && !isStoredQuoteReply(payload.quoteReply)
-      ? prefixQuoteReply(payload.quoteReply, preserveTrailingChipSpace(payload.prompt))
-      : preserveTrailingChipSpace(payload.prompt);
+  const prompt = preserveTrailingChipSpace(payload.prompt);
   const hasAnyContent =
     prompt.length > 0 ||
     payload.images.length > 0 ||
@@ -211,9 +206,7 @@ export async function autoStashDraftContent(
     unreadableImageNames: [],
     pendingImageCount: payload.images.length,
     ...(records.length > 0 ? { records } : {}),
-    ...(payload.quoteReply && isStoredQuoteReply(payload.quoteReply)
-      ? { quoteReply: { ...payload.quoteReply } }
-      : {}),
+    ...(payload.quoteReply ? { quoteReply: { ...payload.quoteReply } } : {}),
   };
 
   const { overflowed, durable } = usePromptStashStore.getState().stashEntry(entry, {
