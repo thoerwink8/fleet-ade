@@ -45,6 +45,10 @@ const E2EReport = Schema.Struct({
 });
 type E2EReport = typeof E2EReport.Type;
 const decodeReport = Schema.decodeUnknownEffect(Schema.fromJsonString(E2EReport));
+/** e2e's own manifest names its CLI entry, so a release that moves it still runs. */
+const decodeE2EManifest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ bin: Schema.Struct({ e2e: Schema.String }) })),
+);
 const encodeProof = Schema.encodeEffect(fromJsonStringPretty(Schema.Unknown));
 
 export interface SideResult {
@@ -240,26 +244,21 @@ const runSide = Effect.fn("prove.runSide")(function* (
   yield* fs.remove(outDir, { recursive: true, force: true });
   const environment = yield* HostProcess.Environment;
   const node = yield* HostProcess.ExecutablePath;
+  const e2eDir = path.join(scripts, "node_modules/e2e");
+  const e2eBin = path.join(
+    e2eDir,
+    (yield* decodeE2EManifest(yield* fs.readFileString(path.join(e2eDir, "package.json")))).bin.e2e,
+  );
   yield* withCheckout(sha, (appDir) =>
     // The scenario and e2e come from this checkout; only the app comes from `appDir`.
     // Node runs e2e's own entry: the `.bin` shim is a shell script Windows cannot spawn.
-    run(
-      node,
-      [
-        path.join(scripts, "node_modules/e2e/dist/cli/bin.js"),
-        "run",
-        scenarioPath,
-        "--output",
-        path.relative(scripts, outDir),
-      ],
-      {
-        cwd: scripts,
-        env: { ...environment, T3_SCENARIO_APP_DIR: appDir, E2E_TELEMETRY_DISABLED: "1" },
-        // The report says how the run went; e2e's exit code only repeats it.
-        allowExit: [0, 1, 2, 3, 4],
-        echo: true,
-      },
-    ),
+    run(node, [e2eBin, "run", scenarioPath, "--output", path.relative(scripts, outDir)], {
+      cwd: scripts,
+      env: { ...environment, T3_SCENARIO_APP_DIR: appDir, E2E_TELEMETRY_DISABLED: "1" },
+      // The report says how the run went; e2e's exit code only repeats it.
+      allowExit: [0, 1, 2, 3, 4],
+      echo: true,
+    }),
   );
   const report = yield* fs.readFileString(path.join(outDir, "report.json")).pipe(
     Effect.flatMap(decodeReport),
