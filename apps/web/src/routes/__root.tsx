@@ -220,17 +220,21 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
         <Button size="sm" variant="secondary" onClick={() => window.location.reload()}>
           重新加载应用
         </Button>
-        {copy.showReport ? <CopyErrorButton report={report} /> : null}
+        <CopyErrorButton report={report} />
       </div>
 
-      {copy.showReport ? (
-        <div className="mt-5 overflow-hidden rounded-lg border border-border/70 bg-background/55">
-          <p className="px-3 py-1.5 text-meta font-medium text-muted-foreground">错误报告</p>
-          <pre className="max-h-64 overflow-auto border-t border-border/70 bg-background/80 px-3 py-2 text-xs whitespace-pre-wrap text-foreground/85">
-            {report}
-          </pre>
-        </div>
-      ) : null}
+      {/* Folded when the computer is only out of reach: the report is there if asked for. */}
+      <details
+        open={copy.reportOpen}
+        className="mt-5 overflow-hidden rounded-lg border border-border/70 bg-background/55"
+      >
+        <summary className="cursor-pointer px-3 py-1.5 text-meta font-medium text-muted-foreground">
+          错误报告
+        </summary>
+        <pre className="max-h-64 overflow-auto border-t border-border/70 bg-background/80 px-3 py-2 text-xs whitespace-pre-wrap text-foreground/85">
+          {report}
+        </pre>
+      </details>
     </StandalonePage>
   );
 }
