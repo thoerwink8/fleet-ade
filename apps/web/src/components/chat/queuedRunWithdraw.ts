@@ -11,6 +11,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { stripAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
+import { splitCarriedQuote } from "./quoteReply.logic";
 
 import {
   type ComposerFileAttachment,
@@ -121,7 +122,10 @@ export async function recoverWithdrawnQueuedRun(
     deps?.uploadFileForStash ??
     ((file: ComposerFileAttachment) => uploadFileAttachmentForStash(file, input.environmentId));
 
-  const rawPrompt = stripAttachmentOnlyBootstrapPrompt(input.request.text);
+  const carriedQuoteText = stripAttachmentOnlyBootstrapPrompt(input.request.text);
+  const carried = splitCarriedQuote(carriedQuoteText);
+  const quoteReply = carried.quote;
+  const rawPrompt = carried.text;
   const records = input.request.context?.records ?? [];
   const referencedIds = new Set(collectInlineContextIds(rawPrompt));
 
@@ -216,7 +220,11 @@ export async function recoverWithdrawnQueuedRun(
 
   if (!shouldStash) {
     const hasAnything =
-      prompt.trim().length > 0 || images.length > 0 || files.length > 0 || replyTo !== null;
+      prompt.trim().length > 0 ||
+      images.length > 0 ||
+      files.length > 0 ||
+      replyTo !== null ||
+      quoteReply !== null;
     if (!hasAnything) {
       if (failedAttachmentNames.length > 0) {
         reportComposerSendFailure(input.threadDraftTarget, {
@@ -260,6 +268,9 @@ export async function recoverWithdrawnQueuedRun(
     }
     if (replyTo) {
       draftStore.setReplyTo(input.threadDraftTarget, replyTo);
+    }
+    if (quoteReply) {
+      draftStore.setQuoteReply(input.threadDraftTarget, quoteReply);
     }
 
     input.onRestoredToComposer?.({ prompt, images, files, terminalContexts });
@@ -305,6 +316,7 @@ export async function recoverWithdrawnQueuedRun(
       threadContexts,
       environmentContexts,
       replyTo,
+      quoteReply,
     },
     {
       readUpload: (fileId) => uploadedById.get(fileId) ?? readAttachmentUpload(fileId),

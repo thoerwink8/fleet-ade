@@ -31,6 +31,7 @@ import {
   partitionStashAttachments,
   usePromptStashStore,
 } from "../../promptStashStore";
+import { type QuoteReply } from "./quoteReply.logic";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
 
 const MAX_CLAIMED_DEDUPE_KEYS = 200;
@@ -67,6 +68,7 @@ export interface AutoStashPayload {
   readonly threadContexts?: ReadonlyArray<ThreadContextRecord>;
   readonly environmentContexts?: ReadonlyArray<EnvironmentContextRecord>;
   readonly replyTo?: ResponseContextRecord | null;
+  readonly quoteReply?: QuoteReply | null;
   readonly extraRecords?: ReadonlyArray<ComposerContextRecord>;
 }
 
@@ -139,7 +141,8 @@ export async function autoStashDraftContent(
     prompt.length > 0 ||
     payload.images.length > 0 ||
     payload.files.length > 0 ||
-    payload.replyTo != null;
+    payload.replyTo != null ||
+    payload.quoteReply != null;
   if (!hasAnyContent) {
     return { status: "empty" };
   }
@@ -185,7 +188,8 @@ export async function autoStashDraftContent(
     prompt.length === 0 &&
     payload.images.length === 0 &&
     stashedFiles.length === 0 &&
-    payload.replyTo == null
+    payload.replyTo == null &&
+    payload.quoteReply == null
   ) {
     return { status: "unsaved-attachments-only", unsavedFileNames };
   }
@@ -202,6 +206,7 @@ export async function autoStashDraftContent(
     unreadableImageNames: [],
     pendingImageCount: payload.images.length,
     ...(records.length > 0 ? { records } : {}),
+    ...(payload.quoteReply ? { quoteReply: { ...payload.quoteReply } } : {}),
   };
 
   const { overflowed, durable } = usePromptStashStore.getState().stashEntry(entry, {

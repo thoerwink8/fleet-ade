@@ -36,6 +36,7 @@ function makeComposer(overrides: Partial<ComposerThreadDraftState> = {}): Compos
     threadContexts: [],
     environmentContexts: [],
     replyTo: null,
+    quoteReply: null,
     modelSelectionByProvider: {},
     activeProvider: null,
     runtimeMode: null,

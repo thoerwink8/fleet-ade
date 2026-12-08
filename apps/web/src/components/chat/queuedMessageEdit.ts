@@ -185,6 +185,7 @@ export async function recoverQueuedMessageEdit(
       threadContexts: draft?.threadContexts ?? [],
       environmentContexts: draft?.environmentContexts ?? [],
       replyTo: draft?.replyTo ?? null,
+      quoteReply: draft?.quoteReply ?? null,
       extraRecords,
     },
     {

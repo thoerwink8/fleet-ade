@@ -87,6 +87,26 @@ describe("promptStashStore", () => {
     resetPromptStashStore();
   });
 
+  it("keeps a legacy entry without a quoteReply key", () => {
+    const oldEntry = makeEntry({ id: "legacy", prompt: "old prompt" });
+    writePromptStashStorageForTest(JSON.stringify({ version: 2, state: { entries: [oldEntry] } }));
+    expect(usePromptStashStore.getState().entries).toEqual([oldEntry]);
+  });
+
+  it("keeps the other entries when one is stashed with a quote the schema rejects", () => {
+    const store = usePromptStashStore.getState();
+    const kept = makeEntry({ id: "kept", prompt: "earlier entry" });
+    store.stashEntry(kept);
+    const longQuote = { id: "message-1", text: "x".repeat(600) };
+    store.stashEntry({ ...makeEntry({ id: "quoted", prompt: "正文" }), quoteReply: longQuote });
+    // Read back from storage alone: a list that fails to decode would come back empty here.
+    usePromptStashStore.setState({ entries: [] });
+    const quoted = usePromptStashStore.getState().takeEntry("quoted").entry;
+    expect(quoted?.prompt).toBe(`> ${"x".repeat(600)}\n\n正文`);
+    expect(quoted?.quoteReply).toBeUndefined();
+    usePromptStashStore.setState({ entries: [] });
+    expect(usePromptStashStore.getState().takeEntry("kept").entry).toEqual(kept);
+  });
   it("restores citations and bound comments from a persisted stash", () => {
     const citation = {
       version: 1 as const,

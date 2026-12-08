@@ -70,6 +70,7 @@ export async function recoverFailedComposerSend(
       threadContexts: input.sendSnapshot.threadContexts,
       environmentContexts: input.sendSnapshot.environmentContexts,
       replyTo: input.sendSnapshot.replyTo,
+      quoteReply: input.sendSnapshot.quoteReply,
     },
     {
       ...(deps?.readUpload ? { readUpload: deps.readUpload } : {}),

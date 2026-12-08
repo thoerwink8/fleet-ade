@@ -118,6 +118,8 @@ import { ComposerBanner } from "./ComposerBanner";
 import { ComposerSurface } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
+import { QuoteReplyBar } from "./QuoteReplyBar";
+import { type QuoteReply } from "./quoteReply.logic";
 import { dismissComposerSendFailure, reportComposerSendFailure } from "./composerSendFailureStore";
 import {
   attachmentsToReleaseOnUploadCapabilityLoss,
@@ -355,6 +357,7 @@ export interface ChatComposerHandle {
     sourceAnchor: AssistantCitationSourceAnchor,
   ) => boolean;
   replyToResponse: (response: ResponseContextRecord) => boolean;
+  quoteReply: (quote: QuoteReply) => boolean;
   openModelPicker: () => void;
   stepReasoningEffort: (direction: 1 | -1) => void;
   toggleModelPicker: () => void;
@@ -887,6 +890,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const getComposerDraft = useComposerDraftStore((store) => store.getComposerDraft);
   const setComposerDraftReplyTo = useComposerDraftStore((store) => store.setReplyTo);
+  const setComposerDraftQuoteReply = useComposerDraftStore((store) => store.setQuoteReply);
   const navigate = useNavigate();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts or releases server attachment uploads as upload capability, limits and draft attachments change
@@ -3539,6 +3543,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         focusComposer();
         return true;
       },
+      quoteReply: (quote) => {
+        // An open question owns the composer, and its answer would not carry the quote.
+        if (pendingUserInputs.length > 0 || projectSelectionRequired) return false;
+        cancelCurrentPendingSendStable();
+        setComposerDraftQuoteReply(composerDraftTarget, quote);
+        focusComposer();
+        return true;
+      },
       openModelPicker: openModelPickerStable,
       stepReasoningEffort: (direction) => {
         if (noProviderAvailable || pendingUserInputs.length > 0 || isEditingQueuedMessage) {
@@ -3743,6 +3755,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       composerTerminalContexts,
       insertComposerDraftTerminalContext,
       setComposerDraftReplyTo,
+      setComposerDraftQuoteReply,
       insertComposerTextStable,
       insertComposerTextAtEndStable,
       promptRef,
@@ -3958,6 +3971,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               composerProviderState.composerSurfaceClassName,
             )}
           >
+            {composerDraft?.quoteReply ? (
+              <QuoteReplyBar
+                quote={composerDraft.quoteReply}
+                onCancel={() => {
+                  cancelCurrentPendingSend();
+                  setComposerDraftQuoteReply(composerDraftTarget, null);
+                }}
+              />
+            ) : null}
             {showCollapsedMobilePromptRow ? (
               <div className="flex items-center justify-between gap-2 px-3 py-2">
                 <button
