@@ -34,6 +34,8 @@ describe("resolveAgentSetupCard", () => {
     readonly shown: boolean;
     readonly title?: string;
     readonly rows?: ReadonlyArray<readonly [string, string, string, string]>;
+    readonly more?: ReadonlyArray<string>;
+    readonly selectedAgentUsable?: boolean;
   }> = [
     {
       name: "hides while the snapshot has not arrived",
@@ -134,11 +136,31 @@ describe("resolveAgentSetupCard", () => {
       configured: ["antigravity"],
       title: "先在「工作室」上装或登录一个智能体",
       rows: [
-        ["codex", "Codex", "not_installed", "provider-instance-codex-status"],
         ["claudeAgent", "Claude", "signed_out", "provider-instance-claudeAgent-status"],
-        ["grok", "Grok", "error", "provider-instance-grok-status"],
         ["antigravity", "Antigravity", "disabled", "provider-instance-antigravity-status"],
         ["cursor", "Cursor", "signed_out", "provider-instance-cursor-setup"],
+      ],
+      more: ["codex", "grok"],
+    },
+    {
+      name: "hides when the composer already has a selected agent, even if no real one is usable",
+      providers: [
+        provider("devReplay", "acpRegistry", { displayName: "Replay (dev)" }),
+        provider("codex", "codex", { displayName: "Codex", enabled: false, status: "disabled" }),
+      ],
+      selectedAgentUsable: true,
+      shown: false,
+    },
+    {
+      name: "keeps every row visible when none is installed",
+      providers: [
+        provider("codex", "codex", { installed: false, status: "warning", authStatus: "unknown" }),
+        provider("grok", "grok", { status: "error" }),
+      ],
+      shown: true,
+      rows: [
+        ["codex", "codex", "not_installed", "provider-instance-codex-status"],
+        ["grok", "grok", "error", "provider-instance-grok-status"],
       ],
     },
     {
@@ -200,6 +222,7 @@ describe("resolveAgentSetupCard", () => {
       catalogKnown: entry.catalogKnown ?? true,
       computerName: entry.computerName ?? null,
       configuredInstanceIds: new Set(entry.configured ?? []),
+      selectedAgentUsable: entry.selectedAgentUsable ?? false,
     });
     if (!entry.shown) {
       expect(card).toBeNull();
@@ -209,6 +232,7 @@ describe("resolveAgentSetupCard", () => {
     expect(
       card?.rows.map((row) => [row.instanceId, row.name, row.state, row.settingsHash]),
     ).toEqual(entry.rows ?? []);
+    expect(card?.moreRows.map((row) => row.instanceId)).toEqual(entry.more ?? []);
   });
 
   it("uses one short status and one destination label", () => {

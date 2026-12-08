@@ -27,11 +27,19 @@ export interface AgentSetupRow {
   readonly name: string;
   readonly state: AgentSetupState;
   readonly settingsHash: string;
+  /** Installed (stopped or signed out): the rows most likely worth acting on first. */
+  readonly installed: boolean;
 }
 
 export interface AgentSetupCardModel {
   readonly title: string;
   readonly rows: readonly AgentSetupRow[];
+  /** Rows kept behind "more": not installed or failing, when likelier ones exist. */
+  readonly moreRows: readonly AgentSetupRow[];
+}
+
+function isLikelyRow(row: AgentSetupRow): boolean {
+  return row.installed && (row.state === "disabled" || row.state === "signed_out");
 }
 
 export const AGENT_SETUP_STATUS_LABEL: Readonly<Record<AgentSetupState, string>> = {
@@ -124,10 +132,12 @@ export function resolveAgentSetupCard(input: {
   readonly providers: readonly AgentSetupProvider[];
   readonly catalogKnown: boolean;
   readonly computerName: string | null;
+  /** The composer already has a selected agent it can send with (Replay in dev counts). */
+  readonly selectedAgentUsable?: boolean;
   /** Instances with their own entry in agent settings; a stopped agent outside it has no row to open. */
   readonly configuredInstanceIds: ReadonlySet<string>;
 }): AgentSetupCardModel | null {
-  if (!input.catalogKnown) return null;
+  if (!input.catalogKnown || input.selectedAgentUsable === true) return null;
   const real = input.providers.filter((provider) => provider.instanceId !== DEV_REPLAY_INSTANCE_ID);
   if (real.some(isUsable) || real.some(isChecking)) return null;
   const rows = real
@@ -140,6 +150,7 @@ export function resolveAgentSetupCard(input: {
         name: providerName(provider),
         state,
         settingsHash: settingsHash(provider, state),
+        installed: provider.installed,
       };
     })
     .sort(
@@ -147,10 +158,14 @@ export function resolveAgentSetupCard(input: {
         driverRank(left.driver) - driverRank(right.driver) ||
         left.name.localeCompare(right.name, "zh"),
     );
+  const likely = rows.filter(isLikelyRow);
+  // With nothing likelier to put first, every row stays visible.
+  const primary = likely.length > 0 ? likely : rows;
   return {
     title: input.computerName
       ? `先在「${input.computerName}」上装或登录一个智能体`
       : "先装或登录一个智能体",
-    rows,
+    rows: primary,
+    moreRows: likely.length > 0 ? rows.filter((row) => !isLikelyRow(row)) : [],
   };
 }
