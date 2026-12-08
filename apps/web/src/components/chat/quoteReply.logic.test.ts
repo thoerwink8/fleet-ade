@@ -4,9 +4,11 @@ import {
   QUOTE_REPLY_MAX_CHARS,
   QUOTE_TRUNCATED_NOTE,
   createQuoteReply,
+  planQuotedSend,
   prefixQuoteReply,
   quoteReplyBlock,
   quoteReplyPreview,
+  restoreStashedQuote,
   splitCarriedQuote,
 } from "./quoteReply.logic";
 const quoteLine = (line: string) => "> " + line;
@@ -68,5 +70,41 @@ describe("quote replies", () => {
   it("leaves a hand-written quote block that is too long to store as part of the message", () => {
     const typed = `> ${"x".repeat(600)}\n\n\u6b63\u6587`;
     expect(splitCarriedQuote(typed)).toEqual({ quote: null, text: typed });
+  });
+
+  it("restores a stashed quote above the input, or into the text when one is already pinned", () => {
+    const stashed = createQuoteReply("message-6", "暂存的引用")!;
+    const pinned = createQuoteReply("message-7", "已有的引用")!;
+    expect(restoreStashedQuote(stashed, null, "正文")).toEqual({
+      pin: stashed,
+      text: "正文",
+    });
+    expect(restoreStashedQuote(stashed, pinned, "正文")).toEqual({
+      pin: null,
+      text: "> 暂存的引用\n\n正文",
+    });
+    expect(restoreStashedQuote(null, pinned, "正文")).toEqual({
+      pin: null,
+      text: "正文",
+    });
+  });
+
+  it("sends a slash command bare and keeps the quote for the next message", () => {
+    const quote = createQuoteReply("message-5", "结论在这里")!;
+    expect(planQuotedSend(quote, "/compact")).toEqual({ text: "/compact", keepQuote: quote });
+    expect(planQuotedSend(quote, "  /review focus on tests")).toEqual({
+      text: "  /review focus on tests",
+      keepQuote: quote,
+    });
+    // Not a command: a path, or a slash later in the text, gets the quote block.
+    expect(planQuotedSend(quote, "/usr/bin 怎么了")).toEqual({
+      text: prefixQuoteReply(quote, "/usr/bin 怎么了"),
+      keepQuote: null,
+    });
+    expect(planQuotedSend(quote, "看看 /compact")).toEqual({
+      text: prefixQuoteReply(quote, "看看 /compact"),
+      keepQuote: null,
+    });
+    expect(planQuotedSend(null, "/compact")).toEqual({ text: "/compact", keepQuote: null });
   });
 });

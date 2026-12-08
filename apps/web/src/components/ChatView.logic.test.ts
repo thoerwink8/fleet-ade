@@ -1,4 +1,4 @@
-import { createQuoteReply, prefixQuoteReply, prepareQuotedMessage } from "./chat/quoteReply.logic";
+import { createQuoteReply, planQuotedSend, prefixQuoteReply } from "./chat/quoteReply.logic";
 import { shouldShowOpenInPicker } from "./chat/OpenInPicker.logic";
 import { summarizeTurnWork } from "./chat/workStepSentence.logic";
 import {
@@ -1269,10 +1269,10 @@ describe("snapshotComposerSend", () => {
     expect(snapshot.draftText).toBe("\u8fd9\u91cc\u6539\u4e00\u4e0b");
     expect(snapshot.quoteReply).toEqual(quoteReply);
   });
-  it("sends a slash command without the quote block and keeps the quote for the next message", () => {
+  it("snapshots a slash command sent bare with its quote, so a failed send restores both", () => {
     const quoteReply = createQuoteReply("message-1", "\u7ed3\u8bba\u5728\u8fd9\u91cc")!;
     const snapshot = snapshotComposerSend({
-      prompt: prepareQuotedMessage(quoteReply, "/compact"),
+      prompt: planQuotedSend(quoteReply, "/compact").text,
       images: [],
       files: [],
       terminalContexts: [],

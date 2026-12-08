@@ -7,7 +7,7 @@ import {
   type PreviewAnnotationPayload,
   type ThreadContextRecord,
 } from "@t3tools/contracts";
-import { prefixQuoteReply } from "./quoteReply.logic";
+import { restoreStashedQuote } from "./quoteReply.logic";
 import {
   type ComposerFileAttachment,
   type ComposerThreadDraftState,
@@ -250,11 +250,6 @@ export function useComposerStash(input: {
     ) {
       setComposerDraftReplyTo(composerDraftTarget, stashedReply);
     }
-    const stashedQuote = entry.quoteReply ?? null;
-    const quoteAlreadyPinned = getComposerDraft(composerDraftTarget)?.quoteReply != null;
-    if (stashedQuote && !quoteAlreadyPinned) {
-      setComposerDraftQuoteReply(composerDraftTarget, stashedQuote);
-    }
     const restoredText = replaceComposerContextReferences(entry.prompt, (reference) => {
       const contextId = rewrittenContextIds.get(reference.contextId);
       return contextId
@@ -265,11 +260,13 @@ export function useComposerStash(input: {
           })
         : reference.source;
     });
-    // A quote is already pinned, so this one goes into the text instead of being dropped.
-    const restoredPrompt =
-      stashedQuote && quoteAlreadyPinned
-        ? prefixQuoteReply(stashedQuote, restoredText)
-        : restoredText;
+    const restoredQuote = restoreStashedQuote(
+      entry.quoteReply ?? null,
+      getComposerDraft(composerDraftTarget)?.quoteReply ?? null,
+      restoredText,
+    );
+    if (restoredQuote.pin) setComposerDraftQuoteReply(composerDraftTarget, restoredQuote.pin);
+    const restoredPrompt = restoredQuote.text;
     const currentPrompt = promptRef.current;
     const nextPrompt =
       restoredPrompt.length === 0

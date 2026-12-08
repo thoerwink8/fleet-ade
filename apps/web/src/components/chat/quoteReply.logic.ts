@@ -63,10 +63,33 @@ export function prefixQuoteReply(quote: QuoteReply | null, message: string): str
   const block = quoteReplyBlock(quote);
   return message.length === 0 ? block : `${block}\n\n${message}`;
 }
-export function prepareQuotedMessage(quote: QuoteReply | null, message: string): string {
-  return /^\/[a-z][\w-]*(?:\s|$)/i.test(message.trim())
-    ? message
-    : prefixQuoteReply(quote, message);
+
+/**
+ * Restoring a stashed quote. The input holds one quote, so when one is already pinned the
+ * stashed quote goes into the restored text as a block instead of being dropped.
+ */
+export function restoreStashedQuote(
+  stashed: QuoteReply | null,
+  pinned: QuoteReply | null,
+  text: string,
+): { readonly pin: QuoteReply | null; readonly text: string } {
+  if (!stashed) return { pin: null, text };
+  if (pinned) return { pin: null, text: prefixQuoteReply(stashed, text) };
+  return { pin: stashed, text };
+}
+
+const SLASH_COMMAND = /^\/[a-z][\w-]*(?:\s|$)/i;
+
+/**
+ * What a send carries. A slash command such as `/compact` only works at the start of the
+ * message, so it goes out bare and the quote stays above the input for the next message.
+ */
+export function planQuotedSend(
+  quote: QuoteReply | null,
+  message: string,
+): { readonly text: string; readonly keepQuote: QuoteReply | null } {
+  if (quote && SLASH_COMMAND.test(message.trim())) return { text: message, keepQuote: quote };
+  return { text: prefixQuoteReply(quote, message), keepQuote: null };
 }
 
 /**
