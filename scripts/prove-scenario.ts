@@ -13,7 +13,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { Argument, Command, Flag } from "effect/cli";
 
-import { run, ScenarioError } from "./scenarios/shell.ts";
+import { removeTree, run, ScenarioError } from "./scenarios/shell.ts";
 
 /** The parts of e2e's report.json (schema/report-v1.schema.json) a proof reads. */
 const E2EReport = Schema.Struct({
@@ -211,22 +211,32 @@ const withCheckout = Effect.fn("prove.withCheckout")(function* <A, E, R>(
   use: (appDir: string) => Effect.Effect<A, E, R>,
 ) {
   const { repo } = yield* roots;
+  const fs = yield* FileSystem.FileSystem;
   const clean = (yield* git(["status", "--porcelain", "--untracked-files=no"])).length === 0;
   if (clean && (yield* git(["rev-parse", "HEAD"])) === sha) return yield* use(repo);
   // Beside this checkout, not in the temp directory, so tooling resolves as it does here.
   const worktree = `${repo}-scenario-${short(sha)}`;
   // A run that was killed left its worktree behind, and git refuses to add over it.
+  // On Windows git stops at the first file a process still holds and leaves the rest of the
+  // directory behind, so what git did not delete is deleted here, waiting for locks to clear.
+  // The registration goes last: prune drops it once the directory is gone.
   const discard = git(["worktree", "remove", "--force", worktree]).pipe(
     Effect.ignore,
-    Effect.andThen(git(["worktree", "prune"])),
-    Effect.ignore,
+    Effect.andThen(removeTree(fs, worktree)),
+    Effect.ensuring(git(["worktree", "prune"]).pipe(Effect.ignore)),
   );
   return yield* Effect.acquireUseRelease(
     discard.pipe(
       Effect.andThen(git(["worktree", "add", "--quiet", "--detach", "--force", worktree, sha])),
     ),
     () => run("vp", ["i"], { cwd: worktree, echo: true }).pipe(Effect.andThen(use(worktree))),
-    () => discard,
+    () =>
+      discard.pipe(
+        // The proof is worth more than the cleanup; say what is left instead of failing it.
+        Effect.catch((error) =>
+          Console.error(`Could not delete ${worktree}: ${String(error)}`).pipe(Effect.ignore),
+        ),
+      ),
   );
 });
 
@@ -241,7 +251,7 @@ const runSide = Effect.fn("prove.runSide")(function* (
   const { scripts } = yield* roots;
   const sha = yield* git(["rev-parse", "--verify", `${rev}^{commit}`]);
   const outDir = path.join(scripts, ".e2e/prove", side);
-  yield* fs.remove(outDir, { recursive: true, force: true });
+  yield* removeTree(fs, outDir);
   const environment = yield* HostProcess.Environment;
   const node = yield* HostProcess.ExecutablePath;
   const e2eDir = path.join(scripts, "node_modules/e2e");
@@ -311,7 +321,7 @@ const prove = Effect.fn("prove")(function* (input: {
   const proveDir = path.join(scripts, ".e2e/prove");
   const scenarioPath = path.resolve(yield* HostProcess.WorkingDirectory, input.scenario);
   // A proof left by an earlier run must not be read as this one's.
-  yield* fs.remove(proveDir, { recursive: true, force: true });
+  yield* removeTree(fs, proveDir);
   yield* fs.makeDirectory(proveDir, { recursive: true });
   const base = yield* runSide("base", input.base, scenarioPath);
   const head = yield* runSide("head", input.head, scenarioPath);
