@@ -330,14 +330,8 @@ export function useComposerMenuItems({
                 type: "slash-command",
                 command: "side",
                 label: "/side",
-                description: sideChatDisabledReason ?? "在新的侧聊中问一个旁支问题",
-              },
-              {
-                id: "slash:btw",
-                type: "slash-command",
-                command: "btw",
-                label: "/btw",
-                description: sideChatDisabledReason ?? "与 /side 相同",
+                aliases: ["btw"],
+                description: sideChatDisabledReason ?? "在新的侧聊中问一个旁支问题（别名 /btw）",
               },
             ] as const)
           : []),
