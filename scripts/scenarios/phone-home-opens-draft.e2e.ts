@@ -14,6 +14,8 @@ test("A phone opening the app right after pairing lands on a draft it can type i
 
   // A phone sends `/` straight to a new draft; the draft page renders the chat view.
   await expect(browser).toHaveURL(/\/draft\//);
-  await expect(screen.getByRole("textbox", /发消息/)).toBeVisible();
+  // Unwarmed, the chat view compiles on this first open and the page sits on its skeleton for
+  // 8 s or more; warmed it shows within a second. Five seconds is where a person calls it stuck.
+  await expect(screen.getByRole("textbox", /发消息/)).toBeVisible({ timeout: 5_000 });
   await app.screenshot("draft");
 });
