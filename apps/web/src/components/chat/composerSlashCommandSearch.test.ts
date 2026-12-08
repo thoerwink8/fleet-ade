@@ -1,7 +1,10 @@
 import { ProviderDriverKind } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { visibleProviderSlashCommands } from "./composerSlashCommandSearch";
+import {
+  searchSlashCommandItems,
+  visibleProviderSlashCommands,
+} from "./composerSlashCommandSearch";
 
 const mcpItem = (driver: string) => ({
   id: `provider-slash-command:${driver}:mcp`,
@@ -30,5 +33,33 @@ describe("visibleProviderSlashCommands", () => {
         freshSessionAvailable: false,
       }),
     ).toEqual([item]);
+  });
+});
+
+describe("slash command aliases", () => {
+  const side = {
+    id: "slash:side",
+    type: "slash-command" as const,
+    command: "side" as const,
+    aliases: ["btw"],
+    label: "/side",
+    description: "在新的侧聊中问一个旁支问题",
+  };
+  const model = {
+    id: "slash:model",
+    type: "slash-command" as const,
+    command: "model" as const,
+    label: "/model",
+    description: "切换回复模型",
+  };
+
+  it("finds /side by its alias without listing the alias as its own row", () => {
+    expect(searchSlashCommandItems([model, side], "").map((item) => item.id)).toEqual([
+      "slash:model",
+      "slash:side",
+    ]);
+    expect(searchSlashCommandItems([model, side], "btw").map((item) => item.id)).toEqual([
+      "slash:side",
+    ]);
   });
 });

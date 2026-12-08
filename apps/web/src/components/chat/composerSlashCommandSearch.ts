@@ -66,21 +66,25 @@ function scoreSlashCommandItem(item: SlashSearchItem, query: string): number | n
     return "skill".startsWith(query) ? Number.MAX_SAFE_INTEGER : null;
   }
 
-  const primaryValue =
-    item.type === "slash-command" ? item.command.toLowerCase() : item.command.name.toLowerCase();
+  const primaryValues =
+    item.type === "slash-command"
+      ? [item.command, ...(item.aliases ?? [])].map((value) => value.toLowerCase())
+      : [item.command.name.toLowerCase()];
   const description = item.description.toLowerCase();
 
   const scores = [
-    scoreQueryMatch({
-      value: primaryValue,
-      query,
-      exactBase: 0,
-      prefixBase: 2,
-      boundaryBase: 4,
-      includesBase: 6,
-      fuzzyBase: 100,
-      boundaryMarkers: ["-", "_", "/"],
-    }),
+    ...primaryValues.map((value) =>
+      scoreQueryMatch({
+        value,
+        query,
+        exactBase: 0,
+        prefixBase: 2,
+        boundaryBase: 4,
+        includesBase: 6,
+        fuzzyBase: 100,
+        boundaryMarkers: ["-", "_", "/"],
+      }),
+    ),
     scoreQueryMatch({
       value: description,
       query,

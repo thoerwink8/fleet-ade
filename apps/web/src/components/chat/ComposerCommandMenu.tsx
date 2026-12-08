@@ -52,6 +52,8 @@ export type ComposerCommandItem =
       id: string;
       type: "slash-command";
       command: ComposerSlashCommand;
+      /** Other names that find this row; they never get a row of their own. */
+      aliases?: ReadonlyArray<string>;
       label: string;
       description: string;
     }
