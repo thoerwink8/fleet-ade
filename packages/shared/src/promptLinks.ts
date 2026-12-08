@@ -120,6 +120,12 @@ function readPrompt(params: URLSearchParams): PromptLinkResult<LinkedPrompt | nu
 
 const optionalParam = (params: URLSearchParams, key: string) => params.get(key)?.trim() || null;
 
+/** A `/new` link with neither a prompt nor a pull request: nothing to open, so it lands on the empty composer. */
+export function isEmptyNewThreadLink(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return params.get("prompt") === null && params.get("pr") === null;
+}
+
 export function parseNewThreadLink(search: string): PromptLinkResult<NewThreadLink> {
   const params = new URLSearchParams(search);
   const prompt = readPrompt(params);
