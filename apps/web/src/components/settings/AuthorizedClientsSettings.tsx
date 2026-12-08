@@ -613,14 +613,16 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
         <PlugIcon className="size-3" />
         在其他应用中使用（MCP）
       </Button>
-      <Button
-        size="xs"
-        variant="danger-secondary"
-        disabled={isRevokingOtherClients || !canRevokeOtherClients(clientSessions)}
-        onClick={() => void onRevokeOtherClients()}
-      >
-        {isRevokingOtherClients ? "正在撤销授权…" : "撤销其他客户端的访问权限"}
-      </Button>
+      {canRevokeOtherClients(clientSessions) || isRevokingOtherClients ? (
+        <Button
+          size="xs"
+          variant="danger-secondary"
+          disabled={isRevokingOtherClients}
+          onClick={() => void onRevokeOtherClients()}
+        >
+          {isRevokingOtherClients ? "正在撤销授权…" : "撤销其他客户端的访问权限"}
+        </Button>
+      ) : null}
       <Dialog
         open={dialogOpen}
         onOpenChange={(open) => {
