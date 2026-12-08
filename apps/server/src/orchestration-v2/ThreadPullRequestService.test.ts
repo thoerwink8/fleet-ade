@@ -512,6 +512,106 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       }),
   );
 
+  it.effect("does not sync a thread archived while its branch lookup was running", () =>
+    Effect.gen(function* () {
+      // The thread is picked while active. Archiving it during the git reads must stop its sync.
+      const thread = { ...threadShell("archived-during-sync"), branch: "t3/archived-during-sync" };
+      const detected = {
+        number: 42,
+        url: "https://github.com/acme/project/pull/42",
+        title: "Archived while syncing",
+        baseRef: "main",
+        headRef: "t3/archived-during-sync",
+        state: "open" as const,
+        updatedAt: "2026-09-20T00:00:00.000Z",
+        closedAt: null,
+        mergedAt: null,
+        repositoryKey: "github.com/acme/project",
+      };
+      const project: OrchestrationProjectShell = {
+        id: thread.projectId,
+        title: "项目",
+        workspaceRoot: "/workspace/project",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-08-01T00:00:00.000Z",
+        updatedAt: "2026-08-01T00:00:00.000Z",
+      };
+      const activation = yield* Deferred.make<void>();
+      const sweepStarted = yield* Deferred.make<void>();
+      const commands: Array<OrchestrationV2ServerCommand> = [];
+      let archived = false;
+      const dependencies = Layer.mergeAll(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          streamDomainEvents: Stream.never,
+          getPullRequestSnapshot: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(sweepStarted, undefined);
+              return {
+                schemaVersion: 2,
+                snapshotSequence: 1,
+                threads: [archived ? { ...thread, archivedAt: NOW } : thread],
+                archivedThreads: [],
+              };
+            }),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return { sequence: 2, storedEvents: [] };
+            }),
+        }),
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          listShells: () => Effect.succeed([project]),
+          getShell: () => Effect.succeedSome(project),
+        }),
+        Layer.mock(GitManager.GitManager)({
+          branchPullRequest: (_input, options) =>
+            Effect.sync(() => {
+              // The fresh git read that runs just before the sync commits.
+              if (options?.freshGitState) archived = true;
+              return detected;
+            }),
+          checkedOutPullRequest: () => Effect.succeed(false),
+        }),
+        Layer.mock(PullRequestService.PullRequestService)({
+          notifyLinkedThreadsChanged: Effect.void,
+        }),
+        Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+          resolve: () =>
+            Effect.succeed({
+              canonicalKey: "github.com/acme/project",
+              locator: {
+                source: "git-remote" as const,
+                remoteName: "origin",
+                remoteUrl: "git@github.com:acme/project.git",
+              },
+              provider: SourceControlProviderKind.make("github"),
+              owner: "acme",
+              name: "project",
+            }),
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
+        Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
+        Layer.succeed(
+          SecureRandom.SecureRandom,
+          SecureRandom.make((size) => new Uint8Array(size).fill(1)),
+        ),
+        FileSystem.layerNoop({}),
+        Path.layer,
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadPullRequestService.make;
+        yield* service.start();
+        yield* Deferred.succeed(activation, undefined);
+        yield* Deferred.await(sweepStarted);
+        yield* service.drain;
+      }).pipe(Effect.provide(dependencies));
+
+      // The orchestrator refuses sync for archived threads, so none may be dispatched.
+      expect(commands.map((command) => command.type)).toEqual([]);
+    }),
+  );
+
   it.effect("leaves delegated child threads to their own refresh instead of the sweep", () =>
     Effect.gen(function* () {
       const parent = {
