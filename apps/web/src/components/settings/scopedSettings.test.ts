@@ -15,6 +15,7 @@ import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import {
+  isAwaitingScopedEnvironment,
   persistScopedSettingsPatch,
   scopedSettingsFailureMessage,
   planClearCommandAssistRowOverride,
@@ -987,5 +988,22 @@ describe("commandAssist patches at project scope", () => {
     });
     const clearedLast = planClearCommandAssistRowOverride(checkout, [base], "drift");
     expect(clearedLast.serverWrites[0]?.patch.projectSettingsOverrides?.[projectId]).toBeNull();
+  });
+});
+
+describe("isAwaitingScopedEnvironment", () => {
+  const environment = (phase: "connecting" | "connected" | "offline", hasConfig: boolean) => ({
+    connection: { phase },
+    serverConfig: hasConfig ? ({ settings: {} } as never) : null,
+  });
+  it("waits for the catalog and for environments still coming up", () => {
+    expect(isAwaitingScopedEnvironment([], false)).toBe(true);
+    expect(isAwaitingScopedEnvironment([environment("connecting", false)], true)).toBe(true);
+    expect(isAwaitingScopedEnvironment([environment("connected", false)], true)).toBe(true);
+  });
+  it("stops waiting once every environment has settled", () => {
+    expect(isAwaitingScopedEnvironment([], true)).toBe(false);
+    expect(isAwaitingScopedEnvironment([environment("offline", false)], true)).toBe(false);
+    expect(isAwaitingScopedEnvironment([environment("connected", true)], true)).toBe(false);
   });
 });

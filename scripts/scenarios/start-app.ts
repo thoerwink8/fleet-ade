@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The app command of e2e.config.ts: starts the dev stack of the checkout it runs in on a fresh
-// T3 home. e2e stops it with a signal, which ends the scope and the processes it started.
+// T3 home. e2e stops it with a signal, which ends the scope and the processes it started. On
+// Windows the signal is TerminateProcess, so process-tree.ts ends them by their recorded pids.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -17,7 +18,8 @@ import * as Stream from "effect/Stream";
 import { Argument, Command } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { ScenarioError } from "./shell.ts";
+import { reapTrees, spawnReaper, windowsReapDeps } from "./process-tree.ts";
+import { removeTree, ScenarioError } from "./shell.ts";
 
 // The dev runner's web port is 5733 plus an offset. Mirror of BASE_WEB_PORT in dev-runner.ts.
 const BASE_WEB_PORT = 5733;
@@ -55,7 +57,8 @@ const encodeSettings = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown)
 const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  yield* fs.remove(home, { recursive: true, force: true });
+  // A database file the last run's process still held can take a moment to release on Windows.
+  yield* removeTree(fs, home);
   yield* fs.makeDirectory(path.join(home, "userdata"), { recursive: true });
   yield* fs.makeDirectory(path.join(home, "bin"));
   for (const command of ["hostnamectl", "scutil"]) {
@@ -179,6 +182,14 @@ const startApp = Effect.fn("startApp")(function* (input: {
       env: webEnv,
       onLine: Console.log,
     });
+    // e2e ends this process with TerminateProcess on Windows, which runs nothing in it. A watchdog
+    // ends the recorded trees then; the finalizer does it first on a normal exit, while linked.
+    if (yield* HostProcess.isWindows) {
+      const pids = [Number(server.pid), Number(web.pid)];
+      yield* Console.log(`[start-app] pid=${process.pid} runners=${pids.join(",")}`);
+      spawnReaper({ node, watchedPid: process.pid, pids });
+      yield* Effect.addFinalizer(() => Effect.sync(() => void reapTrees(pids, windowsReapDeps)));
+    }
     // A web server that came up on another loopback address would leave e2e waiting out its
     // whole startup timeout; say so at once instead.
     const boundElsewhere = Effect.gen(function* () {

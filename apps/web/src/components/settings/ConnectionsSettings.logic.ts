@@ -48,7 +48,8 @@ export function togglePairingScopeSelection(
 export function canRevokeOtherClients(
   clientSessions: ReadonlyArray<{ readonly current: boolean }> | null,
 ): boolean {
-  return clientSessions === null || clientSessions.some((session) => !session.current);
+  // Nothing to revoke until the list is known and holds a client other than this one.
+  return clientSessions !== null && clientSessions.some((session) => !session.current);
 }
 
 type WslEnableBridge = Pick<DesktopBridge, "setWslBackendEnabled" | "setWslDistro" | "setWslOnly">;

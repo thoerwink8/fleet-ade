@@ -10,6 +10,7 @@ import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as Socket from "effect/socket/Socket";
 import {
   applyWslEnableSelection,
+  canRevokeOtherClients,
   isServerNetworkAccessible,
   mutationFailureMessage,
   peerLinkHostSections,
@@ -368,5 +369,14 @@ describe("mutationFailureMessage", () => {
     expect(mutationFailureMessage(Cause.die("boom"), "无法配置 Tailscale HTTPS。")).toBe(
       "无法配置 Tailscale HTTPS。",
     );
+  });
+});
+
+describe("canRevokeOtherClients", () => {
+  it("offers revoking only when a client other than this one is listed", () => {
+    expect(canRevokeOtherClients(null)).toBe(false);
+    expect(canRevokeOtherClients([])).toBe(false);
+    expect(canRevokeOtherClients([{ current: true }])).toBe(false);
+    expect(canRevokeOtherClients([{ current: true }, { current: false }])).toBe(true);
   });
 });

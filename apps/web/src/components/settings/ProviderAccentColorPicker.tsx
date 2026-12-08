@@ -110,6 +110,8 @@ function ProviderCustomColorPicker(props: {
   readonly onCommit: (value: string) => void;
   readonly onClear: () => void;
   readonly onClose: () => void;
+  /** Text shown beside the add icon while no color is set, so the button is not a bare "+". */
+  readonly emptyLabel?: string;
 }) {
   const normalized = normalizeProviderAccentColor(props.value);
 
@@ -124,12 +126,19 @@ function ProviderCustomColorPicker(props: {
           <Button
             type="button"
             size="sm"
-            icon
+            icon={Boolean(normalized) || props.emptyLabel === undefined}
             variant="muted"
             style={normalized ? { backgroundColor: normalized } : undefined}
             aria-label={`${normalized ? "更改" : "添加"} ${props.displayName} 的强调色`}
           >
-            {normalized ? <span className="sr-only">更改强调色</span> : <PlusIcon aria-hidden />}
+            {normalized ? (
+              <span className="sr-only">更改强调色</span>
+            ) : (
+              <>
+                <PlusIcon aria-hidden />
+                {props.emptyLabel}
+              </>
+            )}
           </Button>
         }
       />
@@ -204,6 +213,7 @@ export function ProviderAccentColorPicker(props: {
       }
       onCommit={commit}
       onClear={() => commit("")}
+      {...(layout === "inline" ? { emptyLabel: "强调色" } : {})}
       onClose={() => {
         if (draft?.previewing && draft.base === value) commit(draft.color);
       }}
