@@ -27,7 +27,7 @@ import {
 import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { tailwindPlugins } from "./vite/tailwind";
-import { warmBundledDevPlugin } from "./vite/warmBundledDev";
+import { STARTUP_LAZY_ENTRIES, warmBundledDevPlugin } from "./vite/warmBundledDev";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
 
 const repoEnv = loadRepoEnv();
@@ -361,7 +361,7 @@ export default defineConfig(() => {
       // Warm the module graph before first request to avoid serial import transforms over tailnet.
       // Bundled dev ignores this; warmBundledDevPlugin handles it there.
       warmup: {
-        clientFiles: ["./src/main.tsx"],
+        clientFiles: STARTUP_LAZY_ENTRIES.map((entry) => `./${entry}`),
       },
       watch: { exclude: rolldownWatchExclude },
       ...(devProxyTarget

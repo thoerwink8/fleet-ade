@@ -181,6 +181,26 @@
         color: var(--boot-foreground);
       }
 
+      /* Shown until the app mounts; delayed so a fast start never flashes it. */
+      #boot-loading {
+        font-size: 13px;
+        line-height: 20px;
+        opacity: 0;
+        animation: boot-loading-in 200ms ease-out 600ms forwards;
+      }
+
+      @keyframes boot-loading-in {
+        to {
+          opacity: 0.6;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        #boot-loading {
+          animation-duration: 0s;
+        }
+      }
+
       /* App CSS locks body and #root scrolling once main loads, so the error screen scrolls itself. */
       #boot-shell:has(> #boot-error) {
         height: 100%;
@@ -385,7 +405,7 @@
   </head>
   <body>
     <div id="root">
-      <div id="boot-shell"></div>
+      <div id="boot-shell"><div id="boot-loading" role="status">正在连接…</div></div>
     </div>
     <script type="module" src="/src/bootstrap.ts"></script>
   </body>
