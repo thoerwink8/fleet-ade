@@ -128,7 +128,10 @@ const startApp = Effect.fn("startApp")(function* (input: {
   yield* prepareHome(input.home);
   const env = {
     ...hostEnvironment,
-    PATH: `${path.join(input.home, "bin")}:${hostEnvironment.PATH ?? ""}`,
+    // Windows separates PATH entries with `;`: a `:` glues the shims onto the next entry and hides it.
+    PATH: [path.join(input.home, "bin"), hostEnvironment.PATH ?? ""].join(
+      (yield* HostProcess.isWindows) ? ";" : ":",
+    ),
     T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
   };
   const devRunner = (mode: string, args: ReadonlyArray<string>) => [

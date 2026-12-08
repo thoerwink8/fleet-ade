@@ -1,7 +1,17 @@
+// @effect-diagnostics anyUnknownInErrorContext:off globalErrorInEffectFailure:off -- the injected agy runner fails with whatever the process raised.
 import { describe, expect, it } from "@effect/vitest";
+import { ProviderDriverKind } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 
 import {
+  AGY_CACHE_MS,
+  AGY_NOT_READY_MESSAGE,
   agyChildEnv,
+  agyProbeAllowed,
+  fetchMagpie,
+  makeAgyQuotaReader,
+  readMagpieQuotas,
+  readMagpieUsage,
   parseAgyQuota,
   parseMagpieQuotas,
   parseMagpieUsage,
@@ -180,4 +190,122 @@ describe("parseMagpieUsage", () => {
   it("fails closed when the usage shape is missing", () => {
     expect(parseMagpieUsage({})).toEqual({ ok: false, message: "读取失败：输出不是用量数据" });
   });
+});
+
+const agyOk = JSON.stringify({
+  command: {
+    data: {
+      groups: [{ name: "Gemini Models", buckets: [{ id: "gemini-5h", remaining_fraction: 0.5 }] }],
+    },
+  },
+});
+
+const countingRunner = (result: () => Effect.Effect<string, unknown>) => {
+  const calls = { count: 0 };
+  const run = Effect.suspend(() => {
+    calls.count += 1;
+    return result();
+  });
+  return { calls, run };
+};
+
+const provider = (overrides: {
+  driver?: string;
+  enabled?: boolean;
+  installed?: boolean;
+  status?: "authenticated" | "unauthenticated" | "unknown";
+}) => ({
+  driver: ProviderDriverKind.make(overrides.driver ?? "antigravity"),
+  enabled: overrides.enabled ?? true,
+  installed: overrides.installed ?? true,
+  auth: { status: overrides.status ?? "authenticated" },
+});
+
+describe("agyProbeAllowed", () => {
+  it("allows only an enabled, installed, signed-in Antigravity", () => {
+    expect(agyProbeAllowed([provider({})])).toBe(true);
+    expect(agyProbeAllowed([])).toBe(false);
+    expect(agyProbeAllowed([provider({ enabled: false })])).toBe(false);
+    expect(agyProbeAllowed([provider({ installed: false })])).toBe(false);
+    expect(agyProbeAllowed([provider({ status: "unauthenticated" })])).toBe(false);
+    expect(agyProbeAllowed([provider({ status: "unknown" })])).toBe(false);
+    expect(agyProbeAllowed([provider({ driver: "codex" })])).toBe(false);
+  });
+});
+
+describe("makeAgyQuotaReader", () => {
+  it.effect("does not run agy when Antigravity is not allowed, even on refresh", () =>
+    Effect.gen(function* () {
+      const { calls, run } = countingRunner(() => Effect.succeed(agyOk));
+      const read = makeAgyQuotaReader(run);
+      const first = yield* read({ allowed: false, now: 0 });
+      const refreshed = yield* read({ allowed: false, now: 1, refresh: true });
+      expect(first).toEqual({ ok: false, message: AGY_NOT_READY_MESSAGE });
+      expect(refreshed).toEqual(first);
+      expect(calls.count).toBe(0);
+    }),
+  );
+
+  it.effect("does not cache the not-allowed result, so a sign-in takes effect at once", () =>
+    Effect.gen(function* () {
+      const { calls, run } = countingRunner(() => Effect.succeed(agyOk));
+      const read = makeAgyQuotaReader(run);
+      yield* read({ allowed: false, now: 0 });
+      const signedIn = yield* read({ allowed: true, now: 1 });
+      expect(signedIn.ok).toBe(true);
+      expect(calls.count).toBe(1);
+    }),
+  );
+
+  it.effect("caches a failed result for the cache window", () =>
+    Effect.gen(function* () {
+      const { calls, run } = countingRunner(() => Effect.fail(new Error("boom")));
+      const read = makeAgyQuotaReader(run);
+      const first = yield* read({ allowed: true, now: 0 });
+      const again = yield* read({ allowed: true, now: AGY_CACHE_MS - 1 });
+      expect(first.ok).toBe(false);
+      expect(again).toEqual(first);
+      expect(calls.count).toBe(1);
+      yield* read({ allowed: true, now: AGY_CACHE_MS });
+      expect(calls.count).toBe(2);
+    }),
+  );
+
+  it.effect("lets an explicit refresh skip the cache", () =>
+    Effect.gen(function* () {
+      const { calls, run } = countingRunner(() => Effect.succeed(agyOk));
+      const read = makeAgyQuotaReader(run);
+      yield* read({ allowed: true, now: 0 });
+      yield* read({ allowed: true, now: 1, refresh: true });
+      expect(calls.count).toBe(2);
+    }),
+  );
+});
+
+describe("magpie timeout", () => {
+  const hangingFetch: typeof fetch = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    });
+
+  it.effect("fails with a timeout reason instead of waiting forever", () =>
+    Effect.gen(function* () {
+      const quotas = yield* readMagpieQuotas({ fetch: hangingFetch, timeoutMs: 20 });
+      const usage = yield* readMagpieUsage({ fetch: hangingFetch, timeoutMs: 20 });
+      expect(quotas).toEqual({ ok: false, message: "读取失败：magpie 没有在时限内返回" });
+      expect(usage).toEqual({ ok: false, message: "读取失败：magpie 没有在时限内返回" });
+    }),
+  );
+
+  it.effect("passes an abort signal to fetch by default", () =>
+    Effect.gen(function* () {
+      let seen: AbortSignal | null | undefined;
+      const spy: typeof fetch = async (_url, init) => {
+        seen = init?.signal;
+        return new Response("{}", { status: 200 });
+      };
+      yield* fetchMagpie("/v1/magpie/quotas", { fetch: spy });
+      expect(seen).toBeInstanceOf(AbortSignal);
+    }),
+  );
 });
