@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildNewThreadLink,
+  isEmptyNewThreadLink,
   parseNewThreadLink,
   parseThreadLinkPrompt,
   promptLinkAppPath,
@@ -35,6 +36,16 @@ describe("sanitizeLinkedPrompt", () => {
     expect(sanitizeLinkedPrompt("a\u200Db").hiddenCharacters).toBe(1);
     expect(sanitizeLinkedPrompt("\u{1F468}\u200D").hiddenCharacters).toBe(1);
     expect(sanitizeLinkedPrompt("\u{20000}\u200D\u{20001}").hiddenCharacters).toBe(1);
+  });
+});
+
+describe("isEmptyNewThreadLink", () => {
+  it("is true only when there is no prompt and no pull request", () => {
+    expect(isEmptyNewThreadLink("")).toBe(true);
+    expect(isEmptyNewThreadLink("?repo=a/b")).toBe(true);
+    expect(isEmptyNewThreadLink("?prompt=hi")).toBe(false);
+    expect(isEmptyNewThreadLink("?prompt=")).toBe(false);
+    expect(isEmptyNewThreadLink("?pr=a/b/1")).toBe(false);
   });
 });
 

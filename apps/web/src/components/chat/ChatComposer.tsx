@@ -976,6 +976,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     environmentId,
     providers: providerStatuses,
     catalogKnown: providerCatalogKnown,
+    selectedAgentUsable: selectedProviderEntry !== undefined,
   });
   const agentSetupCard = routeKind === "draft" ? agentSetupModel : null;
   const providerSetupInstanceId = noProviderAvailable
