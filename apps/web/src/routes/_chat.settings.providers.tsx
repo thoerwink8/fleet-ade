@@ -2,11 +2,18 @@ import { createFileRoute } from "@tanstack/react-router";
 import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 
 import { ProviderSettingsPanel } from "../components/settings/ProviderSettingsPanel";
+import { ProviderSettingsSkeleton } from "../components/settings/ProviderSettingsSkeleton";
+import { isAwaitingScopedEnvironment } from "../components/settings/scopedSettings";
+import { useEnvironments } from "../state/environments";
 import { useSettingsScope } from "../components/settings/SettingsScopeContext";
 
 function SettingsProvidersRoute() {
   const target = Route.useSearch();
-  const { environment, scope } = useSettingsScope();
+  const { environment, environments, scope } = useSettingsScope();
+  const { isReady } = useEnvironments();
+  if (!environment && isAwaitingScopedEnvironment(environments, isReady)) {
+    return <ProviderSettingsSkeleton />;
+  }
   if (!environment) {
     return (
       <p className="p-8 text-sm text-muted-foreground">
