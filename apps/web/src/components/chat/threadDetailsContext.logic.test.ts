@@ -204,11 +204,26 @@ describe("buildContextDetailRows", () => {
       ],
     },
     {
-      name: "reads unknown, not zero, when the provider reported nothing and no price exists",
+      name: "shows no rows when the provider reported nothing and no price exists",
       usage: {
         threadUsage: threadUsage({
           self: totals({
             inputTokens: null,
+            outputTokens: null,
+            costUsd: null,
+            unpricedRecords: 1,
+          }),
+        }),
+      },
+      nowMs: NOW_MS,
+      expected: [],
+    },
+    {
+      name: "reads unknown, not zero, for the one channel the provider left out",
+      usage: {
+        threadUsage: threadUsage({
+          self: totals({
+            inputTokens: 100,
             outputTokens: null,
             costUsd: null,
             unpricedRecords: 1,
@@ -221,8 +236,8 @@ describe("buildContextDetailRows", () => {
           key: "session-input",
           label: "本会话输入",
           fill: null,
-          value: "未知",
-          tooltipLines: ["本会话输入：未知"],
+          value: "100",
+          tooltipLines: ["本会话输入：100 词元"],
         },
         {
           key: "session-output",
