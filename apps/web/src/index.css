@@ -2270,7 +2270,8 @@ code {
 /* A workspace area with no control of its own takes F6 focus itself; keep that visible.
    workspaceFocus.ts marks those, since :focus-visible also matches a clicked area after a key press.
    The conversation's timeline takes it instead, and its top fade mask would hide its own ring. */
-[data-workspace-area]:focus-visible {
+[data-workspace-area]:focus-visible,
+:where([data-workspace-focus-default][tabindex="-1"]):focus-visible {
   outline: none;
 }
 [data-workspace-keyboard-focus]:focus,
