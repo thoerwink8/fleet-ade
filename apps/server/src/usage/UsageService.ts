@@ -1349,7 +1349,6 @@ export const make = Effect.gen(function* () {
   const readExternalQuotas = Effect.fn("UsageService.readExternalQuotas")(function* () {
     const now = yield* Clock.currentTimeMillis;
     const allowed = agyProbeAllowed(yield* providerRegistry.getProviders);
-    // @effect-diagnostics-next-line anyUnknownInErrorContext:off
     const agy = yield* readAgyQuotaCached({ allowed, now });
     const [magpieQuotas, magpieUsage] = yield* Effect.all([readMagpieQuotas(), readMagpieUsage()], {
       concurrency: 2,
