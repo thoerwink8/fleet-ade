@@ -4,7 +4,10 @@ import {
   FLEET_BOARD_TICKET_RENEWAL_LEAD_MS,
   FLEET_BOARD_TICKET_TTL_MS,
   fleetBoardEmbedUrl,
+  fleetBoardMessageTargetOrigin,
   fleetBoardRenewalDelayMs,
+  fleetBoardThemeMessage,
+  fleetBoardThemedSrc,
   resolveFleetBoardEmbed,
 } from "./FleetBoardEmbed.logic";
 
@@ -112,5 +115,30 @@ describe("resolveFleetBoardEmbed", () => {
         },
       ),
     ).toEqual({ kind: "needs-ticket" });
+  });
+});
+
+describe("board theme follows the app", () => {
+  it("adds the appearance to the first-paint URL for cookie and ticket embeds", () => {
+    expect(fleetBoardThemedSrc("/fleet-board/", "dark")).toBe("/fleet-board/?theme=dark");
+    expect(fleetBoardThemedSrc("http://10.0.0.2:4100/fleet-board/t/abc/", "light")).toBe(
+      "http://10.0.0.2:4100/fleet-board/t/abc/?theme=light",
+    );
+    expect(fleetBoardThemedSrc("/fleet-board/?x=1#detail", "dark")).toBe(
+      "/fleet-board/?x=1&theme=dark#detail",
+    );
+  });
+
+  it("posts a typed message and targets the board's own origin", () => {
+    expect(fleetBoardThemeMessage("dark")).toEqual({ type: "fleet-board:theme", theme: "dark" });
+    expect(fleetBoardMessageTargetOrigin("/fleet-board/", "https://app.example")).toBe(
+      "https://app.example",
+    );
+    expect(
+      fleetBoardMessageTargetOrigin(
+        "http://10.0.0.2:4100/fleet-board/t/abc/",
+        "https://app.example",
+      ),
+    ).toBe("http://10.0.0.2:4100");
   });
 });
