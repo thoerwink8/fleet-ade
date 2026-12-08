@@ -54,6 +54,7 @@ import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../state/serv
 import { readProject } from "../state/entities";
 
 import { isChunkLoadError } from "../lib/chunkReloadGuard";
+import { describeRootRouteError } from "../lib/rootRouteError";
 
 export const Route = createRootRoute({
   beforeLoad: async () => {
@@ -198,14 +199,14 @@ function PairingRecoveryToast() {
 
 function RootRouteErrorView({ error }: ErrorComponentProps) {
   const router = useRouter();
-  const message = errorMessage(error);
+  const copy = describeRootRouteError(error);
   // Router pathname rather than window.location: desktop uses hash history, where the window path is always "/".
   const pathname = useLocation({ select: (location) => location.pathname });
   const report = errorReport(error, pathname);
 
   return (
     <StandalonePage>
-      <StandalonePageHeader title="出了点问题。" description={message} />
+      <StandalonePageHeader title={copy.title} description={copy.description} />
 
       <div className="mt-5 flex flex-wrap gap-2">
         <Button
@@ -219,15 +220,17 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
         <Button size="sm" variant="secondary" onClick={() => window.location.reload()}>
           重新加载应用
         </Button>
-        <CopyErrorButton report={report} />
+        {copy.showReport ? <CopyErrorButton report={report} /> : null}
       </div>
 
-      <div className="mt-5 overflow-hidden rounded-lg border border-border/70 bg-background/55">
-        <p className="px-3 py-1.5 text-meta font-medium text-muted-foreground">错误报告</p>
-        <pre className="max-h-64 overflow-auto border-t border-border/70 bg-background/80 px-3 py-2 text-xs whitespace-pre-wrap text-foreground/85">
-          {report}
-        </pre>
-      </div>
+      {copy.showReport ? (
+        <div className="mt-5 overflow-hidden rounded-lg border border-border/70 bg-background/55">
+          <p className="px-3 py-1.5 text-meta font-medium text-muted-foreground">错误报告</p>
+          <pre className="max-h-64 overflow-auto border-t border-border/70 bg-background/80 px-3 py-2 text-xs whitespace-pre-wrap text-foreground/85">
+            {report}
+          </pre>
+        </div>
+      ) : null}
     </StandalonePage>
   );
 }
@@ -241,18 +244,6 @@ function CopyErrorButton({ report }: { report: string }) {
       {isCopied ? "已复制" : "复制错误信息"}
     </Button>
   );
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message;
-  }
-
-  if (typeof error === "string" && error.trim().length > 0) {
-    return error;
-  }
-
-  return "发生了未预期的路由错误。";
 }
 
 function errorDetails(error: unknown): string {
