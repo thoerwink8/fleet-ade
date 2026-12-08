@@ -1118,4 +1118,29 @@ describe("rightPanelStore", () => {
     expect(surfaceIds()).toEqual(["terminal:term-1", "diff", "file:src/app.ts"]);
     expect(store.getUserActionRevision(refA)).toBe(revision);
   });
+
+  it("collapses a restored panel for a narrow screen but keeps its tabs and the user-action count", async () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "diff");
+    store.open(refB, "diff");
+    await reloadRightPanelStore();
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).isOpen,
+    ).toBe(true);
+    const revision = useRightPanelStore.getState().getUserActionRevision(refA);
+
+    useRightPanelStore.getState().collapseRestoredPanel(refA);
+
+    const collapsed = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(collapsed.isOpen).toBe(false);
+    expect(collapsed.surfaces.map((surface) => surface.id)).toEqual(["diff"]);
+    expect(useRightPanelStore.getState().getUserActionRevision(refA)).toBe(revision);
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB).isOpen,
+    ).toBe(true);
+
+    const before = useRightPanelStore.getState();
+    useRightPanelStore.getState().collapseRestoredPanel(refA);
+    expect(useRightPanelStore.getState()).toBe(before);
+  });
 });

@@ -1186,6 +1186,12 @@ export default function ChatView(props: ChatViewProps) {
   );
   const canReuseTerminal = activeThreadKnownSessionsRaw !== null;
   const rightPanelOpen = rightPanelState.isOpen;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a thread opened on a narrow screen drops the panel state restored from storage; only the thread key re-runs it so resizing a window keeps the panel
+  useEffect(() => {
+    if (!activeThreadRef || !prefersPlanSidebarSheet) return;
+    useRightPanelStore.getState().collapseRestoredPanel(activeThreadRef);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- only a thread change restores; a window resize must keep the panel
+  }, [activeThreadRef]);
   const rightPanelPresent = rightPanelOpen && activeThreadRef !== null;
   const rightPanelControlsInPanel =
     shouldUsePlanSidebarSheet && rightPanelPresent && rightPanelOpen;

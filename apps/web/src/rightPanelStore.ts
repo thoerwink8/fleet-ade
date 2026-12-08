@@ -166,6 +166,8 @@ interface RightPanelStoreState {
   reconcileFileSurfaces: (ref: ScopedThreadRef, workspaceAvailable: boolean) => void;
   show: (ref: ScopedThreadRef) => void;
   close: (ref: ScopedThreadRef) => void;
+  /** Opening a thread on a narrow screen shows the conversation, not a panel left open elsewhere. */
+  collapseRestoredPanel: (ref: ScopedThreadRef) => void;
   setMaximized: (ref: ScopedThreadRef, maximized: boolean) => void;
   toggleVisibility: (ref: ScopedThreadRef) => void;
   toggle: (
@@ -981,6 +983,15 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           userAction(state, scopedThreadKey(ref), (current) =>
             current.isOpen ? { ...current, isOpen: false } : current,
           ),
+        ),
+      collapseRestoredPanel: (ref) =>
+        set((state) =>
+          selectThreadRightPanelState(state.byThreadKey, ref).isOpen
+            ? automaticUpdate(state, scopedThreadKey(ref), (current) => ({
+                ...current,
+                isOpen: false,
+              }))
+            : state,
         ),
       setMaximized: (ref, maximized) =>
         set((state) =>
