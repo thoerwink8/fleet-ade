@@ -69,7 +69,12 @@ export function prepareQuotedMessage(quote: QuoteReply | null, message: string):
     : prefixQuoteReply(quote, message);
 }
 
-/** A standard handwritten block is indistinguishable from a carried quote. */
+/**
+ * Takes a leading quote block back out of a sent message. A block the user typed in the
+ * standard form (`> ` lines, then a blank line or the end) cannot be told apart from a
+ * carried quote, so it comes out too. A block the draft could not store, such as one past
+ * the length cap, stays in the text.
+ */
 export function splitCarriedQuote(text: string): { quote: QuoteReply | null; text: string } {
   if (!text.startsWith("> ")) return { quote: null, text };
   const lines = text.split("\n");

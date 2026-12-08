@@ -249,8 +249,8 @@ export function useQueuedRunEdit(input: {
     if (editing !== null && editing.runId !== request.runId) clearEditDraft(editing.runId);
     const target = queuedRunEditDraftId(routeThreadRef, request.runId);
     const sentText = stripAttachmentOnlyBootstrapPrompt(request.text);
-    // The quote block the message was sent with comes back as a quote above the input,
-    // matched byte for byte so a blockquote the user typed stays in the text.
+    // The quote block the message was sent with comes back as a quote above the input. A block
+    // the user typed in the same standard form comes back as a quote too; its words are kept either way.
     const carried = splitCarriedQuote(sentText);
     const unquotedText = carried.text;
     const context = serverProjection?.messages.find(
