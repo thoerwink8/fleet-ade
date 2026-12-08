@@ -190,3 +190,28 @@ it.each([208, 280, 296])(
     expect(screen.container.scrollWidth).toBeLessThanOrEqual(screen.container.clientWidth);
   },
 );
+
+it("says there is no usage data once, instead of three rows that all read unknown", async () => {
+  const empty = {
+    inputTokens: null,
+    cachedInputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+    pricedRecords: 0,
+    unpricedRecords: 1,
+  };
+  await using screen = await render(
+    <ThreadDetailsContext
+      usage={null}
+      threadUsage={{
+        threadId: ThreadId.make("thread-1"),
+        self: empty,
+        subagents: null,
+        subagentCount: 0,
+        total: empty,
+      }}
+    />,
+  );
+  expect(screen.container.textContent).toContain("还没有用量数据");
+  expect(screen.container.textContent).not.toContain("未知");
+});
