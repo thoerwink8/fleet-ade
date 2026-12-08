@@ -233,4 +233,34 @@ describe("ScheduledTasksSettings", () => {
     await expect.element(dialog.getByText("已恢复上次未保存的修改。")).toBeVisible();
     await expect.element(name).toHaveValue("My draft");
   });
+  it("shows the schedule right after the name, inside a 1440x900 window", async () => {
+    setup();
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1440, 900);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    await using _screen = await render(<ScheduledTasksSettings />);
+    await userEvent.click(page.getByRole("button", { name: "新建任务" }));
+    const dialog = page.getByRole("dialog");
+    const name = dialog.getByRole("textbox", { name: "名称" });
+    const scheduleMode = dialog.getByRole("group", { name: "定时方式" });
+    await expect.element(scheduleMode).toBeVisible();
+    const inViewport = (element: Element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.top >= 0 && rect.bottom <= window.innerHeight;
+    };
+    expect(inViewport(scheduleMode.element())).toBe(true);
+    expect(name.element().compareDocumentPosition(scheduleMode.element())).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(
+      scheduleMode.element().compareDocumentPosition(dialog.getByText("提示词").first().element()),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    await userEvent.click(dialog.getByRole("button", { name: "每日晨报" }));
+    const time = dialog.getByLabelText("运行时间");
+    await expect.element(time).toHaveValue("09:00");
+    expect(inViewport(time.element())).toBe(true);
+  });
 });
