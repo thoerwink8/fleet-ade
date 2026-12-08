@@ -37,6 +37,7 @@ import "~/index.css";
 import { environmentThreadDetails } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { ChangedFilesCard } from "./ChangedFilesTree";
+import { ChatCanvasContext, type TimelineReveal } from "./ChatCanvasContext";
 import { MessagesTimeline } from "./MessagesTimeline";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../../lib/workspaceFocus";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
@@ -2361,4 +2362,96 @@ it("shows the recent window of a 100-turn thread in time for cold open", async (
     screen.container.querySelector(".messages-timeline-scroll")?.scrollHeight ?? 0;
   expect(measures).toBeLessThan(8);
   expect(scrollHeight).toBeLessThan(20_000);
+});
+
+describe("revealing a background task row", () => {
+  function subagentItem(id: string, runId: string) {
+    return v2Item("subagent", {
+      id,
+      runId,
+      providerTurnId: "turn-1",
+      subagentId: NodeId.make(`node-${id}`),
+      origin: "provider_native",
+      driver: ProviderDriverKind.make("claudeAgent"),
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      childThreadId: null,
+      prompt: id,
+      title: id,
+      result: null,
+    });
+  }
+
+  function eventEntry(id: string, item: ReturnType<typeof v2Item>): Entry {
+    return { id, kind: "event", createdAt: CREATED_AT, projectedItem: item } as Entry;
+  }
+
+  it("scrolls a grouped subagent to the row the group renders under", async () => {
+    const props = baseProps();
+    let reveal: ((rowId: string) => boolean) | null = null;
+    await using screen = await renderElement(
+      <ChatCanvasContext
+        value={
+          {
+            timeline: null,
+            registerTimelineReveal: (timeline: TimelineReveal | null) => {
+              reveal = timeline?.reveal ?? null;
+            },
+          } as never
+        }
+      >
+        <MessagesTimeline
+          {...props}
+          timelineEntries={
+            [
+              eventEntry("entry-first", subagentItem("first", "run-1")),
+              eventEntry("entry-second", subagentItem("second", "run-1")),
+            ] as Entry[]
+          }
+        />
+      </ChatCanvasContext>,
+    );
+    expect(reveal).not.toBeNull();
+    expect(screen.container.querySelectorAll("[data-timeline-row-id]")).toHaveLength(1);
+    expect(reveal!("node-second")).toBe(true);
+    await vi.waitFor(() => {
+      const row = screen.container.querySelector('[data-timeline-row-id="entry-first"]');
+      expect(row).not.toBeNull();
+      const bounds = props.listRef.current!.getScrollableNode()!.getBoundingClientRect();
+      expect(row!.getBoundingClientRect().top).toBeLessThan(bounds.bottom);
+    });
+  });
+
+  it("expands the mounted window to reveal a row above it", async () => {
+    const props = baseProps();
+    let reveal: ((rowId: string) => boolean) | null = null;
+    const entries = Array.from({ length: LONG_THREAD_TURNS }, (_, turn) => [
+      message(`turn ${turn}: ${LONG_MESSAGE_TEXT}`, { role: "user" }, `user-${turn}`),
+      message(`answer ${turn}: ${LONG_MESSAGE_TEXT}`, { role: "assistant" }, `assistant-${turn}`),
+    ]).flat();
+    await using screen = await renderElement(
+      <ChatCanvasContext
+        value={
+          {
+            timeline: null,
+            registerTimelineReveal: (timeline: TimelineReveal | null) => {
+              reveal = timeline?.reveal ?? null;
+            },
+          } as never
+        }
+      >
+        <MessagesTimeline {...props} listRef={props.listRef} timelineEntries={entries} />
+      </ChatCanvasContext>,
+    );
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    expect(screen.container.querySelector('[data-timeline-row-id="entry-user-5"]')).toBeNull();
+    expect(reveal!("entry-user-5")).toBe(true);
+    await vi.waitFor(() => {
+      const row = screen.container.querySelector('[data-timeline-row-id="entry-user-5"]');
+      expect(row).not.toBeNull();
+      const bounds = viewport.getBoundingClientRect();
+      const top = row!.getBoundingClientRect().top;
+      expect(top).toBeGreaterThanOrEqual(bounds.top - 1);
+      expect(top).toBeLessThan(bounds.bottom);
+    });
+  });
 });

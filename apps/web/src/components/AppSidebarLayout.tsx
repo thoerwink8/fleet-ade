@@ -43,6 +43,7 @@ import { cn, isMacPlatform } from "../lib/utils";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { useEnvironmentIdentificationMode } from "../hooks/useSettings";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
+import { ThreadRequestCards } from "./ThreadRequestCards";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
@@ -536,6 +537,7 @@ export function AppSidebarLayout({
       ) : null}
       {children}
       <BackgroundThreadAnnouncer />
+      <ThreadRequestCards />
       {isElectron ? <HistorySwipeNavigation /> : null}
     </SidebarProvider>
   );

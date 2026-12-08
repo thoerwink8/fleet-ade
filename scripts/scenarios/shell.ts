@@ -1,5 +1,8 @@
 import * as Console from "effect/Console";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -28,6 +31,31 @@ const collect = <E>(stream: Stream.Stream<Uint8Array, E>, echo: boolean) =>
         Effect.map((lines) => [...lines].join("\n")),
       )
     : Stream.mkString(Stream.decodeText(stream));
+
+interface RetryOptions {
+  /** Tries after the first one. */
+  readonly retries?: number;
+  readonly delay?: Duration.Input;
+}
+
+/**
+ * Runs a delete again while it fails. On Windows a file a process still has open, or one the
+ * virus scanner is reading, cannot be deleted, and lets go a moment later.
+ */
+export const retryLocked = <A, E, R>(
+  remove: Effect.Effect<A, E, R>,
+  options: RetryOptions = {},
+): Effect.Effect<A, E, R> =>
+  remove.pipe(
+    Effect.retry({
+      schedule: Schedule.spaced(options.delay ?? "500 millis"),
+      times: options.retries ?? 20,
+    }),
+  );
+
+/** Deletes a directory tree, waiting out locked files; one that is not there is fine. */
+export const removeTree = (fs: FileSystem.FileSystem, target: string, options?: RetryOptions) =>
+  retryLocked(fs.remove(target, { recursive: true, force: true }), options);
 
 /** Runs a command to its end and returns what it printed. */
 export const run = Effect.fn("scenario.run")(

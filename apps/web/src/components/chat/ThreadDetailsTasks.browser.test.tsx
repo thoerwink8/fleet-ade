@@ -625,16 +625,12 @@ it("keeps failed rows visible, matches 已完成 N to expanded rows, and marks o
   expect(screen.container.querySelectorAll("[data-background-task]")).toHaveLength(22);
 });
 
-it("shows the 14/20 empty state when nothing runs and nothing finished", async () => {
+it("renders nothing when the session has no background work", async () => {
   setup([]);
   await using screen = await render(<Section />);
 
-  const empty = page.getByText("没有后台任务");
-  await expect.element(empty).toBeVisible();
-  const style = getComputedStyle(empty.element());
-  expect(style.fontSize).toBe("14px");
-  expect(style.lineHeight).toBe("20px");
-  expect(screen.container.querySelector("[data-thread-details-tasks]")).not.toBeNull();
+  expect(screen.container.querySelector("[data-thread-details-tasks]")).toBeNull();
+  expect(screen.container.textContent).not.toContain("没有后台任务");
 });
 
 function child(
@@ -960,6 +956,20 @@ it("says the child sessions could not be read when the subscription ended with a
   state.childrenError = "stream failed";
   await using _screen = await render(<Section />);
   await expect.element(page.getByText("无法读取子会话")).toBeVisible();
+});
+
+it("applies the narrow layout when a subagent arrives after an empty first load", async () => {
+  setup([], { children: [] });
+  await using screen = await render(<Section width={208} />);
+  const section = screen.container.querySelector("[data-thread-details-tasks]");
+  expect(section).toBeNull();
+
+  setup([subagent({ id: NodeId.make("late"), title: "后来才来的任务" })], { children: [] });
+  await vi.waitFor(() =>
+    expect(
+      screen.container.querySelector("[data-thread-details-tasks]")?.hasAttribute("data-narrow"),
+    ).toBe(true),
+  );
 });
 
 it("does not say it while the subscription has no error", async () => {

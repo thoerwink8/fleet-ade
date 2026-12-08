@@ -5,6 +5,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import {
+  PREVIEW_PROBE_INCONCLUSIVE,
   PREVIEW_SHARES_LOOPBACK,
   PREVIEW_TUNNEL_DISABLED,
   PreviewPortForward,
@@ -185,30 +186,6 @@ it("rejects before forwarding when nothing listens remotely", async () => {
   }
 });
 
-it("rejects forwarding when the probe tunnel returns unexpected data", async () => {
-  const ready = Promise.withResolvers<void>();
-  const endpoint = new NodeWS.WebSocketServer({ host: "127.0.0.1", port: 0 }, () =>
-    ready.resolve(),
-  );
-  endpoint.on("connection", (ws) => {
-    ws.once("message", () => ws.send("unexpected"));
-  });
-  await ready.promise;
-  const address = endpoint.address();
-  if (!address || typeof address === "string") throw new Error("No address");
-  const forwarding = makeForwarding(
-    async () => `ws://127.0.0.1:${address.port}/api/preview/tunnel?wsTicket=test`,
-  );
-  try {
-    await expect(forwarding.forward("remote", 3000)).rejects.toThrow(
-      "Probe tunnel returned unexpected data",
-    );
-  } finally {
-    forwarding.close();
-    endpoint.close();
-  }
-});
-
 it("converts procfs-style addresses and ignores non-IPv4 input", () => {
   expect(procAddress("127.0.0.1", 3000)).toEqual([
     "0100007F:0BB8",
@@ -334,13 +311,105 @@ it("abandons a forward whose environment closed while it was starting", async ()
   }
 });
 
-it("rejects forwarding when the probe tunnel closes before verification", async () => {
+type Behavior = "refuse" | "unexpected" | "close" | "silent" | "echo";
+
+// Upgrade N follows behaviors[N - 1] (the last one repeats). The loopback probe consumes the first
+// upgrades; the existence check after a successful probe is the next one.
+async function startScripted(behaviors: ReadonlyArray<Behavior>) {
+  const server = NodeHttp.createServer();
+  const wsServer = new NodeWS.WebSocketServer({ noServer: true });
+  let upgrades = 0;
+  server.on("upgrade", (request, socket, head) => {
+    const behavior = behaviors[Math.min(upgrades, behaviors.length - 1)];
+    upgrades++;
+    if (behavior === "refuse") {
+      socket.end("HTTP/1.1 502 Bad Gateway\r\nx-t3-tunnel-port-refused: 1\r\n\r\n");
+      return;
+    }
+    wsServer.handleUpgrade(request, socket, head, (ws) => {
+      ws.on("error", () => {});
+      if (behavior === "unexpected") ws.once("message", () => ws.send("unexpected"));
+      if (behavior === "close") ws.once("message", () => ws.close());
+      if (behavior === "echo") ws.on("message", (data) => ws.send(data as Buffer));
+    });
+  });
+  const ready = Promise.withResolvers<void>();
+  server.listen(0, "127.0.0.1", () => ready.resolve());
+  await ready.promise;
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No address");
+  return {
+    url: `ws://127.0.0.1:${address.port}/api/preview/tunnel?wsTicket=test`,
+    upgrades: () => upgrades,
+    close: () => {
+      wsServer.close();
+      server.close();
+    },
+  };
+}
+
+it("retries the probe on a new port when unexpected data interrupts the first one", async () => {
+  const tunnel = await startScripted(["unexpected", "refuse", "echo"]);
+  const forwarding = makeForwarding(async () => tunnel.url);
+  try {
+    const port = await forwarding.forward("remote", 3000);
+    expect(forwarding.listenAddress("remote", 3000)).toBe("127.0.0.1");
+    expect(port).toBeGreaterThan(0);
+    expect(tunnel.upgrades()).toBe(3);
+  } finally {
+    forwarding.close();
+    tunnel.close();
+  }
+});
+
+it("retries the probe on a new port when the first probe tunnel closes early", async () => {
+  const tunnel = await startScripted(["close", "refuse", "echo"]);
+  const forwarding = makeForwarding(async () => tunnel.url);
+  try {
+    await forwarding.forward("remote", 3000);
+    expect(tunnel.upgrades()).toBe(3);
+  } finally {
+    forwarding.close();
+    tunnel.close();
+  }
+});
+
+it("retries when a remote that accepted the probe stays silent, without a real wait", async () => {
+  const tunnel = await startScripted(["silent", "refuse", "echo"]);
+  const waits: Array<{ callback: () => void; ms: number }> = [];
+  const forwarding = makeForwarding(async () => tunnel.url, {
+    scheduleProbeWait: (callback, ms) => {
+      waits.push({ callback, ms });
+      return () => {};
+    },
+  });
+  try {
+    const pending = forwarding.forward("remote", 3000);
+    await vi.waitFor(() => expect(waits).toHaveLength(1));
+    expect(waits[0]?.ms).toBe(2_000);
+    waits[0]?.callback();
+    await pending;
+    expect(tunnel.upgrades()).toBe(3);
+  } finally {
+    forwarding.close();
+    tunnel.close();
+  }
+});
+
+it("still reports a shared loopback when the nonce reaches the local probe port", async () => {
   const ready = Promise.withResolvers<void>();
   const endpoint = new NodeWS.WebSocketServer({ host: "127.0.0.1", port: 0 }, () =>
     ready.resolve(),
   );
-  endpoint.on("connection", (ws) => {
-    ws.once("message", () => ws.close());
+  let connections = 0;
+  endpoint.on("connection", (ws, request) => {
+    connections++;
+    const port = Number(new URL(request.url ?? "", "http://localhost").searchParams.get("port"));
+    const socket = NodeNet.connect(port, "127.0.0.1");
+    socket.on("error", () => ws.terminate());
+    ws.on("error", () => socket.destroy());
+    ws.on("message", (data) => socket.write(data as Buffer));
+    ws.on("close", () => socket.destroy());
   });
   await ready.promise;
   const address = endpoint.address();
@@ -349,11 +418,26 @@ it("rejects forwarding when the probe tunnel closes before verification", async 
     async () => `ws://127.0.0.1:${address.port}/api/preview/tunnel?wsTicket=test`,
   );
   try {
-    await expect(forwarding.forward("remote", 3000)).rejects.toThrow(
-      "Probe tunnel closed before verification",
-    );
+    await expect(forwarding.forward("remote", 3000)).rejects.toThrow(PREVIEW_SHARES_LOOPBACK);
+    expect(connections).toBe(1);
   } finally {
     forwarding.close();
     endpoint.close();
+  }
+});
+
+it("gives a dedicated error after three unclear probes and does not retry forever", async () => {
+  const tunnel = await startScripted(["unexpected"]);
+  const forwarding = makeForwarding(async () => tunnel.url);
+  try {
+    const error = await forwarding.forward("remote", 3000).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(PREVIEW_PROBE_INCONCLUSIVE);
+    expect((error as Error).message).not.toContain(PREVIEW_SHARES_LOOPBACK);
+    expect(tunnel.upgrades()).toBe(3);
+    expect(forwarding.listenAddress("remote", 3000)).toBeUndefined();
+  } finally {
+    forwarding.close();
+    tunnel.close();
   }
 });

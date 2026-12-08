@@ -13,7 +13,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { Argument, Command, Flag } from "effect/cli";
 
-import { run, ScenarioError } from "./scenarios/shell.ts";
+import { removeTree, run, ScenarioError } from "./scenarios/shell.ts";
 
 /** The parts of e2e's report.json (schema/report-v1.schema.json) a proof reads. */
 const E2EReport = Schema.Struct({
@@ -45,6 +45,10 @@ const E2EReport = Schema.Struct({
 });
 type E2EReport = typeof E2EReport.Type;
 const decodeReport = Schema.decodeUnknownEffect(Schema.fromJsonString(E2EReport));
+/** e2e's own manifest names its CLI entry, so a release that moves it still runs. */
+const decodeE2EManifest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ bin: Schema.Struct({ e2e: Schema.String }) })),
+);
 const encodeProof = Schema.encodeEffect(fromJsonStringPretty(Schema.Unknown));
 
 export interface SideResult {
@@ -207,22 +211,32 @@ const withCheckout = Effect.fn("prove.withCheckout")(function* <A, E, R>(
   use: (appDir: string) => Effect.Effect<A, E, R>,
 ) {
   const { repo } = yield* roots;
+  const fs = yield* FileSystem.FileSystem;
   const clean = (yield* git(["status", "--porcelain", "--untracked-files=no"])).length === 0;
   if (clean && (yield* git(["rev-parse", "HEAD"])) === sha) return yield* use(repo);
   // Beside this checkout, not in the temp directory, so tooling resolves as it does here.
   const worktree = `${repo}-scenario-${short(sha)}`;
   // A run that was killed left its worktree behind, and git refuses to add over it.
+  // On Windows git stops at the first file a process still holds and leaves the rest of the
+  // directory behind, so what git did not delete is deleted here, waiting for locks to clear.
+  // The registration goes last: prune drops it once the directory is gone.
   const discard = git(["worktree", "remove", "--force", worktree]).pipe(
     Effect.ignore,
-    Effect.andThen(git(["worktree", "prune"])),
-    Effect.ignore,
+    Effect.andThen(removeTree(fs, worktree)),
+    Effect.ensuring(git(["worktree", "prune"]).pipe(Effect.ignore)),
   );
   return yield* Effect.acquireUseRelease(
     discard.pipe(
       Effect.andThen(git(["worktree", "add", "--quiet", "--detach", "--force", worktree, sha])),
     ),
     () => run("vp", ["i"], { cwd: worktree, echo: true }).pipe(Effect.andThen(use(worktree))),
-    () => discard,
+    () =>
+      discard.pipe(
+        // The proof is worth more than the cleanup; say what is left instead of failing it.
+        Effect.catch((error) =>
+          Console.error(`Could not delete ${worktree}: ${String(error)}`).pipe(Effect.ignore),
+        ),
+      ),
   );
 });
 
@@ -237,21 +251,24 @@ const runSide = Effect.fn("prove.runSide")(function* (
   const { scripts } = yield* roots;
   const sha = yield* git(["rev-parse", "--verify", `${rev}^{commit}`]);
   const outDir = path.join(scripts, ".e2e/prove", side);
-  yield* fs.remove(outDir, { recursive: true, force: true });
+  yield* removeTree(fs, outDir);
   const environment = yield* HostProcess.Environment;
+  const node = yield* HostProcess.ExecutablePath;
+  const e2eDir = path.join(scripts, "node_modules/e2e");
+  const e2eBin = path.join(
+    e2eDir,
+    (yield* decodeE2EManifest(yield* fs.readFileString(path.join(e2eDir, "package.json")))).bin.e2e,
+  );
   yield* withCheckout(sha, (appDir) =>
     // The scenario and e2e come from this checkout; only the app comes from `appDir`.
-    run(
-      path.join(scripts, "node_modules/.bin/e2e"),
-      ["run", scenarioPath, "--output", path.relative(scripts, outDir)],
-      {
-        cwd: scripts,
-        env: { ...environment, T3_SCENARIO_APP_DIR: appDir, E2E_TELEMETRY_DISABLED: "1" },
-        // The report says how the run went; e2e's exit code only repeats it.
-        allowExit: [0, 1, 2, 3, 4],
-        echo: true,
-      },
-    ),
+    // Node runs e2e's own entry: the `.bin` shim is a shell script Windows cannot spawn.
+    run(node, [e2eBin, "run", scenarioPath, "--output", path.relative(scripts, outDir)], {
+      cwd: scripts,
+      env: { ...environment, T3_SCENARIO_APP_DIR: appDir, E2E_TELEMETRY_DISABLED: "1" },
+      // The report says how the run went; e2e's exit code only repeats it.
+      allowExit: [0, 1, 2, 3, 4],
+      echo: true,
+    }),
   );
   const report = yield* fs.readFileString(path.join(outDir, "report.json")).pipe(
     Effect.flatMap(decodeReport),
@@ -304,7 +321,7 @@ const prove = Effect.fn("prove")(function* (input: {
   const proveDir = path.join(scripts, ".e2e/prove");
   const scenarioPath = path.resolve(yield* HostProcess.WorkingDirectory, input.scenario);
   // A proof left by an earlier run must not be read as this one's.
-  yield* fs.remove(proveDir, { recursive: true, force: true });
+  yield* removeTree(fs, proveDir);
   yield* fs.makeDirectory(proveDir, { recursive: true });
   const base = yield* runSide("base", input.base, scenarioPath);
   const head = yield* runSide("head", input.head, scenarioPath);

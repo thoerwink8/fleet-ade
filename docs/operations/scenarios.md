@@ -79,7 +79,7 @@ bug. Three rules avoid that:
 - **Seed before opening.** Create projects and threads first, then call `t3.open`. With no
   project the app opens its first-run page instead of the one the scenario expects.
 
-The app starts with only `PATH`, `HOME` and the temp directory in its environment, whatever the
+The app starts with only `PATH`, `PATHEXT`, `HOME` and the temp directory in its environment, whatever the
 shell that ran the scenario has set. Name what it needs in `T3_SCENARIO_INHERIT_ENV`: exact
 names or prefixes ending in `*`, separated by commas.
 
@@ -98,6 +98,10 @@ e2e starts the dev stack through [`start-app.ts`](../../scripts/scenarios/start-
 port, runs the tests, and stops it. Results land in `scripts/.e2e`: `report.json`, `summary.md`,
 and per test a `trace.md`, its screenshots, and a video. Flags go straight after the script name,
 without `--`.
+
+On Windows e2e ends `start-app.ts` without letting it clean up, so it starts a watchdog
+([`process-tree.ts`](../../scripts/scenarios/process-tree.ts)) that ends the dev stack by the pids it
+recorded, never by name. `start-app` prints them as `[start-app] pid=… runners=…` in `.e2e/app.log`.
 
 The first run downloads e2e's browser (about 120 MB). To fetch it ahead of time, such as in a
 machine image, run this from the repository root after `vp i`:

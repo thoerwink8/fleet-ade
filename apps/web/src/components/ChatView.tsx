@@ -180,6 +180,7 @@ import { type LegendListRef } from "@legendapp/list/react";
 import { useWorkspaceMutationRefresh } from "../hooks/useWorkspaceMutationRefresh";
 import { DEFAULT_INTERACTION_MODE, type ChatMessage } from "../types";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { COMPOSER_INSET_BOTTOM_VAR } from "./ThreadRequestCards.logic";
 import { useTheme } from "../hooks/useTheme";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { openThreadInNewWindowOrToast } from "../lib/openThreadInNewWindow";
@@ -2519,7 +2520,12 @@ export default function ChatView(props: ChatViewProps) {
     if (!composerOverlayElement) return;
 
     const updateHeight = () => {
-      publishComposerOverlayHeightStable(composerOverlayElement.getBoundingClientRect().height);
+      const height = composerOverlayElement.getBoundingClientRect().height;
+      publishComposerOverlayHeightStable(height);
+      // Floating cards read this to stay above the composer; the hero overlay fills the pane, so it clears nothing.
+      if (isDraftHeroState)
+        document.documentElement.style.removeProperty(COMPOSER_INSET_BOTTOM_VAR);
+      else document.documentElement.style.setProperty(COMPOSER_INSET_BOTTOM_VAR, `${height}px`);
     };
 
     updateHeight();
@@ -2527,10 +2533,14 @@ export default function ChatView(props: ChatViewProps) {
     const stack = isDraftHeroState
       ? composerOverlayElement.querySelector<HTMLElement>('[data-chat-composer-stack="true"]')
       : null;
-    return observeResize(
+    const stopObserving = observeResize(
       stack ? [composerOverlayElement, stack] : composerOverlayElement,
       updateHeight,
     );
+    return () => {
+      stopObserving();
+      document.documentElement.style.removeProperty(COMPOSER_INSET_BOTTOM_VAR);
+    };
   }, [
     composerOverlayElement,
     isDraftHeroState,

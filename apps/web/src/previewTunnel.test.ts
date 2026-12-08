@@ -90,6 +90,20 @@ describe("remote preview links", () => {
     await expect(openEnvironmentLink("http://localhost:3000/", environmentId)).rejects.toThrow(
       "没有端口 3000",
     );
+    vi.stubGlobal("window", {
+      desktopBridge: {
+        forwardPreviewPort: vi
+          .fn()
+          .mockRejectedValue(
+            new Error(
+              "Error invoking remote method 'desktop:forward-preview-port': PreviewForwardError: PREVIEW_PROBE_INCONCLUSIVE: could not tell whether the environment shares this machine's loopback",
+            ),
+          ),
+      },
+    });
+    await expect(openEnvironmentLink("http://localhost:3000/", environmentId)).rejects.toThrow(
+      "暂时无法确认远程电脑的连接方式",
+    );
     expect(state.openExternal).not.toHaveBeenCalled();
   });
 });
