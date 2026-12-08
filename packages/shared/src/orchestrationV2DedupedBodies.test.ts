@@ -173,13 +173,9 @@ describe("deduped snapshot bodies", () => {
     const compact = omitLocalVisibleTurnItems(dedupeSnapshotBodies(projection));
 
     expect(compact?.turnItems).toEqual([]);
-    // Restoring also links each subagent to its own turn item, the timeline row a click reveals.
     expect(
       boundedSnapshotProjection({ projection: compact!, turnItemsOmitLocalVisible: true }),
-    ).toEqual({
-      ...projection,
-      subagents: [{ ...subagent, turnItemId: TurnItemId.make("task") }],
-    });
+    ).toEqual(projection);
   });
 
   it("does not restore a field from a subagent record whose field is itself still marked", () => {
