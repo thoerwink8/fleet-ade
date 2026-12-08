@@ -86,6 +86,82 @@ describe("recoverWithdrawnQueuedRun", () => {
       }),
     );
   });
+  it("puts a withdrawn message's quote back above the composer and keeps an oversized block in the text", async () => {
+    const quoted = await recoverWithdrawnQueuedRun({
+      environmentId: ENV,
+      threadId: THREAD,
+      threadDraftTarget: THREAD_REF,
+      isComposerOccupied: false,
+      request: {
+        runId: RunId.make("run-quoted"),
+        messageId: MessageId.make("msg-quoted"),
+        text: "> foo\n> bar\n\nmy text",
+        attachments: [],
+      },
+    });
+    expect(quoted.destination).toBe("composer");
+    const draft = useComposerDraftStore.getState().getComposerDraft(THREAD_REF);
+    expect(draft?.prompt).toBe("my text");
+    expect(draft?.quoteReply).toEqual({ id: "carried", text: "foo\nbar" });
+
+    useComposerDraftStore.setState({ draftsByThreadKey: {}, draftThreadsByThreadKey: {} });
+    const oversized = `> ${"x".repeat(600)}\n\n\u6b63\u6587`;
+    const kept = await recoverWithdrawnQueuedRun({
+      environmentId: ENV,
+      threadId: THREAD,
+      threadDraftTarget: THREAD_REF,
+      isComposerOccupied: false,
+      request: {
+        runId: RunId.make("run-oversized"),
+        messageId: MessageId.make("msg-oversized"),
+        text: oversized,
+        attachments: [],
+      },
+    });
+    expect(kept.destination).toBe("composer");
+    const keptDraft = useComposerDraftStore.getState().getComposerDraft(THREAD_REF);
+    expect(keptDraft?.prompt).toBe(oversized);
+    expect(keptDraft?.quoteReply ?? null).toBeNull();
+  });
+
+  it("puts a withdrawn quote-only message back above the composer", async () => {
+    const result = await recoverWithdrawnQueuedRun({
+      environmentId: ENV,
+      threadId: THREAD,
+      threadDraftTarget: THREAD_REF,
+      isComposerOccupied: false,
+      request: {
+        runId: RunId.make("run-quote-only"),
+        messageId: MessageId.make("msg-quote-only"),
+        text: "> foo",
+        attachments: [],
+      },
+    });
+    expect(result.destination).toBe("composer");
+    const draft = useComposerDraftStore.getState().getComposerDraft(THREAD_REF);
+    expect(draft?.prompt ?? "").toBe("");
+    expect(draft?.quoteReply).toEqual({ id: "carried", text: "foo" });
+  });
+
+  it("carries the withdrawn quote into the stash when the composer is occupied", async () => {
+    useComposerDraftStore.getState().setPrompt(THREAD_REF, "typing another message");
+    const result = await recoverWithdrawnQueuedRun({
+      environmentId: ENV,
+      threadId: THREAD,
+      threadDraftTarget: THREAD_REF,
+      isComposerOccupied: true,
+      request: {
+        runId: RunId.make("run-quoted-stash"),
+        messageId: MessageId.make("msg-quoted-stash"),
+        text: "> foo\n> bar\n\nmy text",
+        attachments: [],
+      },
+    });
+    expect(result.destination).toBe("stash");
+    const entry = usePromptStashStore.getState().entries[0];
+    expect(entry?.prompt).toBe("my text");
+    expect(entry?.quoteReply).toEqual({ id: "carried", text: "foo\nbar" });
+  });
 
   it("restores attachments, replyTo, and context records into an empty composer and strips bootstrap placeholder", async () => {
     const threadCtx = threadContextRecord(THREAD_REF, "Thread A");

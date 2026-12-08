@@ -31,6 +31,7 @@ import { type MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import type { TurnItemDetailSource } from "../../state/queries";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
+import { type QuoteReply } from "./quoteReply.logic";
 
 /**
  * Where an expanded row reads an item's detail and a command's output. Production leaves this
@@ -55,6 +56,8 @@ export interface TimelineRowSharedState {
   citationRequest: AssistantCitationTarget | null;
   /** Absent hides "Reply". */
   onReplyToResponse: ((response: ResponseContextRecord) => boolean) | undefined;
+  /** Absent hides "引用回复". */
+  onQuoteReply: ((quote: QuoteReply) => boolean) | undefined;
   listRef: React.RefObject<LegendListRef | null>;
   timestampFormat: TimestampFormat;
   routeThreadKey: string;

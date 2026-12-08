@@ -176,6 +176,11 @@ export function ThreadDetailsCard({
       style={placement ? { maxHeight: height } : undefined}
       onContextMenu={onContextMenu}
       data-thread-details-card
+      // Opening the panel puts focus here, not on its first action button: a button would show its
+      // focus ring and tooltip over the section below it, and Enter would run it. Tab still
+      // reaches every button.
+      data-workspace-focus-default
+      tabIndex={-1}
     >
       <ThreadDetailsOverlayFrame threadRef={threadRef} overview="card">
         {body}

@@ -7,6 +7,7 @@ import {
   PersistedComposerImageAttachment,
 } from "./composerDraftStore";
 import { createMemoryStorage, type StateStorage } from "./lib/storage";
+import { QuoteReply, prefixQuoteReply } from "./components/chat/quoteReply.logic";
 
 export const PROMPT_STASH_STORAGE_KEY = "t3code:prompt-stash:v2";
 const LEGACY_PROMPT_STASH_STORAGE_KEY = "t3code:prompt-stash:v1";
@@ -26,6 +27,7 @@ const StashEntrySchema = Schema.Struct({
   unreadableImageNames: Schema.optionalKey(Schema.Array(Schema.String)),
   pendingImageCount: Schema.optionalKey(Schema.Number),
   records: Schema.optionalKey(ForwardCompatibleArray(ComposerContextRecord)),
+  quoteReply: Schema.optionalKey(QuoteReply),
 });
 export type PromptStashEntry = typeof StashEntrySchema.Type;
 
@@ -48,6 +50,17 @@ const PersistedPromptStashState = Schema.Struct({
 type PersistedPromptStashState = typeof PersistedPromptStashState.Type;
 
 const decodePersistedPromptStashState = Schema.decodeUnknownSync(PersistedPromptStashState);
+const isStorableQuoteReply = Schema.is(QuoteReply);
+
+/**
+ * Every stash write passes here. A quote the schema would reject (one past the length cap, say)
+ * rides in the text instead: stored as is, it would fail the whole list on the next read.
+ */
+function withStorableQuote(entry: PromptStashEntry): PromptStashEntry {
+  if (entry.quoteReply === undefined || isStorableQuoteReply(entry.quoteReply)) return entry;
+  const { quoteReply, ...rest } = entry;
+  return { ...rest, prompt: prefixQuoteReply(quoteReply, entry.prompt) };
+}
 
 // Encoders cannot survive reload; clear orphaned counts so entries remain restorable.
 function clearOrphanedPendingImages(
@@ -204,7 +217,7 @@ export const usePromptStashStore = create<PromptStashStoreState>()((set, get) =>
   stashSeq: 0,
   stashEntry: (entry, options) => {
     const overflow = options?.overflow ?? "evict";
-    const nextEntries = [entry, ...latestEntries(get().entries)];
+    const nextEntries = [withStorableQuote(entry), ...latestEntries(get().entries)];
     const evicted =
       overflow === "evict" && nextEntries.length > MAX_STASH_ENTRIES
         ? (nextEntries.pop() ?? null)
@@ -244,7 +257,11 @@ export const usePromptStashStore = create<PromptStashStoreState>()((set, get) =>
       return { inserted: false, written: true, durable: storageIsDurable };
     }
     const targetIndex = resolveAnchorInsertIndex(entries, anchor);
-    const nextEntries = [...entries.slice(0, targetIndex), entry, ...entries.slice(targetIndex)];
+    const nextEntries = [
+      ...entries.slice(0, targetIndex),
+      withStorableQuote(entry),
+      ...entries.slice(targetIndex),
+    ];
     const { written, durable } = persistEntries(nextEntries);
     set(() => ({ entries: nextEntries }));
     return { inserted: true, written, durable };

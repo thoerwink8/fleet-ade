@@ -210,10 +210,23 @@ function unpricedLines(totals: ThreadUsageTotals): readonly string[] {
   ];
 }
 
+function hasReportedTotals(totals: ThreadUsageTotals): boolean {
+  return (
+    totals.inputTokens !== null ||
+    totals.outputTokens !== null ||
+    (totals.costUsd !== null && Number.isFinite(totals.costUsd))
+  );
+}
+
 /** Rows for one thread's token and cost totals; none until the environment has answered. */
 function buildThreadUsageRows(usage: ThreadUsage | null | undefined): readonly ContextDetailRow[] {
   if (usage === null || usage === undefined) return [];
   const { self } = usage;
+  // Nothing was reported or priced: three rows that all read 未知 say nothing, so the zone shows
+  // its single no-data line instead.
+  if (!hasReportedTotals(self) && !(usage.subagents !== null && hasReportedTotals(usage.total))) {
+    return [];
+  }
   const input = tokenText(self.inputTokens);
   const output = tokenText(self.outputTokens);
   const cost = formatThreadCostUsd(self);

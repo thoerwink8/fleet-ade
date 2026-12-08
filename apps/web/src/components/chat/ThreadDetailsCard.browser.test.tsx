@@ -1,12 +1,14 @@
 import { StrictMode, useState } from "react";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { PopoverCreateHandle } from "../ui/popover";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout } from "./chatCanvasLayout";
+import { createWorkspaceFocusController } from "../../lib/workspaceFocus";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 
 const threadA: ScopedThreadRef = {
@@ -236,4 +238,58 @@ it("keeps full density after the changed-files list is expanded and folded again
   await page.getByRole("button", { name: "收起" }).click();
   await expect.element(page.getByRole("button", { name: "再显示 22 个" })).toBeVisible();
   await expect.element(card).toHaveAttribute("data-density", "full");
+});
+
+it("opens the inline card with focus on the card, not its first action button, and Tab still reaches the button", async () => {
+  using fixture = setup();
+  const focus = createWorkspaceFocusController(document);
+  try {
+    await using _screen = await render(
+      <StrictMode>
+        <ChatCanvasContext
+          value={{
+            container,
+            lane: { padding: 48, minChatWidth: 640 },
+            layout: resolveChatCanvasLayout({ container }),
+            registerTimeline: () => {},
+            timeline: null,
+            registerTimelineReveal: () => {},
+            measureDetailsCard: () => {},
+            detailsCardTopInset: 0,
+            preferredDetailsCard: placement,
+            detailsCardPlacement: placement,
+          }}
+        >
+          <ThreadDetailsCard
+            threadRef={threadA}
+            anchor={fixture.anchor}
+            handle={fixture.handle}
+            contentKey="actions"
+          >
+            {() => (
+              <Tooltip>
+                <TooltipTrigger render={<button type="button">发布仓库</button>} />
+                <TooltipPopup>发布仓库到远端</TooltipPopup>
+              </Tooltip>
+            )}
+          </ThreadDetailsCard>
+        </ChatCanvasContext>
+      </StrictMode>,
+    );
+    await act(() => useRightPanelStore.getState().setThreadPanelOpen(threadA, "inline", true));
+    const button = page.getByRole("button", { name: "发布仓库" });
+    await expect.element(button).toBeVisible();
+    focus.request({ area: "details" });
+    await expect
+      .poll(() => document.activeElement?.hasAttribute("data-thread-details-card"))
+      .toBe(true);
+    expect(document.activeElement?.closest("button")).toBeNull();
+    expect(document.querySelector("[data-slot=tooltip-popup]")).toBeNull();
+
+    // Keyboard users still reach the button: Tab from the card lands on it.
+    await userEvent.tab();
+    expect(document.activeElement?.textContent).toBe("发布仓库");
+  } finally {
+    focus.dispose();
+  }
 });

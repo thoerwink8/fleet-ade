@@ -7,6 +7,7 @@ import {
   type EnvironmentShellState,
   type EnvironmentShellStatus,
 } from "@t3tools/client-runtime/state/shell";
+import { createQuoteReply } from "./components/chat/quoteReply.logic";
 import { makeThreadProjectionFixture } from "./test-fixtures";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -77,6 +78,7 @@ import { createMemoryStorage } from "./lib/storage";
 
 import {
   COMPOSER_DRAFT_STORAGE_KEY,
+  COMPOSER_DRAFT_STORAGE_VERSION,
   subscribeComposerDraftModelReconciliation,
   deriveEffectiveComposerModelState,
   checkoutPullRequestUrlToLink,
@@ -91,6 +93,7 @@ import {
   type ComposerFileAttachment,
   type ComposerImageAttachment,
   composerFileNeedsReattach,
+  composerDraftHasUserContent,
   partializeComposerDraftStoreState,
   useComposerDraftStore,
   DraftId,
@@ -751,6 +754,93 @@ describe("composerDraftStore context persistence", () => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
       vi.resetModules();
+    }
+  });
+});
+describe("composerDraftStore quote replies", () => {
+  const threadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("quote-persistence"));
+
+  beforeEach(resetComposerDraftStore);
+
+  it("carries the quote through persistence and treats it as user content", () => {
+    const store = useComposerDraftStore.getState();
+    const quote = createQuoteReply("message-1", "\u7ed3\u8bba\u5728\u8fd9\u91cc");
+    store.setQuoteReply(threadRef, quote);
+
+    const merge = useComposerDraftStore.persist.getOptions().merge!;
+    const hydrated = merge(
+      JSON.parse(
+        JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+      ),
+      useComposerDraftStore.getInitialState(),
+    );
+    expect(hydrated.draftsByThreadKey[scopedThreadKey(threadRef)]?.quoteReply).toEqual(quote);
+
+    store.clearComposerContent(threadRef);
+    expect(
+      useComposerDraftStore.getState().draftsByThreadKey[scopedThreadKey(threadRef)]?.quoteReply ??
+        null,
+    ).toBeNull();
+
+    store.setQuoteReply(threadRef, { id: "message-2", text: "\u518d\u6765\u4e00\u6761" });
+    store.setQuoteReply(threadRef, null);
+    expect(
+      composerDraftHasUserContent(
+        useComposerDraftStore.getState().draftsByThreadKey[scopedThreadKey(threadRef)],
+      ),
+    ).toBe(false);
+  });
+  it("keeps a legacy draft without a quoteReply key", async () => {
+    vi.useFakeTimers();
+    try {
+      const storage = useComposerDraftStore.persist.getOptions().storage;
+      storage?.setItem(COMPOSER_DRAFT_STORAGE_KEY, {
+        version: COMPOSER_DRAFT_STORAGE_VERSION,
+        state: {
+          draftsByThreadKey: {
+            [scopedThreadKey(threadRef)]: { prompt: "old prompt", attachments: [] },
+          },
+          draftThreadsByThreadKey: {},
+          logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+        },
+      } as never);
+      await vi.advanceTimersByTimeAsync(300);
+      await useComposerDraftStore.persist.rehydrate();
+      const draft = useComposerDraftStore.getState().draftsByThreadKey[scopedThreadKey(threadRef)];
+      expect(draft?.prompt).toBe("old prompt");
+      expect(draft?.quoteReply).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops an invalid stored quote but keeps the prompt", async () => {
+    vi.useFakeTimers();
+    try {
+      const storage = useComposerDraftStore.persist.getOptions().storage;
+      storage?.setItem(COMPOSER_DRAFT_STORAGE_KEY, {
+        version: COMPOSER_DRAFT_STORAGE_VERSION,
+        state: {
+          draftsByThreadKey: {
+            [scopedThreadKey(threadRef)]: {
+              prompt: "\u4fdd\u7559\u6211",
+              attachments: [],
+              quoteReply: { id: "message-1", text: "x".repeat(600) },
+            },
+          },
+          draftThreadsByThreadKey: {},
+          logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+        },
+      } as never);
+      await vi.advanceTimersByTimeAsync(300);
+
+      await useComposerDraftStore.persist.rehydrate();
+
+      const draft = useComposerDraftStore.getState().draftsByThreadKey[scopedThreadKey(threadRef)];
+      expect(draft?.prompt).toBe("\u4fdd\u7559\u6211");
+      expect(draft?.quoteReply ?? null).toBeNull();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
