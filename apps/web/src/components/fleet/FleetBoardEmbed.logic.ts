@@ -85,7 +85,7 @@ export function resolveFleetBoardEmbed(
 
 export type FleetBoardAppearance = "light" | "dark";
 
-export const FLEET_BOARD_THEME_MESSAGE = "fleet-board:theme";
+export const FLEET_BOARD_THEME_MESSAGE = "fleet-board/theme";
 
 /**
  * The board has no theme switch of its own; it follows the app. The first paint reads

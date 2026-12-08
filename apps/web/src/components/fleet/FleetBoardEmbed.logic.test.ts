@@ -130,7 +130,7 @@ describe("board theme follows the app", () => {
   });
 
   it("posts a typed message and targets the board's own origin", () => {
-    expect(fleetBoardThemeMessage("dark")).toEqual({ type: "fleet-board:theme", theme: "dark" });
+    expect(fleetBoardThemeMessage("dark")).toEqual({ type: "fleet-board/theme", theme: "dark" });
     expect(fleetBoardMessageTargetOrigin("/fleet-board/", "https://app.example")).toBe(
       "https://app.example",
     );
