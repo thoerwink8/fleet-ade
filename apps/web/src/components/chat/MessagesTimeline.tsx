@@ -1481,15 +1481,23 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const canvas = useChatCanvas();
   const registerTimeline = canvas?.registerTimeline;
   const registerTimelineReveal = canvas?.registerTimelineReveal;
-  const timelineReveal = useRef<TimelineReveal>({
-    reveal: (rowId) => {
-      const current = listRef.current;
-      const index = current?.getState().indexByKey(rowId);
-      if (current === null || index === undefined) return false;
-      void current.scrollToKey({ key: rowId, animated: false, viewPosition: 0.3 });
-      return true;
-    },
+  // Reads the latest rows through useStableCallback, so the attached object stays stable.
+  const revealRow = useStableCallback((rowId: string) => {
+    const current = listRef.current;
+    // A subagent reveals by its subagent id; grouped adjacent subagents render as one row.
+    const row = rows.find((candidate) => {
+      if (candidate.id === rowId) return true;
+      if (candidate.kind !== "event") return false;
+      const items = candidate.subagents ?? [candidate.projectedItem];
+      return items.some(
+        (projected) => projected.item.type === "subagent" && projected.item.subagentId === rowId,
+      );
+    });
+    if (current === null || row === undefined) return false;
+    void current.scrollToKey({ key: row.id, animated: false, viewPosition: 0.3 });
+    return true;
   });
+  const timelineReveal = useRef<TimelineReveal>({ reveal: revealRow });
   // Stable so the list attaches once per mount, not on every render.
   const setTimelineList = useStableCallback((list: LegendListRef | null) => {
     const attached = list

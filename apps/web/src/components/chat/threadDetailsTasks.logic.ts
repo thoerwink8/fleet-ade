@@ -118,8 +118,8 @@ export interface BackgroundWorkRowInput {
   /** The child session a row click opens when one exists. */
   readonly childThreadId: ThreadId | null;
   /**
-   * The timeline row a click reveals: the subagent turn item's id. Null when the row has no
-   * turn item of its own (a command, or a child session only the summary list knows about).
+   * The subagent a row click reveals in the timeline, matched by the subagent's own id. Null for
+   * a command or a child session only the summary list knows about: those have no timeline item.
    */
   readonly timelineRowId: string | null;
   /** Repo name, set on child rows whose summary names one. Drives the per-repo filter. */
@@ -467,7 +467,7 @@ export function backgroundWorkRowsFromSubagents(
       errorReason: failed ? resultText : null,
       stop,
       childThreadId: subagent.childThreadId,
-      timelineRowId: subagent.turnItemId ?? null,
+      timelineRowId: subagent.id,
       repo: null,
       machine: null,
       grandchildCount: 0,

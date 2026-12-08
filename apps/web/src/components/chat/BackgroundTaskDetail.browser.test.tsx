@@ -413,7 +413,6 @@ it("scrolls a subagent row to its timeline row when the timeline renders it, and
       subagent({
         id: NodeId.make("claude-native"),
         title: "Claude 子代理",
-        turnItemId: "item-subagent" as never,
       }),
     ],
   });
@@ -424,7 +423,7 @@ it("scrolls a subagent row to its timeline row when the timeline renders it, and
   );
   await screen.getByRole("button", { name: "Claude 子代理" }).click();
   // The timeline has the row: it scrolls there and the detail pane stays closed.
-  expect(revealed).toEqual(["item-subagent"]);
+  expect(revealed).toEqual(["claude-native"]);
   expect(detailPane()).toBeNull();
 
   const missed: Array<string> = [];
@@ -434,7 +433,7 @@ it("scrolls a subagent row to its timeline row when the timeline renders it, and
   );
   await page.getByRole("button", { name: "Claude 子代理" }).last().click();
   // No such timeline row: the click falls back to the detail pane.
-  expect(missed).toEqual(["item-subagent"]);
+  expect(missed).toEqual(["claude-native"]);
   expect(detailPane()).not.toBeNull();
 });
 

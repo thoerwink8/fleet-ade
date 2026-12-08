@@ -309,15 +309,16 @@ export function ThreadDetailsTasks(props: {
   const headingRef = useRef<HTMLDivElement | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const loaded = projection !== null;
+  const shown = loaded && (backgroundWorkShown(allRows) || childrenFailed);
   const [narrow, setNarrow] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the section's width and records whether its rows use the narrow layout
   useLayoutEffect(() => {
     const element = sectionRef.current;
-    if (!loaded || element === null) return;
+    if (!shown || element === null) return;
     const measure = () => setNarrow(isNarrowTaskSection(element.clientWidth));
     measure();
     return observeResize(element, measure);
-  }, [loaded]);
+  }, [shown]);
 
   const repoOptions = backgroundWorkRepoOptions(allRows);
   const activeRepo = repoFilter !== null && repoOptions.includes(repoFilter) ? repoFilter : null;
@@ -425,7 +426,7 @@ export function ThreadDetailsTasks(props: {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [paneOpen, escapeHere, threadKey]);
 
-  if (projection === null || !backgroundWorkShown(allRows)) return null;
+  if (projection === null || (!backgroundWorkShown(allRows) && !childrenFailed)) return null;
 
   const markStopping = (id: string) =>
     setStoppingIds((prev) => {

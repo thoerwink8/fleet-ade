@@ -952,10 +952,24 @@ it("writes a wait once: the status word and the place, not the same words again"
 });
 
 it("says the child sessions could not be read when the subscription ended with an error", async () => {
-  setup([subagent({ id: NodeId.make("live"), title: "在跑的任务" })], { children: [] });
+  setup([], { children: [] });
   state.childrenError = "stream failed";
   await using _screen = await render(<Section />);
   await expect.element(page.getByText("无法读取子会话")).toBeVisible();
+});
+
+it("applies the narrow layout when a subagent arrives after an empty first load", async () => {
+  setup([], { children: [] });
+  await using screen = await render(<Section width={208} />);
+  const section = screen.container.querySelector("[data-thread-details-tasks]");
+  expect(section).toBeNull();
+
+  setup([subagent({ id: NodeId.make("late"), title: "后来才来的任务" })], { children: [] });
+  await vi.waitFor(() =>
+    expect(
+      screen.container.querySelector("[data-thread-details-tasks]")?.hasAttribute("data-narrow"),
+    ).toBe(true),
+  );
 });
 
 it("does not say it while the subscription has no error", async () => {

@@ -364,24 +364,17 @@ export function applyOrchestrationV2ProjectionEvent(
     }
     case "node.updated":
       return { ...base, nodes: upsertEntity(base.nodes, event.payload) };
-    case "subagent.updated": {
-      const restored = restoreSubagentBodies(
-        event.payload,
-        base.subagents.find((subagent) => subagent.id === event.payload.id),
-      );
-      // The subagent's own turn item is the timeline row a click reveals. The item can arrive
-      // before this record, so the link is read back from it.
-      const turnItemId = base.turnItems.find(
-        (item) => item.type === "subagent" && item.subagentId === restored.id,
-      )?.id;
+    case "subagent.updated":
       return {
         ...base,
         subagents: upsertEntity(
           base.subagents,
-          turnItemId === undefined ? restored : { ...restored, turnItemId },
+          restoreSubagentBodies(
+            event.payload,
+            base.subagents.find((subagent) => subagent.id === event.payload.id),
+          ),
         ),
       };
-    }
     case "provider-session.attached":
     case "provider-session.updated":
       return {
@@ -456,15 +449,6 @@ export function applyOrchestrationV2ProjectionEvent(
           : next;
       return {
         ...next,
-        ...(payload.type === "subagent"
-          ? {
-              subagents: base.subagents.map((subagent) =>
-                subagent.id === payload.subagentId
-                  ? { ...subagent, turnItemId: payload.id }
-                  : subagent,
-              ),
-            }
-          : {}),
         visibleTurnItems: shouldShowLocalTurnItem(next, payload)
           ? upsertVisibleTurnItem(visible, payload, partialTimeline, latestLocalTurnOrdinal)
           : removeVisibleItem(visible.visibleTurnItems, payload.id),
