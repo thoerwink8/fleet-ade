@@ -27,6 +27,10 @@ export function DiffPanelShell(props: {
 
   return (
     <div
+      // Opening the panel puts focus here, not on the first dropdown: a control would show its
+      // focus ring over the header. Tab still reaches every control.
+      data-workspace-focus-default
+      tabIndex={-1}
       className={cn(
         "flex h-full min-w-0 flex-col bg-background",
         props.mode === "inline"

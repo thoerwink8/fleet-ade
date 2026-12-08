@@ -93,6 +93,7 @@ vi.mock("./diffs/DiffFileTree", () => ({ DiffFileTree: () => null }));
 vi.mock("./DiffFilePathCopyButton", () => ({ DiffFilePathCopyButton: () => null }));
 
 import DiffPanel from "./DiffPanel";
+import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
 import { useDiffPanelSessionStore, useDiffPanelStore } from "~/diffPanelStore";
 
 const cwd = "/project-worktree";
@@ -302,4 +303,38 @@ it("says a turn diff cut off at the server's size limit is incomplete", async ()
   );
   await expect.element(screen.getByText("first.txt", { exact: true }).first()).toBeVisible();
   await expect.element(screen.getByText("此预览超出大小限制。显示的改动不完整。")).toBeVisible();
+});
+
+it("opens with focus on the panel itself and no ring, not on the first dropdown", async () => {
+  using context = setup("origin/orphan");
+  const focus = createWorkspaceFocusController(document);
+  // A text field always matches :focus-visible, so script focus moved on from it matches too.
+  const field = document.createElement("input");
+  document.body.append(field);
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={context.registry}>
+        <div {...workspaceAreaProps("panel", 4, "右侧面板")} style={{ height: 600 }}>
+          <DiffPanel composerDraftTarget={context.threadRef} workspaceMutationId={null} visible />
+        </div>
+      </RegistryContext.Provider>,
+    );
+    await expect.element(screen.getByRole("button", { name: /差异范围/ })).toBeVisible();
+    field.focus();
+    document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    focus.request({ area: "panel" });
+    await vi.waitFor(() =>
+      expect(document.activeElement?.hasAttribute("data-workspace-focus-default")).toBe(true),
+    );
+    const active = document.activeElement as HTMLElement;
+    expect(active.closest("button")).toBeNull();
+    expect(active.hasAttribute("data-workspace-keyboard-focus")).toBe(false);
+    expect(getComputedStyle(active).outlineStyle).toBe("none");
+    // Keyboard users still reach the dropdown with Tab.
+    await userEvent.tab();
+    expect(document.activeElement?.getAttribute("aria-label")).toMatch(/差异范围/);
+  } finally {
+    focus.dispose();
+    field.remove();
+  }
 });

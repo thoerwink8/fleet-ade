@@ -133,8 +133,10 @@ export function createWorkspaceFocusController(doc: Document) {
   let lastArea: string | undefined;
   // An area that took focus itself from the keyboard, or the non-tabbable default (the
   // conversation's scroller) standing in for it. Chromium's :focus-visible also matches a
-  // clicked area after any later key press, so the ring and window return read this mark.
+  // clicked area after any later key press, and matches focus a script moves after a text field
+  // had it, so the ring and window return read this mark, set only when the last input was a key.
   let keyboardArea: HTMLElement | undefined;
+  let keyboardInput = false;
   let previousTarget: EventTarget | null = null;
   const unmarkKeyboardArea = () => {
     keyboardArea?.removeAttribute("data-workspace-keyboard-focus");
@@ -144,7 +146,7 @@ export function createWorkspaceFocusController(doc: Document) {
     element === area ||
     (element.tabIndex < 0 && element.hasAttribute("data-workspace-focus-default"));
   const markKeyboardArea = (target: HTMLElement) => {
-    if (!target.matches(":focus-visible")) return;
+    if (!keyboardInput || !target.matches(":focus-visible")) return;
     keyboardArea = target;
     target.setAttribute("data-workspace-keyboard-focus", "");
   };
@@ -382,6 +384,7 @@ export function createWorkspaceFocusController(doc: Document) {
     if (cancelOnInput) cancelRequest();
   };
   const onPointerDown = () => {
+    keyboardInput = false;
     unmarkKeyboardArea();
     onUserInput();
   };
@@ -449,7 +452,11 @@ export function createWorkspaceFocusController(doc: Document) {
     }
   };
   doc.addEventListener("pointerdown", onPointerDown, true);
-  doc.addEventListener("keydown", onUserInput, true);
+  const onKeyDown = () => {
+    keyboardInput = true;
+    onUserInput();
+  };
+  doc.addEventListener("keydown", onKeyDown, true);
   doc.addEventListener("keydown", onTabKeyDown);
 
   return {
@@ -465,7 +472,7 @@ export function createWorkspaceFocusController(doc: Document) {
       doc.removeEventListener("focusin", remember);
       doc.removeEventListener("focusout", recover);
       doc.removeEventListener("pointerdown", onPointerDown, true);
-      doc.removeEventListener("keydown", onUserInput, true);
+      doc.removeEventListener("keydown", onKeyDown, true);
       doc.removeEventListener("keydown", onTabKeyDown);
     },
   };

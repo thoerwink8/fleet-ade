@@ -2,6 +2,7 @@ import { StrictMode, useState } from "react";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import "~/index.css";
 import { act, render } from "../../../test/render";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { PopoverCreateHandle } from "../ui/popover";
@@ -293,3 +294,35 @@ it("opens the inline card with focus on the card, not its first action button, a
     focus.dispose();
   }
 });
+
+it.each([
+  { name: "a mouse click", keyboard: false, ring: false },
+  { name: "a key press", keyboard: true, ring: true },
+])(
+  "opening the card after $name from a text field draws a focus ring only for the key press",
+  async ({ keyboard, ring }) => {
+    using fixture = setup();
+    const focus = createWorkspaceFocusController(document);
+    // A text field always matches :focus-visible, so script focus moved on from it matches too.
+    const field = document.createElement("input");
+    document.body.append(field);
+    try {
+      await using _screen = await render(<Card threadRef={threadA} inline fixture={fixture} />);
+      await act(() => useRightPanelStore.getState().setThreadPanelOpen(threadA, "inline", true));
+      await expect.element(page.getByText("Details for thread-a")).toBeVisible();
+      field.focus();
+      if (keyboard) await userEvent.keyboard("a");
+      else document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      focus.request({ area: "details" });
+      await expect
+        .poll(() => document.activeElement?.hasAttribute("data-thread-details-card"))
+        .toBe(true);
+      const card = document.activeElement as HTMLElement;
+      expect(card.hasAttribute("data-workspace-keyboard-focus")).toBe(ring);
+      expect(getComputedStyle(card).outlineStyle).toBe(ring ? "solid" : "none");
+    } finally {
+      focus.dispose();
+      field.remove();
+    }
+  },
+);
