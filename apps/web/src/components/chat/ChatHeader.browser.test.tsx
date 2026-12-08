@@ -258,3 +258,76 @@ it("expands breadcrumb touch hit areas vertically to 44px without overlapping th
     }
   }
 });
+
+function phoneHeader(title: string) {
+  const environmentId = EnvironmentId.make("environment");
+  return (
+    <header
+      data-chat-header
+      className="relative flex h-[var(--workspace-topbar-height)] w-full shrink-0 items-center pl-11 pr-(--workspace-gutter-end)"
+    >
+      <ChatHeader
+        activeThreadEnvironmentId={environmentId}
+        activeThreadId={ThreadId.make("thread")}
+        activeThreadTitle={title}
+        isServerThread
+        activeProject={{
+          id: ProjectId.make("project-1"),
+          environmentId,
+          title: "fleet-ade",
+          workspaceRoot: "/work/fleet-ade",
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          scripts: [],
+        }}
+        parentThreadLink={null}
+        onOpenThread={() => {}}
+        rightPanelOpen={false}
+        onNewThreadInProject={() => {}}
+        trailing={
+          <button type="button" aria-label="会话关系" className="size-8">
+            关系
+          </button>
+        }
+      />
+    </header>
+  );
+}
+
+it("gives the title the width left by the project and the icons on a phone", async () => {
+  await using _pointer = await emulatePointer({ width: 390, height: 844, pointer: "coarse" });
+  const measure = async (title: string) => {
+    await using screen = await render(phoneHeader(title));
+    await vi.waitFor(() => expect(window.matchMedia("(pointer: coarse)").matches).toBe(true));
+    const titleText = screen
+      .getByRole("button", { name: `${title} 的会话操作` })
+      .element()
+      .querySelector<HTMLElement>("[data-slot=workspace-breadcrumb-text]")!;
+    const titleRect = titleText.getBoundingClientRect();
+    const icons = screen
+      .getByRole("button", { name: "会话关系" })
+      .element()
+      .getBoundingClientRect();
+    return {
+      overflowing: titleText.scrollWidth > titleText.clientWidth,
+      titleRect,
+      icons,
+    };
+  };
+
+  const short = await measure("手机上会话标题一二");
+  expect(short.overflowing).toBe(false);
+
+  const long = await measure("手机上会话标题".repeat(8));
+  expect(long.overflowing).toBe(true);
+  expect(long.icons.left - long.titleRect.right).toBeLessThanOrEqual(24);
+  expect(long.titleRect.width).toBeGreaterThanOrEqual(144);
+});
+
+it("keeps the project name beside the title on a wide window", async () => {
+  await using _pointer = await emulatePointer({ width: 1280, height: 800, pointer: "fine" });
+  await using screen = await render(phoneHeader("会话标题"));
+  await expect.element(screen.getByText("fleet-ade")).toBeVisible();
+});
