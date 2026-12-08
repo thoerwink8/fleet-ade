@@ -36,3 +36,10 @@ it("warms every module the thread and draft routes render, under names that exis
     ]),
   );
 });
+
+it("has unbundled dev warm the same list as bundled dev", () => {
+  // Loading vite.config.ts runs its port and env probes, so its warmup is read as source.
+  const config = NodeFS.readFileSync(NodePath.join(webRoot, "vite.config.ts"), "utf8");
+  const clientFiles = /warmup:\s*\{\s*clientFiles:\s*([^\n]+)/.exec(config)?.[1]?.trim();
+  expect(clientFiles).toBe("STARTUP_LAZY_ENTRIES.map((entry) => `./${entry}`),");
+});
