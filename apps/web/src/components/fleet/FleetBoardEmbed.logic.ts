@@ -82,3 +82,32 @@ export function resolveFleetBoardEmbed(
   if (url === null) return { kind: "needs-ticket" };
   return { kind: "ready", src: url.src };
 }
+
+export type FleetBoardAppearance = "light" | "dark";
+
+export const FLEET_BOARD_THEME_MESSAGE = "fleet-board/theme";
+
+/**
+ * The board has no theme switch of its own; it follows the app. The first paint reads
+ * `?theme=` so the iframe never flashes the wrong palette, later changes arrive as
+ * messages so the board's view state survives a Settings change.
+ */
+export function fleetBoardThemedSrc(src: string, appearance: FleetBoardAppearance): string {
+  const hashAt = src.indexOf("#");
+  const base = hashAt === -1 ? src : src.slice(0, hashAt);
+  const hash = hashAt === -1 ? "" : src.slice(hashAt);
+  return `${base}${base.includes("?") ? "&" : "?"}theme=${appearance}${hash}`;
+}
+
+export function fleetBoardThemeMessage(appearance: FleetBoardAppearance) {
+  return { type: FLEET_BOARD_THEME_MESSAGE, theme: appearance } as const;
+}
+
+/** Ticket embeds live on the environment's origin, cookie embeds on the app's own. */
+export function fleetBoardMessageTargetOrigin(src: string, appOrigin: string): string {
+  try {
+    return new URL(src, appOrigin).origin;
+  } catch {
+    return appOrigin;
+  }
+}
