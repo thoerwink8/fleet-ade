@@ -98,7 +98,8 @@ export function TimelineMinimap({
     });
   };
 
-  if (items.length < TIMELINE_MINIMAP_MIN_ITEMS) {
+  // With no hit strip (a narrow window, no side gutter) the bars cannot be pressed, so they only add a stray mark.
+  if (items.length < TIMELINE_MINIMAP_MIN_ITEMS || hitStripWidth <= 0) {
     return null;
   }
 

@@ -506,7 +506,7 @@ export function SettingsRow({
         className,
       )}
     >
-      <div className="flex flex-col gap-2 @min-[32rem]/settings-row:grid @min-[32rem]/settings-row:grid-cols-[minmax(0,1fr)_auto] @min-[32rem]/settings-row:items-center @min-[32rem]/settings-row:gap-6">
+      <div className="flex flex-col gap-2 has-[[data-slot=switch]]:grid has-[[data-slot=switch]]:grid-cols-[minmax(0,1fr)_auto] has-[[data-slot=switch]]:items-center has-[[data-slot=switch]]:gap-3 @min-[32rem]/settings-row:grid @min-[32rem]/settings-row:grid-cols-[minmax(0,1fr)_auto] @min-[32rem]/settings-row:items-center @min-[32rem]/settings-row:gap-6">
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex min-h-5 items-center gap-1.5">
             <h3 className="text-row font-medium text-foreground">{title}</h3>

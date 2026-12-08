@@ -45,12 +45,12 @@ function alertChildSlot(child: React.ReactElement): string | undefined {
   }
 }
 
-/** The strip carries its meaning in the marker alone, so a semantic Alert without one gets this. */
+/** The strip carries its meaning in the marker alone, so a semantic Alert without one gets this. Keyed because it is rendered inside an array. */
 const DEFAULT_MARKERS = {
-  error: <CircleAlertIcon aria-hidden />,
-  info: <InfoIcon aria-hidden />,
-  success: <CircleCheckIcon aria-hidden />,
-  warning: <TriangleAlertIcon aria-hidden />,
+  error: <CircleAlertIcon key="marker" aria-hidden />,
+  info: <InfoIcon key="marker" aria-hidden />,
+  success: <CircleCheckIcon key="marker" aria-hidden />,
+  warning: <TriangleAlertIcon key="marker" aria-hidden />,
 } as const;
 
 function Alert({
