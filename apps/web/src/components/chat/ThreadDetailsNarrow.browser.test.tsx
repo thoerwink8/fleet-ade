@@ -619,7 +619,7 @@ it("carries a detail opened in the drawer into the column when the window widens
   // Widened: the drawer's open detail moves to the card, and its row to the detail column.
   await page.viewport(1440, 900);
   await expect.poll(column).not.toBeNull();
-  expect(drawerElement()).toBeNull();
+  await vi.waitFor(() => expect(drawerElement()).toBeNull());
   expect(document.querySelector("[data-thread-details-panel='inline']")).not.toBeNull();
   expect(detail.query()).toBeNull();
   await expect.element(page.getByText("apps/web/src/routes/login.tsx")).toBeVisible();
@@ -649,7 +649,7 @@ it("carries a detail opened in the drawer into the column when the window widens
   // And back to wide: the drawer's open state moves to the card, and the detail to its column.
   await fitCanvas(1200);
   await expect.poll(column).not.toBeNull();
-  expect(drawerElement()).toBeNull();
+  await vi.waitFor(() => expect(drawerElement()).toBeNull());
   expect(document.querySelector("[data-thread-details-panel='inline']")).not.toBeNull();
 });
 
