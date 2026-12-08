@@ -51,7 +51,14 @@ import type {
   TranscriptUsageFormat,
   UsageRecord,
 } from "@t3tools/provider-core/server/usage";
-import { readAgyQuota, readMagpieQuotas, readMagpieUsage } from "./externalQuotas.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import {
+  agyProbeAllowed,
+  AgyRunnerReference,
+  makeAgyQuotaReader,
+  readMagpieQuotas,
+  readMagpieUsage,
+} from "./externalQuotas.ts";
 import {
   aggregateSessionUsage,
   aggregateThreadUsage,
@@ -191,6 +198,9 @@ export const make = Effect.gen(function* () {
   const hostEnvironment = yield* HostProcess.Environment;
   const hostname = yield* HostProcess.Hostname;
   const sql = yield* SqlClient.SqlClient;
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  // @effect-diagnostics-next-line anyUnknownInErrorContext:off
+  const agyRunner = yield* AgyRunnerReference;
   const readerContext = yield* Effect.context<BuiltInUsageReadersEnv>();
 
   const fileCache: ScanCache = new Map();
@@ -1334,20 +1344,12 @@ export const make = Effect.gen(function* () {
     return yield* runDedupedScan(inflightSessionScans, key, scanSessionUsage(input, settings));
   });
 
-  const AGY_CACHE_MS = 10 * 60 * 1000;
-  let agyCache: { readonly at: number; readonly value: ExternalQuotas["agy"] } | null = null;
+  // @effect-diagnostics-next-line anyUnknownInErrorContext:off
+  const readAgyQuotaCached = makeAgyQuotaReader(agyRunner);
   const readExternalQuotas = Effect.fn("UsageService.readExternalQuotas")(function* () {
     const now = yield* Clock.currentTimeMillis;
-    const agy =
-      agyCache !== null && now - agyCache.at < AGY_CACHE_MS
-        ? agyCache.value
-        : yield* readAgyQuota().pipe(
-            Effect.tap((value) =>
-              Effect.sync(() => {
-                if (value.ok) agyCache = { at: now, value };
-              }),
-            ),
-          );
+    const allowed = agyProbeAllowed(yield* providerRegistry.getProviders);
+    const agy = yield* readAgyQuotaCached({ allowed, now });
     const [magpieQuotas, magpieUsage] = yield* Effect.all([readMagpieQuotas(), readMagpieUsage()], {
       concurrency: 2,
     });

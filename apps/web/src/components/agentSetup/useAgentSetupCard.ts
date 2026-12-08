@@ -13,6 +13,7 @@ export function useAgentSetupCard(input: {
   readonly environmentId: EnvironmentId;
   readonly providers: readonly ServerProvider[];
   readonly catalogKnown: boolean;
+  readonly selectedAgentUsable?: boolean;
 }): AgentSetupCardModel | null {
   const environment = useEnvironment(input.environmentId);
   const providerInstances = useEnvironmentSettings(
@@ -22,6 +23,7 @@ export function useAgentSetupCard(input: {
   return resolveAgentSetupCard({
     providers: input.providers.map(toAgentSetupProvider),
     catalogKnown: input.catalogKnown,
+    selectedAgentUsable: input.selectedAgentUsable ?? false,
     computerName:
       environment?.entry.target._tag === "PrimaryConnectionTarget"
         ? null

@@ -19,6 +19,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   UsageDay,
+  type ServerProvider,
   type UsageSummary,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
@@ -44,6 +45,8 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as AntigravityUsage from "../provider/Drivers/AntigravityUsage.ts";
 import * as ProviderHostLive from "../provider/ProviderHostLive.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { AGY_NOT_READY_MESSAGE, AgyRunnerReference } from "./externalQuotas.ts";
 import { totalTokens } from "@t3tools/provider-core/server/usage";
 import * as UsageService from "./UsageService.ts";
 import { makeScanCacheWriter, SCAN_CACHE_FILE_NAME } from "./usageScanCache.ts";
@@ -155,8 +158,14 @@ const layerService = (input: {
   readonly platform?: NodeJS.Platform;
   readonly hostname?: string;
   readonly secretStore?: Partial<ServerSecretStore.ServerSecretStore["Service"]>;
+  readonly providers?: ReadonlyArray<unknown>;
 }) =>
   Layer.fresh(AntigravityUsage.layer).pipe(
+    Layer.provideMerge(
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed((input.providers ?? []) as ReadonlyArray<ServerProvider>),
+      }),
+    ),
     Layer.provideMerge(ProviderHostLive.layer),
     Layer.provideMerge(CodexUsageHistory.layer.pipe(Layer.provideMerge(Sqlite.layerMemory))),
     Layer.provideMerge(Layer.mock(BackgroundPolicy.BackgroundPolicy)({})),
@@ -3103,4 +3112,61 @@ describe("UsageService", () => {
       }),
     );
   });
+});
+
+describe("UsageService external quotas", () => {
+  const agyOut = JSON.stringify({
+    command: {
+      data: {
+        groups: [{ name: "Gemini", buckets: [{ id: "gemini-5h", remaining_fraction: 0.5 }] }],
+      },
+    },
+  });
+  const antigravity = (status: "authenticated" | "unauthenticated" | "unknown") => ({
+    driver: "antigravity",
+    enabled: true,
+    installed: true,
+    auth: { status },
+  });
+  const readWith = (providers: ReadonlyArray<unknown>) =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      const calls = { count: 0 };
+      const runner = Effect.sync(() => {
+        calls.count += 1;
+        return agyOut;
+      });
+      const quotas = yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        return yield* service.readExternalQuotas();
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(AgyRunnerReference, runner),
+        Effect.provide(layerService({ prefix: "usage-quotas", home, settings, providers })),
+      );
+      return { calls, quotas };
+    });
+
+  it.effect("does not run agy when the snapshot shows Antigravity signed out", () =>
+    Effect.gen(function* () {
+      const { calls, quotas } = yield* readWith([antigravity("unauthenticated")]);
+      assert.strictEqual(calls.count, 0);
+      assert.deepStrictEqual(quotas.agy, { ok: false, message: AGY_NOT_READY_MESSAGE });
+    }),
+  );
+
+  it.effect("does not run agy when the snapshot has no Antigravity", () =>
+    Effect.gen(function* () {
+      const { calls } = yield* readWith([]);
+      assert.strictEqual(calls.count, 0);
+    }),
+  );
+
+  it.effect("runs agy once when Antigravity is signed in", () =>
+    Effect.gen(function* () {
+      const { calls, quotas } = yield* readWith([antigravity("authenticated")]);
+      assert.strictEqual(calls.count, 1);
+      assert.strictEqual(quotas.agy.ok, true);
+    }),
+  );
 });

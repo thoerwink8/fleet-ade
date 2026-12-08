@@ -79,7 +79,7 @@ bug. Three rules avoid that:
 - **Seed before opening.** Create projects and threads first, then call `t3.open`. With no
   project the app opens its first-run page instead of the one the scenario expects.
 
-The app starts with only `PATH`, `HOME` and the temp directory in its environment, whatever the
+The app starts with only `PATH`, `PATHEXT`, `HOME` and the temp directory in its environment, whatever the
 shell that ran the scenario has set. Name what it needs in `T3_SCENARIO_INHERIT_ENV`: exact
 names or prefixes ending in `*`, separated by commas.
 

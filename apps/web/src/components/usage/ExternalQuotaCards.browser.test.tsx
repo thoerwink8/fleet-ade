@@ -52,7 +52,7 @@ describe("ExternalQuotaCards", () => {
     using _timers = fakeTimers();
 
     await act(() => screen.rerender(<ExternalQuotaCards {...props} />));
-    expect(screen.getByRole("button", { name: "正在读取" }).element()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "刷新", exact: true }).element()).toBeDisabled();
 
     await act(() => vi.advanceTimersByTime(1_000));
     await expect.element(screen.getByText(/读取失败：超过 .* 秒没有读到额度数据/)).toBeVisible();
@@ -62,7 +62,54 @@ describe("ExternalQuotaCards", () => {
       ).click(),
     );
     expect(onRefresh).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "正在读取" }).element()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "刷新", exact: true }).element()).toBeDisabled();
+  });
+
+  const EMPTY_TEXT = /这段时间没有读到本机日志用量/;
+  const emptyProps = {
+    onRefresh: () => undefined,
+    localLines: [] as string[],
+    agy: null,
+    magpieQuotas: null,
+    magpieUsage: null,
+  };
+
+  it("while reading shows only the reading state, not the empty or failure text", async () => {
+    await using screen = await render(<ExternalQuotaCards {...emptyProps} pending={true} />);
+
+    expect(screen.getByText("正在读取").elements()).toHaveLength(1);
+    expect(screen.getByText(EMPTY_TEXT).elements()).toHaveLength(0);
+    expect(screen.getByText(/读取失败/).elements()).toHaveLength(0);
+  });
+
+  it("after a finished read with no data shows only the empty state", async () => {
+    await using screen = await render(<ExternalQuotaCards {...emptyProps} pending={false} />);
+
+    await expect.element(screen.getByText(EMPTY_TEXT)).toBeVisible();
+    expect(screen.getByText("正在读取").elements()).toHaveLength(0);
+    expect(screen.getByText(/读取失败/).elements()).toHaveLength(0);
+  });
+
+  it("after a failed read shows only the failure, not reading or the empty text", async () => {
+    await using screen = await render(
+      <ExternalQuotaCards {...emptyProps} pending={false} error="连接中断" />,
+    );
+
+    await expect.element(screen.getByText("读取失败：连接中断")).toBeVisible();
+    expect(screen.getByText("正在读取").elements()).toHaveLength(0);
+    expect(screen.getByText(EMPTY_TEXT).elements()).toHaveLength(0);
+  });
+
+  it("a stalled read shows only the failure", async () => {
+    const props = { ...emptyProps, stallTimeoutMs: 1_000 };
+    await using screen = await render(<ExternalQuotaCards {...props} pending={false} />);
+    using _timers = fakeTimers();
+    await act(() => screen.rerender(<ExternalQuotaCards {...props} pending={true} />));
+    await act(() => vi.advanceTimersByTime(1_000));
+
+    await expect.element(screen.getByText(/读取失败：超过/)).toBeVisible();
+    expect(screen.getByText("正在读取").elements()).toHaveLength(0);
+    expect(screen.getByText(EMPTY_TEXT).elements()).toHaveLength(0);
   });
 
   it("tells the user how to get local log usage when there is none", async () => {

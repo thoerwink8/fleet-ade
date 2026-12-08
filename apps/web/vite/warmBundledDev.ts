@@ -1,14 +1,17 @@
 import type { Plugin, ViteDevServer } from "vite-plus";
 
-// What the first page load pulls in: the app, the chat layout and its landing
-// routes, and the sidebar's project icons.
-const STARTUP_LAZY_ENTRIES = [
+// What the first page load pulls in, warmed by both dev modes. The chat view is
+// lazy behind the thread and draft routes, so it is listed itself: unwarmed, the
+// first open of a thread compiles it cold and sits on a skeleton for ~20 s.
+export const STARTUP_LAZY_ENTRIES = [
   "src/main.tsx",
   "src/routes/_chat.tsx",
   "src/routes/_chat.index.tsx",
   "src/routes/_chat.$environmentId.$threadId.tsx",
+  "src/routes/_chat.draft.$draftId.tsx",
+  "src/components/ChatView.tsx",
   "src/lib/lucideIconByName.ts",
-];
+] as const;
 
 const WARMUP_CLIENT_ID = "t3code-startup-warmup";
 

@@ -6,6 +6,7 @@ import type {
   ExternalQuotaWindow,
   ExternalUsageReport,
   ExternalUsageRow,
+  ServerProvider,
 } from "@t3tools/contracts";
 import {
   applyAgentNetworkEnvironment,
@@ -13,12 +14,14 @@ import {
   type KnownAgentBinary,
   type SystemProxyRead,
 } from "@t3tools/provider-core/server/networkEnvironment";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
 import { currentNetworkSnapshot } from "../network/snapshot.ts";
 
 const MAGPIE_ORIGIN = "http://127.0.0.1:3425";
 const AGY_TIMEOUT_MS = 20_000;
+const ANTIGRAVITY_DRIVER = "antigravity";
 
 const AGY_WINDOW_LABELS: Readonly<Record<string, string>> = {
   "gemini-weekly": "周额度",
@@ -50,6 +53,11 @@ function stderrExcerpt(error: unknown): string {
 }
 
 export function quotaFailureMessage(prefix: string, error: unknown): string {
+  if (isTimeout(error)) {
+    return prefix === "magpie"
+      ? "读取失败：magpie 没有在时限内返回"
+      : "读取失败：agy 没有在时限内返回额度";
+  }
   if (isUnavailable(error)) return prefix === "magpie" ? "magpie 未运行" : "读取失败：找不到 agy";
   const stderr = stderrExcerpt(error);
   const detail = stderr.length > 0 ? `：${stderr}` : "";
@@ -59,6 +67,12 @@ export function quotaFailureMessage(prefix: string, error: unknown): string {
   const text = error instanceof Error ? error.message : "未知原因";
   const line = text.split("\n")[0]?.trim().slice(0, 180) || "未知原因";
   return `读取失败：${line}${detail}`;
+}
+
+function isTimeout(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  const name = Reflect.get(error, "name");
+  return name === "TimeoutError" || name === "AbortError";
 }
 
 function isUnavailable(error: unknown): boolean {
@@ -245,7 +259,9 @@ export function agyChildEnv(
   });
 }
 
-const runAgy = Effect.tryPromise({
+export type AgyRunner = Effect.Effect<string, unknown>;
+
+const runAgy: AgyRunner = Effect.tryPromise({
   try: () =>
     new Promise<string>((resolve, reject) => {
       // execFile keeps Node's own spawn, so the network patch never sees this call.
@@ -273,8 +289,31 @@ const runAgy = Effect.tryPromise({
   catch: (cause) => cause,
 });
 
-export const readAgyQuota = Effect.fn("readAgyQuota")(function* () {
-  return yield* runAgy.pipe(
+/** Tests swap the process runner here; production keeps the real `agy` call. */
+export const AgyRunnerReference = Context.Reference<AgyRunner>("t3/usage/AgyRunner", {
+  defaultValue: () => runAgy,
+});
+
+export const AGY_NOT_READY_MESSAGE = "未读取：这台电脑上的 Antigravity 未启用或未登录";
+
+/**
+ * `agy -p /quota` opens a Google sign-in page when Antigravity is not signed in, so it may only
+ * run when the provider snapshot says the agent is enabled, installed and signed in.
+ */
+export function agyProbeAllowed(
+  providers: ReadonlyArray<Pick<ServerProvider, "driver" | "enabled" | "installed" | "auth">>,
+): boolean {
+  return providers.some(
+    (provider) =>
+      provider.driver === ANTIGRAVITY_DRIVER &&
+      provider.enabled &&
+      provider.installed &&
+      provider.auth.status === "authenticated",
+  );
+}
+
+const readAgyQuota = Effect.fn("readAgyQuota")(function* (run: AgyRunner = runAgy) {
+  return yield* run.pipe(
     Effect.match({
       onFailure: (error) => externalQuotaFailure(quotaFailureMessage("agy", error)),
       onSuccess: (text) => {
@@ -288,18 +327,48 @@ export const readAgyQuota = Effect.fn("readAgyQuota")(function* () {
   );
 });
 
-const fetchMagpie = (path: string) =>
+export const AGY_CACHE_MS = 10 * 60 * 1000;
+
+/** Holds the last agy result, failures included, so a failing probe is not repeated on every open. */
+export const makeAgyQuotaReader = (run: AgyRunner = runAgy) => {
+  let cache: { readonly at: number; readonly value: ExternalQuotaGroups } | null = null;
+  return Effect.fn("agyQuotaReader")(function* (input: {
+    readonly allowed: boolean;
+    readonly now: number;
+    /** An explicit refresh skips the cache but still needs `allowed`. */
+    readonly refresh?: boolean;
+  }) {
+    if (!input.allowed) return externalQuotaFailure(AGY_NOT_READY_MESSAGE);
+    if (input.refresh !== true && cache !== null && input.now - cache.at < AGY_CACHE_MS) {
+      return cache.value;
+    }
+    const value = yield* readAgyQuota(run);
+    cache = { at: input.now, value };
+    return value;
+  });
+};
+
+const MAGPIE_TIMEOUT_MS = 8_000;
+
+export const fetchMagpie = (
+  path: string,
+  options: { readonly fetch?: typeof fetch; readonly timeoutMs?: number } = {},
+) =>
   Effect.tryPromise({
     try: () =>
-      fetch(`${MAGPIE_ORIGIN}${path}`).then(async (response) => {
+      (options.fetch ?? fetch)(`${MAGPIE_ORIGIN}${path}`, {
+        signal: AbortSignal.timeout(options.timeoutMs ?? MAGPIE_TIMEOUT_MS),
+      }).then(async (response) => {
         if (!response.ok) throw new Error(`状态 ${response.status}`);
         return response.json() as Promise<unknown>;
       }),
     catch: (cause) => cause,
   });
 
-export const readMagpieQuotas = Effect.fn("readMagpieQuotas")(function* () {
-  return yield* fetchMagpie("/v1/magpie/quotas").pipe(
+export const readMagpieQuotas = Effect.fn("readMagpieQuotas")(function* (
+  options?: Parameters<typeof fetchMagpie>[1],
+) {
+  return yield* fetchMagpie("/v1/magpie/quotas", options).pipe(
     Effect.match({
       onFailure: (error) => externalQuotaFailure(quotaFailureMessage("magpie", error)),
       onSuccess: (payload) => parseMagpieQuotas(payload),
@@ -307,8 +376,10 @@ export const readMagpieQuotas = Effect.fn("readMagpieQuotas")(function* () {
   );
 });
 
-export const readMagpieUsage = Effect.fn("readMagpieUsage")(function* () {
-  return yield* fetchMagpie("/v1/magpie/usage?period=today").pipe(
+export const readMagpieUsage = Effect.fn("readMagpieUsage")(function* (
+  options?: Parameters<typeof fetchMagpie>[1],
+) {
+  return yield* fetchMagpie("/v1/magpie/usage?period=today", options).pipe(
     Effect.match({
       onFailure: (error) => externalUsageFailure(quotaFailureMessage("magpie", error)),
       onSuccess: (payload) => parseMagpieUsage(payload),
