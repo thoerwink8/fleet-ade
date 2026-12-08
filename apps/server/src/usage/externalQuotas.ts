@@ -14,6 +14,7 @@ import {
   type KnownAgentBinary,
   type SystemProxyRead,
 } from "@t3tools/provider-core/server/networkEnvironment";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
 import { currentNetworkSnapshot } from "../network/snapshot.ts";
@@ -286,6 +287,11 @@ const runAgy: AgyRunner = Effect.tryPromise({
       );
     }),
   catch: (cause) => cause,
+});
+
+/** Tests swap the process runner here; production keeps the real `agy` call. */
+export const AgyRunnerReference = Context.Reference<AgyRunner>("t3/usage/AgyRunner", {
+  defaultValue: () => runAgy,
 });
 
 export const AGY_NOT_READY_MESSAGE = "未读取：这台电脑上的 Antigravity 未启用或未登录";

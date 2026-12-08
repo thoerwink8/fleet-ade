@@ -177,7 +177,6 @@ import {
   userFacingDispatchErrorMessage,
 } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
-import { agyProbeAllowed } from "./usage/externalQuotas.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as ClaudeRelayTester from "./provider/ClaudeRelayTester.ts";
 import * as CodexRelayTester from "./provider/CodexRelayTester.ts";
@@ -2759,12 +2758,7 @@ export const layerWsRpc = (
         [WS_METHODS.serverGetSessionUsage]: (input) => usage.readSessionUsage(input),
         [WS_METHODS.serverGetThreadTurnUsage]: (input) => usage.readThreadTurnUsage(input),
         [WS_METHODS.serverGetThreadUsage]: (input) => usage.readThreadUsage(input),
-        [WS_METHODS.serverGetExternalQuotas]: () =>
-          providerRegistry.getProviders.pipe(
-            Effect.flatMap((providers) =>
-              usage.readExternalQuotas({ allowed: agyProbeAllowed(providers) }),
-            ),
-          ),
+        [WS_METHODS.serverGetExternalQuotas]: () => usage.readExternalQuotas(),
         [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
         [WS_METHODS.serverRetryResourceTelemetry]: (_input) => resourceTelemetry.retry,
         [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
