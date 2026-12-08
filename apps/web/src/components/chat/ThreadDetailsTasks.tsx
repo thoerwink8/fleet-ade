@@ -32,6 +32,8 @@ import {
   backgroundWorkRepoOptions,
   backgroundWorkRowStatusWord,
   backgroundWorkSecondLineFor,
+  backgroundWorkShown,
+  backgroundWorkTimelineTarget,
   backgroundWorkStopState,
   filterBackgroundWorkByRepo,
   isNarrowTaskSection,
@@ -307,15 +309,16 @@ export function ThreadDetailsTasks(props: {
   const headingRef = useRef<HTMLDivElement | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const loaded = projection !== null;
+  const shown = loaded && (backgroundWorkShown(allRows) || childrenFailed);
   const [narrow, setNarrow] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the section's width and records whether its rows use the narrow layout
   useLayoutEffect(() => {
     const element = sectionRef.current;
-    if (!loaded || element === null) return;
+    if (!shown || element === null) return;
     const measure = () => setNarrow(isNarrowTaskSection(element.clientWidth));
     measure();
     return observeResize(element, measure);
-  }, [loaded]);
+  }, [shown]);
 
   const repoOptions = backgroundWorkRepoOptions(allRows);
   const activeRepo = repoFilter !== null && repoOptions.includes(repoFilter) ? repoFilter : null;
@@ -423,7 +426,7 @@ export function ThreadDetailsTasks(props: {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [paneOpen, escapeHere, threadKey]);
 
-  if (projection === null) return null;
+  if (projection === null || (!backgroundWorkShown(allRows) && !childrenFailed)) return null;
 
   const markStopping = (id: string) =>
     setStoppingIds((prev) => {
@@ -441,7 +444,12 @@ export function ThreadDetailsTasks(props: {
       return next;
     });
 
-  const openRow = (row: BackgroundWorkRowInput) => toggleDetail(threadKey, row.id);
+  const openRow = (row: BackgroundWorkRowInput) => {
+    const target = backgroundWorkTimelineTarget(row);
+    const timeline = canvas?.timeline ?? null;
+    if (target !== null && timeline !== null && timeline.reveal(target)) return;
+    toggleDetail(threadKey, row.id);
+  };
   const closeAndRestoreFocus = () => {
     const rowId = openRowId;
     closeDetail(threadKey);
@@ -450,58 +458,53 @@ export function ThreadDetailsTasks(props: {
   const scrollable = visibleRows.length > BACKGROUND_WORK_SCROLL_AFTER;
   const completedCount = section.completed.length;
 
-  let rows: ReactNode;
-  if (visibleRows.length === 0 && completedCount === 0) {
-    rows = <li className="note">没有后台任务</li>;
-  } else {
-    rows = (
-      <>
-        {visibleRows.map((row) => (
-          <BackgroundTaskRow
-            key={row.id}
-            row={row}
-            environmentId={props.environmentId}
-            stopping={stoppingIds.has(row.id)}
-            onStoppingStart={markStopping}
-            onStoppingClear={clearStopping}
-            onOpen={openRow}
-            selected={row.id === openRowId}
-            narrow={narrow}
-          />
-        ))}
-        {completedCount === 0 ? null : (
-          <>
-            {completedOpen
-              ? section.completed.map((row) => (
-                  <BackgroundTaskRow
-                    key={row.id}
-                    row={row}
-                    environmentId={props.environmentId}
-                    stopping={false}
-                    onStoppingStart={markStopping}
-                    onStoppingClear={clearStopping}
-                    onOpen={openRow}
-                    selected={row.id === openRowId}
-                    narrow={narrow}
-                  />
-                ))
-              : null}
-            <li>
-              <button
-                type="button"
-                className="note fa-touch"
-                data-completed-count
-                aria-expanded={completedOpen}
-                onClick={() => setCompletedOpen((open) => !open)}
-              >
-                已完成 {completedCount}
-              </button>
-            </li>
-          </>
-        )}
-      </>
-    );
-  }
+  const rows = (
+    <>
+      {visibleRows.map((row) => (
+        <BackgroundTaskRow
+          key={row.id}
+          row={row}
+          environmentId={props.environmentId}
+          stopping={stoppingIds.has(row.id)}
+          onStoppingStart={markStopping}
+          onStoppingClear={clearStopping}
+          onOpen={openRow}
+          selected={row.id === openRowId}
+          narrow={narrow}
+        />
+      ))}
+      {completedCount === 0 ? null : (
+        <>
+          {completedOpen
+            ? section.completed.map((row) => (
+                <BackgroundTaskRow
+                  key={row.id}
+                  row={row}
+                  environmentId={props.environmentId}
+                  stopping={false}
+                  onStoppingStart={markStopping}
+                  onStoppingClear={clearStopping}
+                  onOpen={openRow}
+                  selected={row.id === openRowId}
+                  narrow={narrow}
+                />
+              ))
+            : null}
+          <li>
+            <button
+              type="button"
+              className="note fa-touch"
+              data-completed-count
+              aria-expanded={completedOpen}
+              onClick={() => setCompletedOpen((open) => !open)}
+            >
+              已完成 {completedCount}
+            </button>
+          </li>
+        </>
+      )}
+    </>
+  );
 
   return (
     <section

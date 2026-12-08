@@ -11,11 +11,18 @@ export interface DetailsCardMeasurement {
   readonly fullContentHeight: number;
 }
 
+export interface TimelineReveal {
+  /** Scrolls the timeline so the row with this id is visible. False when no such row is rendered. */
+  readonly reveal: (rowId: string) => boolean;
+}
+
 export const ChatCanvasContext = createContext<{
   container: { width: number; height: number };
   lane: { padding: number; minChatWidth: number };
   layout: ReturnType<typeof resolveChatCanvasLayout>;
   registerTimeline: (element: HTMLElement | null) => void;
+  timeline: TimelineReveal | null;
+  registerTimelineReveal: (timeline: TimelineReveal | null) => void;
   measureDetailsCard: (measurement: DetailsCardMeasurement) => void;
   detailsCardTopInset: number;
   /** Where an inline card sits when nothing overlaps it; null when the canvas is too narrow. */

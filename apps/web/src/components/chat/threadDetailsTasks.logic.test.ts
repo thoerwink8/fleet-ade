@@ -29,6 +29,8 @@ import {
   backgroundWorkRowsFromSubagents,
   backgroundWorkSecondLine,
   backgroundWorkSecondLineFor,
+  backgroundWorkShown,
+  backgroundWorkTimelineTarget,
   applyChildSummaries,
   backgroundWorkSilenceMinutes,
   backgroundWorkRowStatusWord,
@@ -63,6 +65,7 @@ function row(
     errorReason: null,
     stop: null,
     childThreadId: null,
+    timelineRowId: null,
     repo: null,
     machine: null,
     grandchildCount: 0,
@@ -71,6 +74,21 @@ function row(
     ...patch,
   };
 }
+describe("background work section presence", () => {
+  it("hides the section with no rows and shows it once any row exists", () => {
+    expect(backgroundWorkShown([])).toBe(false);
+    expect(backgroundWorkShown([row({ id: "one" })])).toBe(true);
+    expect(backgroundWorkShown([row({ id: "done", status: "completed" })])).toBe(true);
+    expect(backgroundWorkShown([row({ id: "bad", status: "failed" })])).toBe(true);
+  });
+
+  it("points a subagent row at its timeline row and the others at nothing", () => {
+    expect(backgroundWorkTimelineTarget(row({ id: "one", timelineRowId: "item-1" }))).toBe(
+      "item-1",
+    );
+    expect(backgroundWorkTimelineTarget(row({ id: "one" }))).toBeNull();
+  });
+});
 
 describe("background work silence", () => {
   it("says nothing at and below five minutes, then counts whole minutes", () => {
