@@ -1,7 +1,8 @@
 import type { EnvironmentId, FleetBoardEnsureResult } from "@t3tools/contracts";
-import { MonitorOffIcon, PlugZapIcon, TriangleAlertIcon, WrenchIcon } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { MonitorOffIcon, PlugZapIcon, TriangleAlertIcon } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { useRenderedAppearance } from "~/hooks/useTheme";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { usePreparedConnection } from "~/state/session";
 import {
@@ -13,9 +14,14 @@ import {
 
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Button } from "../ui/button";
+import { Spinner } from "../ui/spinner";
 import {
+  fleetBoardMessageTargetOrigin,
   fleetBoardRenewalDelayMs,
+  fleetBoardThemeMessage,
+  fleetBoardThemedSrc,
   resolveFleetBoardEmbed,
+  type FleetBoardAppearance,
   type FleetBoardEmbedTicket,
 } from "./FleetBoardEmbed.logic";
 
@@ -71,6 +77,17 @@ function FleetBoardStatePage({
         </Button>
       </Empty>
     </div>
+  );
+}
+
+function postAppearance(
+  iframe: HTMLIFrameElement | null,
+  src: string,
+  appearance: FleetBoardAppearance,
+) {
+  iframe?.contentWindow?.postMessage(
+    fleetBoardThemeMessage(appearance),
+    fleetBoardMessageTargetOrigin(src, window.location.origin),
   );
 }
 
@@ -214,6 +231,17 @@ export function FleetBoardEmbed({
 
   const retry = useStableCallback(() => setAttempt((count) => count + 1));
 
+  // The board follows the app's appearance instead of keeping its own switch. The first
+  // paint takes it from the URL; later changes are posted so the iframe never reloads.
+  const appearance = useRenderedAppearance();
+  const [initialAppearance] = useState(appearance);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const readySrc = state.kind === "ready" ? state.src : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes the app's appearance into the embedded document, which owns no state of its own
+  useEffect(() => {
+    if (readySrc !== null) postAppearance(iframeRef.current, readySrc, appearance);
+  }, [appearance, readySrc]);
+
   if (state.kind === "ready") {
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -226,7 +254,9 @@ export function FleetBoardEmbed({
         {/* oxlint-disable-next-line react/iframe-missing-sandbox -- Sandboxing this first-party board would disable its API origin and stored view settings. */}
         <iframe
           key={state.src}
-          src={state.src}
+          ref={iframeRef}
+          src={fleetBoardThemedSrc(state.src, initialAppearance)}
+          onLoad={(event) => postAppearance(event.currentTarget, state.src, appearance)}
           title="机群看板"
           className="min-h-0 w-full min-w-0 flex-1 border-0"
         />
@@ -242,15 +272,9 @@ export function FleetBoardEmbed({
         </div>
       ) : null}
       {state.kind === "connecting" ? (
-        <div className="flex min-h-0 flex-1 items-center justify-center p-4">
-          <Empty size="compact-prose">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <WrenchIcon aria-hidden />
-              </EmptyMedia>
-              <EmptyTitle>正在打开看板</EmptyTitle>
-            </EmptyHeader>
-          </Empty>
+        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 p-4 text-sm text-muted-foreground">
+          <Spinner size="md" aria-hidden="true" />
+          <span role="status">正在打开看板</span>
         </div>
       ) : state.kind === "unavailable" ? (
         <FleetBoardStatePage
