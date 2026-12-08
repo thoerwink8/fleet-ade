@@ -332,6 +332,17 @@ export const make = Effect.gen(function* () {
                 if (!projectWorkspaceMatchesSnapshot(currentProject, project.workspaceRoot)) {
                   return failBackfill([thread]);
                 }
+                // The thread was picked while active; the git reads above may have run past its archive.
+                const liveSnapshot = yield* orchestrator.getPullRequestSnapshot({
+                  threadId: thread.id,
+                });
+                if (
+                  !liveSnapshot.threads.some(
+                    (candidate) => candidate.id === thread.id && candidate.archivedAt === null,
+                  )
+                ) {
+                  return finishBackfill([thread]);
+                }
                 const uuid = yield* random.uuidV4();
                 yield* orchestrator.dispatch({
                   type: "thread.pull-request.sync",
