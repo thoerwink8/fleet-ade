@@ -10,6 +10,7 @@ import {
   ChevronsUpDownIcon,
   FolderClosedIcon,
   FolderIcon,
+  Undo2Icon,
 } from "lucide-react";
 import { cn } from "~/lib/utils";
 import { DiffStatLabel, hasNonZeroStat } from "./DiffStatLabel";
@@ -40,6 +41,10 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
   onToggleAllDirectories: () => void;
   onOpenTurnDiff: (runId: RunId, filePath?: string) => void;
   onFileContextMenu?: ChangedFileContextMenuHandler | undefined;
+  /** Set only where this turn can be rewound; shows 撤销 in the header. */
+  onUndo?: (() => void) | undefined;
+  undoDisabled?: boolean | undefined;
+  undoLabel?: string | undefined;
 }) {
   const {
     runId,
@@ -50,6 +55,9 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
     onToggleAllDirectories,
     onOpenTurnDiff,
     onFileContextMenu,
+    onUndo,
+    undoDisabled = false,
+    undoLabel = "撤销这一轮的改动",
   } = props;
   const syncTimelineLayout = useSyncLayout();
   const hiddenFileCount = totals.count - files.length;
@@ -57,7 +65,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
 
   return (
     <div
-      className="@container/changed-files mt-4 rounded-lg bg-secondary dark:bg-input/20"
+      className="@container/changed-files mt-4 rounded-lg border border-border bg-secondary dark:bg-input/20"
       data-changed-files-state="tree"
     >
       <div
@@ -65,7 +73,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
         className="sticky top-2 z-10 flex items-center justify-between gap-2 rounded-t-lg bg-secondary px-3 py-2 dark:bg-background dark:bg-linear-to-b dark:from-input/20 dark:to-input/20"
       >
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-meta font-medium text-foreground">
-          <span>{totals.count.toLocaleString("zh-CN")} 个已更改文件</span>
+          <span>改了 {totals.count.toLocaleString("zh-CN")} 个文件</span>
           {hasNonZeroStat(totals) && (
             <DiffStatLabel
               additions={totals.additions}
@@ -122,6 +130,27 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
             </TooltipTrigger>
             <TooltipPopup side="top">打开完整差异</TooltipPopup>
           </Tooltip>
+          {onUndo ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    aria-label={undoLabel}
+                    data-changed-files-undo=""
+                    disabled={undoDisabled}
+                    onClick={onUndo}
+                  />
+                }
+              >
+                <Undo2Icon className="size-3" />
+                <span>撤销</span>
+              </TooltipTrigger>
+              <TooltipPopup side="top">{undoLabel}</TooltipPopup>
+            </Tooltip>
+          ) : null}
         </div>
       </div>
       <ChangedFilesTree

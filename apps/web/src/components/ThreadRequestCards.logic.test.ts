@@ -11,8 +11,33 @@ import {
   requestCardKey,
   resolveRequestCardContent,
   selectRequestCards,
+  takesRequestCardsSlot,
   type ThreadRequestCardShell,
 } from "./ThreadRequestCards.logic";
+
+describe("takesRequestCardsSlot", () => {
+  const front = {
+    draftHero: false,
+    embedded: false,
+    backgroundThread: false,
+    rightPanelMaximized: false,
+    rewinding: false,
+  };
+
+  it("lets the main session in front take the strip", () => {
+    expect(takesRequestCardsSlot(front)).toBe(true);
+  });
+
+  it.each([
+    ["the draft hero", { draftHero: true }],
+    ["a side chat", { embedded: true }],
+    ["a session kept behind settings", { backgroundThread: true }],
+    ["a maximized right panel", { rightPanelMaximized: true }],
+    ["a rewind in progress", { rewinding: true }],
+  ])("keeps the strip from %s", (_name, override) => {
+    expect(takesRequestCardsSlot({ ...front, ...override })).toBe(false);
+  });
+});
 
 const env = EnvironmentId.make("env-a");
 const NOW = "2026-06-20T12:00:00.000Z";
