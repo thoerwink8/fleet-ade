@@ -420,6 +420,18 @@ export function createPullRequestEnvironmentAtoms<R, E>(
 ) {
   const refreshes = createPullRequestRefreshAtomFamily(runtime);
   const sessions = createEnvironmentSessionAtoms(runtime);
+  // Fires when the server's listing landed in the background; older servers never send it.
+  const listSignals = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:pull-requests:list-refreshes",
+    tag: WS_METHODS.pullRequestsSubscribeListRefreshes,
+    quietOnRpcDefect: true,
+  });
+  const listRefreshTrigger = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): unknown => [
+      get(refreshes({ environmentId, input: {} })),
+      get(listSignals({ environmentId, input: {} })),
+    ]),
+  );
   const linkedThreadSignals = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:pull-requests:linked-thread-refreshes",
     tag: WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes,
@@ -661,7 +673,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
     }
   });
   const listLabel = "environment-data:pull-requests:list";
-  const listPersistence = persistQuery(PullRequestListResult);
+  const listPersistence = persistQuery(PullRequestListResult, settleListFreshness);
 
   return {
     refreshes,
@@ -687,7 +699,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
         tag: WS_METHODS.pullRequestsList,
         staleTimeMs: 30_000,
         refreshTrigger: ({ environmentId, input }) =>
-          input.cursors === undefined ? refreshes({ environmentId, input: {} }) : undefined,
+          input.cursors === undefined ? listRefreshTrigger(environmentId) : undefined,
         ...(onAnswer.list === undefined ? {} : { onAnswer: onAnswer.list }),
       }),
       {
@@ -832,4 +844,13 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       concurrency: serialPerEnvironment,
     }),
   };
+}
+
+/**
+ * A stored listing keeps when it was read, never that a refresh was running or had failed: the
+ * page that reopens it is not running that refresh, and a spinner would be a lie.
+ */
+export function settleListFreshness(value: PullRequestListResult): PullRequestListResult {
+  if (value.freshness === undefined) return value;
+  return { ...value, freshness: { updatedAt: value.freshness.updatedAt, refreshing: false } };
 }

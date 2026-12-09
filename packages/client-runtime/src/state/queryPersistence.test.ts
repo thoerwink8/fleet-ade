@@ -1,10 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, PullRequestListResult } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { EnvironmentQueryStore, persistQuery } from "./queryPersistence.ts";
 
+import { settleListFreshness } from "./pullRequests.ts";
 import { persistPullRequestStats } from "./pullRequestStatsPersistence.ts";
 
 const env = EnvironmentId.make("one");
@@ -61,4 +62,51 @@ it.effect("restores line counts when visible PR batches change", () =>
     expect(yield* cache.load(env, key)).toEqual(Option.some({ stats: [stat] }));
     expect(yield* cache.load(other, key)).toEqual(Option.none());
   }).pipe(Effect.provideService(EnvironmentQueryStore, store())),
+);
+
+it.effect("a stored listing keeps its age but never a refresh that was running", () =>
+  Effect.gen(function* () {
+    const list = persistQuery(PullRequestListResult, settleListFreshness);
+    const answer = {
+      viewers: {},
+      providers: [],
+      entries: [],
+      errors: [],
+      truncated: false,
+      nextCursors: {},
+      freshness: { updatedAt: 1_000, refreshing: true, refreshError: "host down" },
+    };
+    yield* list.save(env, "open", answer);
+    expect(yield* list.load(env, "open")).toEqual(
+      Option.some({ ...answer, freshness: { updatedAt: 1_000, refreshing: false } }),
+    );
+  }).pipe(Effect.provideService(EnvironmentQueryStore, store())),
+);
+
+it.effect("a listing stored by an older build with a running refresh reads back settled", () =>
+  Effect.gen(function* () {
+    const list = persistQuery(PullRequestListResult, settleListFreshness);
+    const stored = Option.getOrThrow(yield* list.load(env, "open"));
+    expect(stored.freshness).toEqual({ updatedAt: 5, refreshing: false });
+  }).pipe(
+    Effect.provideService(
+      EnvironmentQueryStore,
+      store(
+        new Map([
+          [
+            "one:open",
+            JSON.stringify({
+              viewers: {},
+              providers: [],
+              entries: [],
+              errors: [],
+              truncated: false,
+              nextCursors: {},
+              freshness: { updatedAt: 5, refreshing: true },
+            }),
+          ],
+        ]),
+      ),
+    ),
+  ),
 );

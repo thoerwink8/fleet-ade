@@ -10,6 +10,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import type {
@@ -2338,9 +2339,9 @@ it.effect("requires an explicit host for a non-repository project's linked PR", 
   }),
 );
 
-it.effect.each(["list", "listStats"] as const)(
+it.effect.each(["listStats"] as const)(
   "retries a replacement %s read that joins a canceled lookup",
-  (operation) =>
+  (_operation) =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>();
       const stopping = yield* Deferred.make<void>();
@@ -2378,16 +2379,11 @@ it.effect.each(["list", "listStats"] as const)(
           }),
         ],
       });
-      const read =
-        operation === "list"
-          ? service
-              .list({ state: "open" })
-              .pipe(Effect.map((result) => result.entries.map((entry) => entry.number)))
-          : service
-              .listStats({
-                refs: [{ projectId: "p1" as ProjectId, repository: "acme/web", number: 1 }],
-              })
-              .pipe(Effect.map((result) => result.stats.map((stat) => stat.number)));
+      const read = service
+        .listStats({
+          refs: [{ projectId: "p1" as ProjectId, repository: "acme/web", number: 1 }],
+        })
+        .pipe(Effect.map((result) => result.stats.map((stat) => stat.number)));
       const original = yield* Effect.forkScoped(read);
       yield* Deferred.await(started);
       const cancellation = yield* Effect.forkScoped(Fiber.interrupt(original));
@@ -4338,5 +4334,241 @@ it.effect("preserves rate-limited reason on PullRequestOperationError across ope
       assert.strictEqual(error.reason, "rate-limited");
       assert.strictEqual(error.detail, rateLimitDetail);
     }
+  }),
+);
+
+// The listing cache holds an answer for 30 seconds; a client that allows it gets the expired one
+// at once while a single read fetches the next.
+const gatedListing = Effect.fn("gatedListing")(function* () {
+  const gates: Array<Deferred.Deferred<void, PullRequestProviderError>> = [];
+  const started = yield* Queue.unbounded<void>();
+  let title = "Before";
+  const service = yield* makeService({
+    projects: [project({ id: "p1", title: "web", workspaceRoot: "/w", repository: "acme/web" })],
+    providers: [
+      fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+        listChangeRequests: () =>
+          Effect.gen(function* () {
+            const gate = Deferred.makeUnsafe<void, PullRequestProviderError>();
+            gates.push(gate);
+            yield* Queue.offer(started, undefined);
+            // The first read answers at once; later ones wait for the test to release them.
+            if (gates.length > 1) yield* Deferred.await(gate);
+            return {
+              items: [{ ...changeRequest(1, "2026-07-02T00:00:00Z"), title }],
+              truncated: false,
+              continues: false,
+            };
+          }),
+      }),
+    ],
+  });
+  return {
+    service,
+    gates,
+    started,
+    rename: (next: string) => {
+      title = next;
+    },
+  };
+});
+const swr = { staleWhileRevalidate: true } as const;
+
+it.effect("answers an expired listing at once and announces the new one when it lands", () =>
+  Effect.gen(function* () {
+    const { service, gates, started, rename } = yield* gatedListing();
+    const first = yield* service.list({ state: "open" }, swr);
+    yield* Queue.take(started);
+    assert.strictEqual(first.entries[0]?.title, "Before");
+    assert.strictEqual(first.freshness?.refreshing, false);
+
+    rename("After");
+    yield* TestClock.adjust("31 seconds");
+    const announced = yield* Effect.forkChild(Stream.runHead(service.subscribeListRefreshes), {
+      startImmediately: true,
+    });
+    const everyRead = yield* Effect.forkChild(Stream.runHead(service.subscribeRefreshes), {
+      startImmediately: true,
+    });
+    const stale = yield* service.list({ state: "open" }, swr);
+    assert.strictEqual(stale.entries[0]?.title, "Before");
+    assert.strictEqual(stale.freshness?.refreshing, true);
+    assert.strictEqual(stale.freshness?.updatedAt, first.freshness?.updatedAt);
+    yield* Queue.take(started);
+    // A second open while the read runs joins it instead of asking the host again.
+    yield* service.list({ state: "open" }, swr);
+    assert.strictEqual(gates.length, 2);
+
+    yield* Deferred.succeed(gates[1]!, undefined);
+    assert.isTrue(Option.isSome(yield* Fiber.join(announced)));
+    // Only list readers are woken; the signal every pull request read follows stays quiet.
+    assert.isUndefined(everyRead.pollUnsafe());
+    const fresh = yield* service.list({ state: "open" }, swr);
+    assert.strictEqual(fresh.entries[0]?.title, "After");
+    assert.strictEqual(fresh.freshness?.refreshing, false);
+    assert.strictEqual(gates.length, 2);
+  }),
+);
+
+it.effect("keeps the old rows and still reports the error when the background read fails", () =>
+  Effect.gen(function* () {
+    const { service, gates, started } = yield* gatedListing();
+    yield* service.list({ state: "open" }, swr);
+    yield* Queue.take(started);
+    yield* TestClock.adjust("31 seconds");
+    yield* service.list({ state: "open" }, swr);
+    yield* Queue.take(started);
+    const announced = yield* Effect.forkChild(Stream.runHead(service.subscribeListRefreshes), {
+      startImmediately: true,
+    });
+    yield* Deferred.fail(gates[1]!, requestFailed);
+    // The cache's own fiber records the failure, then announces; the next open sees it.
+    yield* Fiber.join(announced);
+    const kept = yield* service.list({ state: "open" }, swr);
+    assert.strictEqual(kept.entries[0]?.title, "Before");
+    assert.strictEqual(kept.freshness?.refreshing, false);
+    assert.strictEqual(kept.errors.length, 1);
+  }),
+);
+
+it.effect("a list read that never answers times out, and the next reader starts a new one", () =>
+  Effect.gen(function* () {
+    const started = yield* Queue.unbounded<void>();
+    let hostCalls = 0;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: () =>
+            Effect.gen(function* () {
+              yield* Queue.offer(started, undefined);
+              if (++hostCalls === 1) return yield* Effect.never;
+              return {
+                items: [changeRequest(1, "2026-07-02T00:00:00Z")],
+                truncated: false,
+                continues: false,
+              };
+            }),
+        }),
+      ],
+    });
+    const original = yield* Effect.forkScoped(service.list({ state: "open" }));
+    yield* Queue.take(started);
+    yield* Fiber.interrupt(original);
+    // The reader left; the read it started goes on and a replacement joins it.
+    const replacement = yield* Effect.forkScoped(Effect.flip(service.list({ state: "open" })), {
+      startImmediately: true,
+    });
+    yield* TestClock.adjust("61 seconds");
+    assert.strictEqual((yield* Fiber.join(replacement))._tag, "PullRequestOperationError");
+    assert.strictEqual(hostCalls, 1);
+    const next = yield* service.list({ state: "open" });
+    assert.deepStrictEqual(
+      next.entries.map((entry) => entry.number),
+      [1],
+    );
+    assert.strictEqual(hostCalls, 2);
+  }),
+);
+
+it.effect("a project that errors keeps its old rows while the others take their new ones", () =>
+  Effect.gen(function* () {
+    let phase: "before" | "after" = "before";
+    const service = yield* makeService({
+      projects: [
+        project({ id: "p1", title: "web", workspaceRoot: "/w", repository: "acme/web" }),
+        project({ id: "p2", title: "api", workspaceRoot: "/a", repository: "acme/api" }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: ({ repository }) => {
+            if (repository === "acme/web") {
+              return phase === "before"
+                ? Effect.succeed({
+                    items: [changeRequest(1, "2026-07-02T00:00:00Z")],
+                    truncated: false,
+                    continues: false,
+                  })
+                : Effect.fail(requestFailed);
+            }
+            return Effect.succeed({
+              items:
+                phase === "before"
+                  ? [changeRequest(2, "2026-07-02T00:00:00Z")]
+                  : [
+                      changeRequest(2, "2026-07-02T00:00:00Z"),
+                      changeRequest(3, "2026-07-03T00:00:00Z"),
+                    ],
+              truncated: false,
+              continues: false,
+            });
+          },
+        }),
+      ],
+    });
+    const first = yield* service.list({ state: "open" }, swr);
+    assert.deepStrictEqual(first.entries.map((entry) => entry.number).toSorted(), [1, 2]);
+
+    phase = "after";
+    yield* TestClock.adjust("31 seconds");
+    const landed = yield* Effect.forkChild(Stream.runHead(service.subscribeListRefreshes), {
+      startImmediately: true,
+    });
+    yield* service.list({ state: "open" }, swr);
+    yield* Fiber.join(landed);
+    const merged = yield* service.list({ state: "open" }, swr);
+    // web's row stays from before; api's new row is there; the error is still reported.
+    assert.deepStrictEqual(merged.entries.map((entry) => entry.number).toSorted(), [1, 2, 3]);
+    assert.deepStrictEqual(
+      merged.errors.map((error) => error.projectId),
+      ["p1"],
+    );
+    assert.strictEqual(merged.freshness?.refreshing, false);
+  }),
+);
+
+it.effect("a continuation page waits for the host instead of stitching on an old answer", () =>
+  Effect.gen(function* () {
+    const started = yield* Queue.unbounded<void>();
+    const release = yield* Deferred.make<void>();
+    let calls = 0;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/w", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: ({ cursor }) =>
+            Effect.gen(function* () {
+              calls += 1;
+              yield* Queue.offer(started, undefined);
+              if (calls > 2) yield* Deferred.await(release);
+              return {
+                items:
+                  cursor === undefined
+                    ? [changeRequest(1, "2026-07-03T00:00:00Z")]
+                    : [changeRequest(2, "2026-07-02T00:00:00Z")],
+                truncated: cursor === undefined,
+                continues: true,
+              };
+            }),
+        }),
+      ],
+    });
+    const firstPage = yield* service.list({ state: "open", limit: 1 }, swr);
+    const cursors = firstPage.nextCursors;
+    assert.isNotEmpty(cursors);
+    yield* service.list({ state: "open", limit: 1, cursors }, swr);
+    yield* Queue.takeN(started, 2);
+
+    yield* TestClock.adjust("31 seconds");
+    const page = yield* Effect.forkChild(service.list({ state: "open", limit: 1, cursors }, swr), {
+      startImmediately: true,
+    });
+    yield* Queue.take(started);
+    // The expired continuation is still waiting on the host; the first page would not be.
+    assert.isUndefined(page.pollUnsafe());
+    yield* Deferred.succeed(release, undefined);
+    const answered = yield* Fiber.join(page);
+    assert.strictEqual(answered.freshness?.refreshing, false);
+    assert.strictEqual(calls, 3);
   }),
 );

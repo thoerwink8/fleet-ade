@@ -23,7 +23,14 @@ export interface QueryPersistence<A> {
   readonly save: (environmentId: EnvironmentId, key: string, value: A) => Effect.Effect<void>;
 }
 
-export function persistQuery<A, I>(schema: Schema.Codec<A, I>): QueryPersistence<A> {
+/**
+ * `settle` runs on every value going to and coming from the store, for fields that describe the
+ * moment of the read (a refresh in flight) and must not outlive it.
+ */
+export function persistQuery<A, I>(
+  schema: Schema.Codec<A, I>,
+  settle: (value: A) => A = (value) => value,
+): QueryPersistence<A> {
   const codec = Schema.fromJsonString(Schema.toCodecJson(schema));
   return {
     load: Effect.fn("queryPersistence.load")(function* (environmentId, key) {
@@ -32,6 +39,7 @@ export function persistQuery<A, I>(schema: Schema.Codec<A, I>): QueryPersistence
       const stored = yield* store.load(environmentId, key);
       if (Option.isNone(stored)) return Option.none<A>();
       return yield* Schema.decodeEffect(codec)(stored.value).pipe(
+        Effect.map(settle),
         Effect.asSome,
         Effect.catch(() => Effect.succeedNone),
       );
@@ -40,7 +48,7 @@ export function persistQuery<A, I>(schema: Schema.Codec<A, I>): QueryPersistence
       function* (environmentId, key, value) {
         const store = yield* EnvironmentQueryStore;
         if (store === null) return;
-        const payload = yield* Schema.encodeEffect(codec)(value);
+        const payload = yield* Schema.encodeEffect(codec)(settle(value));
         yield* store.save(environmentId, key, payload);
       },
       Effect.catch(() => Effect.logWarning("Offline query cache save failed")),

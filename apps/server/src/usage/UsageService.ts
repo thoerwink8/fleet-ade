@@ -43,6 +43,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { formatMalformedUsageWarning } from "@t3tools/shared/usageFormat";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { makeStaleCache } from "../staleCache.ts";
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
 import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
@@ -55,6 +56,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import {
   agyProbeAllowed,
   AgyRunnerReference,
+  keepLastGoodQuotas,
   makeAgyQuotaReader,
   readMagpieQuotas,
   readMagpieUsage,
@@ -91,6 +93,8 @@ const LITELLM_RATES_API_URL =
   "https://api.github.com/repos/BerriAI/litellm/contents/model_prices_and_context_window.json?ref=main";
 
 const RATES_TTL_MS = 24 * 60 * 60 * 1000;
+/** An answer this young is served as is; an older one is served while a refresh runs. */
+const EXTERNAL_QUOTAS_FRESH_MS = 30_000;
 
 const RATES_REFRESH_FLOOR_MS = 60 * 1000;
 
@@ -178,7 +182,12 @@ export class UsageService extends Context.Service<
     readonly readSessionUsage: (
       input: SessionUsageInput,
     ) => Effect.Effect<SessionUsage, UsageReadError>;
-    readonly readExternalQuotas: () => Effect.Effect<ExternalQuotas>;
+    readonly readExternalQuotas: (input?: {
+      /** Wait for the refresh of an expired answer instead of returning the old one. */
+      readonly awaitRefresh?: boolean | undefined;
+      /** The user asked to read again: skip the fresh window (a read already running is joined). */
+      readonly refresh?: boolean | undefined;
+    }) => Effect.Effect<ExternalQuotas>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
     readonly readThreadTurnUsage: (
       input: ThreadTurnUsageInput,
@@ -1346,14 +1355,34 @@ export const make = Effect.gen(function* () {
 
   // @effect-diagnostics-next-line anyUnknownInErrorContext:off
   const readAgyQuotaCached = makeAgyQuotaReader(agyRunner);
-  const readExternalQuotas = Effect.fn("UsageService.readExternalQuotas")(function* () {
+  const fetchExternalQuotas = Effect.fn("UsageService.fetchExternalQuotas")(function* (
+    force: boolean,
+  ) {
     const now = yield* Clock.currentTimeMillis;
     const allowed = agyProbeAllowed(yield* providerRegistry.getProviders);
-    const agy = yield* readAgyQuotaCached({ allowed, now });
+    const agy = yield* readAgyQuotaCached({ allowed, now, refresh: force });
     const [magpieQuotas, magpieUsage] = yield* Effect.all([readMagpieQuotas(), readMagpieUsage()], {
       concurrency: 2,
     });
     return { agy, magpieQuotas, magpieUsage };
+  });
+  // The page opens on the last answer while a refresh runs, so an expired cache costs nothing.
+  const externalQuotasCache = yield* makeStaleCache<ExternalQuotas, never>({
+    freshMs: EXTERNAL_QUOTAS_FRESH_MS,
+    capacity: 1,
+    describeError: () => "无法读取",
+    load: (_key, previous, { force }) =>
+      fetchExternalQuotas(force).pipe(Effect.map((next) => keepLastGoodQuotas(next, previous))),
+  });
+  const readExternalQuotas = Effect.fn("UsageService.readExternalQuotas")(function* (input?: {
+    readonly awaitRefresh?: boolean | undefined;
+    readonly refresh?: boolean | undefined;
+  }) {
+    const { value, freshness } = yield* externalQuotasCache.get("all", {
+      allowStale: input?.awaitRefresh !== true,
+      force: input?.refresh === true,
+    });
+    return { ...value, freshness };
   });
 
   const readThreadTurnUsage = (

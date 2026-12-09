@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 
 import type {
   ExternalQuotaGroups,
+  ExternalQuotas,
   ExternalQuotaWindow,
   ExternalUsageReport,
   ExternalUsageRow,
@@ -400,3 +401,34 @@ export const readMagpieUsage = Effect.fn("readMagpieUsage")(function* (
     }),
   );
 });
+
+const EXTERNAL_PART_LABELS = {
+  agy: "Antigravity 额度",
+  magpieQuotas: "magpie 额度",
+  magpieUsage: "magpie 今日用量",
+} as const;
+
+/**
+ * A refresh that fails must not wipe a number the page already shows. Each part that failed this
+ * time keeps its last good value, and `error` says which ones and why. A failure that is the
+ * answer itself (Antigravity signed out) replaces the old value.
+ */
+export function keepLastGoodQuotas(
+  next: ExternalQuotas,
+  previous: ExternalQuotas | undefined,
+): { readonly value: ExternalQuotas; readonly error?: string } {
+  if (previous === undefined) return { value: next };
+  const errors: string[] = [];
+  const pick = <K extends keyof typeof EXTERNAL_PART_LABELS>(key: K): ExternalQuotas[K] => {
+    const fresh = next[key];
+    if (fresh.ok || !previous[key].ok || fresh.message === AGY_NOT_READY_MESSAGE) return fresh;
+    errors.push(`${EXTERNAL_PART_LABELS[key]}：${fresh.message}`);
+    return previous[key];
+  };
+  const value: ExternalQuotas = {
+    agy: pick("agy"),
+    magpieQuotas: pick("magpieQuotas"),
+    magpieUsage: pick("magpieUsage"),
+  };
+  return errors.length === 0 ? { value } : { value, error: errors.join("；") };
+}

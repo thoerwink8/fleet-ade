@@ -556,6 +556,7 @@ export const WS_METHODS = {
   pullRequestsReportState: "pullRequests.reportState",
   pullRequestsSubscribeRefreshes: "pullRequests.subscribeRefreshes",
   pullRequestsSubscribeLinkedThreadRefreshes: "pullRequests.subscribeLinkedThreadRefreshes",
+  pullRequestsSubscribeListRefreshes: "pullRequests.subscribeListRefreshes",
 
   sourceControlLookupRepository: "sourceControl.lookupRepository",
   sourceControlCloneRepository: "sourceControl.cloneRepository",
@@ -1030,7 +1031,12 @@ const WsServerGetThreadUsageRpc = Rpc.make(WS_METHODS.serverGetThreadUsage, {
 });
 
 const WsServerGetExternalQuotasRpc = Rpc.make(WS_METHODS.serverGetExternalQuotas, {
-  payload: Schema.Struct({}),
+  // Without `awaitRefresh` an expired answer returns at once, flagged as refreshing.
+  // `refresh` is the user's own refresh: read again even if the cached answer is young.
+  payload: Schema.Struct({
+    awaitRefresh: Schema.optional(Schema.Boolean),
+    refresh: Schema.optional(Schema.Boolean),
+  }),
   success: ExternalQuotas,
   error: EnvironmentAuthorizationError,
 });
@@ -1184,6 +1190,17 @@ const WsPullRequestsSubscribeRefreshesRpc = Rpc.make(WS_METHODS.pullRequestsSubs
 // Separate from the refreshes above so linked-thread changes don't refetch forge-backed reads.
 const WsPullRequestsSubscribeLinkedThreadRefreshesRpc = Rpc.make(
   WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes,
+  {
+    payload: Schema.Struct({}),
+    success: NonNegativeInt,
+    error: EnvironmentAuthorizationError,
+    stream: true,
+  },
+);
+
+// Fires when a listing read in the background lands, so only list readers refetch.
+const WsPullRequestsSubscribeListRefreshesRpc = Rpc.make(
+  WS_METHODS.pullRequestsSubscribeListRefreshes,
   {
     payload: Schema.Struct({}),
     success: NonNegativeInt,
@@ -2141,6 +2158,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPullRequestsReportStateRpc,
   WsPullRequestsSubscribeRefreshesRpc,
   WsPullRequestsSubscribeLinkedThreadRefreshesRpc,
+  WsPullRequestsSubscribeListRefreshesRpc,
   WsSourceControlLookupRepositoryRpc,
   WsSourceControlCloneRepositoryRpc,
   WsSourceControlPublishRepositoryRpc,
