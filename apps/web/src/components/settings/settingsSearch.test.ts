@@ -102,7 +102,7 @@ describe("searchSettings", () => {
     expect(searchSettings("  自动换行  ", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     expect(searchSettings("阅读字号").map((item) => item.id)).toEqual(["font-size"]);
     expect(searchSettings("字号").map((item) => item.id)).toEqual(["font-size"]);
-    expect(searchSettings("主题")[0]?.id).toBe("theme");
+    expect(searchSettings("主题")[0]?.id).toBe("color-scheme");
     const localeLowerCase = vi.spyOn(String.prototype, "toLocaleLowerCase").mockReturnValue("gıt");
     try {
       expect(searchSettings("GIT")[0]?.id).toBe("git-fetch-interval");
@@ -543,7 +543,7 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/general", "time-format")).toBeNull();
     expect(movedSettingsPath("/settings/projects", "project-defaults")).toBeNull();
     expect(movedSettingsPath("/settings/connections", "remote-environments")).toBeNull();
-    expect(movedSettingsPath("/settings/appearance", "theme")).toBeNull();
+    expect(movedSettingsPath("/settings/appearance", "color-scheme")).toBeNull();
   });
 });
 
@@ -567,6 +567,8 @@ describe("settings search keeps the names it used before the vocabulary change",
     ["配对码", "connections-environment"],
     ["已授权的客户端", "connections-environment"],
     ["关联电脑", "remote-environments"],
+    ["主题", "color-scheme"],
+    ["theme", "color-scheme"],
   ];
 
   it.each(OLD_NAME_CASES)("finds the old name %s on %s", (query, id) => {

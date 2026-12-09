@@ -5,7 +5,7 @@ import { cdp, page } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import { Badge } from "./badge";
 
 type BadgeVariant = NonNullable<ComponentProps<typeof Badge>["variant"]>;
@@ -172,99 +172,94 @@ describe("Badge", () => {
         const tagHeight = resolved("height", "var(--fa-ctrl-2xs)");
         expect(tagHeight, "tag height token").toBe("20px");
 
-        for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-          for (const mode of ["light", "dark"] as const) {
-            root.classList.toggle("dark", mode === "dark");
-            root.dataset.theme = mode;
-            applyThemePalette(themeId, mode);
-            const tagPaint = readPainted("fa-tag");
-            const statusPaint = readPainted("fa-status");
+        for (const mode of ["light", "dark"] as const) {
+          root.classList.toggle("dark", mode === "dark");
+          root.dataset.theme = mode;
+          applyContextChipTheme(mode);
+          const tagPaint = readPainted("fa-tag");
+          const statusPaint = readPainted("fa-status");
 
-            for (const variant of variants) {
-              const library = TAG_VARIANTS.has(variant) ? tagPaint : statusPaint;
-              for (const size of sizes) {
-                const label = `${width}px ${themeId} ${mode} ${variant} ${size}`;
-                const badgeEl = screen.getByTestId(`${variant}-${size}`).element();
-                const style = getComputedStyle(badgeEl);
-                expect(style.height, `${label} height`).toBe(tagHeight);
-                expect(style.fontSize, `${label} font size`).toBe("12px");
-                expect(style.fontSize, `${label} font size vs library`).toBe(library.fontSize);
-                expect(Number(style.fontWeight), `${label} weight`).toBeLessThanOrEqual(500);
-                expect(style.fontWeight, `${label} weight vs library`).toBe(library.fontWeight);
-                expect(style.paddingLeft, `${label} padding`).toBe(library.paddingLeft);
-                expect(style.paddingRight, `${label} padding`).toBe(library.paddingRight);
-                expect(style.borderRadius, `${label} radius`).toBe(library.borderRadius);
-                expect(style.columnGap, `${label} gap`).toBe(library.columnGap);
-                expect(style.color, `${label} text`).toBe(library.color);
-                expect(style.backgroundColor, `${label} background`).toBe(library.backgroundColor);
-                expect(style.backgroundImage, `${label} background image`).toBe(
-                  library.backgroundImage,
-                );
-                expect(style.backdropFilter, `${label} backdrop`).toBe("none");
-                expect(style.willChange, `${label} will-change`).toBe("auto");
-                expectOnGrid(style.height, `${label} height grid`);
-                expectOnGrid(style.paddingLeft, `${label} padding grid`);
-                expectOnGrid(style.paddingRight, `${label} padding grid`);
-                expectOnGrid(style.borderRadius, `${label} radius grid`);
-                expectOnGrid(style.columnGap, `${label} gap grid`);
-                expectOnGrid(style.fontSize, `${label} font grid`);
+          for (const variant of variants) {
+            const library = TAG_VARIANTS.has(variant) ? tagPaint : statusPaint;
+            for (const size of sizes) {
+              const label = `${width}px ${mode} ${variant} ${size}`;
+              const badgeEl = screen.getByTestId(`${variant}-${size}`).element();
+              const style = getComputedStyle(badgeEl);
+              expect(style.height, `${label} height`).toBe(tagHeight);
+              expect(style.fontSize, `${label} font size`).toBe("12px");
+              expect(style.fontSize, `${label} font size vs library`).toBe(library.fontSize);
+              expect(Number(style.fontWeight), `${label} weight`).toBeLessThanOrEqual(500);
+              expect(style.fontWeight, `${label} weight vs library`).toBe(library.fontWeight);
+              expect(style.paddingLeft, `${label} padding`).toBe(library.paddingLeft);
+              expect(style.paddingRight, `${label} padding`).toBe(library.paddingRight);
+              expect(style.borderRadius, `${label} radius`).toBe(library.borderRadius);
+              expect(style.columnGap, `${label} gap`).toBe(library.columnGap);
+              expect(style.color, `${label} text`).toBe(library.color);
+              expect(style.backgroundColor, `${label} background`).toBe(library.backgroundColor);
+              expect(style.backgroundImage, `${label} background image`).toBe(
+                library.backgroundImage,
+              );
+              expect(style.backdropFilter, `${label} backdrop`).toBe("none");
+              expect(style.willChange, `${label} will-change`).toBe("auto");
+              expectOnGrid(style.height, `${label} height grid`);
+              expectOnGrid(style.paddingLeft, `${label} padding grid`);
+              expectOnGrid(style.paddingRight, `${label} padding grid`);
+              expectOnGrid(style.borderRadius, `${label} radius grid`);
+              expectOnGrid(style.columnGap, `${label} gap grid`);
+              expectOnGrid(style.fontSize, `${label} font grid`);
 
-                const semantic = SEMANTIC_BACKGROUND[variant as keyof typeof SEMANTIC_BACKGROUND];
-                if (semantic !== undefined) {
-                  expect(style.backgroundColor, `${label} semantic fill`).not.toBe(
-                    resolved("backgroundColor", `var(${semantic})`),
-                  );
-                }
-
-                const dotClass = DOT_CLASS[variant];
-                const dot = badgeEl.querySelector(".fa-dot");
-                if (dotClass === null) {
-                  expect(dot, `${label} dot`).toBeNull();
-                  continue;
-                }
-                expect(dot, `${label} dot`).not.toBeNull();
-                const dotStyle = getComputedStyle(dot!);
-                const dotPaint = readPainted(
-                  `fa-dot ${dotClass}`.trim(),
-                  variant === "label" ? "#ff0000" : undefined,
+              const semantic = SEMANTIC_BACKGROUND[variant as keyof typeof SEMANTIC_BACKGROUND];
+              if (semantic !== undefined) {
+                expect(style.backgroundColor, `${label} semantic fill`).not.toBe(
+                  resolved("backgroundColor", `var(${semantic})`),
                 );
-                expect(dotStyle.width, `${label} dot width`).toBe(dotPaint.width);
-                expect(dotStyle.height, `${label} dot height`).toBe(dotPaint.height);
-                expect(dotStyle.backgroundColor, `${label} dot color`).toBe(
-                  dotPaint.backgroundColor,
-                );
-                expect(dotStyle.boxShadow, `${label} dot shadow`).toBe(dotPaint.boxShadow);
-                expectOnGrid(dotStyle.width, `${label} dot width grid`);
-                expectOnGrid(dotStyle.height, `${label} dot height grid`);
               }
+
+              const dotClass = DOT_CLASS[variant];
+              const dot = badgeEl.querySelector(".fa-dot");
+              if (dotClass === null) {
+                expect(dot, `${label} dot`).toBeNull();
+                continue;
+              }
+              expect(dot, `${label} dot`).not.toBeNull();
+              const dotStyle = getComputedStyle(dot!);
+              const dotPaint = readPainted(
+                `fa-dot ${dotClass}`.trim(),
+                variant === "label" ? "#ff0000" : undefined,
+              );
+              expect(dotStyle.width, `${label} dot width`).toBe(dotPaint.width);
+              expect(dotStyle.height, `${label} dot height`).toBe(dotPaint.height);
+              expect(dotStyle.backgroundColor, `${label} dot color`).toBe(dotPaint.backgroundColor);
+              expect(dotStyle.boxShadow, `${label} dot shadow`).toBe(dotPaint.boxShadow);
+              expectOnGrid(dotStyle.width, `${label} dot width grid`);
+              expectOnGrid(dotStyle.height, `${label} dot height grid`);
             }
-
-            const warningDotColor = getComputedStyle(
-              screen.getByTestId("warning-default").element().querySelector(".fa-dot")!,
-            ).backgroundColor;
-            const needsDotColor = getComputedStyle(
-              screen.getByTestId("dot-attention-default").element().querySelector(".fa-dot")!,
-            ).backgroundColor;
-            expect(warningDotColor, `${width}px ${themeId} ${mode} warning dot token`).toBe(
-              resolved("backgroundColor", "var(--fa-warning)"),
-            );
-            expect(
-              warningDotColor,
-              `${width}px ${themeId} ${mode} warning dot distinct from needs`,
-            ).not.toBe(needsDotColor);
-
-            const chip = getComputedStyle(screen.getByTestId("chip-default").element());
-            expect(chip.fontVariantNumeric, `${width}px ${themeId} ${mode} chip figures`).toContain(
-              "tabular-nums",
-            );
           }
+
+          const warningDotColor = getComputedStyle(
+            screen.getByTestId("warning-default").element().querySelector(".fa-dot")!,
+          ).backgroundColor;
+          const needsDotColor = getComputedStyle(
+            screen.getByTestId("dot-attention-default").element().querySelector(".fa-dot")!,
+          ).backgroundColor;
+          expect(warningDotColor, `${width}px ${mode} warning dot token`).toBe(
+            resolved("backgroundColor", "var(--fa-warning)"),
+          );
+          expect(warningDotColor, `${width}px ${mode} warning dot distinct from needs`).not.toBe(
+            needsDotColor,
+          );
+
+          const chip = getComputedStyle(screen.getByTestId("chip-default").element());
+          expect(chip.fontVariantNumeric, `${width}px ${mode} chip figures`).toContain(
+            "tabular-nums",
+          );
         }
 
         expectIconInside(screen.getByTestId("chip-icon").element(), `${width}px chip`);
         expectIconInside(screen.getByTestId("status-icon").element(), `${width}px status`);
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
       await page.viewport(prev.width, prev.height);

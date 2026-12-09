@@ -84,7 +84,6 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "projectSearch.toggle",
   "usage.open",
   "fleet.open",
-  "theme.select",
   "appearance.cycle",
   "composer.stash",
   "composer.sendAlternate",
@@ -135,6 +134,7 @@ export const RETIRED_KEYBINDING_COMMANDS: ReadonlySet<string> = new Set([
   "preview.resetZoom",
   "preview.find",
   "composer.dictation",
+  "theme.select",
 ]);
 
 export const KeybindingCommand = Schema.Union([

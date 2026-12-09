@@ -5,7 +5,7 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import {
   Autocomplete,
   AutocompleteEmpty,
@@ -364,7 +364,7 @@ describe("popup surfaces", () => {
     await expect.element(autocompleteInput).toHaveFocus();
   });
 
-  it("reads popup background and border in default, Grove, and Ember without flattening disabled rows", async () => {
+  it("reads popup background and border without flattening disabled rows", async () => {
     const root = document.documentElement;
     const readings: string[] = [];
     try {
@@ -378,69 +378,59 @@ describe("popup surfaces", () => {
       const disabled = page.getByRole("option", { name: "Charlie" }).element();
       expect(disabled.hasAttribute("data-disabled")).toBe(true);
 
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const appearance of ["light", "dark"] as const) {
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          applyThemePalette(themeId, appearance);
-          const style = getComputedStyle(popup);
-          readings.push(
-            `${themeId} ${appearance} background=${style.backgroundColor} border=${style.borderTopColor} borderWidth=${style.borderTopWidth}`,
-          );
-          expect(toRgb(style.backgroundColor)?.alpha ?? 1, `${themeId} ${appearance} alpha`).toBe(
-            1,
-          );
-          expect(px(style.borderTopWidth), `${themeId} ${appearance} border`).toBe(1);
-          const enabledColor = getComputedStyle(enabled).color;
-          const disabledColor = getComputedStyle(disabled).color;
-          expect(
-            disabledColor,
-            `${themeId} ${appearance} disabled (${disabledColor}) differs from enabled (${enabledColor})`,
-          ).not.toBe(enabledColor);
-        }
+      for (const appearance of ["light", "dark"] as const) {
+        root.classList.toggle("dark", appearance === "dark");
+        root.dataset.theme = appearance;
+        applyContextChipTheme(appearance);
+        const style = getComputedStyle(popup);
+        readings.push(
+          `${appearance} background=${style.backgroundColor} border=${style.borderTopColor} borderWidth=${style.borderTopWidth}`,
+        );
+        expect(toRgb(style.backgroundColor)?.alpha ?? 1, `${appearance} alpha`).toBe(1);
+        expect(px(style.borderTopWidth), `${appearance} border`).toBe(1);
+        const enabledColor = getComputedStyle(enabled).color;
+        const disabledColor = getComputedStyle(disabled).color;
+        expect(
+          disabledColor,
+          `${appearance} disabled (${disabledColor}) differs from enabled (${enabledColor})`,
+        ).not.toBe(enabledColor);
       }
       expect(readings.join("\n")).toMatchInlineSnapshot(`
-        "system light background=rgb(255, 255, 255) border=rgb(226, 226, 230) borderWidth=1px
-        system dark background=rgb(39, 39, 43) border=rgb(48, 48, 54) borderWidth=1px
-        grove light background=oklch(0.932695 0.003778 160.944) border=oklch(0.864831 0.01312 167.255) borderWidth=1px
-        grove dark background=oklch(0.411828 0.014378 166.627) border=oklch(0.457475 0.044046 160.971) borderWidth=1px
-        ember light background=oklch(0.936659 0.002879 29.96) border=oklch(0.870631 0.013204 39.431) borderWidth=1px
-        ember dark background=oklch(0.401111 0.014308 34.896) border=oklch(0.44099 0.040202 48.807) borderWidth=1px"
+        "light background=rgb(255, 255, 255) border=rgb(226, 226, 230) borderWidth=1px
+        dark background=rgb(39, 39, 43) border=rgb(48, 48, 54) borderWidth=1px"
       `);
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }
   });
 
-  it("keeps popup and row text at 4.5:1 contrast across default, Grove, and Ember in light and dark", async () => {
+  it("keeps popup and row text at 4.5:1 contrast in light and dark", async () => {
     const root = document.documentElement;
     try {
       await using screen = await render(<FilterCombobox />);
       await userEvent.click(screen.getByRole("combobox", { name: "Pick" }));
       const enabled = page.getByRole("option", { name: "Alpha" }).element();
       const popup = enabled.closest<HTMLElement>("[data-slot=combobox-popup]")!;
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const appearance of ["light", "dark"] as const) {
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          applyThemePalette(themeId, appearance);
-          const popupStyle = getComputedStyle(popup);
-          const label = `${themeId} ${appearance}`;
-          expect(
-            contrastRatio(popupStyle.color, popupStyle.backgroundColor),
-            `${label} popup text (${popupStyle.color} on ${popupStyle.backgroundColor})`,
-          ).toBeGreaterThanOrEqual(4.5);
-          const rowColor = getComputedStyle(enabled).color;
-          expect(
-            contrastRatio(rowColor, popupStyle.backgroundColor),
-            `${label} row text (${rowColor} on ${popupStyle.backgroundColor})`,
-          ).toBeGreaterThanOrEqual(4.5);
-        }
+      for (const appearance of ["light", "dark"] as const) {
+        root.classList.toggle("dark", appearance === "dark");
+        root.dataset.theme = appearance;
+        applyContextChipTheme(appearance);
+        const popupStyle = getComputedStyle(popup);
+        const label = `${appearance}`;
+        expect(
+          contrastRatio(popupStyle.color, popupStyle.backgroundColor),
+          `${label} popup text (${popupStyle.color} on ${popupStyle.backgroundColor})`,
+        ).toBeGreaterThanOrEqual(4.5);
+        const rowColor = getComputedStyle(enabled).color;
+        expect(
+          contrastRatio(rowColor, popupStyle.backgroundColor),
+          `${label} row text (${rowColor} on ${popupStyle.backgroundColor})`,
+        ).toBeGreaterThanOrEqual(4.5);
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }

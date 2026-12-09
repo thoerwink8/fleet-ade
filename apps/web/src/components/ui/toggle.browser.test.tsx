@@ -5,7 +5,7 @@ import { converter, wcagContrast } from "culori/fn";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import { Button } from "./button";
 import { Popover, PopoverTrigger } from "./popover";
 import { Toggle } from "./toggle";
@@ -246,7 +246,7 @@ describe("Toggle", () => {
     expect(style.outlineColor).toBe(computed("outlineColor", "var(--fa-focus-ring)"));
   });
 
-  it("keeps pressed text at 4.5:1 in the default, Grove and Ember themes, and themes leave disabled text muted", async () => {
+  it("keeps pressed text at 4.5:1 in the default theme, and leaves disabled text muted", async () => {
     const root = document.documentElement;
     try {
       await using screen = await render(
@@ -268,35 +268,32 @@ describe("Toggle", () => {
       const panel = screen.getByRole("button", { name: "Panel" }).element();
       const disabled = screen.getByRole("button", { name: "Panel Disabled" }).element();
 
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const mode of ["light", "dark"] as const) {
-          root.classList.toggle("dark", mode === "dark");
-          root.dataset.theme = mode;
-          applyThemePalette(themeId, mode);
-          const where = `${themeId} ${mode}`;
-          const style = getComputedStyle(pressed);
-          const surface = getComputedStyle(document.body).backgroundColor;
-          expect(surface, `${where} page background`).not.toBe("rgba(0, 0, 0, 0)");
-          const contrast = wcagContrast(
-            toRgb(style.color)!,
-            toRgb(paint(style.backgroundColor, surface))!,
-          );
-          expect(contrast, `${where} pressed contrast`).toBeGreaterThanOrEqual(4.5);
-          expect(style.backgroundColor, `${where} pressed is not the accent`).not.toBe(
-            computed("backgroundColor", "var(--fa-accent)"),
-          );
-          expect(getComputedStyle(disabled).color, `${where} disabled text`).toBe(
-            computed("color", "var(--fa-fg-muted)"),
-          );
-          expect(getComputedStyle(disabled).opacity, `${where} disabled opacity`).toBe("1");
-          expect(
-            getComputedStyle(disabled).color,
-            `${where} disabled differs from enabled`,
-          ).not.toBe(getComputedStyle(panel).color);
-        }
+      for (const mode of ["light", "dark"] as const) {
+        root.classList.toggle("dark", mode === "dark");
+        root.dataset.theme = mode;
+        applyContextChipTheme(mode);
+        const where = `${mode}`;
+        const style = getComputedStyle(pressed);
+        const surface = getComputedStyle(document.body).backgroundColor;
+        expect(surface, `${where} page background`).not.toBe("rgba(0, 0, 0, 0)");
+        const contrast = wcagContrast(
+          toRgb(style.color)!,
+          toRgb(paint(style.backgroundColor, surface))!,
+        );
+        expect(contrast, `${where} pressed contrast`).toBeGreaterThanOrEqual(4.5);
+        expect(style.backgroundColor, `${where} pressed is not the accent`).not.toBe(
+          computed("backgroundColor", "var(--fa-accent)"),
+        );
+        expect(getComputedStyle(disabled).color, `${where} disabled text`).toBe(
+          computed("color", "var(--fa-fg-muted)"),
+        );
+        expect(getComputedStyle(disabled).opacity, `${where} disabled opacity`).toBe("1");
+        expect(getComputedStyle(disabled).color, `${where} disabled differs from enabled`).not.toBe(
+          getComputedStyle(panel).color,
+        );
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }

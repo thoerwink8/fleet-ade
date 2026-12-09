@@ -9,12 +9,11 @@ import {
   type SidebarStageBackdropVariant,
   useEnvironmentStageLabel,
 } from "../SidebarStageBackdrop";
-import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
+import type { ThemePreferenceMode } from "../../themePalette";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
-import { ThemeLibrary } from "./ThemeSettings";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -22,6 +21,7 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
+import { notifyAppearanceSaveFailure } from "../CommandPaletteAppearanceItems";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { MATH_RENDERING_DESCRIPTION } from "./AppearanceSettingsPanel.logic";
 import { TypographySection } from "./TypographySettings";
@@ -63,6 +63,12 @@ function environmentIdentificationOptions(
   ];
 }
 
+const APPEARANCE_MODE_LABELS: Record<ThemePreferenceMode, string> = {
+  system: "跟随系统",
+  light: "浅色",
+  dark: "深色",
+};
+
 const CHAT_WIDTH_LABELS: Record<ChatWidth, string> = {
   comfortable: "适中",
   wide: "宽",
@@ -70,7 +76,7 @@ const CHAT_WIDTH_LABELS: Record<ChatWidth, string> = {
 };
 
 export function AppearanceSettingsPanel() {
-  const { appearanceMode, setAppearanceMode, setTheme, theme } = useTheme();
+  const { appearanceMode, setAppearanceMode } = useTheme();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const environmentStageLabel = useEnvironmentStageLabel();
@@ -81,31 +87,47 @@ export function AppearanceSettingsPanel() {
     environmentIdentificationOptionList.find(
       ([value]) => value === settings.environmentIdentificationMode,
     )?.[1] ?? ENVIRONMENT_IDENTIFICATION_LABELS[settings.environmentIdentificationMode];
-  const effectiveEnvironmentIdentificationMode = useEnvironmentIdentificationMode();
-  const themeHidesEnvironmentArtwork =
-    effectiveEnvironmentIdentificationMode === "pill" &&
-    resolveSidebarStageBackdropVariant(
-      environmentStageLabel,
-      settings.environmentIdentificationMode,
-    ) !== null;
-  const environmentIdentificationDescription = themeHidesEnvironmentArtwork
-    ? environmentStageVariant
-      ? "仅内置主题支持背景图，因此当前主题显示版本标签。"
-      : "仅内置主题支持背景图。"
-    : environmentStageVariant
-      ? "选择开发版与 Nightly 环境的标识方式。"
-      : "在侧边栏顶部显示开发版或 Nightly 背景图。";
+  const environmentIdentificationDescription = environmentStageVariant
+    ? "选择开发版与 Nightly 环境的标识方式。"
+    : "在侧边栏顶部显示开发版或 Nightly 背景图。";
   return (
     <SettingsPageContainer>
-      <SettingsSection id="appearance" title="颜色与主题" variant="plain" hideTitle>
-        <div id={searchableSetting("theme").id}>
-          <ThemeLibrary
-            appearanceMode={appearanceMode}
-            setAppearanceMode={setAppearanceMode}
-            setTheme={setTheme}
-            theme={theme}
-          />
-        </div>
+      <SettingsSection id="appearance" title="颜色">
+        <SettingsRow
+          {...searchableSetting("color-scheme")}
+          description="选择浅色或深色，或跟随电脑的外观设置。"
+          resetAction={
+            appearanceMode !== "system" ? (
+              <SettingResetButton
+                label="配色模式"
+                onClick={() => {
+                  if (!setAppearanceMode("system")) notifyAppearanceSaveFailure();
+                }}
+              />
+            ) : null
+          }
+          control={
+            <div className="w-full sm:w-40">
+              <Select
+                value={appearanceMode}
+                onValueChange={(value) => {
+                  if (value === "system" || value === "light" || value === "dark") {
+                    if (!setAppearanceMode(value)) notifyAppearanceSaveFailure();
+                  }
+                }}
+              >
+                <SelectTrigger size="sm" className="w-full min-w-0" aria-label="配色模式">
+                  <SelectValue>{APPEARANCE_MODE_LABELS[appearanceMode]}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem value="system">{APPEARANCE_MODE_LABELS.system}（默认）</SelectItem>
+                  <SelectItem value="light">{APPEARANCE_MODE_LABELS.light}</SelectItem>
+                  <SelectItem value="dark">{APPEARANCE_MODE_LABELS.dark}</SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+          }
+        />
       </SettingsSection>
 
       <SettingsSection id="appearance-interface" title="界面">

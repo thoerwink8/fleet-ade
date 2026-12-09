@@ -1,5 +1,4 @@
 import { createRef } from "react";
-import { converter } from "culori/fn";
 import { describe, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -9,7 +8,7 @@ import {
   ComposerPromptEditorTiptap,
   type ComposerPromptEditorHandle,
 } from "../ComposerPromptEditorTiptap";
-import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import { Autocomplete, AutocompleteInput } from "./autocomplete";
 import { Combobox, ComboboxInput } from "./combobox";
 import { Command, CommandInput } from "./command";
@@ -28,18 +27,6 @@ import { Textarea } from "./textarea";
 const DESKTOP_TYPE = "14px";
 const NARROW_TYPE = "16px";
 
-const toRgb = converter("rgb");
-
-function expectCloseColor(actualValue: string, expectedValue: string, label: string) {
-  const expected = toRgb(expectedValue)!;
-  const actual = toRgb(actualValue)!;
-  expect(actual.alpha ?? 1, `${label} alpha`).toBeCloseTo(expected.alpha ?? 1, 2);
-  [expected.r, expected.g, expected.b].forEach((channel, index) => {
-    const actualChannel = [actual.r, actual.g, actual.b][index]!;
-    expect(Math.abs(channel * 255 - actualChannel * 255), `${label} ch${index}`).toBeLessThan(1.5);
-  });
-}
-
 describe("Input, Textarea, and InputGroup", () => {
   it("renders 32px height at sm and above, 36px on narrow viewports, 4px-grid sizes, error border with --fa-danger, and fleet focus ring", async () => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
@@ -49,7 +36,7 @@ describe("Input, Textarea, and InputGroup", () => {
     };
     const root = document.documentElement;
     try {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       await using screen = await render(
         <div className="space-y-3 p-4">
           <Input aria-label="Default input" />
@@ -170,14 +157,13 @@ describe("Input, Textarea, and InputGroup", () => {
         expect(getComputedStyle(element).fontSize, `narrow ${label} type`).toBe(NARROW_TYPE);
       }
     } finally {
-      root.classList.remove("no-transitions");
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }
   });
 
-  it("distinguishes disabled inputs, textareas, and input groups from enabled ones across default, Grove, and Ember in light and dark", async () => {
+  it("distinguishes disabled inputs, textareas, and input groups from enabled ones in light and dark", async () => {
     const root = document.documentElement;
     try {
       await using screen = await render(
@@ -208,41 +194,39 @@ describe("Input, Textarea, and InputGroup", () => {
         .element()
         .closest('[data-slot="input-group"]')!;
 
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const appearance of ["light", "dark"] as const) {
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          applyThemePalette(themeId, appearance);
+      for (const appearance of ["light", "dark"] as const) {
+        root.classList.toggle("dark", appearance === "dark");
+        root.dataset.theme = appearance;
+        applyContextChipTheme(appearance);
 
-          for (const [label, enabledEl, disabledEl] of [
-            ["input", enabledInput, disabledInput],
-            ["textarea", enabledTextarea, disabledTextarea],
-            ["input-group", enabledGroup, disabledGroup],
-          ] as const) {
-            const enabledStyle = getComputedStyle(enabledEl);
-            const disabledStyle = getComputedStyle(disabledEl);
-            expect(
-              disabledStyle.backgroundColor !== enabledStyle.backgroundColor ||
-                disabledStyle.color !== enabledStyle.color ||
-                Number(disabledStyle.opacity) < Number(enabledStyle.opacity),
-              `${themeId} ${appearance} disabled ${label} (${disabledStyle.backgroundColor}, ${disabledStyle.color}) should differ from enabled (${enabledStyle.backgroundColor}, ${enabledStyle.color})`,
-            ).toBe(true);
-          }
-
-          const invalidDanger = getComputedStyle(document.documentElement).getPropertyValue(
-            "--fa-danger",
-          );
-          expect(invalidDanger.trim().length).toBeGreaterThan(0);
+        for (const [label, enabledEl, disabledEl] of [
+          ["input", enabledInput, disabledInput],
+          ["textarea", enabledTextarea, disabledTextarea],
+          ["input-group", enabledGroup, disabledGroup],
+        ] as const) {
+          const enabledStyle = getComputedStyle(enabledEl);
+          const disabledStyle = getComputedStyle(disabledEl);
+          expect(
+            disabledStyle.backgroundColor !== enabledStyle.backgroundColor ||
+              disabledStyle.color !== enabledStyle.color ||
+              Number(disabledStyle.opacity) < Number(enabledStyle.opacity),
+            `${appearance} disabled ${label} (${disabledStyle.backgroundColor}, ${disabledStyle.color}) should differ from enabled (${enabledStyle.backgroundColor}, ${enabledStyle.color})`,
+          ).toBe(true);
         }
+
+        const invalidDanger = getComputedStyle(document.documentElement).getPropertyValue(
+          "--fa-danger",
+        );
+        expect(invalidDanger.trim().length).toBeGreaterThan(0);
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }
   });
 
-  it("preserves readOnly, addon focus forwarding, textarea rows/autogrow, and Grove/Ember error borders", async () => {
+  it("preserves readOnly, addon focus forwarding, and textarea rows/autogrow", async () => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const root = document.documentElement;
     try {
@@ -254,7 +238,6 @@ describe("Input, Textarea, and InputGroup", () => {
             <InputGroupAddon data-testid="prefix-addon">Prefix</InputGroupAddon>
             <InputGroupInput aria-label="Addon target" />
           </InputGroup>
-          <Input aria-label="Grove invalid" aria-invalid="true" />
           <InputGroup className="**:[input]:h-9 sm:**:[input]:h-8">
             <InputGroupInput aria-label="Forced height" size="sm" />
           </InputGroup>
@@ -289,29 +272,10 @@ describe("Input, Textarea, and InputGroup", () => {
       const addonTarget = screen.getByRole("textbox", { name: "Addon target" }).element();
       await userEvent.click(addon);
       await expect.element(addonTarget).toHaveFocus();
-      const invalidEl = screen.getByRole("textbox", { name: "Grove invalid" }).element();
-      root.classList.add("no-transitions");
-      for (const theme of [GROVE_THEME, EMBER_THEME]) {
-        for (const appearance of ["light", "dark"] as const) {
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          applyThemePalette(theme.id, appearance);
-          const dangerProbe = document.createElement("div");
-          dangerProbe.style.borderColor = "var(--fa-danger)";
-          document.body.append(dangerProbe);
-          const dangerValue = getComputedStyle(dangerProbe).borderColor;
-          dangerProbe.remove();
-          expectCloseColor(
-            getComputedStyle(invalidEl).borderColor,
-            dangerValue,
-            `${theme.id} ${appearance} invalid border`,
-          );
-        }
-      }
     } finally {
       await page.viewport(viewport.width, viewport.height);
       root.classList.remove("no-transitions");
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }

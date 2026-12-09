@@ -4,12 +4,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, fakeTimers, render } from "../../../test/render";
-import {
-  applyThemePalette,
-  EMBER_THEME,
-  getThemeColorsForMode,
-  GROVE_THEME,
-} from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import {
   Tooltip,
   TooltipPopup,
@@ -32,15 +27,6 @@ function contrastRatio(first: string, second: string): number {
   return (Math.max(firstL, secondL) + 0.05) / (Math.min(firstL, secondL) + 0.05);
 }
 
-function expectCloseColor(actualValue: string, expectedValue: string, label: string) {
-  const expected = toRgb(expectedValue)!;
-  const actual = toRgb(actualValue)!;
-  expect(actual.alpha ?? 1, `${label} alpha`).toBeCloseTo(expected.alpha ?? 1, 2);
-  [expected.r, expected.g, expected.b].forEach((channel, index) => {
-    const actualChannel = [actual.r, actual.g, actual.b][index]!;
-    expect(Math.abs(channel * 255 - actualChannel * 255), `${label} ch${index}`).toBeLessThan(1.5);
-  });
-}
 it.each([
   { focus: "mouse", keptOpen: false },
   { focus: "keyboard", keptOpen: true },
@@ -134,10 +120,10 @@ it("opens on keyboard focus and closes on Escape", async () => {
   await expect.element(page.getByText("焦点提示")).not.toBeInTheDocument();
 });
 
-it("renders .fa-tip with fleet-design colors and >= 4.5 contrast across light, dark, Grove, and Ember", async () => {
+it("renders .fa-tip with fleet-design colors and >= 4.5 contrast in light and dark", async () => {
   const root = document.documentElement;
   try {
-    applyThemePalette("system", "light");
+    applyContextChipTheme("light");
     await using _screen = await render(
       <Tooltip open>
         <TooltipTrigger>样式触发器</TooltipTrigger>
@@ -164,28 +150,8 @@ it("renders .fa-tip with fleet-design colors and >= 4.5 contrast across light, d
         `${appearance} .fa-tip contrast`,
       ).toBeGreaterThanOrEqual(4.5);
     }
-
-    for (const theme of [GROVE_THEME, EMBER_THEME]) {
-      for (const appearance of ["light", "dark"] as const) {
-        root.classList.toggle("dark", appearance === "dark");
-        root.dataset.theme = appearance;
-        applyThemePalette(theme.id, appearance);
-        const colors = getThemeColorsForMode(theme, appearance)!;
-        const style = getComputedStyle(popup);
-        expectCloseColor(
-          style.backgroundColor,
-          colors.surfaceOverlay,
-          `${theme.id} ${appearance} .fa-tip bg`,
-        );
-        expectCloseColor(style.color, colors.text, `${theme.id} ${appearance} .fa-tip fg`);
-        expect(
-          contrastRatio(style.color, style.backgroundColor),
-          `${theme.id} ${appearance} .fa-tip contrast`,
-        ).toBeGreaterThanOrEqual(4.5);
-      }
-    }
   } finally {
-    applyThemePalette("system", "light");
+    applyContextChipTheme("light");
     root.classList.remove("dark");
     delete root.dataset.theme;
   }
