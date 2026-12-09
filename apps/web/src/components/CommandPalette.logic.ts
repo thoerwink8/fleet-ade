@@ -81,7 +81,7 @@ export function browseInputEndPaddingClass(input: {
 export type SearchOverlayMode = "command" | "files" | "content";
 
 export type CommandPaletteOpenIntent =
-  | { readonly kind: "add-project" | "new-thread-in" | "change-theme" }
+  | { readonly kind: "add-project" | "new-thread-in" }
   | {
       readonly kind: "search";
       readonly query: string;
@@ -109,7 +109,6 @@ export type CommandPaletteUiAction =
     }
   | { readonly _tag: "OpenAddProject" }
   | { readonly _tag: "OpenNewThreadIn" }
-  | { readonly _tag: "OpenChangeTheme" }
   | {
       readonly _tag: "OpenChildSearch";
       readonly mode: "files" | "content";
@@ -165,8 +164,6 @@ export function reduceCommandPaletteUiState(
       return openWithIntent({ kind: "add-project" });
     case "OpenNewThreadIn":
       return openWithIntent({ kind: "new-thread-in" });
-    case "OpenChangeTheme":
-      return openWithIntent({ kind: "change-theme" });
   }
 }
 
@@ -716,7 +713,7 @@ export function filterCommandPaletteGroups(input: {
     : [...groups, { value: "threads-messages", label: "消息内容", items: messageItems }];
 }
 
-/** Every option inside a submenu as one row, e.g. "New thread in t3code" or "Change theme: Dracula". */
+/** Every option inside a submenu as one row, e.g. "New thread in t3code" or "Change appearance: Dark". */
 export function buildNestedSearchItems(
   items: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>,
   query: string,
@@ -738,7 +735,7 @@ export function buildNestedSearchItems(
         const title = `${prefix}${name}`;
         if (topLevelNames.has(title)) return [];
         const { searchTitle: _searchTitle, ...rest } = child;
-        // Only the combined title: child keywords like "theme" would list every theme.
+        // Only the combined title: child keywords like "appearance" would list every option.
         return [{ ...rest, title, searchTerms: [title] }];
       }),
     );

@@ -283,6 +283,48 @@ it.layer(NodeServices.layer)("migrate-dev-db", (it) => {
     }),
   );
 
+  it.effect.each([
+    {
+      name: "fresh home turns idle auto-archive off",
+      existing: undefined,
+      expected: { autoArchiveAfterDays: null },
+    },
+    {
+      name: "a present choice and other keys are kept",
+      existing: '{"autoArchiveAfterDays":30,"idleCompaction":"onReturn"}',
+      expected: { autoArchiveAfterDays: 30, idleCompaction: "onReturn" },
+    },
+    {
+      name: "other keys are kept when the key is absent",
+      existing: '{"idleCompaction":"onReturn"}',
+      expected: { idleCompaction: "onReturn", autoArchiveAfterDays: null },
+    },
+    { name: "an unparseable file is left alone", existing: "{not json", expected: "{not json" },
+  ])("seeding $name", ({ existing, expected }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sourceDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-settings-" });
+      const destDir = yield* fs.makeTempDirectoryScoped({
+        prefix: "migrate-dev-db-settings-dest-",
+      });
+      const source = yield* createFixtureSource(sourceDir);
+      const settingsPath = path.join(destDir, "userdata", "settings.json");
+      if (existing !== undefined) {
+        yield* fs.makeDirectory(path.dirname(settingsPath), { recursive: true });
+        yield* fs.writeFileString(settingsPath, existing);
+      }
+
+      yield* runMigrateDevDb(
+        { baseDir: destDir, source, projects: 5, threadsPerProject: 100 },
+        { sharedHome: sourceDir },
+      );
+
+      const written = yield* fs.readFileString(settingsPath);
+      assert.deepEqual(typeof expected === "string" ? written : JSON.parse(written), expected);
+    }),
+  );
+
   it.effect("skips a thread family larger than the per-project limit", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

@@ -6,7 +6,10 @@ import {
   useCommandPaletteStore,
 } from "../commandPaletteStore";
 import { overlayModeForCommand } from "../components/CommandPalette.logic";
-import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
+import {
+  APPEARANCE_OPTIONS,
+  notifyAppearanceSaveFailure,
+} from "../components/CommandPaletteAppearanceItems";
 import { toastManager } from "../components/ui/toast";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
 import {
@@ -96,7 +99,7 @@ export function installCommandPaletteCommands(
         const nextMode =
           appearanceMode === "system" ? "light" : appearanceMode === "light" ? "dark" : "system";
         if (!setAppearanceMode(nextMode)) {
-          notifyThemeSaveFailure();
+          notifyAppearanceSaveFailure();
           return;
         }
         toastManager.add({
@@ -104,11 +107,6 @@ export function installCommandPaletteCommands(
           title: `外观：${APPEARANCE_OPTIONS.find((option) => option.mode === nextMode)?.label}`,
           timeout: 1500,
         });
-      },
-      "theme.select": (event) => {
-        consume(event);
-        if (event.repeat) return;
-        dispatchCommandPalette({ _tag: "OpenChangeTheme" });
       },
       "usage.open": (event) => {
         consume(event);

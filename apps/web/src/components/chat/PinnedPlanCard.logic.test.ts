@@ -15,7 +15,9 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import {
+  countRunningSubagents,
   derivePinnedPlanView,
+  pinnedPlanSubagentsLabel,
   pinnedPlanHeadingLabel,
   pinnedPlanStepStatusLabel,
   resolvePinnedPlanExpanded,
@@ -523,9 +525,31 @@ describe("pinned plan expansion lifecycle", () => {
 
   it("formats heading and step status labels in Chinese", () => {
     expect(pinnedPlanHeadingLabel("active")).toBe("当前计划");
-    expect(pinnedPlanHeadingLabel("previous")).toBe("上一条消息之前的计划");
+    expect(pinnedPlanHeadingLabel("previous")).toBe("上一轮的计划");
     expect(pinnedPlanStepStatusLabel("completed")).toBe("已完成");
     expect(pinnedPlanStepStatusLabel("running")).toBe("进行中");
     expect(pinnedPlanStepStatusLabel("pending")).toBe("未开始");
+  });
+
+  it("counts only running subagent rows", () => {
+    expect(countRunningSubagents([])).toBe(0);
+    expect(
+      countRunningSubagents([
+        { source: "subagent", status: "running" },
+        { source: "subagent", status: "running" },
+        { source: "subagent", status: "waiting" },
+        { source: "subagent", status: "completed" },
+        { source: "subagent", status: "failed" },
+        { source: "command", status: "running" },
+        { source: "child", status: "running" },
+      ]),
+    ).toBe(2);
+  });
+
+  it("words the subagent line only for a live plan with running subagents", () => {
+    expect(pinnedPlanSubagentsLabel("active", 3)).toBe("3 个子代理在跑");
+    expect(pinnedPlanSubagentsLabel("active", 1)).toBe("1 个子代理在跑");
+    expect(pinnedPlanSubagentsLabel("active", 0)).toBeNull();
+    expect(pinnedPlanSubagentsLabel("previous", 3)).toBeNull();
   });
 });

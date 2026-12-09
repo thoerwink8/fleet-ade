@@ -4,7 +4,7 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./select";
 
 const toRgb = converter("rgb");
@@ -207,7 +207,7 @@ describe("Select", () => {
     expect(highlightStyle.backgroundImage).toBe("none");
   });
 
-  it("reads form, popup, and item colors for default, Grove, and Ember without restyling disabled", async () => {
+  it("reads form, popup, and item colors without restyling disabled", async () => {
     const root = document.documentElement;
     try {
       await using screen = await render(
@@ -259,75 +259,68 @@ describe("Select", () => {
       await vi.waitFor(() => expect(highlighted.hasAttribute("data-highlighted")).toBe(true));
       const popup = document.querySelector<HTMLElement>('[data-slot="select-popup"]')!;
 
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const appearance of ["light", "dark"] as const) {
-          const label = `${themeId} ${appearance}`;
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          applyThemePalette(themeId, appearance);
+      for (const appearance of ["light", "dark"] as const) {
+        const label = `${appearance}`;
+        root.classList.toggle("dark", appearance === "dark");
+        root.dataset.theme = appearance;
+        applyContextChipTheme(appearance);
 
-          const restingStyle = getComputedStyle(resting);
-          expect(restingStyle.color, `${label} trigger text`).toBe(resolvedColor("--fa-fg"));
-          expect(restingStyle.backgroundColor, `${label} trigger fill`).toBe(
-            resolvedBackground("--fa-bg"),
-          );
-          expect(restingStyle.borderTopColor, `${label} trigger border`).toBe(
-            resolvedStyle("borderTopColor", "--fa-border"),
-          );
+        const restingStyle = getComputedStyle(resting);
+        expect(restingStyle.color, `${label} trigger text`).toBe(resolvedColor("--fa-fg"));
+        expect(restingStyle.backgroundColor, `${label} trigger fill`).toBe(
+          resolvedBackground("--fa-bg"),
+        );
+        expect(restingStyle.borderTopColor, `${label} trigger border`).toBe(
+          resolvedStyle("borderTopColor", "--fa-border"),
+        );
 
-          expect(getComputedStyle(ghost).color, `${label} ghost text`).toBe(
-            resolvedColor("--fa-fg-muted"),
-          );
+        expect(getComputedStyle(ghost).color, `${label} ghost text`).toBe(
+          resolvedColor("--fa-fg-muted"),
+        );
 
-          const popupStyle = getComputedStyle(popup);
-          expect(popupStyle.backgroundColor, `${label} popup fill`).toBe(
-            resolvedBackground("--fa-overlay"),
-          );
-          expect(toRgb(popupStyle.backgroundColor)?.alpha ?? 1, `${label} popup alpha`).toBe(1);
-          expect(popupStyle.borderTopColor, `${label} popup border`).toBe(
-            resolvedStyle("borderTopColor", "--fa-border"),
-          );
+        const popupStyle = getComputedStyle(popup);
+        expect(popupStyle.backgroundColor, `${label} popup fill`).toBe(
+          resolvedBackground("--fa-overlay"),
+        );
+        expect(toRgb(popupStyle.backgroundColor)?.alpha ?? 1, `${label} popup alpha`).toBe(1);
+        expect(popupStyle.borderTopColor, `${label} popup border`).toBe(
+          resolvedStyle("borderTopColor", "--fa-border"),
+        );
 
-          const selectedStyle = getComputedStyle(selected);
-          expect(selectedStyle.backgroundColor, `${label} selected fill`).toBe(
-            resolvedBackground("--fa-selected"),
-          );
-          expect(selectedStyle.backgroundColor, `${label} selected is not accent`).not.toBe(
-            resolvedBackground("--fa-accent"),
-          );
-          expect(selectedStyle.backgroundColor, `${label} selected is not accent surface`).not.toBe(
-            resolvedBackground("--accent"),
-          );
-          const highlightStyle = getComputedStyle(highlighted);
-          expect(highlightStyle.backgroundColor, `${label} highlight fill`).toBe(
-            resolvedBackground("--fa-selected"),
-          );
-          expect(
-            highlightStyle.backgroundColor,
-            `${label} highlight is not accent surface`,
-          ).not.toBe(resolvedBackground("--accent"));
-          expect(highlightStyle.backgroundImage, `${label} highlight has no hover wash`).toBe(
-            "none",
-          );
+        const selectedStyle = getComputedStyle(selected);
+        expect(selectedStyle.backgroundColor, `${label} selected fill`).toBe(
+          resolvedBackground("--fa-selected"),
+        );
+        expect(selectedStyle.backgroundColor, `${label} selected is not accent`).not.toBe(
+          resolvedBackground("--fa-accent"),
+        );
+        expect(selectedStyle.backgroundColor, `${label} selected is not accent surface`).not.toBe(
+          resolvedBackground("--accent"),
+        );
+        const highlightStyle = getComputedStyle(highlighted);
+        expect(highlightStyle.backgroundColor, `${label} highlight fill`).toBe(
+          resolvedBackground("--fa-selected"),
+        );
+        expect(highlightStyle.backgroundColor, `${label} highlight is not accent surface`).not.toBe(
+          resolvedBackground("--accent"),
+        );
+        expect(highlightStyle.backgroundImage, `${label} highlight has no hover wash`).toBe("none");
 
-          const disabledStyle = getComputedStyle(disabled);
-          expect(disabledStyle.opacity, `${label} disabled opacity`).toBe("1");
-          expect(disabledStyle.color, `${label} disabled text`).toBe(
-            resolvedColor("--fa-fg-muted"),
-          );
-          expect(disabledStyle.color, `${label} disabled is not primary text`).not.toBe(
-            restingStyle.color,
-          );
-          expect(disabledStyle.backgroundColor, `${label} disabled fill`).toBe(
-            resolvedBackground("--fa-bg"),
-          );
-          expect(disabledStyle.backgroundColor, `${label} disabled fill is not accent`).not.toBe(
-            resolvedBackground("--fa-accent"),
-          );
-        }
+        const disabledStyle = getComputedStyle(disabled);
+        expect(disabledStyle.opacity, `${label} disabled opacity`).toBe("1");
+        expect(disabledStyle.color, `${label} disabled text`).toBe(resolvedColor("--fa-fg-muted"));
+        expect(disabledStyle.color, `${label} disabled is not primary text`).not.toBe(
+          restingStyle.color,
+        );
+        expect(disabledStyle.backgroundColor, `${label} disabled fill`).toBe(
+          resolvedBackground("--fa-bg"),
+        );
+        expect(disabledStyle.backgroundColor, `${label} disabled fill is not accent`).not.toBe(
+          resolvedBackground("--fa-accent"),
+        );
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }

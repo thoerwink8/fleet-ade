@@ -95,6 +95,8 @@ type LaunchedWith = Pick<
 /** The thread the box launches for the task, which the test finishes. */
 interface BoxThread {
   readonly launched: Ref.Ref<ThreadId | null>;
+  /** Every thread a launch made; `launched` keeps only the last. The box serves them all. */
+  readonly launchedIds: Ref.Ref<ReadonlyArray<ThreadId>>;
   /** How many launches reached the box, whatever thread they made. */
   readonly launches: Ref.Ref<number>;
   /** The link session that launched it, as the box stamps it. */
@@ -153,6 +155,7 @@ interface BoxThread {
 const makeBoxThread = Effect.gen(function* () {
   return {
     launched: yield* Ref.make<ThreadId | null>(null),
+    launchedIds: yield* Ref.make<ReadonlyArray<ThreadId>>([]),
     launches: yield* Ref.make(0),
     linkOrigin: yield* Ref.make<{ readonly sessionId: string; readonly label: string } | null>(
       null,
@@ -237,7 +240,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
   const interrupts = new Set<string>();
   const shellOf = (threadId: ThreadId) =>
     Effect.gen(function* () {
-      if ((yield* Ref.get(thread.launched)) !== threadId) return null;
+      if (!(yield* Ref.get(thread.launchedIds)).includes(threadId)) return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
       const delegatedFrom = yield* Ref.get(thread.delegatedFrom);
       return {
@@ -516,6 +519,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
         Effect.andThen(Ref.get(thread.runless)),
         Effect.flatMap((runless) =>
           Ref.set(thread.launched, input.threadId!).pipe(
+            Effect.andThen(Ref.update(thread.launchedIds, (ids) => [...ids, input.threadId!])),
             Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
             Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
             Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
@@ -1443,7 +1447,11 @@ it.effect("two fibers racing one open delegation slot accept one and refuse one"
       expect(accepted).toHaveLength(1);
       expect(refused).toHaveLength(1);
       expect(refused[0]!.failure.code).toBe("concurrency-limit");
-      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
+      const { subagents } = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      expect(subagents).toHaveLength(1);
+      // The box serves both launches, so the accepted task's thread is still found there
+      // and its follower does not fail it and free the slot for the other fiber.
+      expect(subagents[0]!.result).toBeNull();
       yield* Deferred.await(thread.interruptedOnce);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),

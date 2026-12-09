@@ -44,7 +44,7 @@ vi.mock("../state/projects", async (original) => {
 });
 vi.mock("../hooks/useTheme", () => ({
   useRenderedAppearance: () => "light",
-  useTheme: () => ({ theme: "grove", resolvedTheme: "light", appearanceMode: "light" }),
+  useTheme: () => ({ resolvedTheme: "light", appearanceMode: "light" }),
 }));
 vi.mock("../hooks/useSettings", async (original) => ({
   ...(await original<typeof import("../hooks/useSettings")>()),

@@ -5,7 +5,7 @@ import { useState } from "react";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import { Button } from "./button";
 import { Input } from "./input";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./collapsible";
@@ -136,7 +136,6 @@ describe("Sheet", () => {
     const root = document.documentElement;
     const restore = {
       datasetTheme: root.dataset.theme,
-      datasetThemeId: root.dataset.themeId,
       dark: root.classList.contains("dark"),
       style: root.style.cssText,
     };
@@ -149,36 +148,29 @@ describe("Sheet", () => {
     const description = document.querySelector<HTMLElement>('[data-slot="sheet-description"]')!;
 
     try {
-      for (const [theme, appearance] of [
-        ["system", "light"],
-        ["system", "dark"],
-        [GROVE_THEME.id, "light"],
-        [GROVE_THEME.id, "dark"],
-        [EMBER_THEME.id, "light"],
-        [EMBER_THEME.id, "dark"],
-      ] as const) {
-        applyThemePalette(theme, appearance);
+      for (const appearance of ["light", "dark"] as const) {
+        applyContextChipTheme(appearance);
         root.classList.toggle("dark", appearance === "dark");
         root.dataset.theme = appearance;
         await vi.waitFor(() => {
           const popupStyle = getComputedStyle(popup);
           const backdropStyle = getComputedStyle(backdrop);
           const popupBg = popupStyle.backgroundColor;
-          expect(popupBg, `${theme}/${appearance} popup`).toBe(resolved("--fa-overlay"));
-          expect(toRgb(popupBg)?.alpha ?? 1, `${theme}/${appearance} solid popup`).toBe(1);
-          expect(popupStyle.backdropFilter, `${theme}/${appearance} popup blur`).toBe("none");
-          expect(popupStyle.willChange, `${theme}/${appearance} popup willChange`).toBe("auto");
-          expect(backdropStyle.backgroundColor, `${theme}/${appearance} backdrop`).toBe(
+          expect(popupBg, `${appearance} popup`).toBe(resolved("--fa-overlay"));
+          expect(toRgb(popupBg)?.alpha ?? 1, `${appearance} solid popup`).toBe(1);
+          expect(popupStyle.backdropFilter, `${appearance} popup blur`).toBe("none");
+          expect(popupStyle.willChange, `${appearance} popup willChange`).toBe("auto");
+          expect(backdropStyle.backgroundColor, `${appearance} backdrop`).toBe(
             resolved("--fa-scrim"),
           );
-          expect(backdropStyle.backdropFilter, `${theme}/${appearance} backdrop blur`).toBe("none");
+          expect(backdropStyle.backdropFilter, `${appearance} backdrop blur`).toBe("none");
           expect(
             contrastRatio(getComputedStyle(title).color, popupBg),
-            `${theme}/${appearance} title contrast`,
+            `${appearance} title contrast`,
           ).toBeGreaterThanOrEqual(4.5);
           expect(
             contrastRatio(getComputedStyle(description).color, popupBg),
-            `${theme}/${appearance} description contrast`,
+            `${appearance} description contrast`,
           ).toBeGreaterThanOrEqual(4.5);
         });
       }
@@ -187,8 +179,6 @@ describe("Sheet", () => {
       root.classList.toggle("dark", restore.dark);
       if (restore.datasetTheme === undefined) delete root.dataset.theme;
       else root.dataset.theme = restore.datasetTheme;
-      if (restore.datasetThemeId === undefined) delete root.dataset.themeId;
-      else root.dataset.themeId = restore.datasetThemeId;
     }
   });
 

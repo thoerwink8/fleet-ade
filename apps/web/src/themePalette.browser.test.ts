@@ -6,13 +6,7 @@ import "~/index.css";
 import { render } from "../test/render";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
-import {
-  applyThemePalette,
-  EMBER_THEME,
-  getStandardPaintedThemeColors,
-  getThemeColorsForMode,
-  GROVE_THEME,
-} from "./themePalette";
+import { applyContextChipTheme, getStandardPaintedThemeColors } from "./themePalette";
 
 const toRgb = converter("rgb");
 
@@ -95,10 +89,10 @@ describe("standard painted theme colors", () => {
     }
   });
 
-  it("paints fleet-design body and primary button colors for the default theme while preserving Grove and Ember", async () => {
+  it("paints fleet-design body and primary button colors for the default theme", async () => {
     const root = document.documentElement;
     try {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       root.dataset.theme = "light";
       expect(getComputedStyle(document.body).backgroundColor).toBe("rgb(255, 255, 255)");
@@ -149,58 +143,8 @@ describe("standard painted theme colors", () => {
         ),
         "dark muted-foreground contrast",
       ).toBeGreaterThanOrEqual(4.5);
-
-      for (const theme of [GROVE_THEME, EMBER_THEME]) {
-        for (const appearance of ["light", "dark"] as const) {
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          applyThemePalette(theme.id, appearance);
-          const colors = getThemeColorsForMode(theme, appearance)!;
-          expectCloseColor(
-            getComputedStyle(document.body).backgroundColor,
-            colors.chrome,
-            `${theme.id} ${appearance} body`,
-          );
-          const expectedVariables: ReadonlyArray<readonly [string, string]> = [
-            ["--background", colors.canvas],
-            ["--foreground", colors.text],
-            ["--primary", colors.messageAction],
-            ["--accent", colors.accentSurface],
-            ["--border", colors.border],
-            // Success and info stay un-themed (pre-bridge Tailwind defaults) in Grove and Ember.
-            ["--info", "oklch(0.623 0.214 259.815)"],
-            ["--success", "oklch(0.696 0.17 162.48)"],
-            ["--warning", colors.warning],
-            [
-              "--info-foreground",
-              appearance === "dark" ? "oklch(0.707 0.165 254.624)" : "oklch(0.488 0.243 264.376)",
-            ],
-            [
-              "--success-foreground",
-              appearance === "dark" ? "oklch(0.765 0.177 163.223)" : "oklch(0.508 0.118 165.612)",
-            ],
-            ["--error", colors.error],
-            ["--fa-bg", colors.canvas],
-            ["--fa-panel", colors.surface],
-            ["--fa-overlay", colors.surfaceOverlay],
-            ["--fa-fg", colors.text],
-            ["--fa-fg-muted", colors.mutedForeground],
-            ["--fa-border", colors.border],
-            ["--fa-accent", colors.messageAction],
-            ["--fa-on-accent", colors.messageActionForeground],
-            ["--fa-focus-ring", colors.focus],
-          ];
-          for (const [variable, expectedColor] of expectedVariables) {
-            expectCloseColor(
-              resolvedCssVariable(variable),
-              expectedColor,
-              `${theme.id} ${appearance} ${variable}`,
-            );
-          }
-        }
-      }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }
@@ -209,7 +153,7 @@ describe("standard painted theme colors", () => {
   it("keeps at least 4.5:1 contrast on destructive Button and Badge in light and dark default themes", async () => {
     const root = document.documentElement;
     try {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       await using screen = await render(
         createElement(
           "div",
@@ -239,7 +183,7 @@ describe("standard painted theme colors", () => {
         ).toBeGreaterThanOrEqual(4.5);
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }

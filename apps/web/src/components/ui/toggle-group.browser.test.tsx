@@ -4,7 +4,7 @@ import { converter, wcagContrast } from "culori/fn";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import { ToggleGroup, Toggle } from "./toggle-group";
 import { RadioGroup, Radio } from "./radio-group";
 
@@ -64,7 +64,7 @@ describe("ToggleGroup (segmented)", () => {
     expect(onValueChange).toHaveBeenCalled();
   });
 
-  it("renders unselected-vs-selected and disabled-vs-enabled distinguishably in light and dark across default, Grove, and Ember", async () => {
+  it("renders unselected-vs-selected and disabled-vs-enabled distinguishably in light and dark", async () => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     await page.viewport(1280, 800);
     await using _viewport = {
@@ -86,56 +86,48 @@ describe("ToggleGroup (segmented)", () => {
       const unselected = screen.getByRole("button", { name: "Day" }).element();
       const disabled = screen.getByRole("button", { name: "Month" }).element();
 
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const appearance of ["light", "dark"] as const) {
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          applyThemePalette(themeId, appearance);
-          const selectedStyle = getComputedStyle(selected);
-          const unselectedStyle = getComputedStyle(unselected);
-          const disabledStyle = getComputedStyle(disabled);
+      for (const appearance of ["light", "dark"] as const) {
+        root.classList.toggle("dark", appearance === "dark");
+        root.dataset.theme = appearance;
+        applyContextChipTheme(appearance);
+        const selectedStyle = getComputedStyle(selected);
+        const unselectedStyle = getComputedStyle(unselected);
+        const disabledStyle = getComputedStyle(disabled);
 
-          // Selected vs unselected must be visually distinguishable.
-          expect(
-            selectedStyle.backgroundColor !== unselectedStyle.backgroundColor ||
-              selectedStyle.color !== unselectedStyle.color ||
-              selectedStyle.boxShadow !== unselectedStyle.boxShadow,
-            `${themeId} ${appearance}: selected and unselected items must differ`,
-          ).toBe(true);
+        // Selected vs unselected must be visually distinguishable.
+        expect(
+          selectedStyle.backgroundColor !== unselectedStyle.backgroundColor ||
+            selectedStyle.color !== unselectedStyle.color ||
+            selectedStyle.boxShadow !== unselectedStyle.boxShadow,
+          `${appearance}: selected and unselected items must differ`,
+        ).toBe(true);
 
-          // Disabled item must differ from enabled unselected.
-          expect(
-            disabledStyle.color !== unselectedStyle.color ||
-              disabledStyle.textDecorationLine.includes("line-through") ||
-              disabledStyle.cursor === "not-allowed",
-            `${themeId} ${appearance}: disabled item must be distinguishable`,
-          ).toBe(true);
+        // Disabled item must differ from enabled unselected.
+        expect(
+          disabledStyle.color !== unselectedStyle.color ||
+            disabledStyle.textDecorationLine.includes("line-through") ||
+            disabledStyle.cursor === "not-allowed",
+          `${appearance}: disabled item must be distinguishable`,
+        ).toBe(true);
 
-          // AA text contrast: unselected muted-fg on its own background ≥ 4.5.
-          const unselectedContrast = contrastBetween(
-            unselectedStyle.color,
-            unselectedStyle.backgroundColor === "rgba(0, 0, 0, 0)"
-              ? getComputedStyle(unselected.parentElement!).backgroundColor
-              : unselectedStyle.backgroundColor,
-          );
-          expect(
-            unselectedContrast,
-            `${themeId} ${appearance} unselected contrast`,
-          ).toBeGreaterThanOrEqual(4.5);
+        // AA text contrast: unselected muted-fg on its own background ≥ 4.5.
+        const unselectedContrast = contrastBetween(
+          unselectedStyle.color,
+          unselectedStyle.backgroundColor === "rgba(0, 0, 0, 0)"
+            ? getComputedStyle(unselected.parentElement!).backgroundColor
+            : unselectedStyle.backgroundColor,
+        );
+        expect(unselectedContrast, `${appearance} unselected contrast`).toBeGreaterThanOrEqual(4.5);
 
-          // Selected: fg on selected bg ≥ 4.5.
-          const selectedContrast = contrastBetween(
-            selectedStyle.color,
-            selectedStyle.backgroundColor,
-          );
-          expect(
-            selectedContrast,
-            `${themeId} ${appearance} selected contrast`,
-          ).toBeGreaterThanOrEqual(4.5);
-        }
+        // Selected: fg on selected bg ≥ 4.5.
+        const selectedContrast = contrastBetween(
+          selectedStyle.color,
+          selectedStyle.backgroundColor,
+        );
+        expect(selectedContrast, `${appearance} selected contrast`).toBeGreaterThanOrEqual(4.5);
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }

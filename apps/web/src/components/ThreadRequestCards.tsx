@@ -14,6 +14,7 @@ import {
 import { useRouter } from "@tanstack/react-router";
 import { XIcon } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useThreadRouteRef } from "../hooks/useThreadRouteTarget";
@@ -32,6 +33,7 @@ import {
   resolveRequestCardContent,
   type ThreadRequestCandidate,
 } from "./ThreadRequestCards.logic";
+import { useRequestCardsSlot } from "./ThreadRequestCards.slot";
 import { Badge } from "./ui/badge";
 import { Button, InlineButton } from "./ui/button";
 import { toastManager } from "./ui/toast";
@@ -50,6 +52,7 @@ function ThreadRequestCardStack() {
   const liveEnvironmentIds = useAtomValue(liveShellEnvironmentIdsAtom);
   const openRef = useThreadRouteRef();
   const now = useNowMinute();
+  const dock = useRequestCardsSlot();
   const openThreadKey = openRef === null ? null : scopedThreadKey(openRef);
   const [dismissedKeys, setDismissedKeys] = useState<ReadonlySet<string>>(() => new Set());
   // Cards the person closed or answered themselves: their going is not news.
@@ -90,10 +93,17 @@ function ThreadRequestCardStack() {
   });
 
   if (cards.length === 0 && overflow === 0) return null;
-  return (
+  // Docked above the open session's composer the cards take their own room in the column; the
+  // floating stack is for screens without a composer, where nothing sits under it.
+  const stack = (
     <section
       aria-label="其他会话在等你"
-      className="pointer-events-none fixed inset-x-4 top-[calc(var(--workspace-topbar-height)+0.5rem)] z-50 flex max-h-[calc(100dvh-var(--workspace-topbar-height)-var(--composer-inset-bottom,0px)-2rem)] flex-col gap-2 overflow-y-auto p-1 sm:inset-x-auto sm:top-auto sm:right-7 sm:bottom-[calc(var(--composer-inset-bottom,0px)+1rem)] sm:w-[22.5rem]"
+      data-request-cards={dock === null ? "floating" : "docked"}
+      className={
+        dock === null
+          ? "pointer-events-none fixed inset-x-4 top-[calc(var(--workspace-topbar-height)+0.5rem)] z-50 flex max-h-[calc(100dvh-var(--workspace-topbar-height)-var(--composer-inset-bottom,0px)-2rem)] flex-col gap-2 overflow-y-auto p-1 sm:inset-x-auto sm:top-auto sm:right-7 sm:bottom-[calc(var(--composer-inset-bottom,0px)+1rem)] sm:w-[22.5rem]"
+          : "flex max-h-[min(24rem,40dvh)] flex-col gap-2 overflow-y-auto p-1"
+      }
     >
       {cards.map((card) => (
         <RequestCard
@@ -119,6 +129,7 @@ function ThreadRequestCardStack() {
       ) : null}
     </section>
   );
+  return dock === null ? stack : createPortal(stack, dock);
 }
 
 const RequestCard = memo(function RequestCard({

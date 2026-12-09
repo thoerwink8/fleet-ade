@@ -145,7 +145,7 @@ export function togglePinnedPlanExpanded(input: {
 }
 
 export function pinnedPlanHeadingLabel(phase: PinnedPlanPhase): string {
-  return phase === "active" ? "当前计划" : "上一条消息之前的计划";
+  return phase === "active" ? "当前计划" : "上一轮的计划";
 }
 
 export function pinnedPlanStepStatusLabel(status: OrchestrationV2PlanStep["status"]): string {
@@ -157,4 +157,26 @@ export function pinnedPlanStepStatusLabel(status: OrchestrationV2PlanStep["statu
     case "pending":
       return "未开始";
   }
+}
+
+/**
+ * The subagents behind the plan card's 「N 个子代理在跑」 line: the 后台任务 rows that are
+ * subagents and 运行中. Waiting, finished, command, and child-session rows never count.
+ */
+export function countRunningSubagents(
+  rows: ReadonlyArray<{ readonly source: string; readonly status: string }>,
+): number {
+  let count = 0;
+  for (const row of rows) {
+    if (row.source === "subagent" && row.status === "running") count += 1;
+  }
+  return count;
+}
+
+/**
+ * The line under the running step. A previous turn's card shows none, since its subagents belong
+ * to the live turn, and none shows when no subagent is running.
+ */
+export function pinnedPlanSubagentsLabel(phase: PinnedPlanPhase, count: number): string | null {
+  return phase === "active" && count > 0 ? `${count} 个子代理在跑` : null;
 }
