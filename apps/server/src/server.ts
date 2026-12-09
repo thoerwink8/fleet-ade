@@ -19,7 +19,6 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeStdio from "@effect/platform-node/NodeStdio";
 import * as NodeTerminal from "@effect/platform-node/NodeTerminal";
 import * as NetworkChildProcess from "./network/childProcess.ts";
-import * as SpawnWorker from "./process/spawnWorker.ts";
 import { EnvironmentHttpApi, type RepositoryIdentity } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
@@ -320,12 +319,7 @@ const layerHttpServer = Layer.unwrap(
 const layerPlatformServices = DocumentText.layer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
-      // CreateProcess stalls are a Windows problem; other platforms keep spawning on the main thread.
-      HostProcess.Platform.defaultValue() === "win32"
-        ? SpawnWorker.layerOffload({ prepareCommand: NetworkChildProcess.rewriteCommand }).pipe(
-            Layer.provide(NetworkChildProcess.layer),
-          )
-        : NetworkChildProcess.layer,
+      NetworkChildProcess.layerShortLived,
       NodeFileSystem.layer,
       NodePath.layer,
       NodeStdio.layer,
@@ -1060,6 +1054,8 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(layerRuntimeServices),
       Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
       Layer.provide(layerActivation),
+      // Before the HTTP server layer: that one carries a raw spawner that would otherwise win.
+      Layer.provideMerge(NetworkChildProcess.layerShortLived),
       Layer.provideMerge(layerHttpServer),
       Layer.provide(layerApplicationObservability),
       Layer.provideMerge(FetchHttpClient.layer),

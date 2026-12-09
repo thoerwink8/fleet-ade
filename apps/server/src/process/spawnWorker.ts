@@ -517,33 +517,35 @@ function startSpawnWorker(options: SpawnWorkerOptions = {}): Promise<SpawnWorker
 }
 
 /**
- * Wraps the server's spawner: spawns marked ShortLivedProcess go to a spawn worker while it is
- * healthy and to the wrapped spawner otherwise, decided per spawn so retries never reuse a dead
- * worker. A worker that cannot start leaves everything on the wrapped spawner.
+ * Wraps a spawner: spawns marked ShortLivedProcess go to a spawn worker while it is healthy and to
+ * the wrapped spawner otherwise, decided per spawn so retries never reuse a dead worker. The worker
+ * starts on first use, so commands that never spawn a short-lived child pay nothing. A worker that
+ * cannot start leaves everything on the wrapped spawner.
  */
 export const layerOffload = (options: SpawnWorkerOptions = {}) =>
   Layer.effect(
     ChildProcessSpawner.ChildProcessSpawner,
     Effect.gen(function* () {
       const inner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const host = yield* Effect.acquireRelease(
-        Effect.promise(() => startSpawnWorker(options).catch(() => undefined)),
-        (started) => Effect.promise(async () => started?.stop()),
+      let started: Promise<SpawnWorkerHost | undefined> | undefined;
+      const ensureHost = () => (started ??= startSpawnWorker(options).catch(() => undefined));
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(async () => {
+          setSystemProxyExecutor(undefined);
+          await (await started)?.stop();
+        }),
       );
-      yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          setSystemProxyExecutor((input) =>
-            host !== undefined && host.isHealthy() ? host.execFile(input) : undefined,
-          ),
-        ),
-        () => Effect.sync(() => setSystemProxyExecutor(undefined)),
-      );
+      setSystemProxyExecutor(async (input) => {
+        const host = await ensureHost();
+        return host?.isHealthy() ? host.execFile(input) : undefined;
+      });
       return ChildProcessSpawner.make((command) =>
         Effect.gen(function* () {
-          const shortLived = yield* ShortLivedProcess;
-          return yield* shortLived && host !== undefined && host.isHealthy()
-            ? host.spawner.spawn(command)
-            : inner.spawn(command);
+          if (yield* ShortLivedProcess) {
+            const host = yield* Effect.promise(ensureHost);
+            if (host?.isHealthy()) return yield* host.spawner.spawn(command);
+          }
+          return yield* inner.spawn(command);
         }),
       );
     }),

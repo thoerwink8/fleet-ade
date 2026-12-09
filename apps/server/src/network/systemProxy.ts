@@ -29,7 +29,9 @@ interface RegistryQuery {
 }
 type RegistryExecutor = (
   input: RegistryQuery,
-) => Promise<{ readonly code: number | null; readonly stdout: string } | null> | undefined;
+) =>
+  | Promise<{ readonly code: number | null; readonly stdout: string } | null | undefined>
+  | undefined;
 
 let executor: RegistryExecutor | undefined;
 
@@ -55,22 +57,29 @@ function readUncached(platform: NodeJS.Platform): Promise<SystemProxyRead> {
         args: ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
         timeoutMs: 3_000,
       });
+      const direct = () =>
+        NodeChildProcess.execFile(
+          `${systemRoot}\\System32\\reg.exe`,
+          ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
+          { encoding: "utf8", windowsHide: true, timeout: 3_000 },
+          (error, stdout) => resolve(error ? UNAVAILABLE : parseWindowsInternetSettings(stdout)),
+        );
       if (viaWorker) {
-        void viaWorker.then((result) =>
-          resolve(
-            result === null || result.code !== 0
-              ? UNAVAILABLE
-              : parseWindowsInternetSettings(result.stdout),
-          ),
+        void viaWorker.then(
+          (result) => {
+            // undefined: the worker could not run, so read directly as before.
+            if (result === undefined) return direct();
+            resolve(
+              result === null || result.code !== 0
+                ? UNAVAILABLE
+                : parseWindowsInternetSettings(result.stdout),
+            );
+          },
+          () => resolve(UNAVAILABLE),
         );
         return promise;
       }
-      NodeChildProcess.execFile(
-        `${systemRoot}\\System32\\reg.exe`,
-        ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
-        { encoding: "utf8", windowsHide: true, timeout: 3_000 },
-        (error, stdout) => resolve(error ? UNAVAILABLE : parseWindowsInternetSettings(stdout)),
-      );
+      direct();
     } else {
       NodeChildProcess.execFile(
         "/usr/sbin/scutil",
