@@ -4,12 +4,7 @@ import { formatCountWan } from "@t3tools/shared/usageFormat";
 import { Button } from "../ui/button";
 import { QUOTA_STALL_TIMEOUT_MS, usePendingStall } from "./usePendingStall";
 
-function formatReset(resetsAt: string | undefined): string | null {
-  if (!resetsAt) return null;
-  const parsed = Date.parse(resetsAt);
-  if (Number.isNaN(parsed)) return resetsAt;
-  return new Date(parsed).toLocaleString("zh-CN", { hour12: false });
-}
+import { formatQuotaReset, quotaGroupHeadings } from "./quotaDisplay";
 
 function Groups({
   title,
@@ -22,20 +17,25 @@ function Groups({
     <section className="flex flex-col gap-2">
       <h3 className="text-row font-medium">{title}</h3>
       {report.ok ? (
-        report.groups.map((group) => (
-          <div key={group.name} className="flex flex-col gap-1">
-            <p className="text-xs text-muted-foreground">{group.name}</p>
-            {group.windows.map((window) => {
-              const reset = formatReset(window.resetsAt);
-              return (
-                <p key={`${group.name}-${window.label}`} className="text-sm">
+        (() => {
+          const headings = quotaGroupHeadings(report.groups);
+          return report.groups.map((group, index) => (
+            <div key={headings[index]} className="flex flex-col gap-1">
+              <p className="text-xs text-muted-foreground">{headings[index]}</p>
+              {group.windows.map((window) => (
+                <p key={`${headings[index]}-${window.label}`} className="text-sm">
                   {`${window.label} 剩余 ${window.remainingPercent}%`}
-                  {reset ? `，${reset} 重置` : ""}
+                  {window.resetsAt ? (
+                    <>
+                      {"，"}
+                      <span className="whitespace-nowrap">{`${formatQuotaReset(window.resetsAt)} 重置`}</span>
+                    </>
+                  ) : null}
                 </p>
-              );
-            })}
-          </div>
-        ))
+              ))}
+            </div>
+          ));
+        })()
       ) : (
         <p className="text-sm text-muted-foreground">{report.message}</p>
       )}
