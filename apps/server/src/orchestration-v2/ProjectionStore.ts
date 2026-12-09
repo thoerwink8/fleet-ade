@@ -2023,6 +2023,7 @@ export function threadShellFromProjection(
     ...threadErrorSummary(
       latestRootProviderFailureItem(latestRun, projection.turnItems),
       providerSession?.lastError ?? null,
+      latestRun?.status ?? null,
     ),
     pendingRuntimeRequest,
     // Thread detail owns message bodies. Keeping them out of shell rows makes
@@ -9292,6 +9293,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ...threadErrorSummary(
             terminalFailureItem?.type === "error" ? terminalFailureItem : null,
             row.last_error,
+            latestRunStatus === "interrupted" ? "interrupted" : null,
           ),
           pendingRuntimeRequest,
           latestUserMessageAt:

@@ -26,3 +26,33 @@ describe("threadErrorSummary relay failure", () => {
     expect(threadErrorSummary(plain, null).lastErrorRelay).toBeNull();
   });
 });
+
+describe("threadErrorSummary for an interrupted run", () => {
+  const sessionOnly = (sessionError: string | null, runStatus: "interrupted" | "failed" | null) =>
+    threadErrorSummary(null, sessionError, runStatus);
+
+  it("reports no error for a session holding only the runtime's placeholder", () => {
+    expect(sessionOnly("Provider turn failed.", "interrupted")).toMatchObject({
+      lastError: null,
+      lastErrorClass: null,
+      lastErrorCode: null,
+    });
+    expect(sessionOnly("Provider runtime failed.", "interrupted").lastError).toBeNull();
+  });
+
+  it("reports no error for a blank session error", () => {
+    expect(sessionOnly("", "interrupted").lastError).toBeNull();
+    expect(sessionOnly("  \n", "interrupted").lastError).toBeNull();
+  });
+
+  it("keeps a session error that has real text", () => {
+    expect(
+      sessionOnly("The provider event stream closed unexpectedly", "interrupted").lastError,
+    ).toBe("The provider event stream closed unexpectedly");
+  });
+
+  it("leaves other runs alone, so a failed run still reports its placeholder", () => {
+    expect(sessionOnly("Provider turn failed.", "failed").lastError).toBe("Provider turn failed.");
+    expect(sessionOnly("Provider turn failed.", null).lastError).toBe("Provider turn failed.");
+  });
+});

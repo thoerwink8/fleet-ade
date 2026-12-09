@@ -234,6 +234,41 @@ describe("thread execution presentation", () => {
     ).toMatchObject({ status: "running", lastError: null, lastErrorClass: null });
   });
 
+  it("shows an interrupted run without an error when its session holds only a textless failure", () => {
+    const session = (lastError: string) => ({
+      id: ProviderSessionId.make("stale-session"),
+      driver: ProviderDriverKind.make("pi"),
+      providerInstanceId: v2Projection.thread.providerInstanceId,
+      status: "error" as const,
+      cwd: "/repo",
+      model: null,
+      capabilities: {} as never,
+      createdAt: now,
+      updatedAt: now,
+      lastError,
+    });
+    const interrupted = { ...run("stopped", 1, "interrupted"), completedAt: now };
+    const runtimeOf = (runs: typeof v2Projection.runs, lastError: string) =>
+      deriveThreadRuntime({
+        ...v2Projection,
+        runs,
+        providerSessions: [session(lastError)],
+      });
+    expect(runtimeOf([interrupted], "Provider turn failed.")).toMatchObject({
+      status: "interrupted",
+      lastError: null,
+      lastErrorClass: null,
+    });
+    expect(runtimeOf([interrupted], "")).toMatchObject({ lastError: null });
+    // A session error with real text still shows, and a failed run keeps its own.
+    expect(runtimeOf([interrupted], "The provider event stream closed")).toMatchObject({
+      lastError: "The provider event stream closed",
+    });
+    expect(
+      runtimeOf([{ ...run("failed", 1, "failed"), completedAt: now }], "Provider turn failed."),
+    ).toMatchObject({ status: "failed", lastError: "Provider turn failed." });
+  });
+
   // regression: #15029 working timers no longer reset on every background wake
   it("counts a wake run's activity from the start of the work it continues", () => {
     const workStartedAt = DateTime.makeUnsafe("2026-07-28T09:20:00.000Z");

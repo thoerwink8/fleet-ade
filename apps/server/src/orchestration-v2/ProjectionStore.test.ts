@@ -8935,6 +8935,75 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect(
+    "reports no thread error for an interrupted run whose session holds a textless failure",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = yield* addRolledBackRecoveryCandidate("interrupted-shell");
+        const original = (yield* store.getThreadProjection(threadId)).runs[0]!;
+        const now = yield* DateTime.now;
+        const sessionId = ProviderSessionId.make("session:interrupted-shell");
+        const session = {
+          id: sessionId,
+          driver,
+          providerInstanceId,
+          status: "error" as const,
+          cwd: "/workspace",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: "Provider turn failed.",
+        };
+        yield* store.apply({
+          id: EventId.make("event:interrupted-shell:session"),
+          type: "provider-session.attached",
+          threadId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: session,
+        });
+        const setRun = (status: typeof original.status) =>
+          store.apply({
+            id: EventId.make(`event:interrupted-shell:run:${status}`),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...original, status, completedAt: now },
+          });
+        const shellErrors = Effect.fnUntraced(function* () {
+          const memory = ProjectionStore.threadShellFromProjection(
+            yield* store.getThreadProjection(threadId),
+          );
+          const sql = (yield* store.getShellSnapshot()).threads.find((row) => row.id === threadId)!;
+          return [memory.lastError, sql.lastError];
+        });
+        yield* setRun("interrupted");
+        assert.deepEqual(yield* shellErrors(), [null, null]);
+        // The same session error still reports on a run that actually failed.
+        yield* setRun("failed");
+        assert.deepEqual(yield* shellErrors(), ["Provider turn failed.", "Provider turn failed."]);
+        // A session error with real text still shows on an interrupted run.
+        yield* store.apply({
+          id: EventId.make("event:interrupted-shell:session-text"),
+          type: "provider-session.updated",
+          threadId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...session,
+            updatedAt: DateTime.add(now, { seconds: 1 }),
+            lastError: "管道断开",
+          },
+        });
+        yield* setRun("interrupted");
+        assert.deepEqual(yield* shellErrors(), ["管道断开", "管道断开"]);
+      }),
+  );
+
   it.effect("projects only the latest failed root turn's limit into SQL and memory shells", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
