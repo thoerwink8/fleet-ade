@@ -1249,61 +1249,6 @@ it.effect(
     }),
 );
 
-it.effect("ProviderSessionManagerV2 lets an open that waits for a rebuild be interrupted", () =>
-  Effect.gen(function* () {
-    const state = yield* Ref.make(emptyState);
-    const openStarted = yield* Deferred.make<void>();
-    const effect = Effect.gen(function* () {
-      const eventSink = yield* EventSink.EventSinkV2;
-      const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-      const threadId = ThreadId.make("thread-provider-session-manager-interrupt-waiting-open");
-      const providerSessionId = yield* idAllocator.allocate.providerSession({
-        providerInstanceId: modelSelection.instanceId,
-        threadId,
-      });
-      yield* eventSink.write({
-        events: [
-          yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
-        ],
-      });
-      const rebuilding = yield* Deferred.make<void>();
-      const finishRebuild = yield* Deferred.make<void>();
-      const rebuild = yield* manager
-        .withIdleInstances([modelSelection.instanceId], (idle) =>
-          Deferred.succeed(rebuilding, undefined).pipe(
-            Effect.andThen(Deferred.await(finishRebuild)),
-            Effect.as(idle),
-          ),
-        )
-        .pipe(Effect.forkScoped);
-      yield* Deferred.await(rebuilding);
-      const openFiber = yield* manager
-        .open({ threadId, providerSessionId, modelSelection, runtimePolicy: noCwdPolicy })
-        .pipe(Effect.forkScoped);
-      // Interrupting must not wait for the rebuild to end.
-      yield* Fiber.interrupt(openFiber);
-      assert.isFalse(yield* Deferred.isDone(openStarted));
-
-      yield* Deferred.succeed(finishRebuild, undefined);
-      yield* Fiber.join(rebuild);
-      assert.deepStrictEqual(
-        yield* manager.withIdleInstances([modelSelection.instanceId], Effect.succeed),
-        [modelSelection.instanceId],
-      );
-    });
-    yield* effect.pipe(
-      Effect.provide(
-        layerTest({
-          state,
-          idleTimeoutMs: 60_000,
-          beforeOpen: () => Deferred.succeed(openStarted, undefined),
-        }),
-      ),
-    );
-  }),
-);
-
 const noCwdPolicy = { ...runtimePolicy, cwd: null };
 
 const idleAfterOpenEnds = (

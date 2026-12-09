@@ -538,14 +538,10 @@ export const layerWithOptions = (
       const trackOpening =
         (instanceId: ProviderInstanceId) =>
         <A, E, R>(open: Effect.Effect<A, E, R>) =>
-          // Waiting for a rebuild to finish can be interrupted; once counted, the open is always uncounted.
-          Effect.uninterruptibleMask((restore) =>
-            restore(instanceLifecycle.take(1)).pipe(
-              Effect.andThen(
-                adjustOpening(instanceId, 1).pipe(Effect.ensuring(instanceLifecycle.release(1))),
-              ),
-              Effect.andThen(restore(open).pipe(Effect.ensuring(adjustOpening(instanceId, -1)))),
-            ),
+          Effect.acquireUseRelease(
+            instanceLifecycle.withPermits(1)(adjustOpening(instanceId, 1)),
+            () => open,
+            () => adjustOpening(instanceId, -1),
           );
       const threadAttachment = yield* KeyedLock.make<string>();
       const threadAttachmentKey = (input: {
