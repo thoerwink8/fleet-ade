@@ -43,6 +43,7 @@ export function ExternalQuotaSection({
       magpieQuotas={query.data?.magpieQuotas ?? null}
       magpieUsage={query.data?.magpieUsage ?? null}
       localLines={localLines}
+      freshness={query.data?.freshness}
       pending={query.isPending}
       error={query.error}
       onRefresh={() => query.refresh()}

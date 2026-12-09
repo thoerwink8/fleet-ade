@@ -2,6 +2,7 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 
 import { resolvePullRequestAuthorFilter } from "@t3tools/contracts";
 import type {
+  DataFreshness,
   EnvironmentId,
   PullRequestListEntry,
   PullRequestListProjectError,
@@ -529,6 +530,18 @@ export interface MergedPullRequestList {
   readonly truncated: boolean;
   readonly nextCursors: Readonly<Record<string, PullRequestListCursors>>;
   readonly truncatedEnvironments: ReadonlyArray<string>;
+  /** The oldest answer among the environments; null when none says how old it is. */
+  readonly freshness: DataFreshness | null;
+}
+
+function mergeFreshness(all: ReadonlyArray<DataFreshness>): DataFreshness | null {
+  if (all.length === 0) return null;
+  const refreshError = all.find((entry) => entry.refreshError !== undefined)?.refreshError;
+  return {
+    updatedAt: Math.min(...all.map((entry) => entry.updatedAt)),
+    refreshing: all.some((entry) => entry.refreshing),
+    ...(refreshError === undefined ? {} : { refreshError }),
+  };
 }
 
 export function mergePullRequestLists(
@@ -542,7 +555,9 @@ export function mergePullRequestLists(
   const errors: EnvironmentPullRequestError[] = [];
   const nextCursors: Record<string, PullRequestListCursors> = {};
   let truncated = false;
+  const freshness: DataFreshness[] = [];
   for (const [environmentId, answer] of answers) {
+    if (answer.freshness !== undefined) freshness.push(answer.freshness);
     for (const [host, login] of Object.entries(answer.viewers)) {
       viewers[`${environmentId} ${host}`] = login;
     }
@@ -575,6 +590,7 @@ export function mergePullRequestLists(
     }
   }
   return {
+    freshness: mergeFreshness(freshness),
     viewers,
     providers: [...providers.values()],
     entries: [...entries.values()].toSorted(comparePullRequestsByRecency),

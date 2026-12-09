@@ -82,6 +82,7 @@ import {
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
+import { makeStaleCache } from "../staleCache.ts";
 import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
 import { toChangeBreakdown } from "./pullRequestChangeBreakdown.ts";
 
@@ -109,6 +110,7 @@ const FILTERED_LIST_READS = 5;
 
 // Host reads spawn CLIs and hit low quotas; briefly share results and identical in-flight reads.
 const LIST_CACHE_TTL = Duration.seconds(30);
+const LIST_READ_TIMEOUT = Duration.minutes(1);
 const DETAIL_CACHE_TTL = Duration.seconds(60);
 const MERGED_DETAIL_CACHE_TTL = Duration.minutes(10);
 const detailTimeToLive = (state: PullRequestState | undefined) =>
@@ -160,6 +162,14 @@ export class PullRequestService extends Context.Service<
   {
     readonly list: (
       input: PullRequestListInput,
+      options?: {
+        /**
+         * Answer with an expired listing at once, flagged `refreshing`, while one read fetches
+         * the new one and `subscribeRefreshes` signals when it lands. Without it the caller
+         * waits for the new listing.
+         */
+        readonly staleWhileRevalidate?: boolean;
+      },
     ) => Effect.Effect<PullRequestListResult, PullRequestError>;
     readonly listStats: (
       input: PullRequestListStatsInput,
@@ -634,6 +644,21 @@ function httpRemoteHost(remoteUrl: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * A host that stops answering turns into per-repository errors, not a failed read. Swapping a
+ * working listing for that would blank the page, so the old rows stay and the errors become the
+ * refresh error. A listing that already carried errors has nothing better to protect.
+ */
+function keepLastGoodListing(
+  next: PullRequestListResult,
+  previous: PullRequestListResult | undefined,
+): { readonly value: PullRequestListResult; readonly error?: string } {
+  if (previous === undefined || previous.errors.length > 0 || next.errors.length === 0) {
+    return { value: next };
+  }
+  return { value: previous, error: next.errors.map(({ message }) => message).join(" ") };
 }
 
 // Capture before the provider read so a slow response keeps its original freshness through caches.
@@ -2550,8 +2575,13 @@ export const make = Effect.gen(function* () {
       stackUncached(input, options),
     );
 
-  const listCache = yield* Cache.makeWith(
-    (key: string) => {
+  const listCache = yield* makeStaleCache<PullRequestListResult, PullRequestError>({
+    freshMs: Duration.toMillis(LIST_CACHE_TTL),
+    capacity: LIST_CACHE_CAPACITY,
+    describeError: (error) => error.message,
+    // A listing that landed in the background is announced like any other refresh.
+    onRefreshed: Effect.suspend(() => SubscriptionRef.set(pullRequestRefreshes, ++epochCounter)),
+    load: (key, previous) => {
       const [
         ,
         state,
@@ -2585,14 +2615,24 @@ export const make = Effect.gen(function* () {
         ...(limit === null ? {} : { limit }),
         ...(query === null ? {} : { query }),
         ...(cursorEntries === null ? {} : { cursors: Object.fromEntries(cursorEntries) }),
-      } as PullRequestListInput);
+      } as PullRequestListInput).pipe(
+        // The read outlives the reader that started it, so a host that never answers must not
+        // hold the key forever: after this the next reader starts a new read.
+        Effect.timeoutOrElse({
+          duration: LIST_READ_TIMEOUT,
+          orElse: () =>
+            Effect.fail(
+              new PullRequestOperationError({
+                operation: "list",
+                detail: "读取 PR 列表超时，请稍后再试。",
+              }),
+            ),
+        }),
+        Effect.map((next) => keepLastGoodListing(next, previous)),
+      );
     },
-    {
-      capacity: LIST_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? LIST_CACHE_TTL : Duration.zero),
-    },
-  );
-  const list: PullRequestService["Service"]["list"] = (input) => {
+  });
+  const list: PullRequestService["Service"]["list"] = (input, options) => {
     const key = JSON.stringify([
       listingsEpoch,
       input.state,
@@ -2616,13 +2656,14 @@ export const make = Effect.gen(function* () {
         ? null
         : Object.entries(input.cursors).toSorted(([left], [right]) => left.localeCompare(right)),
     ]);
-    // A replacement reader can join a lookup still finishing its previous reader's cancellation.
-    return Cache.get(listCache, key).pipe(
-      Effect.catchCauseIf(
-        (cause) => Cause.hasInterruptsOnly(cause),
-        (_cause) => Cache.get(listCache, key),
-      ),
-    );
+    const staleWhileRevalidate = options?.staleWhileRevalidate === true;
+    return listCache
+      .get(key, { allowStale: staleWhileRevalidate })
+      .pipe(
+        Effect.map(({ value, freshness }) =>
+          staleWhileRevalidate ? { ...value, freshness } : value,
+        ),
+      );
   };
 
   const checksCache = yield* Cache.makeWith(

@@ -1,6 +1,7 @@
-import type { ExternalQuotaGroups, ExternalUsageReport } from "@t3tools/contracts";
+import type { DataFreshness, ExternalQuotaGroups, ExternalUsageReport } from "@t3tools/contracts";
 import { formatCountWan } from "@t3tools/shared/usageFormat";
 
+import { DataFreshnessNote } from "../DataFreshnessNote";
 import { Button } from "../ui/button";
 import { QUOTA_STALL_TIMEOUT_MS, usePendingStall } from "./usePendingStall";
 
@@ -82,6 +83,7 @@ export function ExternalQuotaCards({
   magpieQuotas,
   magpieUsage,
   localLines,
+  freshness,
   pending,
   error = null,
   stallTimeoutMs = QUOTA_STALL_TIMEOUT_MS,
@@ -91,6 +93,8 @@ export function ExternalQuotaCards({
   readonly magpieQuotas: ExternalQuotaGroups | null;
   readonly magpieUsage: ExternalUsageReport | null;
   readonly localLines: readonly string[];
+  /** Set when the server answered from a cache; says how old the numbers are. */
+  readonly freshness?: DataFreshness | undefined;
   readonly pending: boolean;
   readonly error?: string | null;
   readonly stallTimeoutMs?: number;
@@ -116,6 +120,7 @@ export function ExternalQuotaCards({
         </Button>
       </div>
       {reading ? <p className="text-sm text-muted-foreground">正在读取</p> : null}
+      <DataFreshnessNote freshness={freshness} />
       {failure ? (
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-sm text-muted-foreground">{failure}</p>

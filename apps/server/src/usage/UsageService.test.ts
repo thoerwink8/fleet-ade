@@ -19,6 +19,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   UsageDay,
+  type ExternalQuotas,
   type ServerProvider,
   type UsageSummary,
   type UsageSummaryInput,
@@ -31,6 +32,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -46,7 +48,7 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as AntigravityUsage from "../provider/Drivers/AntigravityUsage.ts";
 import * as ProviderHostLive from "../provider/ProviderHostLive.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
-import { AGY_NOT_READY_MESSAGE, AgyRunnerReference } from "./externalQuotas.ts";
+import { AGY_CACHE_MS, AGY_NOT_READY_MESSAGE, AgyRunnerReference } from "./externalQuotas.ts";
 import { totalTokens } from "@t3tools/provider-core/server/usage";
 import * as UsageService from "./UsageService.ts";
 import { makeScanCacheWriter, SCAN_CACHE_FILE_NAME } from "./usageScanCache.ts";
@@ -3167,6 +3169,82 @@ describe("UsageService external quotas", () => {
       const { calls, quotas } = yield* readWith([antigravity("authenticated")]);
       assert.strictEqual(calls.count, 1);
       assert.strictEqual(quotas.agy.ok, true);
+    }),
+  );
+
+  // Antigravity is the controllable source: the second call waits on `release` and then answers
+  // or fails as the test decides. magpie answers whatever the machine gives; the tests don't read it.
+  const percentOf = (quotas: ExternalQuotas) =>
+    quotas.agy.ok ? quotas.agy.groups[0]?.windows[0]?.remainingPercent : undefined;
+  const agyOutAt = (fraction: number) =>
+    JSON.stringify({
+      command: {
+        data: {
+          groups: [
+            { name: "Gemini", buckets: [{ id: "gemini-5h", remaining_fraction: fraction }] },
+          ],
+        },
+      },
+    });
+  const readExpired = (second: "answers" | "fails") =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      const started = yield* Queue.unbounded<void>();
+      const release = yield* Deferred.make<void>();
+      let calls = 0;
+      const runner = Effect.gen(function* () {
+        calls += 1;
+        if (calls === 1) return agyOutAt(0.5);
+        yield* Queue.offer(started, undefined);
+        yield* Deferred.await(release);
+        return second === "answers" ? agyOutAt(0.2) : yield* Effect.fail("agy is down");
+      });
+      return yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        const first = yield* service.readExternalQuotas();
+        yield* TestClock.adjust(AGY_CACHE_MS + 1);
+        const expired = yield* service.readExternalQuotas();
+        yield* Queue.take(started);
+        const concurrent = yield* service.readExternalQuotas();
+        yield* Deferred.succeed(release, undefined);
+        const settled = yield* service.readExternalQuotas({ awaitRefresh: true });
+        return { first, expired, concurrent, settled, agyCalls: calls };
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(AgyRunnerReference, runner),
+        Effect.provide(
+          layerService({
+            prefix: "usage-quotas-expired",
+            home,
+            settings,
+            providers: [antigravity("authenticated")],
+          }),
+        ),
+      );
+    });
+
+  it.effect("returns the expired answer at once and reads once more in the background", () =>
+    Effect.gen(function* () {
+      const { first, expired, concurrent, settled, agyCalls } = yield* readExpired("answers");
+      assert.strictEqual(first.freshness?.refreshing, false);
+      assert.strictEqual(percentOf(expired), 50);
+      assert.strictEqual(expired.freshness?.refreshing, true);
+      assert.strictEqual(expired.freshness?.updatedAt, first.freshness?.updatedAt);
+      assert.strictEqual(percentOf(concurrent), 50);
+      assert.strictEqual(percentOf(settled), 20);
+      assert.strictEqual(settled.freshness?.refreshing, false);
+      assert.isAbove(settled.freshness?.updatedAt ?? 0, first.freshness?.updatedAt ?? 0);
+      // The first read, then one refresh however many pages asked meanwhile.
+      assert.strictEqual(agyCalls, 2);
+    }),
+  );
+
+  it.effect("keeps the last good numbers and says why when the refresh fails", () =>
+    Effect.gen(function* () {
+      const { first, settled } = yield* readExpired("fails");
+      assert.strictEqual(percentOf(settled), 50);
+      assert.strictEqual(settled.freshness?.updatedAt, first.freshness?.updatedAt);
+      assert.include(settled.freshness?.refreshError ?? "", "Antigravity 额度");
     }),
   );
 });

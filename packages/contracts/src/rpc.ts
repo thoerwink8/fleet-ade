@@ -1030,7 +1030,8 @@ const WsServerGetThreadUsageRpc = Rpc.make(WS_METHODS.serverGetThreadUsage, {
 });
 
 const WsServerGetExternalQuotasRpc = Rpc.make(WS_METHODS.serverGetExternalQuotas, {
-  payload: Schema.Struct({}),
+  // Without `awaitRefresh` an expired answer returns at once, flagged as refreshing.
+  payload: Schema.Struct({ awaitRefresh: Schema.optional(Schema.Boolean) }),
   success: ExternalQuotas,
   error: EnvironmentAuthorizationError,
 });

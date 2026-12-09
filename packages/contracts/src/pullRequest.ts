@@ -13,6 +13,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { DataFreshness } from "./dataFreshness.ts";
 import { SourceControlProviderKind } from "./sourceControl.ts";
 
 export const PullRequestInvolvement = Schema.Literals(["all", "reviewing", "authored"]);
@@ -421,6 +422,8 @@ export const PullRequestListResult = Schema.Struct({
   errors: Schema.Array(PullRequestListProjectError),
   truncated: Schema.Boolean,
   nextCursors: PullRequestListCursors,
+  /** Set when the server may answer with a cached listing while it reads again. */
+  freshness: Schema.optional(DataFreshness),
 });
 export type PullRequestListResult = typeof PullRequestListResult.Type;
 

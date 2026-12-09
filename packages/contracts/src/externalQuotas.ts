@@ -1,5 +1,7 @@
 import * as Schema from "effect/Schema";
 
+import { DataFreshness } from "./dataFreshness.ts";
+
 export const ExternalQuotaWindow = Schema.Struct({
   label: Schema.String,
   remainingPercent: Schema.Number,
@@ -51,5 +53,6 @@ export const ExternalQuotas = Schema.Struct({
   agy: ExternalQuotaGroups,
   magpieQuotas: ExternalQuotaGroups,
   magpieUsage: ExternalUsageReport,
+  freshness: Schema.optional(DataFreshness),
 });
 export type ExternalQuotas = typeof ExternalQuotas.Type;
