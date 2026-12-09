@@ -1289,10 +1289,10 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     const configuration = resolveMacSigningConfiguration({
       T3CODE_APPLE_TEAM_ID: "abc1234567",
     });
-    assert.deepStrictEqual(configuration, { appId: "com.t3tools.t3code", teamId: "ABC1234567" });
+    assert.deepStrictEqual(configuration, { appId: "com.fleetade.desktop", teamId: "ABC1234567" });
 
     const entitlements = renderMacEntitlements(configuration);
-    assert.include(entitlements, "<string>ABC1234567.com.t3tools.t3code</string>");
+    assert.include(entitlements, "<string>ABC1234567.com.fleetade.desktop</string>");
     assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
     assert.match(entitlements, /<key>com\.apple\.security\.device\.camera<\/key>\s*<true\/>/u);
     assert.match(entitlements, /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/u);
