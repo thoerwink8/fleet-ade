@@ -14,7 +14,11 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 
 import * as ServerSettings from "../serverSettings.ts";
 import { relayKeySourceError, withResolvedRelayApiKey } from "./codexRelay.ts";
-import { relayCredentialAddressError, SECRET_REDACTED } from "../settingsSecrets.ts";
+import {
+  relayCredentialAddressError,
+  relayKeyEnvError,
+  SECRET_REDACTED,
+} from "../settingsSecrets.ts";
 import { checkCodexRelay } from "./codexRelayCheck.ts";
 
 /** Runs the relay check from Settings' Test button on the form's current values. */
@@ -81,6 +85,9 @@ export const make = Effect.gen(function* () {
         : undefined;
     const addressError = relayCredentialAddressError(input.relay, saved);
     if (addressError !== undefined) return yield* new CodexRelayTestError({ detail: addressError });
+    // A client cannot name an environment variable to send: only the one saved, to its saved address.
+    const keyEnvError = relayKeyEnvError(input.relay, saved);
+    if (keyEnvError !== undefined) return yield* new CodexRelayTestError({ detail: keyEnvError });
     const relay = restoreRelayCredentials(input.relay, saved);
     if (relay === undefined) {
       return yield* new CodexRelayTestError({

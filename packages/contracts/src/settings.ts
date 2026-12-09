@@ -442,6 +442,10 @@ function contextThresholdPercentSetting() {
   );
 }
 
+/** Letters, digits, `-` and `_`: a name that is a bare TOML key, so `-c model_provider="<name>"` never needs escaping. */
+const CODEX_MODEL_PROVIDER_PATTERN = /^[A-Za-z0-9_-]*$/;
+const CODEX_MODEL_PROVIDER_MAX_LENGTH = 64;
+
 export const CodexSettings = makeProviderSettingsSchema(
   {
     setupMode: Schema.optionalKey(Schema.Literals(["managed", "existing"])).pipe(
@@ -488,7 +492,10 @@ export const CodexSettings = makeProviderSettingsSchema(
         description: "会话启动时传给 codex app-server 的额外命令行参数。",
       }),
     ),
-    modelProvider: TrimmedString.pipe(
+    modelProvider: TrimmedString.check(
+      Schema.isMaxLength(CODEX_MODEL_PROVIDER_MAX_LENGTH),
+      Schema.isPattern(CODEX_MODEL_PROVIDER_PATTERN),
+    ).pipe(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
         title: "接入点",

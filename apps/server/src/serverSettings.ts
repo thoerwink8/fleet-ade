@@ -67,7 +67,9 @@ import {
 
 import {
   instanceRelay,
+  migrateEnvironmentKeyReference,
   relayCredentialAddressError,
+  relayKeyEnvError,
   mapSettingsSecrets,
   mapSettingsSecretValues,
   withoutRemovedSecretProviderReferences,
@@ -265,9 +267,11 @@ export class ServerSettingsService extends Context.Service<
       patch: ServerSettingsPatch,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** `allowRelayKeyEnv` is for server code only: it is how an imported `env_key` is saved. */
     readonly updateProviderInstance: (
       mutation: ProviderInstanceMutation,
       patch?: ServerSettingsPatch,
+      options?: { readonly allowRelayKeyEnv?: boolean },
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly withSettingsSnapshot: <A, E, R>(
@@ -322,7 +326,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       updateTestSettings((currentSettings) =>
         Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
       ),
-    updateProviderInstance: (mutation, patch = {}) =>
+    updateProviderInstance: (mutation, patch = {}, _options = {}) =>
       updateTestSettings((currentSettings) =>
         Effect.gen(function* () {
           yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
@@ -386,6 +390,23 @@ const RetiredBrowserSettings = Schema.Struct({
   browserProfiles: retiredBrowserSetting,
   browserDefaultProfileId: retiredBrowserSetting,
 });
+/** Only on load, from the file: a client's request never gets this reading of a reference. */
+const migrateEnvironmentKeyReferences = (settings: ServerSettings): ServerSettings => {
+  let changed = false;
+  const providerInstances = Object.fromEntries(
+    Object.entries(settings.providerInstances).map(([id, instance]) => {
+      const relay = instanceRelay(instance);
+      const migrated = migrateEnvironmentKeyReference(relay);
+      if (instance.driver !== "codex" || migrated === relay) return [id, instance];
+      changed = true;
+      return [id, { ...instance, config: { ...(instance.config as object), relay: migrated } }];
+    }),
+  );
+  return changed
+    ? { ...settings, providerInstances: providerInstances as ServerSettings["providerInstances"] }
+    : settings;
+};
+
 const stripRetiredBrowserSettings = (settings: ServerSettings): ServerSettings => {
   const current: Record<string, unknown> = { ...settings };
   for (const key of RETIRED_BROWSER_SETTING_KEYS) delete current[key];
@@ -844,7 +865,7 @@ const make = Effect.gen(function* () {
           });
         }
       } else {
-        settings = stripRetiredBrowserSettings(decoded.value);
+        settings = migrateEnvironmentKeyReferences(stripRetiredBrowserSettings(decoded.value));
       }
     }
     // Settings saved by a server that kept the mode in `compactIdleThreads` move
@@ -1213,6 +1234,7 @@ const make = Effect.gen(function* () {
 
   const updateAndPersistSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    options: { readonly allowRelayKeyEnv?: boolean } = {},
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -1236,6 +1258,20 @@ const make = Effect.gen(function* () {
               operation: "normalize",
               providerInstanceId: id,
               detail,
+            });
+          const keyEnvDetail =
+            options.allowRelayKeyEnv === true
+              ? undefined
+              : relayKeyEnvError(
+                  instanceRelay(instance),
+                  instanceRelay(current.providerInstances[ProviderInstanceId.make(id)]),
+                );
+          if (keyEnvDetail !== undefined)
+            return yield* new ServerSettingsError({
+              settingsPath,
+              operation: "normalize",
+              providerInstanceId: id,
+              detail: keyEnvDetail,
             });
         }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
@@ -1384,14 +1420,16 @@ const make = Effect.gen(function* () {
           Effect.as(applyServerSettingsPatch(current, patch)),
         ),
       ),
-    updateProviderInstance: (mutation, patch = {}) =>
-      updateAndPersistSettings((current) =>
-        Effect.gen(function* () {
-          yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
-          yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
-          const patched = applyServerSettingsPatch(current, patch);
-          return applyProviderInstanceMutation(patched, mutation);
-        }),
+    updateProviderInstance: (mutation, patch = {}, options = {}) =>
+      updateAndPersistSettings(
+        (current) =>
+          Effect.gen(function* () {
+            yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
+            yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+            const patched = applyServerSettingsPatch(current, patch);
+            return applyProviderInstanceMutation(patched, mutation);
+          }),
+        options,
       ),
     withSettingsSnapshot,
     get streamChanges() {

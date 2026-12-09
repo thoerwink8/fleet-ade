@@ -1613,9 +1613,18 @@ describe("CodexAdapterV2 session initialize", () => {
   );
 
   it.effect.each([
-    { name: "retires a relay session when its instance is replaced", relay: true },
-    { name: "keeps a session without a relay running when its instance is replaced", relay: false },
-  ])("$name", ({ relay }) =>
+    { name: "retires a relay session when its instance is replaced", relay: true, provider: false },
+    {
+      name: "retires a named-provider session when its instance is replaced",
+      relay: false,
+      provider: true,
+    },
+    {
+      name: "keeps a session without a relay running when its instance is replaced",
+      relay: false,
+      provider: false,
+    },
+  ])("$name", ({ relay, provider }) =>
     Effect.gen(function* () {
       const instanceRetired = yield* Deferred.make<void>();
       // The fiber that opens a session ends long before its instance is replaced.
@@ -1633,7 +1642,9 @@ describe("CodexAdapterV2 session initialize", () => {
                 setupMode: "existing",
                 relay: { baseUrl: "https://relay.example.com/v1" },
               })
-            : DEFAULT_CODEX_SETTINGS,
+            : provider
+              ? decodeCodexSettings({ setupMode: "existing", modelProvider: "gateway" })
+              : DEFAULT_CODEX_SETTINGS,
         },
       ).pipe(Effect.forkChild({ startImmediately: true }));
       const session = yield* Fiber.join(opening);
@@ -1647,7 +1658,7 @@ describe("CodexAdapterV2 session initialize", () => {
       yield* Fiber.interrupt(events);
       const exit = yield* Fiber.await(events);
 
-      assert.equal(Exit.hasFails(exit), relay);
+      assert.equal(Exit.hasFails(exit), relay || provider);
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -12978,6 +12989,75 @@ describe("CodexAdapterV2 app-server process", () => {
         assert.equal(launch?.env.T3_RELAY_API_KEY, "relay-key-value");
         assert.equal(launch?.env.T3_RELAY_HEADER_0, "header-secret-value");
         assert.isUndefined(launch?.env.OPENAI_API_KEY);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          CodexAdapterV2.layerAppServerClientFactory.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(
+                  ProviderEventLoggers.ProviderEventLoggers,
+                  ProviderEventLoggers.NoOpProviderEventLoggers,
+                ),
+                Layer.succeed(
+                  ChildProcessSpawner.ChildProcessSpawner,
+                  ChildProcessSpawner.make((command) =>
+                    Effect.sync(() => {
+                      if (ChildProcess.isStandardCommand(command)) {
+                        spawned.push({
+                          line: [command.command, ...command.args].join(" "),
+                          env: command.options.env ?? {},
+                        });
+                      }
+                    }).pipe(
+                      Effect.andThen(
+                        PlatformError.badArgument({
+                          module: "ChildProcessSpawner",
+                          method: "spawn",
+                          description: "The fixture has no Codex executable",
+                        }),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "starts a session's app-server with the provider picked from the Codex config, and keeps the environment",
+    () => {
+      const spawned: Array<{
+        readonly line: string;
+        readonly env: Readonly<Record<string, unknown>>;
+      }> = [];
+      return Effect.gen(function* () {
+        const factory = yield* CodexAdapterV2.CodexAppServerClientFactory;
+        yield* factory
+          .open({
+            instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+            threadId: ThreadId.make("thread-relay-open"),
+            providerSessionId: ProviderSessionId.make("provider-session-relay-open"),
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            settings: decodeCodexSettings({
+              setupMode: "existing",
+              modelProvider: "gateway",
+            }),
+            environment: { OPENAI_API_KEY: "sk-official", PATH: "/bin" },
+          })
+          .pipe(Effect.ignore);
+
+        assert.lengthOf(spawned, 1);
+        const [launch] = spawned;
+        // Windows folds the arguments into one `cmd` string, so the command line is read as text.
+        assert.match(launch?.line ?? "", /model_provider=\W*gateway/);
+        assert.notInclude(launch?.line, "t3_relay");
+        // Codex reads the provider's own key from the environment, so nothing is cleared.
+        assert.equal(launch?.env.OPENAI_API_KEY, "sk-official");
       }).pipe(
         Effect.scoped,
         Effect.provide(

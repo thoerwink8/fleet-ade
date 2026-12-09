@@ -153,6 +153,7 @@ export const CodexConfigImportErrorReason = Schema.Literals([
   "missing_base_url",
   "invalid_base_url",
   "instance_exists",
+  "instance_not_found",
   "save_failed",
 ]);
 export type CodexConfigImportErrorReason = typeof CodexConfigImportErrorReason.Type;
@@ -167,6 +168,12 @@ export class CodexConfigImportError extends Schema.TaggedError<CodexConfigImport
 }
 
 /** The instance is created on the server, so the credential never reaches the client. */
+/** Which agent's Codex home to read; without one, the default home of the computer the server runs on. */
+export const ListCodexConfigProvidersInput = Schema.Struct({
+  instanceId: Schema.optional(ProviderInstanceId),
+});
+export type ListCodexConfigProvidersInput = typeof ListCodexConfigProvidersInput.Type;
+
 export const ImportCodexConfigProviderInput = Schema.Struct({
   name: TrimmedNonEmptyString,
   instanceId: ProviderInstanceId,

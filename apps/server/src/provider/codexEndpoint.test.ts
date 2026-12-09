@@ -59,6 +59,20 @@ it.effect("is ready when the entry's env_key variable is set, here or in CODEX_H
   }),
 );
 
+it.effect("does not look for the env_key variable when the entry holds a token", () =>
+  Effect.gen(function* () {
+    const result = yield* check({
+      name: "both",
+      config: `[model_providers.both]
+env_key = "UNSET_KEY_VAR"
+experimental_bearer_token = "tok-secret"
+`,
+      environment: {},
+    });
+    expect(result).toEqual({ status: "ready" });
+  }),
+);
+
 it.effect("is ready when the entry asks for no key at all, as a local model does", () =>
   Effect.gen(function* () {
     const result = yield* check({
@@ -80,6 +94,8 @@ it.effect("treats a blank variable as not set, and names it without any value", 
     );
     expect(result?.auth).toBe("unauthenticated");
     expect(result?.message).toContain("HOSTED_KEY_VAR");
+    expect(result?.message).toContain("运行这个智能体的电脑上");
+    expect(result?.message).not.toContain("这台电脑");
   }),
 );
 
@@ -92,7 +108,7 @@ it.effect("tells a missing file, a broken file, and a missing entry apart", () =
     const noEntry = problem(
       yield* check({ name: "x", config: `[model_providers.other]\nbase_url = "http://a/v1"\n` }),
     );
-    expect(noFile?.message).toContain("没有 Codex 配置文件");
+    expect(noFile?.message).toContain("运行这个智能体的电脑上没有 Codex 配置文件");
     expect(broken?.message).toContain("格式有误");
     expect(noEntry?.message).toContain("没有接入点“x”");
     for (const result of [noFile, broken, noEntry]) {

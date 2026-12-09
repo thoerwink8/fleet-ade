@@ -432,6 +432,29 @@ describe("Claude relay settings", () => {
   });
 });
 
+describe("Codex modelProvider setting", () => {
+  it("is empty (the account login) unless a name is saved", () => {
+    expect(decodeCodexSettings({}).modelProvider).toBe("");
+    expect(decodeCodexSettings({ modelProvider: " mirasim-byok " }).modelProvider).toBe(
+      "mirasim-byok",
+    );
+  });
+
+  it.each([
+    ["a dot, which would split the TOML key", "a.b"],
+    ["a space", "a b"],
+    ["a quote", 'a"b'],
+    ["a newline", "a\nb"],
+    ["more than 64 characters", "a".repeat(65)],
+  ])("rejects a name with %s", (_label, modelProvider) => {
+    expect(() => decodeCodexSettings({ modelProvider })).toThrow();
+  });
+
+  it("accepts the longest name", () => {
+    expect(decodeCodexSettings({ modelProvider: "a".repeat(64) }).modelProvider).toHaveLength(64);
+  });
+});
+
 describe("Codex relay settings", () => {
   const relay = (overrides: Record<string, unknown> = {}) => ({
     baseUrl: "https://relay.example.com/v1",

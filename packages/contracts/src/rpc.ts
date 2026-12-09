@@ -12,6 +12,7 @@ import {
   CodexConfigProvider,
   ImportedCodexConfigProvider,
   ImportCodexConfigProviderInput,
+  ListCodexConfigProvidersInput,
   CodexRelayCheckResult,
   CodexRelayTestError,
   TestClaudeRelayInput,
@@ -867,7 +868,7 @@ const WsServerTestCodexRelayRpc = Rpc.make(WS_METHODS.serverTestCodexRelay, {
   error: Schema.Union([CodexRelayTestError, EnvironmentAuthorizationError]),
 });
 const WsServerListCodexConfigProvidersRpc = Rpc.make(WS_METHODS.serverListCodexConfigProviders, {
-  payload: Schema.Struct({}),
+  payload: ListCodexConfigProvidersInput,
   success: Schema.Array(CodexConfigProvider),
   error: Schema.Union([CodexConfigImportError, EnvironmentAuthorizationError]),
 });

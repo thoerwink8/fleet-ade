@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Scope from "effect/Scope";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -44,7 +45,9 @@ type Provided =
   | ServerSettings.ServerSettingsService
   | ServerSecretStore.ServerSecretStore
   | ServerConfig.ServerConfig
-  | FileSystem.FileSystem;
+  | FileSystem.FileSystem
+  | Path.Path
+  | Scope.Scope;
 
 /** A fresh CODEX_HOME holding `config` (or no config.toml at all), then `use` against the service. */
 const withConfig = <A, E>(
@@ -167,6 +170,68 @@ ${TOKEN}
           expect(providers[0]?.hasExperimentalBearerToken).toBe(true);
           expect(JSON.stringify(providers)).not.toContain(TOKEN);
         }),
+    ),
+  );
+
+  it.effect("lists the providers of the home the agent runs with, not the server's", () =>
+    withConfig(
+      `[model_providers.server_default]
+base_url = "https://a.test/v1"
+`,
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const agentHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-agent-home-" });
+          yield* fs.writeFileString(
+            path.join(agentHome, "config.toml"),
+            `[model_providers.agent_own]
+base_url = "https://b.test/v1"
+`,
+          );
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const agent = ProviderInstanceId.make("codex_agent_home");
+          yield* settings.updateProviderInstance({
+            operation: "create",
+            instanceId: agent,
+            instance: {
+              driver: ProviderDriverKind.make("codex"),
+              enabled: true,
+              config: { setupMode: "existing", homePath: agentHome },
+            },
+          });
+          const service = yield* CodexConfigImport.CodexConfigImport;
+          expect((yield* service.list()).map((entry) => entry.name)).toEqual(["server_default"]);
+          expect((yield* service.list({ instanceId: agent })).map((entry) => entry.name)).toEqual([
+            "agent_own",
+          ]);
+          // An agent that has no home of its own reads the server's.
+          const plain = ProviderInstanceId.make("codex_plain_home");
+          yield* settings.updateProviderInstance({
+            operation: "create",
+            instanceId: plain,
+            instance: {
+              driver: ProviderDriverKind.make("codex"),
+              enabled: true,
+              config: { setupMode: "existing" },
+            },
+          });
+          expect((yield* service.list({ instanceId: plain })).map((entry) => entry.name)).toEqual([
+            "server_default",
+          ]);
+        }),
+    ),
+  );
+
+  it.effect("says so when the agent asked about is not a Codex agent that exists", () =>
+    withConfig("", () =>
+      Effect.gen(function* () {
+        const service = yield* CodexConfigImport.CodexConfigImport;
+        const failure = yield* Effect.flip(
+          service.list({ instanceId: ProviderInstanceId.make("nobody") }),
+        );
+        expect(failure.reason).toBe("instance_not_found");
+      }),
     ),
   );
 

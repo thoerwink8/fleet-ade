@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { CodexConfigProvider, EnvironmentId } from "@t3tools/contracts";
+import type { CodexConfigProvider, EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { useState } from "react";
@@ -28,11 +28,14 @@ type ListState =
  */
 export function CodexEndpointSection({
   environmentId,
+  instanceId,
   config,
   readOnly,
   onConfigChange,
 }: {
   readonly environmentId: EnvironmentId;
+  /** Whose Codex home to read: the list is the config this agent will run with. */
+  readonly instanceId: ProviderInstanceId;
   readonly config: Record<string, unknown> | undefined;
   readonly readOnly: boolean;
   readonly onConfigChange: (next: Record<string, unknown>) => Promise<boolean> | void;
@@ -49,7 +52,7 @@ export function CodexEndpointSection({
   // Read the config when the person opens the list, so it is as current as their next look at it.
   const read = async () => {
     setList({ status: "loading" });
-    const result = await listProviders({ environmentId, input: {} });
+    const result = await listProviders({ environmentId, input: { instanceId } });
     setList(
       result._tag === "Success"
         ? { status: "loaded", entries: result.value }

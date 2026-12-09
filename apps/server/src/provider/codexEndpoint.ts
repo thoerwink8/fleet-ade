@@ -46,8 +46,8 @@ export const checkCodexEndpoint = Effect.fn("checkCodexEndpoint")(function* (inp
   if (source._tag === "Failure") {
     return unknown(
       source.failure.reason._tag === "NotFound"
-        ? `接入点“${input.name}”用不了：这台电脑上没有 Codex 配置文件。`
-        : `接入点“${input.name}”用不了：读不了这台电脑上的 Codex 配置文件。`,
+        ? `接入点“${input.name}”用不了：运行这个智能体的电脑上没有 Codex 配置文件。`
+        : `接入点“${input.name}”用不了：读不了运行这个智能体的电脑上的 Codex 配置文件。`,
     );
   }
   const entries = yield* parseCodexConfigEntries(source.success).pipe(Effect.result);
@@ -66,7 +66,7 @@ export const checkCodexEndpoint = Effect.fn("checkCodexEndpoint")(function* (inp
     return {
       status: "problem",
       auth: "unauthenticated",
-      message: `接入点“${input.name}”需要环境变量 ${entry.envKey}，但运行 Fleet ADE 的这台电脑上没有设置它。`,
+      message: `接入点“${input.name}”需要环境变量 ${entry.envKey}，但运行这个智能体的电脑上没有设置它。`,
     };
   }
   return { status: "ready" };

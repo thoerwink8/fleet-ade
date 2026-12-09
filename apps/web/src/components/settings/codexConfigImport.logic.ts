@@ -52,6 +52,7 @@ const IMPORT_FAILURE_TEXT: Record<CodexConfigImportError["reason"], string> = {
   missing_base_url: "这一条没有接口地址，无法导入。",
   invalid_base_url: "这一条的接口地址不能用，请检查配置。",
   instance_exists: "已有同编号的智能体，请到“身份”一步换一个编号。",
+  instance_not_found: "找不到这个智能体。",
   save_failed: "无法保存新智能体。",
 };
 

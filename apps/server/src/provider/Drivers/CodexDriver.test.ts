@@ -29,6 +29,8 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
+import { FAKE_APP_SERVER } from "../CodexFakeAppServer.testkit.ts";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -312,6 +314,66 @@ it.layer(layerTest)("CodexDriver", (it) => {
           expect(launch.line).not.toContain("env-key-value");
         }
       }),
+  );
+
+  it.effect("asks the relay for its models with the key from the variable it names", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-models-" });
+      const log = `${directory}/requests.log`;
+      yield* fs.writeFileString(log, "");
+      // A Codex that starts, so the startup check reaches the model list.
+      const binaryPath = writeFakeCli({
+        directory,
+        name: "codex",
+        source: FAKE_APP_SERVER,
+        env: { FAKE_CODEX_LOG: log, FAKE_CODEX_HOME: directory },
+      });
+      const requests = yield* Queue.unbounded<{
+        readonly line: string;
+        readonly authorization: string;
+      }>();
+      yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make("codex-relay-models"),
+        displayName: "Codex relay models",
+        enabled: true,
+        environment: [{ name: "HOSTED_KEY_VAR", value: "env-key-value", sensitive: true }],
+        config: decodeCodexSettings({
+          setupMode: "existing",
+          binaryPath,
+          homePath: directory,
+          relay: { baseUrl: "https://relay.example.com/v1", apiKeyEnv: "HOSTED_KEY_VAR" },
+        }),
+      }).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Queue.offer(requests, {
+              line: `${request.method} ${request.url}`,
+              authorization: request.headers.authorization ?? "",
+            }).pipe(
+              Effect.as(
+                HttpClientResponse.fromWeb(
+                  request,
+                  request.method === "GET"
+                    ? new Response(JSON.stringify({ data: [{ id: "relay-model" }] }), {
+                        status: 200,
+                        headers: { "content-type": "application/json" },
+                      })
+                    : new Response("{}", { status: 401 }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      const seen = [yield* Queue.take(requests), yield* Queue.take(requests)];
+      expect(seen.map((request) => request.line).toSorted()).toEqual([
+        "GET https://relay.example.com/v1/models",
+        "POST https://relay.example.com/v1/responses",
+      ]);
+      for (const request of seen) expect(request.authorization).toBe("Bearer env-key-value");
+    }),
   );
 
   it.effect("starts every Codex launch with the provider picked from the Codex config", () =>

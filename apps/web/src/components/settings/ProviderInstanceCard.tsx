@@ -1404,6 +1404,7 @@ export function ProviderInstanceCard({
         >
           <CodexEndpointSection
             environmentId={environmentId}
+            instanceId={instanceId}
             config={instance.config as Record<string, unknown> | undefined}
             readOnly={readOnly}
             onConfigChange={updateConfig}

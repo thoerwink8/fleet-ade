@@ -2104,11 +2104,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ProviderAdapter.ProviderAdapterV2Event,
           ProviderAdapter.ProviderAdapterEventStreamError
         >();
-        // A relay instance is rebuilt on any settings change and its sessions keep the app-server
-        // they started with. Failing the event stream retires the session, so the next turn starts
-        // an app-server that reads the new relay.
+        // A relay or named-provider instance is rebuilt on any settings change and its sessions
+        // keep the app-server they started with. Failing the event stream retires the session, so
+        // the next turn starts an app-server that reads the new route.
         const instanceRetired = adapterOptions.instanceRetired;
-        if (adapterOptions.settings.relay !== undefined && instanceRetired !== undefined) {
+        if (
+          (adapterOptions.settings.relay !== undefined ||
+            adapterOptions.settings.modelProvider.trim() !== "") &&
+          instanceRetired !== undefined
+        ) {
           yield* Deferred.await(instanceRetired).pipe(
             Effect.andThen(
               Queue.fail(
@@ -2116,7 +2120,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 new ProviderAdapter.ProviderAdapterEventStreamError({
                   driver: CODEX_PROVIDER,
                   providerSessionId: input.providerSessionId,
-                  cause: "The relay settings changed; Codex restarts on the next turn.",
+                  cause: "The relay or provider settings changed; Codex restarts on the next turn.",
                 }),
               ),
             ),
