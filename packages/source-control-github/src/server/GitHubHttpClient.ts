@@ -3,6 +3,7 @@ import * as SourceControlHost from "@t3tools/source-control-core/server/SourceCo
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { HttpBody, HttpClient, HttpClientRequest } from "effect/http";
 
@@ -14,28 +15,39 @@ export const layer = Layer.effect(
     const fallback = yield* HttpClient.HttpClient;
     const host = yield* SourceControlHost.SourceControlHost;
     const cwd = yield* HostProcess.WorkingDirectory;
-    const socketPath = yield* host.process
-      .run({
-        operation: "GitHubHttpClient.config",
-        command: "gh",
-        args: ["config", "get", "http_unix_socket"],
-        cwd,
-        env: { GH_DEBUG: "", GH_PROMPT_DISABLED: "1" },
-        timeoutMs: 10_000,
-        concurrency: GH_PROCESS_CONCURRENCY,
-      })
-      .pipe(
-        Effect.map((output) => output.stdout.trim()),
-        Effect.orElseSucceed(() => ""),
-      );
-    if (socketPath === "") return fallback;
-
-    const agent = yield* NodeHttpClient.makeAgent({ socketPath, keepAlive: false });
-    const client = yield* NodeHttpClient.makeNodeHttp.pipe(
-      Effect.provideService(NodeHttpClient.HttpAgent, agent),
+    const layerScope = yield* Effect.scope;
+    // The lookup spawns `gh`, which takes about 100 ms on Windows. Doing it when the layer is built
+    // would hold up every layer after it, so the first request pays for it and later ones reuse it.
+    const socketClient = yield* Effect.cached(
+      Effect.gen(function* () {
+        const socketPath = yield* host.process
+          .run({
+            operation: "GitHubHttpClient.config",
+            command: "gh",
+            args: ["config", "get", "http_unix_socket"],
+            cwd,
+            env: { GH_DEBUG: "", GH_PROMPT_DISABLED: "1" },
+            timeoutMs: 10_000,
+            concurrency: GH_PROCESS_CONCURRENCY,
+          })
+          .pipe(
+            Effect.map((output) => output.stdout.trim()),
+            Effect.orElseSucceed(() => ""),
+          );
+        if (socketPath === "") return undefined;
+        const agent = yield* NodeHttpClient.makeAgent({ socketPath, keepAlive: false });
+        return yield* NodeHttpClient.makeNodeHttp.pipe(
+          Effect.provideService(NodeHttpClient.HttpAgent, agent),
+        );
+      }).pipe(
+        // The agent belongs to the layer, not to the request that happened to ask first.
+        Effect.provideService(Scope.Scope, layerScope),
+      ),
     );
     return HttpClient.make((initialRequest, initialUrl) =>
       Effect.gen(function* () {
+        const client = yield* socketClient;
+        if (client === undefined) return yield* fallback.execute(initialRequest);
         let request = initialRequest;
         let originalUrl = initialUrl;
         for (let redirects = 0; ; redirects++) {

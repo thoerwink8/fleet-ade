@@ -12,6 +12,7 @@ import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -148,6 +149,12 @@ interface CodexInstallationService {
     operationId: string,
   ) => Effect.Effect<ProviderInstallState, CodexInstallationError>;
   readonly state: Effect.Effect<ProviderInstallState>;
+  /**
+   * Completes once the first look at this machine's Codex is in `state`. Building the service
+   * does not wait for it: it launches the local CLI twice, and that held up server start-up by
+   * a third of a second. Anything that needs the answer calls `resolve`, which shares the probe.
+   */
+  readonly settled: Effect.Effect<void>;
   readonly changes: Stream.Stream<ProviderInstallState>;
   /**
    * Looks up OpenAI's newest Codex release, at most hourly, and offers it
@@ -220,16 +227,18 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     };
   };
 
+  const settled = yield* Deferred.make<void>();
   const state = yield* SubscriptionRef.make<ProviderInstallState>({
     driver: DRIVER,
     operationId: null,
-    phase: "idle",
+    // Neutral while the first look runs, so a client does not offer a download that may not be needed.
+    phase: "verifying",
     downloadedBytes: 0,
     ...offer(null),
     installedVersion: null,
     executablePath: null,
     canRemove: false,
-    message: null,
+    message: "正在检查 Codex。",
   });
   const readRecord = Effect.fn("CodexInstallation.readRecord")(function* <A>(
     file: string,
@@ -457,6 +466,36 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     Effect.orElseSucceed(() => false),
   );
   const localCache = new Map<string, { fingerprint: string; executable: CodexExecutable | null }>();
+  // A probe in flight, so a caller that arrives while the first look runs joins it.
+  const localProbes = new Map<string, Effect.Effect<CodexExecutable | null>>();
+  const probeLocal = Effect.fn("CodexInstallation.probeLocal")(function* (
+    executablePath: string,
+    fingerprint: string,
+  ) {
+    let probe = localProbes.get(fingerprint);
+    if (probe === undefined) {
+      probe = yield* Effect.cached(
+        Effect.gen(function* () {
+          const output = yield* runCommand(executablePath, ["--version"]);
+          const version = /^codex-cli (\d+\.\d+\.\d+)$/u.exec(output.trim())?.[1];
+          if (!version) return null;
+          yield* runCommand(executablePath, ["app-server", "--help"]);
+          return {
+            executablePath,
+            source: "local",
+            version,
+            managedVersionDirectory: null,
+          } satisfies CodexExecutable;
+        }).pipe(
+          Effect.timeout("5 seconds"),
+          Effect.orElseSucceed(() => null),
+          Effect.ensuring(Effect.sync(() => localProbes.delete(fingerprint))),
+        ),
+      );
+      localProbes.set(fingerprint, probe);
+    }
+    return yield* probe;
+  });
   const resolveLocal = Effect.fn("CodexInstallation.resolveLocal")(
     function* () {
       const executablePath = yield* resolveCommandPath("codex", { env: environment }).pipe(
@@ -481,21 +520,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
       const executable =
         cached?.fingerprint === fingerprint
           ? cached.executable
-          : yield* Effect.gen(function* () {
-              const output = yield* runCommand(executablePath, ["--version"]);
-              const version = /^codex-cli (\d+\.\d+\.\d+)$/u.exec(output.trim())?.[1];
-              if (!version) return null;
-              yield* runCommand(executablePath, ["app-server", "--help"]);
-              return {
-                executablePath,
-                source: "local",
-                version,
-                managedVersionDirectory: null,
-              } satisfies CodexExecutable;
-            }).pipe(
-              Effect.timeout("5 seconds"),
-              Effect.orElseSucceed(() => null),
-            );
+          : yield* probeLocal(executablePath, fingerprint);
       localCache.set(executablePath, { fingerprint, executable });
       if (!executable) return null;
       const advisory = yield* compatibility(executable.version);
@@ -758,7 +783,8 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
       ),
     ),
   );
-  const start = gate
+  // Settling itself calls this one; the public `start` waits for settling, which would wait on itself.
+  const startNow = gate
     .withPermit(
       Effect.gen(function* () {
         const current = yield* SubscriptionRef.get(state);
@@ -815,6 +841,9 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
       }).pipe(Effect.uninterruptible),
     )
     .pipe(Effect.mapError(wrapFailure("start", "无法启动 Codex 安装。")));
+  // Until the first look is done the state is a guess: starting now could install the pinned
+  // release over a newer local or managed Codex that the look is about to find.
+  const start = Effect.suspend(() => Deferred.await(settled)).pipe(Effect.andThen(startNow));
 
   const cancel = Effect.fn("CodexInstallation.cancel")(function* (operationId: string) {
     return yield* gate.withPermit(
@@ -833,6 +862,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
 
   const remove = Effect.fn("CodexInstallation.remove")(
     function* (protectedBinaryPaths: ReadonlyArray<string> = []) {
+      yield* Deferred.await(settled);
       yield* gate.withPermit(
         Effect.gen(function* () {
           if (isRunning(yield* SubscriptionRef.get(state)) || leases > 0) {
@@ -882,7 +912,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     ),
   );
 
-  yield* Effect.gen(function* () {
+  const settle = Effect.gen(function* () {
     // Shared-home installs do not refresh parent mtimes; remove only staging directories far older than the 45-minute download cap.
     let canRemove = false;
     if (yield* fs.exists(managedDirectory)) {
@@ -918,6 +948,8 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
         ({
           ...current,
           ...offer(kept),
+          phase: "idle",
+          message: null,
           installedVersion: installed.version,
           executablePath: installed.executablePath,
           source: "managed",
@@ -925,7 +957,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     );
     // A supported older runtime still resolves, so a raised pin needs its own update.
     if (asset && compareSemverVersions(installed.version, asset.version) < 0)
-      yield* start.pipe(Effect.ignore);
+      yield* startNow.pipe(Effect.ignore);
   }).pipe(
     Effect.catch(() =>
       SubscriptionRef.update(
@@ -938,7 +970,16 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
           }) satisfies ProviderInstallState,
       ),
     ),
+    // Nothing found: the neutral "checking" state ends as plain not-installed.
+    Effect.ensuring(
+      SubscriptionRef.update(state, (current) =>
+        current.phase === "verifying" && current.operationId === null
+          ? ({ ...current, phase: "idle", message: null } satisfies ProviderInstallState)
+          : current,
+      ).pipe(Effect.andThen(Deferred.succeed(settled, undefined))),
+    ),
   );
+  yield* Effect.forkIn(settle, serviceScope);
 
   return CodexInstallation.of({
     managedDirectory,
@@ -948,6 +989,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     start,
     cancel,
     state: SubscriptionRef.get(state),
+    settled: Deferred.await(settled),
     changes: SubscriptionRef.changes(state),
     checkForUpdate,
     remove,

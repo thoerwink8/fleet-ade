@@ -31,6 +31,29 @@ const hasBinaryPath = Schema.is(Schema.Struct({ binaryPath: Schema.String }));
 const decodeCodexSettings = Schema.decodeUnknownEffect(CodexSettings);
 const decodeAntigravitySettings = Schema.decodeUnknownEffect(AntigravitySettings);
 
+/**
+ * Installed-version changes that should refresh provider instances. Each stream skips the state it
+ * starts from. Codex only has its starting state once its first look is done, so a local install
+ * found after start-up is not a change.
+ */
+export const installedVersionChanges = (
+  antigravity: { readonly changes: Stream.Stream<ProviderInstallState> },
+  codex: {
+    readonly changes: Stream.Stream<ProviderInstallState>;
+    readonly settled: Effect.Effect<void>;
+  },
+): Stream.Stream<ProviderInstallState> => {
+  const changed = (changes: Stream.Stream<ProviderInstallState>) =>
+    changes.pipe(
+      Stream.changesWith((a, b) => a.installedVersion === b.installedVersion),
+      Stream.drop(1),
+    );
+  return Stream.merge(
+    changed(antigravity.changes),
+    Stream.fromEffect(codex.settled).pipe(Stream.flatMap(() => changed(codex.changes))),
+  );
+};
+
 export class ProviderInstallation extends Context.Service<
   ProviderInstallation,
   {

@@ -95,6 +95,7 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
         }),
       state: Effect.succeed({ ...state, driver: ProviderDriverKind.make("codex") }),
       changes: Stream.succeed({ ...state, driver: ProviderDriverKind.make("codex") }),
+      settled: Effect.void,
       checkForUpdate: Effect.void,
       remove: (paths) =>
         Effect.sync(() => {
@@ -252,5 +253,43 @@ describe("provider installation routing", () => {
       assert.include(harness.protectedPaths(), executable);
       assert.deepEqual(harness.calls, ["remove", "refresh"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  const codexState = (installedVersion: string | null): ProviderInstallState => ({
+    ...state,
+    driver: ProviderDriverKind.make("codex"),
+    installedVersion,
+  });
+  const collectRefreshes = Effect.fn("test.collectRefreshes")(function* (settledWait: boolean) {
+    const codex = yield* SubscriptionRef.make(codexState(null));
+    const settled = yield* Deferred.make<void>();
+    const seen: Array<string | null> = [];
+    yield* ProviderInstallation.installedVersionChanges(
+      { changes: Stream.empty },
+      {
+        changes: SubscriptionRef.changes(codex),
+        settled: settledWait ? Deferred.await(settled) : Effect.void,
+      },
+    ).pipe(
+      Stream.runForEach((next) => Effect.sync(() => seen.push(next.installedVersion))),
+      Effect.forkScoped,
+    );
+    yield* Effect.forEach(Array.from({ length: 20 }), () => Effect.yieldNow);
+    // The first look finds a local install after start-up.
+    yield* SubscriptionRef.set(codex, codexState("0.157.0"));
+    yield* Deferred.succeed(settled, undefined);
+    yield* Effect.forEach(Array.from({ length: 20 }), () => Effect.yieldNow);
+    const afterDiscovery = [...seen];
+    yield* SubscriptionRef.set(codex, codexState("0.158.0"));
+    yield* Effect.forEach(Array.from({ length: 20 }), () => Effect.yieldNow);
+    return { afterDiscovery, afterUpdate: [...seen] };
+  });
+
+  it.effect("does not refresh providers for a Codex install found by the first look", () =>
+    Effect.gen(function* () {
+      const seen = yield* collectRefreshes(true);
+      assert.deepEqual(seen.afterDiscovery, []);
+      assert.deepEqual(seen.afterUpdate, ["0.158.0"]);
+    }).pipe(Effect.scoped),
   );
 });
