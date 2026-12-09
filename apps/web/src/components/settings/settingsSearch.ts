@@ -348,14 +348,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "color-scheme",
     title: "配色模式",
     to: "/settings/appearance",
-    searchTerms: ["appearance light dark system mode"],
-    targetId: "appearance",
-  },
-  {
-    id: "theme",
-    title: "主题",
-    to: "/settings/appearance",
-    searchTerms: ["appearance colors palette"],
+    searchTerms: ["appearance light dark system mode theme colors", "主题 外观"],
     targetId: "appearance",
   },
   {

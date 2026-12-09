@@ -17,7 +17,7 @@ import { act, fakeTimers, render } from "../../../test/render";
 import { showContextMenuFallback } from "../../contextMenuFallback";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { makeThreadFixture } from "../../test-fixtures";
-import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import { useUiStateStore } from "../../uiStateStore";
 import { SidebarDraftBlock } from "./SidebarDraftBlock";
 import { SortableThreadRow } from "./SidebarThreadRow";
@@ -658,7 +658,7 @@ describe("sidebar thread row density", () => {
     });
   });
 
-  it("follows selected, hover, and mark colors in the default theme, Grove, and Ember", async () => {
+  it("follows selected, hover, and mark colors in light and dark", async () => {
     using _draftStore = seedDraftRows([
       { id: "draft-current", prompt: "当前草稿", createdAt: "2026-03-10T12:00:00.000Z" },
       { id: "draft-hover", prompt: "悬停草稿", createdAt: "2026-03-10T11:00:00.000Z" },
@@ -717,51 +717,32 @@ describe("sidebar thread row density", () => {
     const work = screen.container.querySelector<HTMLElement>('[data-sidebar-row="local:work"]')!;
     const bad = screen.container.querySelector<HTMLElement>('[data-sidebar-row="local:bad"]')!;
     const appearances = ["light", "dark"] as const;
-    const themes = [
-      { id: "default", apply: () => applyThemePalette("light", "light") },
-      {
-        id: GROVE_THEME.id,
-        apply: (appearance: "light" | "dark") => applyThemePalette(GROVE_THEME.id, appearance),
-      },
-      {
-        id: EMBER_THEME.id,
-        apply: (appearance: "light" | "dark") => applyThemePalette(EMBER_THEME.id, appearance),
-      },
-    ];
     try {
-      for (const theme of themes) {
-        for (const appearance of appearances) {
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          if (theme.id === "default") applyThemePalette(appearance, appearance);
-          else theme.apply(appearance);
-          const selected = getComputedStyle(current).backgroundColor;
-          const draftSelected = getComputedStyle(draftCurrent).backgroundColor;
-          const running = getComputedStyle(work.querySelector(".fa-dot")!).backgroundColor;
-          const error = getComputedStyle(bad.querySelector(".fa-dot")!).backgroundColor;
-          expect(selected, `${theme.id} ${appearance} selected`).toBe(probeColor("--fa-selected"));
-          expect(draftSelected, `${theme.id} ${appearance} draft selected`).toBe(
-            probeColor("--fa-selected"),
-          );
-          expect(running, `${theme.id} ${appearance} running`).toBe(probeColor("--fa-success"));
-          expect(error, `${theme.id} ${appearance} error`).toBe(probeColor("--fa-danger"));
-          await userEvent.hover(work);
-          const hoverImage = getComputedStyle(work).backgroundImage;
-          expect(hoverImage, `${theme.id} ${appearance} hover`).toContain("linear-gradient");
-          await userEvent.unhover(work);
-          await userEvent.hover(draftHover);
-          const draftHoverImage = getComputedStyle(draftHover).backgroundImage;
-          expect(draftHoverImage, `${theme.id} ${appearance} draft hover`).toContain(
-            "linear-gradient",
-          );
-          await userEvent.unhover(draftHover);
-        }
+      for (const appearance of appearances) {
+        root.classList.toggle("dark", appearance === "dark");
+        root.dataset.theme = appearance;
+        applyContextChipTheme(appearance);
+        const selected = getComputedStyle(current).backgroundColor;
+        const draftSelected = getComputedStyle(draftCurrent).backgroundColor;
+        const running = getComputedStyle(work.querySelector(".fa-dot")!).backgroundColor;
+        const error = getComputedStyle(bad.querySelector(".fa-dot")!).backgroundColor;
+        expect(selected, `${appearance} selected`).toBe(probeColor("--fa-selected"));
+        expect(draftSelected, `${appearance} draft selected`).toBe(probeColor("--fa-selected"));
+        expect(running, `${appearance} running`).toBe(probeColor("--fa-success"));
+        expect(error, `${appearance} error`).toBe(probeColor("--fa-danger"));
+        await userEvent.hover(work);
+        const hoverImage = getComputedStyle(work).backgroundImage;
+        expect(hoverImage, `${appearance} hover`).toContain("linear-gradient");
+        await userEvent.unhover(work);
+        await userEvent.hover(draftHover);
+        const draftHoverImage = getComputedStyle(draftHover).backgroundImage;
+        expect(draftHoverImage, `${appearance} draft hover`).toContain("linear-gradient");
+        await userEvent.unhover(draftHover);
       }
     } finally {
       root.classList.remove("dark");
       delete root.dataset.theme;
-      delete root.dataset.themeId;
-      applyThemePalette("light", "light");
+      applyContextChipTheme("light");
     }
   });
 

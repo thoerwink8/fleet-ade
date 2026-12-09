@@ -5,7 +5,7 @@ import { converter } from "culori/fn";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./menu";
 
 const toRgb = converter("rgb");
@@ -142,7 +142,7 @@ describe("Menu", () => {
     });
   });
 
-  it("distinguishes disabled items from enabled ones across default, Grove, and Ember in light and dark", async () => {
+  it("distinguishes disabled items from enabled ones in light and dark", async () => {
     const root = document.documentElement;
     try {
       await using screen = await render(<BasicMenu />);
@@ -152,27 +152,25 @@ describe("Menu", () => {
       const disabled = page.getByRole("menuitem", { name: "Disabled item" }).element();
       expect(disabled.hasAttribute("data-disabled")).toBe(true);
 
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const appearance of ["light", "dark"] as const) {
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          applyThemePalette(themeId, appearance);
-          const enabledColor = getComputedStyle(enabled).color;
-          const disabledColor = getComputedStyle(disabled).color;
-          expect(
-            disabledColor,
-            `${themeId} ${appearance} disabled (${disabledColor}) should differ from enabled (${enabledColor})`,
-          ).not.toBe(enabledColor);
-        }
+      for (const appearance of ["light", "dark"] as const) {
+        root.classList.toggle("dark", appearance === "dark");
+        root.dataset.theme = appearance;
+        applyContextChipTheme(appearance);
+        const enabledColor = getComputedStyle(enabled).color;
+        const disabledColor = getComputedStyle(disabled).color;
+        expect(
+          disabledColor,
+          `${appearance} disabled (${disabledColor}) should differ from enabled (${enabledColor})`,
+        ).not.toBe(enabledColor);
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }
   });
 
-  it("keeps popup text at 4.5:1 contrast across default, Grove, and Ember in light and dark", async () => {
+  it("keeps popup text at 4.5:1 contrast in light and dark", async () => {
     const root = document.documentElement;
     try {
       await using screen = await render(<BasicMenu />);
@@ -181,27 +179,25 @@ describe("Menu", () => {
       await expect.element(popup).toBeVisible();
       const popupElement = popup.element();
 
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const appearance of ["light", "dark"] as const) {
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          applyThemePalette(themeId, appearance);
-          const style = getComputedStyle(popupElement);
-          const ratio = contrastRatio(style.color, style.backgroundColor);
-          expect(
-            ratio,
-            `${themeId} ${appearance} popup text (${style.color} on ${style.backgroundColor})`,
-          ).toBeGreaterThanOrEqual(4.5);
-        }
+      for (const appearance of ["light", "dark"] as const) {
+        root.classList.toggle("dark", appearance === "dark");
+        root.dataset.theme = appearance;
+        applyContextChipTheme(appearance);
+        const style = getComputedStyle(popupElement);
+        const ratio = contrastRatio(style.color, style.backgroundColor);
+        expect(
+          ratio,
+          `${appearance} popup text (${style.color} on ${style.backgroundColor})`,
+        ).toBeGreaterThanOrEqual(4.5);
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }
   });
 
-  it("keeps the muted part of a highlighted row at 4.5:1 across default, Grove, and Ember in light and dark", async () => {
+  it("keeps the muted part of a highlighted row at 4.5:1 in light and dark", async () => {
     const root = document.documentElement;
     try {
       await using screen = await render(
@@ -223,24 +219,21 @@ describe("Menu", () => {
       const popupElement = page.getByRole("menu").element();
       const muted = row.querySelector(".end")!;
 
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const appearance of ["light", "dark"] as const) {
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          applyThemePalette(themeId, appearance);
-          const fill = flatten(
-            getComputedStyle(row).backgroundColor,
-            getComputedStyle(popupElement).backgroundColor,
-          );
-          const ratio = contrastRatio(getComputedStyle(muted).color, fill);
-          expect(
-            ratio,
-            `${themeId} ${appearance} highlighted muted text on ${fill}`,
-          ).toBeGreaterThanOrEqual(4.5);
-        }
+      for (const appearance of ["light", "dark"] as const) {
+        root.classList.toggle("dark", appearance === "dark");
+        root.dataset.theme = appearance;
+        applyContextChipTheme(appearance);
+        const fill = flatten(
+          getComputedStyle(row).backgroundColor,
+          getComputedStyle(popupElement).backgroundColor,
+        );
+        const ratio = contrastRatio(getComputedStyle(muted).color, fill);
+        expect(ratio, `${appearance} highlighted muted text on ${fill}`).toBeGreaterThanOrEqual(
+          4.5,
+        );
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }

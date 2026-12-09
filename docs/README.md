@@ -15,7 +15,7 @@
 - [Terminal history](./user/terminal.md)
 - [Source control](./user/source-control.md)
 - [Project settings](./user/project-settings.md)
-- [Appearance and themes](./user/appearance.md)
+- [Appearance](./user/appearance.md)
 - [Keyboard shortcuts](./user/keybindings.md)
 - [Keyboard focus](./user/keyboard-focus.md)
 - [Visual replies](./user/html-renders.md)
