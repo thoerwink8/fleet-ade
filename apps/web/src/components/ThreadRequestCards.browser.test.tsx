@@ -56,6 +56,7 @@ vi.mock("../state/threads", () => ({
 }));
 
 import { ThreadRequestCards } from "./ThreadRequestCards";
+import { setRequestCardsSlot } from "./ThreadRequestCards.slot";
 
 const LONG_COMMAND = Array.from({ length: 40 }, (_, i) => `pnpm run step-${i}`).join("\n");
 
@@ -285,4 +286,37 @@ it("stays clear of a tall composer at phone width", async () => {
   expect(cards.bottom).toBeLessThanOrEqual(composer.getBoundingClientRect().top);
   expect(cards.left).toBeGreaterThanOrEqual(0);
   expect(cards.right).toBeLessThanOrEqual(390);
+});
+
+it("docks in the composer's strip so the column makes room for it", async () => {
+  setup(["a", "b"]);
+  await using _viewport = await withViewport(1440, 900);
+  await using screen = await render(<ThreadRequestCards />);
+  expect(stackOf(screen.container).getAttribute("data-request-cards")).toBe("floating");
+
+  // A composer column: the strip, then the composer, both in flow.
+  const column = document.createElement("div");
+  column.style.cssText =
+    "position:fixed;left:240px;right:0;bottom:0;display:flex;flex-direction:column";
+  const strip = document.createElement("div");
+  const composer = document.createElement("div");
+  composer.style.height = "100px";
+  column.append(strip, composer);
+  document.body.append(column);
+  using _column = { [Symbol.dispose]: () => column.remove() };
+  const before = column.getBoundingClientRect().height;
+  await act(() => setRequestCardsSlot(strip));
+  using _slot = { [Symbol.dispose]: () => setRequestCardsSlot(null) };
+
+  const docked = stackOf(strip);
+  expect(docked.getAttribute("data-request-cards")).toBe("docked");
+  expect(getComputedStyle(docked).position).not.toBe("fixed");
+  // The strip grew by the cards' height, so whatever sits above the column is pushed up.
+  expect(column.getBoundingClientRect().height).toBeGreaterThan(before + 100);
+  expect(docked.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    composer.getBoundingClientRect().top,
+  );
+
+  await act(() => setRequestCardsSlot(null));
+  expect(stackOf(screen.container).getAttribute("data-request-cards")).toBe("floating");
 });

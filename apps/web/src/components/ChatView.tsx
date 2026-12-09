@@ -181,6 +181,7 @@ import { useWorkspaceMutationRefresh } from "../hooks/useWorkspaceMutationRefres
 import { DEFAULT_INTERACTION_MODE, type ChatMessage } from "../types";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { COMPOSER_INSET_BOTTOM_VAR } from "./ThreadRequestCards.logic";
+import { setRequestCardsSlot } from "./ThreadRequestCards.slot";
 import { useTheme } from "../hooks/useTheme";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { openThreadInNewWindowOrToast } from "../lib/openThreadInNewWindow";
@@ -3961,6 +3962,9 @@ export default function ChatView(props: ChatViewProps) {
                       </div>
                     </div>
                   ) : null}
+                  {isDraftHeroState ? null : (
+                    <div ref={setRequestCardsSlot} data-request-cards-slot="true" />
+                  )}
                   <div className="relative z-10">
                     <ChatBannerLane
                       fleetEngineFailure={shownFleetEngineFailure}
