@@ -9,6 +9,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { ShortLivedProcess } from "./process/spawnWorker.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   collectUint8StreamText,
@@ -307,6 +308,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
       }),
     )
     .pipe(
+      Effect.provideService(ShortLivedProcess, true),
       Effect.mapError(toSpawnError),
       // Synchronous spawn throws arrive as defects; recover them too so callers see typed spawn failures.
       Effect.catchDefect((cause) => Effect.fail(toSpawnError(cause))),

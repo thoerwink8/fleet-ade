@@ -319,7 +319,7 @@ const layerHttpServer = Layer.unwrap(
 const layerPlatformServices = DocumentText.layer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
-      NetworkChildProcess.layer,
+      NetworkChildProcess.layerShortLived,
       NodeFileSystem.layer,
       NodePath.layer,
       NodeStdio.layer,
@@ -1054,6 +1054,8 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(layerRuntimeServices),
       Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
       Layer.provide(layerActivation),
+      // Before the HTTP server layer: that one carries a raw spawner that would otherwise win.
+      Layer.provideMerge(NetworkChildProcess.layerShortLived),
       Layer.provideMerge(layerHttpServer),
       Layer.provide(layerApplicationObservability),
       Layer.provideMerge(FetchHttpClient.layer),
