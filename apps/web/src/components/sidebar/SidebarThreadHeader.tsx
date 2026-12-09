@@ -128,27 +128,32 @@ export function SidebarHeaderActions({
     : newThreadBaseTitle;
 
   return (
-    <div className="fa-touch-row fa-touch-row--gap-3 flex min-w-0 items-center pointer-coarse:gap-3">
+    <div className="fa-touch-row fa-touch-row--gap-3 flex min-w-0 flex-1 items-center pointer-coarse:gap-3">
       {hasProjects ? (
-        <span ref={projectScopeAnchorRef} className="flex min-w-0">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <SidebarMenuButton
-                  type="button"
-                  aria-label={`按项目筛选会话，当前是${projectScopeLabel}`}
-                  onClick={onOpenProjectScope}
-                  size="scope"
-                />
-              }
-            >
-              <ListFilterIcon />
-              <span className="pointer-events-none min-w-0 truncate">{projectScopeLabel}</span>
-            </TooltipTrigger>
-            <TooltipPopup side="top">按项目筛选会话</TooltipPopup>
-          </Tooltip>
-          {projectScope}
-        </span>
+        <div className="@container/scope-slot flex min-w-0 flex-1 justify-end">
+          <span ref={projectScopeAnchorRef} className="flex min-w-0">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <SidebarMenuButton
+                    type="button"
+                    aria-label={`按项目筛选会话，当前是${projectScopeLabel}`}
+                    onClick={onOpenProjectScope}
+                    size="scope"
+                  />
+                }
+              >
+                <ListFilterIcon />
+                {/* Under this slot width the label would show a character or two and an ellipsis; the icon, aria-label and tooltip carry the filter instead. */}
+                <span className="pointer-events-none min-w-0 truncate @max-[6rem]/scope-slot:hidden">
+                  {projectScopeLabel}
+                </span>
+              </TooltipTrigger>
+              <TooltipPopup side="top">{`按项目筛选会话（当前：${projectScopeLabel}）`}</TooltipPopup>
+            </Tooltip>
+            {projectScope}
+          </span>
+        </div>
       ) : null}
       {environmentFilter}
       <SidebarHeaderIconButton

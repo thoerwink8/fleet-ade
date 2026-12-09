@@ -363,7 +363,7 @@ export function UsagePage() {
       ? `${formatDateTimeShort(shownWindow.sinceTime, shownWindow.timeZone, hour12)} 至 ${formatDateTimeShort(shownWindow.untilTime, shownWindow.timeZone, hour12)}`
       : `${formatDayShort(shownWindow.sinceDay)} 至 ${formatDayShort(shownWindow.untilDay)}`;
   const topbarContent = (
-    <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-2 @4xl/usage-header:flex">
+    <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2 @max-md/usage-header:grid-cols-1 @4xl/usage-header:flex">
       <WorkspaceBreadcrumb ariaLabel="用量导航" className="min-w-0">
         <WorkspaceBreadcrumbItem>
           <h1 className="text-title font-medium text-foreground">用量</h1>

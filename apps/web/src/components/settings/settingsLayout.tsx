@@ -143,7 +143,7 @@ function scrollAndFocusSettingsTarget(target: HTMLElement, highlight = true): vo
   }
   target.focus({ preventScroll: true });
   target.classList.remove("settings-search-target-pulse");
-  if (!highlight || prefersReducedMotion) return;
+  if (!highlight) return;
   void target.offsetWidth;
   target.classList.add("settings-search-target-pulse");
   target.addEventListener("blur", () => target.classList.remove("settings-search-target-pulse"), {
@@ -220,7 +220,10 @@ export function SettingsSectionHeader({
   return (
     <div
       data-settings-scroll-target
-      className={cn("flex min-h-6 items-center justify-between gap-4 px-1", className)}
+      className={cn(
+        "flex min-h-6 flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1",
+        className,
+      )}
     >
       <div className="flex min-w-0 items-center gap-1">
         <Heading className="flex min-h-6 min-w-0 items-center gap-2 text-dialog-title font-medium text-foreground">
@@ -230,7 +233,9 @@ export function SettingsSectionHeader({
         {titleAction}
       </div>
       {headerAction ? (
-        <div className="flex min-h-6 min-w-6 shrink-0 items-center justify-end">{headerAction}</div>
+        <div className="ms-auto flex min-h-6 min-w-6 shrink-0 items-center justify-end">
+          {headerAction}
+        </div>
       ) : null}
     </div>
   );

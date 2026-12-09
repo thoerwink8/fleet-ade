@@ -26,7 +26,10 @@ export function ThreadHeaderChips({
   return (
     <div
       data-thread-header-chips
-      className={cn("flex min-w-0 shrink items-center gap-2 max-md:hidden", className)}
+      className={cn(
+        "flex min-w-0 shrink-[4] items-center gap-2 overflow-hidden max-md:hidden @max-[40rem]/thread-header:hidden",
+        className,
+      )}
     >
       {issueNumber !== null ? (
         <Badge variant="chip" data-thread-header-chip="issue">

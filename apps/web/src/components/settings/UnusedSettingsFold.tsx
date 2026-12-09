@@ -51,7 +51,7 @@ export function UnusedSettingsFold({
             aria-hidden
             className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-data-panel-open:rotate-90 motion-reduce:transition-none"
           />
-          <span className="font-medium text-foreground">{title}</span>
+          <span className="shrink-0 whitespace-nowrap font-medium text-foreground">{title}</span>
           <span className="min-w-0 truncate text-muted-foreground">{hint}</span>
         </CollapsibleTrigger>
       ) : null}
