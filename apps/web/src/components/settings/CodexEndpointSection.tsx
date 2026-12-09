@@ -69,7 +69,7 @@ export function CodexEndpointSection({
 
   return (
     <SettingsRow
-      title="接入点"
+      title="选择接入点"
       description="不登录也能用 Codex：选择运行这个智能体的电脑上 Codex 配置里的一项，只显示名字，密钥不会显示。选“账号登录”则照常用 Codex 账号。"
       status={
         list.status === "failed" ? (
