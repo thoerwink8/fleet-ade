@@ -343,6 +343,7 @@ it.effect("ends a run that outlasts its limit, before its sessions could look st
     const fiber = yield* Effect.forkChild(Effect.result(shooter.shoot({ paths }, outDir)));
     yield* Deferred.await(reached);
     yield* TestClock.adjust("45 minutes");
+    expect(fiber.pollUnsafe(), "the run hit its limit").toBeDefined();
     const result = yield* Fiber.join(fiber);
     if (result._tag !== "Failure") return expect.fail("expected the run to fail");
     expect(result.failure.reason).toBe("the run took longer than 45 minutes");
