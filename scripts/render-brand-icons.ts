@@ -156,7 +156,7 @@ function renderPng(browser: string, workDirectory: string, request: RenderReques
   const pngPath = NodePath.join(workDirectory, `${name}.png`);
   NodeFS.writeFileSync(
     htmlPath,
-    `<!doctype html><html><body style="margin:0;background:transparent;overflow:hidden">${svg}</body></html>`,
+    `<!doctype html><html><head><style>html,body{margin:0;overflow:hidden;background:transparent}svg{display:block}</style></head><body>${svg}</body></html>`,
   );
   const result = NodeChildProcess.spawnSync(
     browser,
