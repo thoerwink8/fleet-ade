@@ -6,7 +6,17 @@ The three Icon Composer projects are the source of truth for full application ic
 - `nightly/app-icon.icon`
 - `prod/app-icon.icon`
 
-Each project uses `text.svg` for the T3 mark and `background.svg` when the background is a vector layer. Additional layers use semantic names that describe their role and placement.
+The Fleet ADE mark is two thick single-line strokes: a long near-black lead stroke and a shorter orange follower. Each project has a solid background fill plus two transparent layers, `lead.svg` and `follower.svg`. The three channels differ by background only, so they stay apart at taskbar size without any text:
+
+| Channel     | Folder    | Background       | Lead          | Follower         |
+| ----------- | --------- | ---------------- | ------------- | ---------------- |
+| Release     | `prod`    | cream `#F2EEE6`  | ink `#151617` | orange `#E05A30` |
+| Nightly     | `nightly` | ink `#151617`    | cream         | orange           |
+| Development | `dev`     | orange `#E05A30` | ink           | cream            |
+
+The geometry lives in `scripts/lib/fleet-icon.ts`. Renditions at 32px and below use a separate small mark (thicker strokes, one hump per stroke) so both strokes stay readable at 16px. `prod/logo.svg`, `nightly/fleet-nightly-mark.svg` and `dev/fleet-dev-mark.svg` are the standalone vector masters.
+
+Run `vp run icons:render` to rebuild every layer, master and bitmap straight from that geometry with a headless Chrome or Edge. It works on any OS, but its macOS PNG has no Icon Composer drop shadow, and its output is not byte-identical to `icons:export`, so `icons:check` will report the tracked files as stale until they are re-exported on macOS.
 
 Run `vp run icons:export` from the repository root to regenerate the tracked iOS, Linux, Windows, and web assets. The development web exports are also copied to `apps/web/public` for the browser favicon, web app manifest icons, and splash screen. Run `vp run icons:check` to verify that the generated assets and public copies match their sources without changing files.
 
@@ -25,9 +35,9 @@ After changing an Icon Composer project, open it in Icon Composer and export the
 
 Save the three exports to:
 
-- `dev/app-icon.icon` -> `dev/blueprint-macos-1024.png`
-- `nightly/app-icon.icon` -> `nightly/nightly-macos-1024.png`
-- `prod/app-icon.icon` -> `prod/black-macos-1024.png`
+- `dev/app-icon.icon` -> `dev/fleet-dev-macos-1024.png`
+- `nightly/app-icon.icon` -> `nightly/fleet-nightly-macos-1024.png`
+- `prod/app-icon.icon` -> `prod/fleet-macos-1024.png`
 
 The result must be a 1024×1024 PNG with the classic macOS safe area: the opaque icon body is 824×824, inset 100 pixels on every side, with only the native Icon Composer shadow extending into the surrounding transparent canvas.
 
@@ -38,9 +48,9 @@ Use [@Computer](plugin://computer-use@openai-bundled) and the Icon Composer app 
 
 For each project below, use Platform: macOS pre-Tahoe, Appearance: Default, Size: 1024pt, and Scale: 1×, then save the PNG to the exact destination:
 
-- assets/dev/app-icon.icon -> assets/dev/blueprint-macos-1024.png
-- assets/nightly/app-icon.icon -> assets/nightly/nightly-macos-1024.png
-- assets/prod/app-icon.icon -> assets/prod/black-macos-1024.png
+- assets/dev/app-icon.icon -> assets/dev/fleet-dev-macos-1024.png
+- assets/nightly/app-icon.icon -> assets/nightly/fleet-nightly-macos-1024.png
+- assets/prod/app-icon.icon -> assets/prod/fleet-macos-1024.png
 
 Do not resize, composite, or otherwise post-process the exported PNGs.
 

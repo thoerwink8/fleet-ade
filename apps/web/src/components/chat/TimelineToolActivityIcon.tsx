@@ -3,7 +3,7 @@ import { type ToolActivityIcon } from "@t3tools/contracts";
 import { toolActivityFaviconUrl } from "@t3tools/shared/favicon";
 import { getProjectFaviconCacheKey } from "@t3tools/shared/projectFavicon";
 import { use, useState } from "react";
-import { T3AppIcon } from "../T3AppIcon";
+import { FleetAppIcon } from "../FleetAppIcon";
 import {
   BotIcon,
   BoxIcon,
@@ -249,7 +249,7 @@ function WorkEntryIcon({ name, className }: { name: WorkEntryIconName; className
     case "code":
       return <Code2Icon className={className} aria-hidden />;
     case "t3-code":
-      return <T3AppIcon className={className} />;
+      return <FleetAppIcon className={className} />;
     case "check":
       return <CheckIcon className={className} aria-hidden />;
     case "list-todo":
