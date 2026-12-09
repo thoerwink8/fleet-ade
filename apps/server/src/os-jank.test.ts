@@ -2,8 +2,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { CommandAvailability, WindowsShellEnvironment } from "@t3tools/shared/shell";
+import {
+  CommandAvailability,
+  WindowsShellEnvironment,
+  type WindowsShellEnvironmentReader,
+} from "@t3tools/shared/shell";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Observe the existing synchronous shell probe without launching the user's login shell.
@@ -248,15 +253,106 @@ effectIt.effect("replaces a Path-spelled Windows PATH instead of adding a second
   Effect.gen(function* () {
     const env: NodeJS.ProcessEnv = { Path: "C:\\Windows" };
 
-    yield* fixPath().pipe(
+    const settled = yield* Deferred.make<boolean>();
+    yield* fixPath({ settled }).pipe(
       Effect.provideService(HostProcess.Platform, "win32"),
       Effect.provideService(HostProcess.Environment, env),
       Effect.provideService(WindowsShellEnvironment, () => Effect.succeed({ PATH: "C:\\Tools" })),
       Effect.provideService(CommandAvailability, () => Effect.succeed(true)),
       Effect.provide(NodeServices.layer),
     );
+    assert.strictEqual(yield* Deferred.await(settled), true);
 
     assert.deepEqual(env, { PATH: "C:\\Tools;C:\\Windows" });
+  }),
+);
+
+// Returns what `fixPath` settles with, as an effect that waits for the background read.
+const windowsLaunch = Effect.fnUntraced(function* (
+  env: NodeJS.ProcessEnv,
+  probe: WindowsShellEnvironmentReader,
+  options?: { readonly shellEnvironmentPrepared?: boolean },
+) {
+  const settled = yield* Deferred.make<boolean>();
+  yield* fixPath({ ...options, settled }).pipe(
+    Effect.provideService(HostProcess.Platform, "win32"),
+    Effect.provideService(HostProcess.Environment, env),
+    Effect.provideService(WindowsShellEnvironment, probe),
+    Effect.provideService(CommandAvailability, () => Effect.succeed(true)),
+    Effect.provide(NodeServices.layer),
+  );
+  return Deferred.await(settled);
+});
+
+effectIt.effect(
+  "does not wait for the PowerShell PATH read at launch; early children get the launch PATH and known CLI folders",
+  () =>
+    Effect.gen(function* () {
+      const env: NodeJS.ProcessEnv = {
+        PATH: "C:\\Windows",
+        APPDATA: "C:\\Users\\me\\AppData\\Roaming",
+      };
+      const gate = yield* Deferred.make<void>();
+      let probes = 0;
+
+      const settled = yield* windowsLaunch(env, () =>
+        Effect.gen(function* () {
+          probes += 1;
+          yield* Deferred.await(gate);
+          return { PATH: "C:\\Registry" };
+        }),
+      );
+      // fixPath came back while the probe is still blocked.
+      assert.strictEqual(env.PATH, "C:\\Windows;C:\\Users\\me\\AppData\\Roaming\\npm");
+
+      yield* Deferred.succeed(gate, undefined);
+      assert.strictEqual(yield* settled, true);
+      assert.strictEqual(probes, 1);
+      assert.strictEqual(env.PATH, "C:\\Registry;C:\\Windows;C:\\Users\\me\\AppData\\Roaming\\npm");
+    }),
+);
+
+effectIt.effect(
+  "keeps the early PATH and settles false when the PowerShell read finds nothing",
+  () =>
+    Effect.gen(function* () {
+      const env: NodeJS.ProcessEnv = { PATH: "C:\\Windows" };
+
+      const settled = yield* windowsLaunch(env, () => Effect.succeed({}));
+
+      assert.strictEqual(yield* settled, false);
+      assert.deepEqual(env, { PATH: "C:\\Windows" });
+    }),
+);
+
+effectIt.effect("settles false and keeps PATH when the PowerShell read dies", () =>
+  Effect.gen(function* () {
+    const env: NodeJS.ProcessEnv = { PATH: "C:\\Windows" };
+
+    const settled = yield* windowsLaunch(env, () => Effect.die(new Error("spawn pwsh ENOENT")));
+
+    assert.strictEqual(yield* settled, false);
+    assert.deepEqual(env, { PATH: "C:\\Windows" });
+  }),
+);
+
+effectIt.effect("has nothing pending when the desktop already prepared the environment", () =>
+  Effect.gen(function* () {
+    const env: NodeJS.ProcessEnv = { PATH: "C:\\Windows" };
+    let probes = 0;
+
+    const settled = yield* windowsLaunch(
+      env,
+      () =>
+        Effect.sync(() => {
+          probes += 1;
+          return {};
+        }),
+      { shellEnvironmentPrepared: true },
+    );
+
+    assert.strictEqual(yield* settled, false);
+    assert.strictEqual(probes, 0);
   }),
 );
 

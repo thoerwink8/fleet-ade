@@ -34,7 +34,7 @@ import * as FleetBoardHttp from "./fleetBoard/http.ts";
 import * as FleetBoardService from "./fleetBoard/FleetBoardService.ts";
 import { layerHttpServer } from "./httpServerLayer.ts";
 import { resolveLauncherPath } from "./cloud/pinnedRuntime.ts";
-import { fixPath } from "./os-jank.ts";
+import { fixPath, HostPathSettled } from "./os-jank.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -792,7 +792,11 @@ const layerMakeServer = Layer.unwrap(
 
     // fixPath rewrites PATH, so pin the launcher the shell chose before it does.
     const invokedAs = (yield* resolveLauncherPath) ?? (yield* HostProcess.InvokedAs);
-    yield* fixPath({ shellEnvironmentPrepared: config.shellEnvironmentPrepared });
+    const hostPathSettled = yield* Deferred.make<boolean>();
+    yield* fixPath({
+      shellEnvironmentPrepared: config.shellEnvironmentPrepared,
+      settled: hostPathSettled,
+    });
 
     const layerHttpListening = Layer.effectDiscard(
       Effect.gen(function* () {
@@ -1010,6 +1014,7 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(AgentScopeLive.layer),
       Layer.provideMerge(layerPlatformServices),
       Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
+      Layer.provide(Layer.succeed(HostPathSettled, Deferred.await(hostPathSettled))),
     );
   }),
 ).pipe(Layer.provide(ProcessRunner.layer));

@@ -8,13 +8,17 @@ import {
   WindowsShellEnvironment,
   readEnvironmentFromLoginShell,
   readPathFromLaunchctl,
+  resolveKnownWindowsCliDirs,
   resolveWindowsEnvironment,
   setWindowsPath,
 } from "@t3tools/shared/shell";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as Config from "effect/Config";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -112,34 +116,78 @@ export function hydratePosixHome(
   }
 }
 
+/**
+ * Resolves when the background Windows PATH read has finished, with whether it changed PATH.
+ * The default is "nothing pending". Provider probes await it: drivers copy the environment
+ * when built, so an instance built before PATH grew is rebuilt once this says it grew.
+ */
+export const HostPathSettled = Context.Reference<Effect.Effect<boolean>>(
+  "t3/os-jank/HostPathSettled",
+  {
+    defaultValue: () => Effect.succeed(false),
+  },
+);
+
+const readWindowsPath = (env: NodeJS.ProcessEnv) => env.PATH ?? env.Path ?? env.path;
+
+// Without a desktop handoff, Windows reads the registry PATH (PowerShell, ~480 ms) in the
+// background and completes `settled` with whether PATH grew. Meanwhile children see the launch
+// PATH plus the known CLI folders; they can miss a registry folder added after the launching
+// shell began, or a node only the user's profile provides.
 export const fixPath = Effect.fn("fixPath")(function* (options?: {
   readonly shellEnvironmentPrepared?: boolean | undefined;
+  readonly settled?: Deferred.Deferred<boolean> | undefined;
 }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
   const platform = yield* HostProcess.Platform;
   const env = yield* HostProcess.Environment;
+  const settled = options?.settled;
 
   if (platform === "win32") {
     // Desktop already populated the child env; repeating PowerShell probes costs seconds.
-    if (options?.shellEnvironmentPrepared === true) return;
-    const repairedEnvironment = yield* resolveWindowsEnvironment(env).pipe(
-      Effect.catchDefect((defect) =>
-        Effect.sync(() => {
-          logPathHydrationWarning("Failed to hydrate PATH from the user environment.", defect);
-          return {} as Partial<NodeJS.ProcessEnv>;
-        }),
-      ),
-    );
-    for (const [key, value] of Object.entries(repairedEnvironment)) {
-      if (value === undefined) continue;
-      if (key === "PATH") {
-        setWindowsPath(env, value);
-      } else {
-        env[key] = value;
-      }
+    if (options?.shellEnvironmentPrepared === true) {
+      if (settled) yield* Deferred.succeed(settled, false);
+      return;
     }
+    const launchPath = readWindowsPath(env);
+    const knownPath = mergePathValues(
+      launchPath,
+      resolveKnownWindowsCliDirs(env).join(";"),
+      "win32",
+    );
+    if (knownPath && knownPath !== launchPath) setWindowsPath(env, knownPath);
+
+    const hydrate = Effect.gen(function* () {
+      const before = readWindowsPath(env);
+      const repairedEnvironment = yield* resolveWindowsEnvironment(env).pipe(
+        Effect.catchDefect((defect) =>
+          Effect.sync(() => {
+            logPathHydrationWarning("Failed to hydrate PATH from the user environment.", defect);
+            return {} as Partial<NodeJS.ProcessEnv>;
+          }),
+        ),
+      );
+      for (const [key, value] of Object.entries(repairedEnvironment)) {
+        if (value === undefined) continue;
+        if (key === "PATH") {
+          setWindowsPath(env, value);
+        } else {
+          env[key] = value;
+        }
+      }
+      return readWindowsPath(env) !== before;
+    });
+    yield* hydrate.pipe(
+      Effect.onExit((exit) =>
+        settled
+          ? Deferred.succeed(settled, Exit.isSuccess(exit) ? exit.value : false)
+          : Effect.void,
+      ),
+      Effect.forkDetach,
+    );
     return;
   }
 
+  if (settled) yield* Deferred.succeed(settled, false);
   if (platform !== "darwin" && platform !== "linux") return;
 
   yield* Effect.sync(() => hydratePosixHome(env)).pipe(
