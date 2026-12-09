@@ -30,7 +30,7 @@ import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderL
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
-import { HostPathSettled, refreshWindowsPath } from "../os-jank.ts";
+import { refreshWindowsPath } from "../os-jank.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import {
@@ -629,21 +629,24 @@ export const layer = Layer.effect(
 
     // A refresh is how a user asks T3 to see a CLI installed since launch; a burst shares one probe.
     // Drivers copy the environment when built, so instances still missing their CLI are rebuilt
-    // on the new PATH (installed ones keep theirs). The first probe also waits for the launch
-    // PATH read and rebuilds once if it grew PATH after the drivers were built.
-    const hostPathSettled = yield* HostPathSettled;
-    const launchPathAcknowledged = yield* Ref.make(false);
-    const refreshHostPath = yield* Effect.gen(function* () {
-      const launchPathGrew =
-        (yield* hostPathSettled) && !(yield* Ref.getAndSet(launchPathAcknowledged, true));
-      const changed = (yield* refreshWindowsPath()) || launchPathGrew;
-      if (!changed) return;
-      const providers = yield* Ref.get(providersRef);
-      const missing = providers
-        .filter((provider) => provider.enabled && !provider.installed)
-        .map((provider) => provider.instanceId);
-      if (missing.length > 0) yield* instanceRegistryMutator.rebuild(missing);
-    }).pipe(Effect.cachedWithTTL(Duration.seconds(10)));
+    // on the new PATH. They cannot have live sessions, and installed ones keep theirs.
+    const refreshHostPath = yield* refreshWindowsPath().pipe(
+      Effect.flatMap((changed) =>
+        changed
+          ? Ref.get(providersRef).pipe(
+              Effect.flatMap((providers) => {
+                const missing = providers
+                  .filter((provider) => provider.enabled && !provider.installed)
+                  .map((provider) => provider.instanceId);
+                return missing.length === 0
+                  ? Effect.void
+                  : instanceRegistryMutator.rebuild(missing);
+              }),
+            )
+          : Effect.void,
+      ),
+      Effect.cachedWithTTL(Duration.seconds(10)),
+    );
     type RefreshAllCompletion = Deferred.Deferred<ReadonlyArray<ServerProvider>>;
     const refreshAllInFlightRef = yield* Ref.make<Option.Option<RefreshAllCompletion>>(
       Option.none(),

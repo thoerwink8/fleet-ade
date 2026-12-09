@@ -118,8 +118,8 @@ export function hydratePosixHome(
 
 /**
  * Resolves when the background Windows PATH read has finished, with whether it changed PATH.
- * The default is "nothing pending". Provider probes await it: drivers copy the environment
- * when built, so an instance built before PATH grew is rebuilt once this says it grew.
+ * The default is "nothing pending". ProviderHostPathRebuild awaits it: drivers copy the
+ * environment when built, so instances built before PATH grew are rebuilt once this says it grew.
  */
 export const HostPathSettled = Context.Reference<Effect.Effect<boolean>>(
   "t3/os-jank/HostPathSettled",

@@ -92,6 +92,7 @@ import * as CodexInstallation from "./provider/CodexInstallation.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderHostPathRebuild from "./provider/ProviderHostPathRebuild.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as ProviderUsageLimitsIngestion from "./provider/ProviderUsageLimitsIngestion.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
@@ -620,6 +621,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   fleetSchedulerSources.layerFleetScheduler.pipe(Layer.provide(Scheduler.layer)),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
+  ProviderHostPathRebuild.layer.pipe(
+    Layer.provide(ProviderHostPathRebuild.layerLiveSessionsFromProjection),
+  ),
   ProviderInstallation.layer,
   ReplayMarkers.layer,
   FleetClaims.layer,
