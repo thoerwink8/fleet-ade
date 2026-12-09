@@ -119,7 +119,9 @@ export function ExternalQuotaCards({
           刷新
         </Button>
       </div>
-      {reading ? <p className="text-sm text-muted-foreground">正在读取</p> : null}
+      {reading && freshness === undefined ? (
+        <p className="text-sm text-muted-foreground">正在读取</p>
+      ) : null}
       <DataFreshnessNote freshness={freshness} />
       {failure ? (
         <div className="flex flex-wrap items-center gap-2">
