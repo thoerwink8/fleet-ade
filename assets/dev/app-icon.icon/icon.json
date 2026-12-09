@@ -10,10 +10,7 @@
           "name": "Follower",
           "position": {
             "scale": 1,
-            "translation-in-points": [
-              0,
-              0
-            ]
+            "translation-in-points": [0, 0]
           }
         },
         {
@@ -21,10 +18,7 @@
           "name": "Lead",
           "position": {
             "scale": 1,
-            "translation-in-points": [
-              0,
-              0
-            ]
+            "translation-in-points": [0, 0]
           }
         }
       ],
@@ -39,9 +33,7 @@
     }
   ],
   "supported-platforms": {
-    "circles": [
-      "watchOS"
-    ],
+    "circles": ["watchOS"],
     "squares": "shared"
   }
 }

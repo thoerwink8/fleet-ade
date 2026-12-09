@@ -120,7 +120,7 @@ export function iconComposerProjectJson(palette: FleetIconPalette): string {
     name,
     position: { scale: 1, "translation-in-points": [0, 0] },
   });
-  return `${JSON.stringify(
+  const json = JSON.stringify(
     {
       fill: { solid: `srgb:${hexToSrgbComponents(palette.background)},1.00000` },
       groups: [
@@ -134,5 +134,10 @@ export function iconComposerProjectJson(palette: FleetIconPalette): string {
     },
     null,
     2,
-  )}\n`;
+  );
+  // Short arrays stay on one line, the way the repository formatter writes them.
+  const collapsed = json.replace(/\[\s+([^[\]{}]*?)\s+\]/g, (_match, items: string) => {
+    return `[${items.replace(/\s*\n\s*/g, " ")}]`;
+  });
+  return `${collapsed}\n`;
 }
