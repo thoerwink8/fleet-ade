@@ -1355,10 +1355,12 @@ export const make = Effect.gen(function* () {
 
   // @effect-diagnostics-next-line anyUnknownInErrorContext:off
   const readAgyQuotaCached = makeAgyQuotaReader(agyRunner);
-  const fetchExternalQuotas = Effect.fn("UsageService.fetchExternalQuotas")(function* () {
+  const fetchExternalQuotas = Effect.fn("UsageService.fetchExternalQuotas")(function* (
+    force: boolean,
+  ) {
     const now = yield* Clock.currentTimeMillis;
     const allowed = agyProbeAllowed(yield* providerRegistry.getProviders);
-    const agy = yield* readAgyQuotaCached({ allowed, now });
+    const agy = yield* readAgyQuotaCached({ allowed, now, refresh: force });
     const [magpieQuotas, magpieUsage] = yield* Effect.all([readMagpieQuotas(), readMagpieUsage()], {
       concurrency: 2,
     });
@@ -1368,9 +1370,9 @@ export const make = Effect.gen(function* () {
   const externalQuotasCache = yield* makeStaleCache<ExternalQuotas, never>({
     freshMs: EXTERNAL_QUOTAS_FRESH_MS,
     capacity: 1,
-    describeError: () => "读取失败",
-    load: (_key, previous) =>
-      fetchExternalQuotas().pipe(Effect.map((next) => keepLastGoodQuotas(next, previous))),
+    describeError: () => "无法读取",
+    load: (_key, previous, { force }) =>
+      fetchExternalQuotas(force).pipe(Effect.map((next) => keepLastGoodQuotas(next, previous))),
   });
   const readExternalQuotas = Effect.fn("UsageService.readExternalQuotas")(function* (input?: {
     readonly awaitRefresh?: boolean | undefined;

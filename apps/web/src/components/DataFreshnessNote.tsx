@@ -33,7 +33,7 @@ export function DataFreshnessNote({
       {freshness.refreshError === undefined ? null : (
         <Tooltip>
           <TooltipTrigger render={<span className="underline decoration-dotted" />}>
-            刷新失败，显示的是上次的数据
+            无法刷新，显示的是上次的数据
           </TooltipTrigger>
           <TooltipPopup side="top">{freshness.refreshError}</TooltipPopup>
         </Tooltip>

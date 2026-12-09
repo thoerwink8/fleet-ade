@@ -5,7 +5,8 @@ import {
 } from "@t3tools/contracts";
 import { formatCountWan } from "@t3tools/shared/usageFormat";
 
-import { requestExternalQuotasRefresh } from "@t3tools/client-runtime/state/server";
+import { useState } from "react";
+
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentQuery } from "../../state/query";
 import { ExternalQuotaCards } from "./ExternalQuotaCards";
@@ -30,9 +31,25 @@ export function ExternalQuotaSection({
     readonly records: number;
   }>;
 }) {
+  // After the first press every read of this query is the user's own, so the server reads
+  // again instead of answering from its young cache. The answer on screen stays until it lands.
+  const [forced, setForced] = useState(false);
   const query = useEnvironmentQuery(
-    environmentId === null ? null : serverEnvironment.externalQuotas({ environmentId, input: {} }),
+    environmentId === null
+      ? null
+      : serverEnvironment.externalQuotas({
+          environmentId,
+          input: forced ? { refresh: true } : {},
+        }),
   );
+  const [held, setHeld] = useState<{
+    readonly environmentId: EnvironmentId | null;
+    readonly data: NonNullable<typeof query.data>;
+  } | null>(null);
+  if (query.data !== null && held?.data !== query.data) {
+    setHeld({ environmentId, data: query.data });
+  }
+  const data = query.data ?? (held?.environmentId === environmentId ? held.data : null);
   const localLines = localProviders.flatMap((provider) => {
     if (RETIRED_USAGE_PROVIDERS.has(provider.provider)) return [];
     const label = LOCAL_PROVIDER_LABEL[provider.provider as keyof typeof LOCAL_PROVIDER_LABEL];
@@ -40,16 +57,16 @@ export function ExternalQuotaSection({
   });
   return (
     <ExternalQuotaCards
-      agy={query.data?.agy ?? null}
-      magpieQuotas={query.data?.magpieQuotas ?? null}
-      magpieUsage={query.data?.magpieUsage ?? null}
+      agy={data?.agy ?? null}
+      magpieQuotas={data?.magpieQuotas ?? null}
+      magpieUsage={data?.magpieUsage ?? null}
       localLines={localLines}
-      freshness={query.data?.freshness}
+      freshness={data?.freshness}
       pending={query.isPending}
       error={query.error}
       onRefresh={() => {
-        requestExternalQuotasRefresh();
-        query.refresh();
+        if (forced) query.refresh();
+        else setForced(true);
       }}
     />
   );

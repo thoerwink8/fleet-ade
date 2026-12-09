@@ -32,13 +32,21 @@ interface Entry<A> {
 export const makeStaleCache = Effect.fn("StaleCache.make")(function* <A, E>(options: {
   readonly freshMs: number;
   readonly capacity: number;
-  readonly load: (key: string, previous: A | undefined) => Effect.Effect<StaleCacheLoad<A>, E>;
+  /** `force` is true when the user asked for this read; sources with their own cache skip it. */
+  readonly load: (
+    key: string,
+    previous: A | undefined,
+    context: { readonly force: boolean },
+  ) => Effect.Effect<StaleCacheLoad<A>, E>;
   readonly describeError: (error: E) => string;
   readonly onRefreshed?: Effect.Effect<void>;
 }) {
   const scope = yield* Effect.scope;
   const entries = new Map<string, Entry<A>>();
-  const inflight = new Map<string, Deferred.Deferred<Entry<A>, E>>();
+  const inflight = new Map<
+    string,
+    { readonly done: Deferred.Deferred<Entry<A>, E>; readonly forced: boolean }
+  >();
 
   const remember = (key: string, entry: Entry<A>) => {
     entries.delete(key);
@@ -51,15 +59,17 @@ export const makeStaleCache = Effect.fn("StaleCache.make")(function* <A, E>(opti
   };
 
   /** Starts the one read for `key`, or joins the one already running. */
-  const refresh = (key: string, background: boolean) =>
+  const refresh = (key: string, background: boolean, forced: boolean) =>
     Effect.uninterruptible(
       Effect.gen(function* () {
         const existing = inflight.get(key);
-        if (existing !== undefined) return existing;
+        if (existing !== undefined) return existing.done;
         const done = Deferred.makeUnsafe<Entry<A>, E>();
-        inflight.set(key, done);
+        inflight.set(key, { done, forced });
         const startedAt = yield* Clock.currentTimeMillis;
-        const finish = Effect.fnUntraced(function* (exit: Exit.Exit<StaleCacheLoad<A>, E>) {
+        const finish = Effect.fn("StaleCache.finish")(function* (
+          exit: Exit.Exit<StaleCacheLoad<A>, E>,
+        ) {
           const now = yield* Clock.currentTimeMillis;
           const previous = entries.get(key);
           if (Exit.isSuccess(exit)) {
@@ -79,7 +89,7 @@ export const makeStaleCache = Effect.fn("StaleCache.make")(function* <A, E>(opti
             if (previous !== undefined) {
               const message = Option.isSome(failed)
                 ? options.describeError(failed.value)
-                : "读取失败";
+                : "无法读取";
               remember(key, { ...previous, failure: { at: now, message } });
             }
             inflight.delete(key);
@@ -88,7 +98,7 @@ export const makeStaleCache = Effect.fn("StaleCache.make")(function* <A, E>(opti
           if (background && options.onRefreshed !== undefined) yield* options.onRefreshed;
         });
         yield* options
-          .load(key, entries.get(key)?.value)
+          .load(key, entries.get(key)?.value, { force: forced })
           .pipe(Effect.exit, Effect.flatMap(finish), Effect.forkIn(scope));
         return done;
       }),
@@ -114,16 +124,25 @@ export const makeStaleCache = Effect.fn("StaleCache.make")(function* <A, E>(opti
     const now = yield* Clock.currentTimeMillis;
     const entry = entries.get(key);
     if (entry === undefined) {
-      const loaded = yield* Effect.flatMap(refresh(key, false), Deferred.await);
+      const loaded = yield* Effect.flatMap(
+        refresh(key, false, mode.force === true),
+        Deferred.await,
+      );
       return describe(key, loaded);
     }
     const lastAttempt = Math.max(entry.at, entry.failure?.at ?? 0);
     if (mode.force !== true && now - lastAttempt < options.freshMs) return describe(key, entry);
     if (mode.allowStale && mode.force !== true) {
-      yield* refresh(key, true);
+      yield* refresh(key, true, false);
       return describe(key, entry);
     }
-    const loaded = yield* Effect.flatMap(refresh(key, false), Deferred.await);
+    // A read that began before the user asked may have been served from a source's own cache, so
+    // a forced caller waits for it and then reads once more; callers that all force share that one.
+    const running = inflight.get(key);
+    if (mode.force === true && running !== undefined && !running.forced) {
+      yield* Effect.exit(Deferred.await(running.done));
+    }
+    const loaded = yield* Effect.flatMap(refresh(key, false, mode.force === true), Deferred.await);
     return describe(key, loaded);
   });
 

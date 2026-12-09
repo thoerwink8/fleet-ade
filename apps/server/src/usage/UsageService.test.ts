@@ -3242,22 +3242,36 @@ describe("UsageService external quotas", () => {
   it.effect("reads again on the user's refresh even inside the fresh window", () =>
     Effect.gen(function* () {
       const { home, settings } = yield* setup;
+      const calls = { count: 0 };
+      const runner = Effect.sync(() => {
+        calls.count += 1;
+        return agyOut;
+      });
       const read = Effect.gen(function* () {
         const service = yield* UsageService.make;
         const first = yield* service.readExternalQuotas();
         yield* TestClock.adjust(5_000);
         const inWindow = yield* service.readExternalQuotas();
+        const callsInWindow = calls.count;
         const forced = yield* service.readExternalQuotas({ refresh: true });
-        return { first, inWindow, forced };
+        return { first, inWindow, callsInWindow, forced };
       }).pipe(
         Effect.scoped,
-        Effect.provideService(AgyRunnerReference, Effect.succeed(agyOut)),
+        Effect.provideService(AgyRunnerReference, runner),
         Effect.provide(
-          layerService({ prefix: "usage-quotas-force", home, settings, providers: [] }),
+          layerService({
+            prefix: "usage-quotas-force",
+            home,
+            settings,
+            providers: [antigravity("authenticated")],
+          }),
         ),
       );
-      const { first, inWindow, forced } = yield* read;
+      const { first, inWindow, callsInWindow, forced } = yield* read;
       assert.strictEqual(inWindow.freshness?.updatedAt, first.freshness?.updatedAt);
+      // The ten-minute agy cache would answer a plain read; the user's refresh must reach agy.
+      assert.strictEqual(callsInWindow, 1);
+      assert.strictEqual(calls.count, 2);
       assert.strictEqual(forced.freshness?.updatedAt, 5_000);
       assert.strictEqual(forced.freshness?.refreshing, false);
     }),
