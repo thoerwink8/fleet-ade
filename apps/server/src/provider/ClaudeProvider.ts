@@ -667,9 +667,12 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   }
 
+  // runClaudeCommand only ever spawns reclaude (resolveClaudeSdkExecutablePath rejects anything
+  // else). Its own `--version` is the reclaude client's (`v1.8.9`); the Claude Code version the
+  // model manifest ranges apply to comes from `cli --version` (`2.1.337 (Claude Code)`).
   const versionProbe = yield* runClaudeCommand(
     claudeSettings,
-    ["--version"],
+    ["cli", "--version"],
     providerProbeEnvironment(resolvedEnvironment),
     cwd,
   ).pipe(
