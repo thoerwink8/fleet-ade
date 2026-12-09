@@ -114,6 +114,14 @@ Projection verification decodes canonical rows in bounded pages, including share
 and fork ancestry. Rebuild replays event pages through a fixed sequence within its transaction;
 it must not collect the entire event log before projecting it.
 
+Building the server's layers is sequential in long `provideMerge` chains, so a child process launched
+while a layer is built delays every layer after it and the HTTP listener. A layer does not launch
+`gh` or the local `codex` CLI to learn something a first caller can wait for: `GitHubHttpClient` looks
+up gh's socket on the first request, and `CodexInstallation` looks at the local CLI behind the
+service (`settled`), with `resolve` sharing that one probe. Measure start-up with the trace in
+`server.trace.ndjson` (`T3CODE_TRACE_MIN_LEVEL=Info`): the spans between `makeWithDatabase` and
+`server.startup` are the layer build.
+
 The focused regression coverage lives in `OrchestrationEventStore.sequence.test.ts`,
 `ProjectionRecovery.test.ts`, and the provider runtime recovery tests under `apps/server/src`.
 

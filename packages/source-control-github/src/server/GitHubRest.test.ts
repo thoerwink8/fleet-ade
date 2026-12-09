@@ -408,6 +408,37 @@ describe("GitHubRest", () => {
     },
   );
 
+  it.effect("looks up gh's socket on the first request, not when the layer is built", () => {
+    let lookups = 0;
+    const fallback = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Effect.succeed(HttpClientResponse.fromWeb(request, json({ login: "direct-user" }))),
+      ),
+    );
+    const host = TestSourceControlHost.layer({
+      process: {
+        run: () => {
+          lookups++;
+          return Effect.succeed(TestSourceControlHost.processOutput("\n"));
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const api = yield* HttpClient.HttpClient;
+      expect(lookups).toBe(0);
+      const get = api.execute(HttpClientRequest.get("https://api.github.com/user"));
+      // Concurrent first requests share the one lookup.
+      yield* Effect.all([get, get], { concurrency: "unbounded" });
+      expect(lookups).toBe(1);
+      const answer = yield* get;
+      expect(yield* answer.json).toEqual({ login: "direct-user" });
+      expect(lookups).toBe(1);
+    }).pipe(
+      Effect.provide(GitHubHttpClient.layer.pipe(Layer.provide(Layer.merge(host, fallback)))),
+    );
+  });
+
   it.effect("traces the operation, path and quota, never the query string or the token", () => {
     const spans: Array<Tracer.NativeSpan> = [];
     const tracer = Tracer.make({

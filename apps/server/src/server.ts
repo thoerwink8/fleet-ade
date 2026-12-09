@@ -518,9 +518,14 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
         Stream.changesWith((a, b) => a.installedVersion === b.installedVersion),
         Stream.drop(1),
       ),
-      codex.changes.pipe(
-        Stream.changesWith((a, b) => a.installedVersion === b.installedVersion),
-        Stream.drop(1),
+      // Codex finds a local install after start-up, which is not a change to refresh for.
+      Stream.fromEffect(codex.settled).pipe(
+        Stream.flatMap(() =>
+          codex.changes.pipe(
+            Stream.changesWith((a, b) => a.installedVersion === b.installedVersion),
+            Stream.drop(1),
+          ),
+        ),
       ),
     ).pipe(
       Stream.runForEach((state) =>
