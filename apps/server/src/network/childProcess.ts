@@ -11,6 +11,8 @@ import {
 } from "effect/process/ChildProcessSpawner";
 import { applyAgentNetworkEnvironment } from "@t3tools/provider-core/server/networkEnvironment";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as SpawnWorker from "../process/spawnWorker.ts";
 import { currentNetworkSnapshot } from "./snapshot.ts";
 
 function wordText(word: string | Redacted.Redacted<string>): string {
@@ -65,7 +67,7 @@ const layerNodeSpawner = NodeChildProcessSpawner.layer.pipe(
 
 // Spawn reads command.options when it runs. Rewriting here covers adapters that
 // copied the host environment earlier, and it drops a parent proxy Node would inherit.
-export const layer = Layer.effect(
+const layer = Layer.effect(
   ChildProcessSpawner,
   Effect.gen(function* () {
     const inner = yield* ChildProcessSpawner;
@@ -75,3 +77,9 @@ export const layer = Layer.effect(
     });
   }),
 ).pipe(Layer.provide(layerNodeSpawner));
+
+// CreateProcess stalls are a Windows problem; other platforms keep spawning on the calling thread.
+export const layerShortLived =
+  HostProcess.Platform.defaultValue() === "win32"
+    ? SpawnWorker.layerOffload({ prepareCommand: rewriteCommand }).pipe(Layer.provide(layer))
+    : layer;

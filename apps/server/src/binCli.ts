@@ -41,7 +41,7 @@ import { traceCommand } from "./cli/trace.ts";
 import { statusCommand, upCommand } from "./cli/up.ts";
 
 const layerCliRuntime = Layer.mergeAll(
-  NetworkChildProcess.layer,
+  NetworkChildProcess.layerShortLived,
   NodeFileSystem.layer,
   NodePath.layer,
   NodeStdio.layer,

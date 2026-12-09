@@ -118,6 +118,10 @@ const resolveDesktopBackendPort = Effect.fn("resolveDesktopBackendPort")(functio
   });
 });
 
+export function fatalStartupDialogText(stage: string, message: string, detail: string) {
+  return { title: "无法启动 Fleet ADE", content: `阶段：${stage}\n${message}${detail}` };
+}
+
 const handleFatalStartupError = Effect.fn("desktop.startup.handleFatalStartupError")(function* (
   stage: string,
   error: unknown,
@@ -143,10 +147,8 @@ const handleFatalStartupError = Effect.fn("desktop.startup.handleFatalStartupErr
   });
   const wasQuitting = yield* Ref.getAndSet(state.quitting, true);
   if (!wasQuitting) {
-    yield* electronDialog.showErrorBox(
-      "Fleet ADE failed to start",
-      `Stage: ${stage}\n${message}${detail}`,
-    );
+    const dialog = fatalStartupDialogText(stage, message, detail);
+    yield* electronDialog.showErrorBox(dialog.title, dialog.content);
   }
   yield* shutdown.request;
   yield* electronApp.quit;
