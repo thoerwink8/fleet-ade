@@ -120,6 +120,10 @@ const defaultClaudeSettings: ClaudeSettings = {
   binaryPath: claudeProbeBinaryPath,
 };
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
+// Not logging in is a supported way to use Codex, so the hint says where to set that up.
+const CODEX_NOT_LOGGED_IN_MESSAGE =
+  "Codex CLI 未登录。请运行 `codex login` 后重试。也可以不登录：在“设置 → 智能体 → Codex”里选择本机 Codex 配置里的接入点，或填写兼容接口。";
+
 const defaultCodexSettings: CodexSettings = Schema.decodeSync(CodexSettings)({});
 
 const encoder = new TextEncoder();
@@ -568,10 +572,10 @@ it.layer(
 
         assert.strictEqual(status.status, "error");
         assert.strictEqual(status.auth.status, "unauthenticated");
-        assert.strictEqual(status.message, "Codex CLI 未登录。请运行 `codex login` 后重试。");
+        assert.strictEqual(status.message, CODEX_NOT_LOGGED_IN_MESSAGE);
         assert.deepStrictEqual(status.usageLimits?.unavailable, {
           reason: "probeFailed",
-          message: "Codex CLI 未登录。请运行 `codex login` 后重试。",
+          message: CODEX_NOT_LOGGED_IN_MESSAGE,
         });
       }),
     );
@@ -1122,6 +1126,104 @@ it.layer(
           );
 
           assert.isTrue(status.models.some((model) => model.slug === "relay-model"));
+        }),
+      );
+    });
+
+    describe("through a provider of the Codex config", () => {
+      const withConfigHome = <A, E, R>(
+        toml: string,
+        run: (homePath: string) => Effect.Effect<A, E, R>,
+      ) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-endpoint-" });
+          yield* fs.writeFileString(path.join(homePath, "config.toml"), toml);
+          return yield* run(homePath);
+        });
+      const TOKEN_CONFIG = `[model_providers.gateway]\nbase_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\nexperimental_bearer_token = "tok-should-never-show"\n`;
+      const ENV_CONFIG = `[model_providers.hosted]\nbase_url = "https://hosted.example.com/v1"\nenv_key = "HOSTED_KEY_VAR"\n`;
+      const notLoggedIn = () =>
+        Effect.succeed(
+          makeCodexProbeSnapshot({ account: { account: null, requiresOpenaiAuth: true } }),
+        );
+
+      it.effect("launches the probe with the provider's name and shows it as the credential", () =>
+        withConfigHome(TOKEN_CONFIG, (homePath) =>
+          Effect.gen(function* () {
+            let seen: string | undefined;
+            const status = yield* checkCodexProviderStatus(
+              decodeCodexSettings({ homePath, modelProvider: "gateway" }),
+              (input) => {
+                seen = input.modelProvider;
+                return notLoggedIn();
+              },
+            );
+            assert.strictEqual(seen, "gateway");
+            assert.strictEqual(status.status, "ready");
+            assert.strictEqual(status.auth.status, "authenticated");
+            assert.strictEqual(status.auth.type, "apiKey");
+            assert.strictEqual(status.auth.label, "接入点：gateway");
+            assert.notInclude(status.message ?? "", "codex login");
+            assert.notInclude(JSON.stringify(status), "tok-should-never-show");
+          }),
+        ),
+      );
+
+      it.effect("is usable when the variable named by env_key is set", () =>
+        withConfigHome(ENV_CONFIG, (homePath) =>
+          Effect.gen(function* () {
+            const status = yield* checkCodexProviderStatus(
+              decodeCodexSettings({ homePath, modelProvider: "hosted" }),
+              () => notLoggedIn(),
+              { HOSTED_KEY_VAR: "value-should-never-show" },
+            );
+            assert.strictEqual(status.status, "ready");
+            assert.strictEqual(status.auth.label, "接入点：hosted");
+            assert.notInclude(JSON.stringify(status), "value-should-never-show");
+          }),
+        ),
+      );
+
+      it.effect("names only the missing variable when the key is not set, without probing", () =>
+        withConfigHome(ENV_CONFIG, (homePath) =>
+          Effect.gen(function* () {
+            const status = yield* checkCodexProviderStatus(
+              decodeCodexSettings({ homePath, modelProvider: "hosted" }),
+              () => Effect.die("A provider without its key must not be launched"),
+              {},
+            );
+            assert.strictEqual(status.status, "error");
+            assert.strictEqual(status.auth.status, "unauthenticated");
+            assert.include(status.message ?? "", "HOSTED_KEY_VAR");
+            assert.include(status.message ?? "", "hosted");
+          }),
+        ),
+      );
+
+      it.effect("says so when the config has no such provider, and where to change it", () =>
+        withConfigHome(TOKEN_CONFIG, (homePath) =>
+          Effect.gen(function* () {
+            const status = yield* checkCodexProviderStatus(
+              decodeCodexSettings({ homePath, modelProvider: "missing" }),
+              () => Effect.die("An unknown provider must not be launched"),
+            );
+            assert.strictEqual(status.status, "error");
+            assert.include(status.message ?? "", "missing");
+            assert.include(status.message ?? "", "设置 → 智能体 → Codex");
+          }),
+        ),
+      );
+
+      it.effect("tells the person who is not logged in about the other ways in", () =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(defaultCodexSettings, notLoggedIn);
+          assert.strictEqual(status.status, "error");
+          assert.include(status.message ?? "", "codex login");
+          assert.include(status.message ?? "", "设置 → 智能体 → Codex");
+          assert.include(status.message ?? "", "接入点");
+          assert.include(status.message ?? "", "兼容接口");
         }),
       );
     });

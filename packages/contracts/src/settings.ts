@@ -488,6 +488,15 @@ export const CodexSettings = makeProviderSettingsSchema(
         description: "会话启动时传给 codex app-server 的额外命令行参数。",
       }),
     ),
+    modelProvider: TrimmedString.pipe(
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({
+        title: "接入点",
+        description:
+          "本机 Codex 配置（config.toml）里 [model_providers.<名字>] 的名字。留空则使用 Codex 账号登录。不能和兼容接口同时使用。",
+        providerSettingsForm: { hidden: true },
+      }),
+    ),
     // Hidden from the generated form: the object has no generic control, and CodexRelayFields edits it.
     relay: Schema.optionalKey(CodexRelay).pipe(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),

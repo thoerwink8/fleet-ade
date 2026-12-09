@@ -60,6 +60,7 @@ import {
   seedRowsDraft,
 } from "./ProviderSettingsForm";
 import { ProviderModelsSection } from "./ProviderModelsSection";
+import { CodexEndpointSection } from "./CodexEndpointSection";
 import { CodexRelayInstanceSection } from "./CodexRelayInstanceSection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ErrorDetailsDisclosure } from "../chat/ErrorDetailsDisclosure";
@@ -1385,6 +1386,25 @@ export function ProviderInstanceCard({
             environmentId={environmentId}
             instanceId={instanceId}
             config={instance.config}
+            readOnly={readOnly}
+            onConfigChange={updateConfig}
+          />
+        </SettingsSection>
+      ) : null}
+
+      {instance.driver === "codex" &&
+      environmentId !== undefined &&
+      !isRelayConfigRecord(instance.config) &&
+      (instance.config as Record<string, unknown> | undefined)?.setupMode !== "managed" ? (
+        <SettingsSection
+          title="接入点"
+          inert={readOnly}
+          aria-disabled={readOnly || undefined}
+          className={readOnly ? "opacity-50 select-none" : undefined}
+        >
+          <CodexEndpointSection
+            environmentId={environmentId}
+            config={instance.config as Record<string, unknown> | undefined}
             readOnly={readOnly}
             onConfigChange={updateConfig}
           />

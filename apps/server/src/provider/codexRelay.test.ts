@@ -9,6 +9,7 @@ import {
   CODEX_RELAY_API_KEY_ENV,
   CODEX_RELAY_PROVIDER_ID,
   applyCodexRelay,
+  applyCodexRouting,
   codexRelayContinuationSuffix,
 } from "./codexRelay.ts";
 
@@ -150,5 +151,80 @@ describe("codexRelayContinuationSuffix", () => {
     expect(
       codexRelayContinuationSuffix(relayOf({ baseUrl: "https://Relay.example.com/v1/" })),
     ).toBe(":relay:https://relay.example.com/v1");
+  });
+});
+
+describe("applyCodexRelay with a key held in an environment variable", () => {
+  it("sends the variable's value as the key, from the launch environment or the server's own", () => {
+    const relay = relayOf({ apiKeyEnv: "HOSTED_KEY_VAR" });
+    const fromLaunch = applyCodexRelay(relay, { HOSTED_KEY_VAR: "launch-value" }, {});
+    expect(fromLaunch.environment[CODEX_RELAY_API_KEY_ENV]).toBe("launch-value");
+    expect(valueOf(fromLaunch.configArgs, provider("env_key"))).toBe(
+      JSON.stringify(CODEX_RELAY_API_KEY_ENV),
+    );
+    const fromServer = applyCodexRelay(relay, {}, { HOSTED_KEY_VAR: "server-value" });
+    expect(fromServer.environment[CODEX_RELAY_API_KEY_ENV]).toBe("server-value");
+    expect(JSON.stringify(fromServer.configArgs)).not.toContain("server-value");
+  });
+
+  it("reads the variable before the OpenAI variables are cleared", () => {
+    const { environment } = applyCodexRelay(
+      relayOf({ apiKeyEnv: "OPENAI_API_KEY" }),
+      { OPENAI_API_KEY: "named-by-the-relay" },
+      {},
+    );
+    expect(environment[CODEX_RELAY_API_KEY_ENV]).toBe("named-by-the-relay");
+    expect(environment.OPENAI_API_KEY).toBeUndefined();
+  });
+
+  it("prefers a typed-in key, and sends no key when the variable is not set", () => {
+    const typed = applyCodexRelay(
+      relayOf({ apiKey: "typed-value", apiKeyEnv: "HOSTED_KEY_VAR" }),
+      { HOSTED_KEY_VAR: "launch-value" },
+      {},
+    );
+    expect(typed.environment[CODEX_RELAY_API_KEY_ENV]).toBe("typed-value");
+    const unset = applyCodexRelay(relayOf({ apiKeyEnv: "HOSTED_KEY_VAR" }), {}, {});
+    expect(unset.environment[CODEX_RELAY_API_KEY_ENV]).toBeUndefined();
+    expect(valueOf(unset.configArgs, provider("env_key"))).toBeUndefined();
+  });
+});
+
+describe("applyCodexRouting", () => {
+  it("changes nothing with neither a relay nor a provider name", () => {
+    const environment = { OPENAI_API_KEY: "sk-official" };
+    for (const routing of [{}, { modelProvider: "" }, { modelProvider: "  " }]) {
+      const spawn = applyCodexRouting(routing, environment, {});
+      NodeAssert.deepStrictEqual(spawn.configArgs, []);
+      NodeAssert.strictEqual(spawn.environment, environment);
+    }
+  });
+
+  it("selects a provider of the Codex config by name and leaves the environment alone", () => {
+    const environment = { OPENAI_API_KEY: "sk-official", HOSTED_KEY_VAR: "hosted-value" };
+    const spawn = applyCodexRouting({ modelProvider: "hosted" }, environment, {});
+    NodeAssert.deepStrictEqual(spawn.configArgs, ["-c", 'model_provider="hosted"']);
+    NodeAssert.strictEqual(spawn.environment, environment);
+  });
+
+  it("quotes a name that is not a plain word", () => {
+    const { configArgs } = applyCodexRouting({ modelProvider: 'odd"name' }, {}, {});
+    NodeAssert.deepStrictEqual(configArgs, ["-c", 'model_provider="odd\\"name"']);
+  });
+
+  it("uses the relay when both arrive", () => {
+    const { configArgs } = applyCodexRouting(
+      { relay: relayOf({}), modelProvider: "hosted" },
+      {},
+      {},
+    );
+    expect(valueOf(configArgs, "model_provider")).toBe('"t3_relay"');
+  });
+
+  it("keeps threads of different providers apart", () => {
+    expect(codexRelayContinuationSuffix(undefined, "a")).not.toBe(
+      codexRelayContinuationSuffix(undefined, "b"),
+    );
+    expect(codexRelayContinuationSuffix(undefined, "")).toBe("");
   });
 });

@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
-import { ProviderInstanceId } from "./providerInstance.ts";
+import { ProviderInstanceEnvironmentVariableName, ProviderInstanceId } from "./providerInstance.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 
 /** The headers Codex or the HTTP stack owns; a relay cannot override them. */
@@ -77,6 +77,12 @@ export type CodexRelayHeader = typeof CodexRelayHeader.Type;
 export const CodexRelay = Schema.Struct({
   baseUrl: CodexRelayBaseUrl,
   apiKey: Schema.optionalKey(SettingsSecretValue),
+  /**
+   * The name of an environment variable on the computer the server runs on that holds the key,
+   * as a Codex config's `env_key` does. Only the name is saved; the value is read when Codex starts.
+   * An `apiKey` typed in wins over it.
+   */
+  apiKeyEnv: Schema.optionalKey(ProviderInstanceEnvironmentVariableName),
   headers: Schema.Array(CodexRelayHeader)
     .check(
       Schema.isMaxLength(MAX_CODEX_RELAY_HEADERS),

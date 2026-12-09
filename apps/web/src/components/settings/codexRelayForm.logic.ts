@@ -20,6 +20,8 @@ export interface RelayHeaderRow {
 export interface RelayFormDraft {
   readonly baseUrl: string;
   readonly apiKey: SettingsSecretValue | undefined;
+  /** The variable on the server computer that holds the key, as imported from a Codex config. Kept as it is until a key is typed in. */
+  readonly apiKeyEnv?: string | undefined;
   readonly headers: ReadonlyArray<RelayHeaderRow>;
 }
 
@@ -64,6 +66,7 @@ export function relayDraftFromConfig(relay: unknown): RelayFormDraft {
     baseUrl: typeof relay.baseUrl === "string" ? relay.baseUrl : "",
     apiKey:
       typeof apiKey === "string" || isRecord(apiKey) ? (apiKey as SettingsSecretValue) : undefined,
+    ...(typeof relay.apiKeyEnv === "string" ? { apiKeyEnv: relay.apiKeyEnv } : {}),
     headers: (Array.isArray(relay.headers) ? relay.headers : []).flatMap((header: unknown) =>
       isRecord(header) && typeof header.name === "string"
         ? [
@@ -111,7 +114,14 @@ export function relayFromDraft(
       ? { ok: true, relay: decodedClaude.value }
       : { ok: false, field: "address", error: ADDRESS_ERROR };
   }
-  const decoded = decodeRelay({ baseUrl, ...(apiKey === undefined ? {} : { apiKey }), headers });
+  const decoded = decodeRelay({
+    baseUrl,
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(apiKey === undefined && draft.apiKeyEnv !== undefined
+      ? { apiKeyEnv: draft.apiKeyEnv }
+      : {}),
+    headers,
+  });
   if (Option.isNone(decoded)) {
     return {
       ok: false,

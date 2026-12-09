@@ -13,7 +13,7 @@ import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
 import * as ServerSettings from "../serverSettings.ts";
-import { relayKeySourceError } from "./codexRelay.ts";
+import { relayKeySourceError, withResolvedRelayApiKey } from "./codexRelay.ts";
 import { relayCredentialAddressError, SECRET_REDACTED } from "../settingsSecrets.ts";
 import { checkCodexRelay } from "./codexRelayCheck.ts";
 
@@ -89,7 +89,9 @@ export const make = Effect.gen(function* () {
     }
     const detail = relayKeySourceError(relay);
     if (detail !== undefined) return yield* new CodexRelayTestError({ detail });
-    return yield* checkCodexRelay(relay).pipe(Effect.provideService(HttpClient.HttpClient, http));
+    return yield* checkCodexRelay(withResolvedRelayApiKey(relay, process.env)).pipe(
+      Effect.provideService(HttpClient.HttpClient, http),
+    );
   });
 
   return CodexRelayTester.of({ test });

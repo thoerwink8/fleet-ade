@@ -127,7 +127,7 @@ import {
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { isCommandMissingCause } from "@t3tools/provider-core/server/snapshotProbe";
 import { codexAppServerArgs, resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
-import { applyCodexRelay } from "../../provider/codexRelay.ts";
+import { applyCodexRouting } from "../../provider/codexRelay.ts";
 import {
   classifyRelaySendFailure,
   RELAY_SEND_FAILURE_MESSAGE,
@@ -1857,10 +1857,13 @@ export const layerAppServerClientFactory: Layer.Layer<
     return CodexAppServerClientFactory.of({
       open: Effect.fn("CodexAdapterV2.open")(function* (input) {
         const scope = yield* Scope.Scope;
-        const relay = applyCodexRelay(input.settings.relay, {
-          ...codexAppServerEnvironment(input.environment),
-          ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
-        });
+        const relay = applyCodexRouting(
+          { relay: input.settings.relay, modelProvider: input.settings.modelProvider },
+          {
+            ...codexAppServerEnvironment(input.environment),
+            ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
+          },
+        );
         const command = yield* makeCodexAppServerSpawnCommand({
           command: input.settings.binaryPath || "codex",
           args: codexAppServerArgs(

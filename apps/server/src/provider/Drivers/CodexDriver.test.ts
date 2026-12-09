@@ -220,6 +220,158 @@ it.layer(layerTest)("CodexDriver", (it) => {
     }),
   );
 
+  // Runs the driver the way the relay test above does and returns the Codex launches it made:
+  // the startup check, a skills probe for a folder, and a reset-credit redemption.
+  const captureCodexLaunches = (input: {
+    readonly instanceId: string;
+    readonly config: ReturnType<typeof decodeCodexSettings>;
+    readonly environment: Parameters<typeof CodexDriver.create>[0]["environment"];
+    readonly relayRequests?: Queue.Queue<{ readonly line: string; readonly authorization: string }>;
+  }) =>
+    Effect.gen(function* () {
+      const launches = yield* Queue.unbounded<{
+        readonly line: string;
+        readonly env: Readonly<Record<string, unknown>>;
+      }>();
+      const instance = yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make(input.instanceId),
+        displayName: "Codex endpoint",
+        enabled: true,
+        environment: input.environment,
+        config: input.config,
+      }).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            (input.relayRequests === undefined
+              ? Effect.void
+              : Queue.offer(input.relayRequests, {
+                  line: `${request.method} ${request.url}`,
+                  authorization: request.headers.authorization ?? "",
+                })
+            ).pipe(
+              Effect.as(HttpClientResponse.fromWeb(request, new Response("{}", { status: 401 }))),
+            ),
+          ),
+        ),
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) =>
+            (ChildProcess.isStandardCommand(command) &&
+            [command.command, ...command.args].join(" ").includes("app-server")
+              ? Queue.offer(launches, {
+                  line: [command.command, ...command.args].join(" "),
+                  env: command.options.env ?? {},
+                })
+              : Effect.void
+            ).pipe(
+              Effect.andThen(
+                PlatformError.badArgument({
+                  module: "ChildProcessSpawner",
+                  method: "spawn",
+                  description: "The fixture has no Codex executable",
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+      const probe = yield* Queue.take(launches);
+      yield* (instance.snapshotForCwd?.(process.cwd()) ?? Effect.void).pipe(Effect.ignore);
+      const skills = yield* Queue.take(launches);
+      yield* (instance.consumeResetCredit?.(undefined) ?? Effect.void).pipe(Effect.ignore);
+      const redeem = yield* Queue.take(launches);
+      return [probe, skills, redeem] as const;
+    });
+
+  it.effect(
+    "sends a relay's key from the environment variable it names, to Codex and the relay",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-relay-env-" });
+        const relayRequests = yield* Queue.unbounded<{
+          readonly line: string;
+          readonly authorization: string;
+        }>();
+        const launches = yield* captureCodexLaunches({
+          instanceId: "codex-relay-env-key",
+          config: decodeCodexSettings({
+            setupMode: "existing",
+            homePath: codexHome,
+            relay: { baseUrl: "https://relay.example.com/v1", apiKeyEnv: "HOSTED_KEY_VAR" },
+          }),
+          environment: [{ name: "HOSTED_KEY_VAR", value: "env-key-value", sensitive: true }],
+          relayRequests,
+        });
+        const request = yield* Queue.take(relayRequests);
+        expect(request.line).toBe("POST https://relay.example.com/v1/responses");
+        expect(request.authorization).toBe("Bearer env-key-value");
+        for (const launch of launches) {
+          expect(launch.env.T3_RELAY_API_KEY).toBe("env-key-value");
+          expect(launch.line).not.toContain("env-key-value");
+        }
+      }),
+  );
+
+  it.effect("starts every Codex launch with the provider picked from the Codex config", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-provider-" });
+      yield* fs.writeFileString(
+        `${codexHome}/config.toml`,
+        `[model_providers.gateway]\nbase_url = "http://127.0.0.1:1/v1"\nexperimental_bearer_token = "tok-should-never-show"\n`,
+      );
+      const launches = yield* captureCodexLaunches({
+        instanceId: "codex-config-provider",
+        config: decodeCodexSettings({
+          setupMode: "existing",
+          homePath: codexHome,
+          modelProvider: "gateway",
+        }),
+        environment: [],
+      });
+      for (const launch of launches) {
+        expect(launch.line).toMatch(/model_provider=\W*gateway/);
+        expect(launch.line).not.toContain("t3_relay");
+        expect(launch.line).not.toContain("tok-should-never-show");
+      }
+    }),
+  );
+
+  it.effect("refuses a relay and a Codex config provider on the same instance", () =>
+    Effect.gen(function* () {
+      const exit = yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make("relay-and-provider"),
+        displayName: "Both",
+        enabled: false,
+        environment: [],
+        config: decodeCodexSettings({
+          setupMode: "existing",
+          relay: relayConfig,
+          modelProvider: "gateway",
+        }),
+      }).pipe(Effect.exit);
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(JSON.stringify(exit)).toContain("cannot be used together");
+      expect(JSON.stringify(exit)).not.toContain("relay-key-value");
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
+  );
+
+  it.effect("refuses a Codex config provider on a managed instance", () =>
+    Effect.gen(function* () {
+      const exit = yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make("managed-provider"),
+        displayName: "Managed provider",
+        enabled: false,
+        environment: [],
+        config: decodeCodexSettings({ setupMode: "managed", modelProvider: "gateway" }),
+      }).pipe(Effect.exit);
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(JSON.stringify(exit)).toContain("existing Codex install");
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
+  );
+
   const checkManagedAccount = (replacementTiming: "unchanged" | "during-probe") =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("restored-managed-account");

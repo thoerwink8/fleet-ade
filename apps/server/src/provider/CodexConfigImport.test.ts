@@ -16,6 +16,7 @@ import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CodexConfigImport from "./CodexConfigImport.ts";
+import { relayKeySourceError } from "./codexRelay.ts";
 
 const TOKEN = "sk-live-do-not-leak-123";
 const INSTANCE = ProviderInstanceId.make("codex_imported");
@@ -274,9 +275,14 @@ experimental_bearer_token = "${TOKEN}"
           const result = yield* importProvider("relay");
           expect(result.credential).toBe("environment");
           const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
-          expect(settings.providerInstances[INSTANCE]?.config).toMatchObject({
-            relay: { apiKey: { provider: "environment", reference: "RELAY_KEY" } },
-          });
+          const saved = settings.providerInstances[INSTANCE]?.config as Record<string, any>;
+          const relay = saved.relay;
+          // The name of a variable on this computer, not a reference into a secret provider: the
+          // driver refuses every secret reference, which left the imported agent unable to start.
+          // What the driver checks before it starts the agent.
+          expect(relayKeySourceError(relay)).toBeUndefined();
+          expect(relay.apiKeyEnv).toBe("RELAY_KEY");
+          expect(relay.apiKey).toBeUndefined();
         }),
     ),
   );

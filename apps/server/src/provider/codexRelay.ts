@@ -3,6 +3,33 @@ import { isSecretReference, settingsSecretLiteral, type CodexRelay } from "@t3to
 /** Codex stores this id in rollouts and needs it unchanged to resume, so it never varies per instance. */
 export const CODEX_RELAY_PROVIDER_ID = "t3_relay";
 export const CODEX_RELAY_API_KEY_ENV = "T3_RELAY_API_KEY";
+/**
+ * The key a relay sends: the one typed in, else the value of the environment variable it names
+ * (looked up in the launch environment first, then the server's own). Undefined when neither is set.
+ */
+const resolveRelayApiKey = (
+  relay: Pick<CodexRelay, "apiKey" | "apiKeyEnv">,
+  environment: NodeJS.ProcessEnv,
+  inherited: NodeJS.ProcessEnv = process.env,
+): string | undefined => {
+  const typed = settingsSecretLiteral(relay.apiKey);
+  if (typed !== "") return typed;
+  if (relay.apiKeyEnv === undefined) return undefined;
+  const fromEnvironment = environment[relay.apiKeyEnv]?.trim();
+  return fromEnvironment || inherited[relay.apiKeyEnv]?.trim() || undefined;
+};
+
+/** The relay with its environment key read into `apiKey`, for code that sends the key itself. */
+export const withResolvedRelayApiKey = (
+  relay: CodexRelay,
+  environment: NodeJS.ProcessEnv,
+): CodexRelay => {
+  const key = resolveRelayApiKey(relay, environment);
+  return key === undefined || settingsSecretLiteral(relay.apiKey) !== ""
+    ? relay
+    : { ...relay, apiKey: key };
+};
+
 export const relayKeySourceError = (relay: Pick<CodexRelay, "apiKey">): string | undefined =>
   isSecretReference(relay.apiKey)
     ? "The relay key cannot come from a secret provider yet; enter the key itself."
@@ -41,6 +68,7 @@ export function applyCodexRelay(
 ): CodexRelaySpawn {
   if (relay === undefined) return { configArgs: [], environment };
 
+  const apiKey = resolveRelayApiKey(relay, environment, inherited) ?? "";
   const next: NodeJS.ProcessEnv = { ...environment };
   for (const name of new Set([...Object.keys(inherited), ...Object.keys(environment)])) {
     if (isOverridden(name)) next[name] = undefined;
@@ -55,7 +83,6 @@ export function applyCodexRelay(
     ...setting(key("requires_openai_auth"), "false"),
   ];
 
-  const apiKey = settingsSecretLiteral(relay.apiKey);
   if (apiKey !== "") {
     configArgs.push(...setting(key("env_key"), tomlString(CODEX_RELAY_API_KEY_ENV)));
     next[CODEX_RELAY_API_KEY_ENV] = apiKey;
@@ -81,6 +108,36 @@ export function applyCodexRelay(
   return { configArgs, environment: next };
 }
 
+export interface CodexRouting {
+  readonly relay?: CodexRelay | undefined;
+  /** A `[model_providers.<name>]` entry of the Codex config, picked by name. */
+  readonly modelProvider?: string | undefined;
+}
+
+/**
+ * The one place every Codex launch (app-server, probes, `codex exec`) gets its routing from:
+ * the relay of an instance, or a provider of the Codex config picked by name. The two never
+ * combine; a relay wins if both somehow arrive. A named provider keeps the environment as it is:
+ * its `env_key` is read by Codex itself.
+ */
+export function applyCodexRouting(
+  routing: CodexRouting,
+  environment: NodeJS.ProcessEnv,
+  inherited: NodeJS.ProcessEnv = process.env,
+): CodexRelaySpawn {
+  if (routing.relay !== undefined) return applyCodexRelay(routing.relay, environment, inherited);
+  const name = routing.modelProvider?.trim() ?? "";
+  if (name === "") return { configArgs: [], environment };
+  return { configArgs: setting("model_provider", tomlString(name)), environment };
+}
+
 /** Appended to the home-based continuation key: a thread started through one relay is not resumable through another. */
-export const codexRelayContinuationSuffix = (relay: CodexRelay | undefined): string =>
-  relay === undefined ? "" : `:relay:${relay.baseUrl}`;
+export const codexRelayContinuationSuffix = (
+  relay: CodexRelay | undefined,
+  modelProvider?: string,
+): string =>
+  relay !== undefined
+    ? `:relay:${relay.baseUrl}`
+    : modelProvider?.trim()
+      ? `:provider:${modelProvider.trim()}`
+      : "";

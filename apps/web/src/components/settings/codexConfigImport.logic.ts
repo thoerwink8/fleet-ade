@@ -34,7 +34,7 @@ export function describeCodexConfigEntry(entry: CodexConfigProvider): CodexConfi
     keyNote: entry.hasExperimentalBearerToken
       ? "密钥：配置里有，导入后保存在这台电脑上，不会显示。"
       : entry.envKey !== undefined
-        ? `密钥：来自环境变量 ${entry.envKey}。只记下变量名，暂时用不了，导入后请在智能体设置里另填密钥。`
+        ? `密钥：来自环境变量 ${entry.envKey}。导入后只记下变量名，启动时从运行这个智能体的电脑上读取，需要先在那台电脑上设置它。`
         : "密钥：没有。",
     headerNote:
       entry.headerNames.length > 0
@@ -69,7 +69,7 @@ export function describeCodexConfigImported(result: ImportedCodexConfigProvider)
     result.credential === "saved"
       ? "密钥已保存在这台电脑上。"
       : result.credential === "environment"
-        ? "只记下了密钥所在的环境变量名，请在智能体设置里另填密钥。"
+        ? "只记下了密钥所在的环境变量名，启动时从这台电脑的环境变量里读取。"
         : "配置里没有密钥。";
   const skipped =
     result.skippedHeaderNames.length > 0

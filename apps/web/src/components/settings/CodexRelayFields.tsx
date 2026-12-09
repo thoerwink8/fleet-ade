@@ -312,7 +312,9 @@ export function CodexRelayFields({
         description={
           protocol === "anthropic"
             ? "必填。保存在这台电脑上，不会再显示。"
-            : "可留空，本机代理通常不需要。保存在这台电脑上，不会再显示。"
+            : draft.apiKeyEnv !== undefined
+              ? `现在使用这台电脑上的环境变量 ${draft.apiKeyEnv}。填写后改用这里的密钥；保存在这台电脑上，不会再显示。`
+              : "可留空，本机代理通常不需要。保存在这台电脑上，不会再显示。"
         }
         status={
           formError?.field === "apiKey" ? (

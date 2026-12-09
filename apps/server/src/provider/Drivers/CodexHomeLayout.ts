@@ -56,7 +56,7 @@ export const resolveCodexHomeLayout = Effect.fn("resolveCodexHomeLayout")(functi
   const sharedHomePath = resolveHomePath(path, home, config.homePath);
   const shadowHomePath = config.shadowHomePath.trim();
   // Codex records the provider id in each rollout, so a thread only resumes through the relay it began on.
-  const continuationKey = `codex:home:${sharedHomePath}${codexRelayContinuationSuffix(config.relay)}`;
+  const continuationKey = `codex:home:${sharedHomePath}${codexRelayContinuationSuffix(config.relay, config.modelProvider)}`;
   if (shadowHomePath.length === 0) {
     return {
       mode: "direct",

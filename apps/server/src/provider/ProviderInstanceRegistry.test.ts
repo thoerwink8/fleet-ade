@@ -98,6 +98,7 @@ const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
   enabled: false,
   binaryPath: "codex",
   homePath: "",
+  modelProvider: "",
   shadowHomePath: "",
   launchArgs: "",
   contextThresholdPercent: "",

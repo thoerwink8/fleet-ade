@@ -150,3 +150,14 @@ it.effect("reports a rejected key as unauthorized without the relay's reply", ()
     expect(result).toEqual({ status: "unauthorized", reason: "key_rejected" });
   }),
 );
+
+it.effect("tests with the key held in the environment variable the relay names", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("T3_TEST_RELAY_KEY_VAR", "env-held-key");
+    const { upstream } = yield* run({
+      relay: relay({ apiKeyEnv: "T3_TEST_RELAY_KEY_VAR" }),
+    }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
+    const [, init] = upstream.mock.calls[0]!;
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer env-held-key");
+  }),
+);
