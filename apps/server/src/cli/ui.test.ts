@@ -1,6 +1,9 @@
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NetService from "@t3tools/shared/Net";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { Command } from "effect/cli";
 
@@ -42,7 +45,7 @@ it.effect("t3 ui screenshot refuses out-of-range and off-app flags before any wi
   Effect.gen(function* () {
     const run = (args: ReadonlyArray<string>) =>
       Command.runWith(uiCommand, { version: "0.0.0" })(args).pipe(
-        Effect.provide(NodeServices.layer),
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer)),
         Effect.flip,
       );
     const narrow = yield* run(["screenshot", "--width", "5", "--out", "unused.png"]);
