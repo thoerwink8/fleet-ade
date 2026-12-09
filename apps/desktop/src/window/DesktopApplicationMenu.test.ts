@@ -91,6 +91,7 @@ const configureMenu = (
   selectedAction: Deferred.Deferred<string>,
   applicationMenuTemplate: Deferred.Deferred<readonly Electron.MenuItemConstructorOptions[]>,
   environment: Partial<DesktopEnvironment.MakeDesktopEnvironmentInput> = {},
+  configEnv: Readonly<Record<string, string | undefined>> = {},
 ) =>
   Effect.gen(function* () {
     const menu = yield* DesktopApplicationMenu.DesktopApplicationMenu;
@@ -103,14 +104,101 @@ const configureMenu = (
         Layer.provideMerge(layerElectronApp),
         Layer.provideMerge(
           DesktopEnvironment.layer({ ...environmentInput, ...environment }).pipe(
-            Layer.provide(Layer.mergeAll(NodeServices.layer, DesktopConfig.layerTest({}))),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, DesktopConfig.layerTest(configEnv))),
           ),
         ),
       ),
     ),
   );
 
+const DEV_CONFIG = { VITE_DEV_SERVER_URL: "http://localhost:5733" };
+
+type MenuTemplate = readonly Electron.MenuItemConstructorOptions[];
+
+const flatten = (template: MenuTemplate): Electron.MenuItemConstructorOptions[] =>
+  template.flatMap((item) => [item, ...(Array.isArray(item.submenu) ? flatten(item.submenu) : [])]);
+
+const buildTemplate = (
+  platform: "darwin" | "linux" | "win32",
+  configEnv: Readonly<Record<string, string | undefined>>,
+) =>
+  Effect.gen(function* () {
+    const applicationMenuTemplate = yield* Deferred.make<MenuTemplate>();
+    yield* configureMenu(
+      yield* Deferred.make<string>(),
+      applicationMenuTemplate,
+      { platform },
+      configEnv,
+    );
+    return yield* Deferred.await(applicationMenuTemplate);
+  });
+
 describe("DesktopApplicationMenu", () => {
+  it.effect("shows every visible menu label in Chinese and never repeats one in a submenu", () =>
+    Effect.gen(function* () {
+      for (const platform of ["darwin", "linux", "win32"] as const) {
+        for (const configEnv of [{}, DEV_CONFIG]) {
+          const template = yield* buildTemplate(platform, configEnv);
+          for (const item of flatten(template)) {
+            if (item.type === "separator" || item.visible === false) continue;
+            assert.isString(item.label, `${platform} ${String(item.role)} has no label`);
+            assert.match(item.label ?? "", /[一-鿿]|^Fleet ADE/, `${platform} ${item.label}`);
+          }
+          const submenus = [
+            template,
+            ...flatten(template).flatMap((i) => (Array.isArray(i.submenu) ? [i.submenu] : [])),
+          ];
+          for (const submenu of submenus) {
+            const labels = submenu
+              .filter((item) => item.type !== "separator" && item.visible !== false)
+              .map((item) => item.label);
+            assert.deepEqual(labels, [...new Set(labels)], platform);
+          }
+        }
+      }
+    }),
+  );
+
+  it.effect("keeps the extra zoom shortcuts bound but hidden", () =>
+    Effect.gen(function* () {
+      const template = yield* buildTemplate("win32", {});
+      const items = flatten(template);
+      for (const accelerator of ["CmdOrCtrl+=", "CmdOrCtrl+Plus", "CmdOrCtrl+numadd"]) {
+        assert.lengthOf(
+          items.filter((item) => item.accelerator === accelerator),
+          1,
+          accelerator,
+        );
+      }
+      assert.lengthOf(
+        items.filter((item) => item.label === "放大" && item.visible !== false),
+        1,
+      );
+    }),
+  );
+
+  it.effect("only offers developer-tools items in development builds", () =>
+    Effect.gen(function* () {
+      for (const platform of ["darwin", "linux", "win32"] as const) {
+        const production = flatten(yield* buildTemplate(platform, {}));
+        assert.isUndefined(
+          production.find((item) => item.label?.includes("开发者工具")),
+          platform,
+        );
+        assert.isUndefined(
+          production.find((item) => item.accelerator === "CmdOrCtrl+W"),
+          platform,
+        );
+        const development = flatten(yield* buildTemplate(platform, DEV_CONFIG));
+        assert.lengthOf(
+          development.filter((item) => item.label?.includes("开发者工具")),
+          2,
+          platform,
+        );
+      }
+    }),
+  );
+
   it.effect("leaves the accelerator to Chromium instead of injecting a paste", () =>
     Effect.gen(function* () {
       const selectedAction = yield* Deferred.make<string>();
@@ -212,9 +300,12 @@ describe("DesktopApplicationMenu", () => {
       for (const platform of ["darwin", "linux", "win32"] as const) {
         const applicationMenuTemplate =
           yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
-        yield* configureMenu(yield* Deferred.make<string>(), applicationMenuTemplate, {
-          platform,
-        });
+        yield* configureMenu(
+          yield* Deferred.make<string>(),
+          applicationMenuTemplate,
+          { platform },
+          DEV_CONFIG,
+        );
 
         const items: Electron.MenuItemConstructorOptions[] = [];
         const collect = (template: readonly Electron.MenuItemConstructorOptions[]) => {
