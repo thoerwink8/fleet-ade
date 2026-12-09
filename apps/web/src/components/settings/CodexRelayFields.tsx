@@ -15,6 +15,7 @@ import {
   describeRelayCheck,
   makeRelayHeaderRow,
   relayFromDraft,
+  withRelayAddress,
   setRelayHeaderSensitive,
   shouldRefreshModelsAfterTest,
   type RelayCheckPresentation,
@@ -301,14 +302,7 @@ export function CodexRelayFields({
             }
             disabled={readOnly}
             aria-invalid={formError?.field === "address" ? true : undefined}
-            onCommit={(baseUrl) =>
-              // The key named by a variable was imported for the old address; a new one asks for its own key.
-              onChange({
-                ...draft,
-                baseUrl,
-                ...(baseUrl.trim() === draft.baseUrl.trim() ? {} : { apiKeyEnv: undefined }),
-              })
-            }
+            onCommit={(baseUrl) => onChange(withRelayAddress(draft, baseUrl))}
             onPaste={fillFromPaste}
             spellCheck={false}
           />

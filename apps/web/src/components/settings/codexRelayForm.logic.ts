@@ -81,6 +81,15 @@ export function relayDraftFromConfig(relay: unknown): RelayFormDraft {
   };
 }
 
+/**
+ * The draft with a new address. A key named by a variable was imported for the old address, and
+ * the server refuses to send it anywhere else, so a changed address drops it and asks for a key.
+ */
+export function withRelayAddress(draft: RelayFormDraft, baseUrl: string): RelayFormDraft {
+  const { apiKeyEnv: _dropped, ...rest } = draft;
+  return baseUrl.trim() === draft.baseUrl.trim() ? { ...draft, baseUrl } : { ...rest, baseUrl };
+}
+
 const ADDRESS_ERROR =
   "接口地址须以 http:// 或 https:// 开头，且不能带用户名、密码、? 参数或 # 片段。";
 
