@@ -12,7 +12,7 @@ function Harness({ withComputerFilter }: { withComputerFilter: boolean }) {
   const projectScopeAnchorRef = createRef<HTMLSpanElement>();
   return (
     <SidebarProvider>
-      <div data-testid="chrome" className="flex items-center gap-1 pr-2" style={{ width: 300 }}>
+      <div data-testid="chrome" className="flex items-center gap-1 pr-2" style={{ width: 340 }}>
         <div className="h-8 w-28 shrink-0" />
         <div className="flex min-w-0 flex-1 items-center justify-end">
           <SidebarHeaderActions
@@ -49,7 +49,7 @@ it.each([false, true])(
     };
     const shown = () => getComputedStyle(label()).display !== "none";
 
-    for (const width of [300, 260, 240, 220, 200, 180, 220, 260, 300]) {
+    for (const width of [340, 300, 260, 240, 220, 200, 180, 220, 260, 340]) {
       chrome.style.width = `${width}px`;
       await vi.waitFor(() => {
         // Settled: either it is hidden, or the whole label fits.
@@ -57,7 +57,7 @@ it.each([false, true])(
       });
     }
 
-    chrome.style.width = "300px";
+    chrome.style.width = "340px";
     await vi.waitFor(() => expect(shown()).toBe(true));
     chrome.style.width = "180px";
     await vi.waitFor(() => expect(shown()).toBe(false));
