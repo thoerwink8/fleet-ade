@@ -294,28 +294,20 @@ function handleStorageChange(e: StorageEvent) {
   }
 }
 
-let removeWindowListeners: (() => void) | null = null;
+// Registered once at module load, not on the first subscriber: a page with no hook
+// consumer (the empty home page) must still follow a system appearance change.
+if (typeof window !== "undefined") {
+  if (typeof window.matchMedia === "function") {
+    window.matchMedia(MEDIA_QUERY).addEventListener("change", handleSystemAppearanceChange);
+  }
+  window.addEventListener("storage", handleStorageChange);
+}
 
 function subscribe(listener: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   listeners.push(listener);
-
-  if (!removeWindowListeners) {
-    const mq = typeof window.matchMedia === "function" ? window.matchMedia(MEDIA_QUERY) : null;
-    mq?.addEventListener("change", handleSystemAppearanceChange);
-    window.addEventListener("storage", handleStorageChange);
-    removeWindowListeners = () => {
-      mq?.removeEventListener("change", handleSystemAppearanceChange);
-      window.removeEventListener("storage", handleStorageChange);
-    };
-  }
-
   return () => {
     listeners = listeners.filter((l) => l !== listener);
-    if (listeners.length === 0) {
-      removeWindowListeners?.();
-      removeWindowListeners = null;
-    }
   };
 }
 

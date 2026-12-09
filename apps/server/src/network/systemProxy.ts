@@ -22,6 +22,24 @@ const LINUX: SystemProxyRead = {
   available: false,
 };
 
+interface RegistryQuery {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly timeoutMs: number;
+}
+type RegistryExecutor = (
+  input: RegistryQuery,
+) =>
+  | Promise<{ readonly code: number | null; readonly stdout: string } | null | undefined>
+  | undefined;
+
+let executor: RegistryExecutor | undefined;
+
+/** Lets the server run the Windows registry read on its spawn worker; undefined restores the direct read. */
+export function setSystemProxyExecutor(next: RegistryExecutor | undefined): void {
+  executor = next;
+}
+
 let cached: SystemProxyRead = UNAVAILABLE;
 let lastRefreshAt = 0;
 let pendingRefresh: Promise<SystemProxyRead> | undefined;
@@ -34,12 +52,34 @@ function readUncached(platform: NodeJS.Platform): Promise<SystemProxyRead> {
   try {
     if (platform === "win32") {
       const systemRoot = process.env.SystemRoot || "C:\\Windows";
-      NodeChildProcess.execFile(
-        `${systemRoot}\\System32\\reg.exe`,
-        ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
-        { encoding: "utf8", windowsHide: true, timeout: 3_000 },
-        (error, stdout) => resolve(error ? UNAVAILABLE : parseWindowsInternetSettings(stdout)),
-      );
+      const viaWorker = executor?.({
+        command: `${systemRoot}\\System32\\reg.exe`,
+        args: ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
+        timeoutMs: 3_000,
+      });
+      const direct = () =>
+        NodeChildProcess.execFile(
+          `${systemRoot}\\System32\\reg.exe`,
+          ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
+          { encoding: "utf8", windowsHide: true, timeout: 3_000 },
+          (error, stdout) => resolve(error ? UNAVAILABLE : parseWindowsInternetSettings(stdout)),
+        );
+      if (viaWorker) {
+        void viaWorker.then(
+          (result) => {
+            // undefined: the worker could not run, so read directly as before.
+            if (result === undefined) return direct();
+            resolve(
+              result === null || result.code !== 0
+                ? UNAVAILABLE
+                : parseWindowsInternetSettings(result.stdout),
+            );
+          },
+          () => resolve(UNAVAILABLE),
+        );
+        return promise;
+      }
+      direct();
     } else {
       NodeChildProcess.execFile(
         "/usr/sbin/scutil",
