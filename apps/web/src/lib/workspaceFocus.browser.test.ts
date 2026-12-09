@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import appCss from "~/index.css?inline";
-import { createWorkspaceFocusController, focusWorkspaceMainContent } from "./workspaceFocus";
+import {
+  canFocusTextOnPageEntry,
+  createWorkspaceFocusController,
+  focusWorkspaceMainContent,
+} from "./workspaceFocus";
 
 function setup() {
   const root = document.createElement("div");
@@ -429,5 +433,18 @@ describe("workspace area focus", () => {
     headerButton.remove();
     expect(focusWorkspaceMainContent(document)).toBe(true);
     expect(document.activeElement).toBe(main);
+  });
+});
+
+describe("canFocusTextOnPageEntry", () => {
+  const win = (matches: (query: string) => boolean) => ({
+    matchMedia: (query: string) => ({ matches: matches(query) }) as MediaQueryList,
+  });
+  it("is true on a desktop with a mouse and a wide window", () => {
+    expect(canFocusTextOnPageEntry(win(() => false))).toBe(true);
+  });
+  it("is false for a touch screen or a narrow window, where focus raises the keyboard", () => {
+    expect(canFocusTextOnPageEntry(win((q) => q.includes("pointer: coarse")))).toBe(false);
+    expect(canFocusTextOnPageEntry(win((q) => q.includes("max-width: 767px")))).toBe(false);
   });
 });
