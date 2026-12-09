@@ -883,7 +883,7 @@ describe("DesktopWindow", () => {
         const windows = yield* DesktopWindow.DesktopWindow;
         yield* windows.showConnectingSplash;
         assert.equal(fake.loadURL.mock.calls.length, 1);
-        const url = String(fake.loadURL.mock.calls[0]?.[0]);
+        const url = String((fake.loadURL.mock.calls as unknown as string[][])[0]?.[0]);
         assert.isTrue(url.startsWith("data:text/html"));
         const html = decodeURIComponent(url.slice(url.indexOf(",") + 1));
         assert.include(html, "正在连接 WSL…");
