@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -51,6 +52,8 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
     baseDir?: string;
     local?: { version: string; appServerFails?: boolean; versionFails?: boolean };
     spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
+    /** Leaves the first look at the local CLI running when the harness returns. */
+    unsettled?: boolean;
     runtimeRenameFailures?: number;
     /** Served by URL instead of the pinned package. */
     responses?: Readonly<Record<string, () => Response>>;
@@ -145,6 +148,8 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
       ),
     ),
   );
+  // The first look at the local CLI runs behind the service, so tests start from its result.
+  if (!input.unsettled) yield* installation.settled;
   return {
     installation,
     fs,
@@ -198,6 +203,42 @@ describe("CodexInstallation", () => {
         expect(yield* h.fs.exists(h.localBinaryPath)).toBe(true);
         expect((yield* h.installation.state).source).toBe("local");
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+  it.effect("is built before the local CLI answers, and callers share its one probe", () =>
+    Effect.gen(function* () {
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const gate = yield* Deferred.make<void>();
+      let launches = 0;
+      const spawner: ChildProcessSpawner.ChildProcessSpawner["Service"] = {
+        ...real,
+        spawn: (command) =>
+          Effect.suspend(() => {
+            launches++;
+            return Deferred.await(gate).pipe(Effect.andThen(real.spawn(command)));
+          }),
+      };
+      const h = yield* makeHarness({ local: { version: "0.156.1" }, spawner, unsettled: true });
+      // Construction returned while the first launch is still held back.
+      expect(yield* h.installation.state).toMatchObject({
+        installedVersion: null,
+        executablePath: null,
+      });
+      const resolving = yield* Effect.forkChild(h.installation.resolve());
+      yield* Deferred.succeed(gate, undefined);
+      expect(yield* Fiber.join(resolving)).toMatchObject({
+        source: "local",
+        version: "0.156.1",
+      });
+      yield* h.installation.settled;
+      expect(yield* h.installation.state).toMatchObject({
+        source: "local",
+        installedVersion: "0.156.1",
+        executablePath: h.localBinaryPath,
+      });
+      // One `--version` and one `app-server --help`, however many callers asked.
+      expect(launches).toBe(2);
+      expect(yield* h.probes).toEqual(["--version", "app-server --help"]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
   it.effect.each([
     { version: "0.128.9" },
@@ -368,6 +409,57 @@ int main(int argc, char **argv) {
         const restarted = yield* makeHarness({ baseDir });
         expect((yield* restarted.installation.resolve()).version).toBe("0.156.1");
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("shows a neutral checking state, and a start during the first look waits for it", () =>
+    Effect.gen(function* () {
+      const first = yield* makeHarness();
+      yield* first.installation.start;
+      yield* terminalState(first.installation);
+      expect(first.downloads()).toBe(1);
+
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const gate = yield* Deferred.make<void>();
+      const spawner: ChildProcessSpawner.ChildProcessSpawner["Service"] = {
+        ...real,
+        spawn: (command) => Deferred.await(gate).pipe(Effect.andThen(real.spawn(command))),
+      };
+      // An unsupported local CLI keeps the first look busy before it reaches the managed install.
+      const restarted = yield* makeHarness({
+        baseDir: first.baseDir,
+        local: { version: "0.128.9" },
+        spawner,
+        unsettled: true,
+      });
+      expect(yield* restarted.installation.state).toMatchObject({
+        phase: "verifying",
+        message: "正在检查 Codex。",
+        installedVersion: null,
+      });
+      const starting = yield* Effect.forkChild(restarted.installation.start);
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(gate, undefined);
+      // The answer comes from the settled state, not from the placeholder.
+      expect(yield* Fiber.join(starting)).toMatchObject({ installedVersion: "0.156.1" });
+      yield* restarted.installation.settled;
+      // Starting early did not reinstall the pinned release over the managed one it found.
+      expect(restarted.downloads()).toBe(0);
+      expect(yield* restarted.installation.state).toMatchObject({
+        source: "managed",
+        installedVersion: "0.156.1",
+      });
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("ends the checking state as plain not-installed when nothing is found", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      expect(yield* h.installation.state).toMatchObject({
+        phase: "idle",
+        message: null,
+        installedVersion: null,
+      });
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("requires an update before running an older activated managed installation", () =>
