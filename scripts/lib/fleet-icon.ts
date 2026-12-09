@@ -36,13 +36,19 @@ export const FLEET_ICON_PALETTES: Readonly<Record<FleetIconChannel, FleetIconPal
 export interface FleetIconStrokes {
   /** Zoom about the canvas centre so the mark fills the plate. */
   readonly zoom: number;
+  /** Shift after zooming, in canvas units. */
+  readonly shiftX: number;
+  readonly shiftY: number;
   readonly strokeWidth: number;
   readonly lead: string;
   readonly follower: string;
 }
 
 export const FLEET_ICON_LARGE_STROKES: FleetIconStrokes = {
-  zoom: 1.18,
+  // Bounding box of both strokes is about 63.5% of the plate, a little above centre.
+  zoom: 0.892,
+  shiftX: -3.3,
+  shiftY: -45.8,
   strokeWidth: 96,
   lead: "M330 1400 C600 1300 650 1010 735 800 C800 640 870 590 945 590 C1100 590 1130 830 1300 830 C1420 830 1520 740 1610 640",
   follower:
@@ -51,6 +57,8 @@ export const FLEET_ICON_LARGE_STROKES: FleetIconStrokes = {
 
 export const FLEET_ICON_SMALL_STROKES: FleetIconStrokes = {
   zoom: 1.15,
+  shiftX: 0,
+  shiftY: 0,
   strokeWidth: 140,
   lead: "M340 1420 C640 1340 720 560 1000 560 C1220 560 1240 840 1590 640",
   follower: "M790 1370 C960 1290 960 1000 1070 1000 C1170 1000 1220 1130 1360 1090",
@@ -60,14 +68,15 @@ export function strokesForSize(size: number): FleetIconStrokes {
   return size <= FLEET_ICON_SMALL_MAX_SIZE ? FLEET_ICON_SMALL_STROKES : FLEET_ICON_LARGE_STROKES;
 }
 
-const zoomTransform = (zoom: number): string => {
+const zoomTransform = (strokes: FleetIconStrokes): string => {
+  const { zoom } = strokes;
   const centre = FLEET_ICON_CANVAS / 2;
   const offset = centre * (1 - zoom);
-  return `translate(${offset} ${offset}) scale(${zoom})`;
+  return `translate(${offset + strokes.shiftX} ${offset + strokes.shiftY}) scale(${zoom})`;
 };
 
 function strokePath(d: string, color: string, strokes: FleetIconStrokes): string {
-  return `<path transform="${zoomTransform(strokes.zoom)}" d="${d}" fill="none" stroke="${color}" stroke-width="${strokes.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  return `<path transform="${zoomTransform(strokes)}" d="${d}" fill="none" stroke="${color}" stroke-width="${strokes.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`;
 }
 
 export function leadStrokeSvg(color: string, strokes: FleetIconStrokes): string {
