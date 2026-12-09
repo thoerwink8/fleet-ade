@@ -144,20 +144,56 @@ export function parseAgyQuota(payload: unknown): ExternalQuotaGroups {
   };
 }
 
+const QUOTA_WINDOW_NAMES: Readonly<Record<string, string>> = {
+  "Cursor Models": "Cursor 模型",
+  "Other Models": "其他模型",
+  "Free usage": "免费用量",
+  Total: "合计",
+  Credits: "积分",
+  "Extra credits": "额外积分",
+  "Total credits": "积分合计",
+  "Daily pool": "每日额度池",
+  Weekly: "周额度",
+  Limit: "上限",
+};
+
+/**
+ * magpie reports window names in English. Descriptive words are translated here; product names
+ * (Cursor, Grok Bot, Gemini) pass through, and so does any name this table does not know.
+ */
+function translateQuotaWindowName(raw: string): string {
+  return raw
+    .split(" · ")
+    .map((part) => {
+      const exact = QUOTA_WINDOW_NAMES[part];
+      if (exact !== undefined) return exact;
+      const hours = /^([0-9]+) hours?\b/.exec(part);
+      if (hours) return part.replace(hours[0], `${hours[1]} 小时额度`);
+      const days = /^([0-9]+) days?\b/.exec(part);
+      if (days)
+        return part.replace(days[0], Number(days[1]) === 7 ? "周额度" : `${days[1]} 日额度`);
+      return part;
+    })
+    .join(" · ");
+}
+
+/** Channel names: keep product names, translate the descriptive tail magpie adds. */
+function translateQuotaGroupName(raw: string): string {
+  return raw
+    .replace(/Remote magpie/g, "远端 magpie")
+    .replace(/ ?\(local agy CLI\)/g, "（本机 agy）")
+    .replace(/^Antigravity Quota$/, "Antigravity 额度");
+}
+
 function quotaWindow(entry: unknown): ExternalQuotaWindow | null {
   if (entry === null || typeof entry !== "object") return null;
   const remaining = Reflect.get(entry, "remaining");
   if (typeof remaining !== "number" || !Number.isFinite(remaining)) return null;
   const name = Reflect.get(entry, "name");
   const resetsAt = Reflect.get(entry, "resetsAt");
-  const raw = typeof name === "string" && name.length > 0 ? name : "额度";
-  const hours = /^(\d+) hours?\b/.exec(raw);
-  const days = /^(\d+) days?\b/.exec(raw);
-  const label = hours
-    ? raw.replace(hours[0], `${hours[1]} 小时额度`)
-    : days
-      ? raw.replace(days[0], Number(days[1]) === 7 ? "周额度" : `${days[1]} 日额度`)
-      : raw;
+  const label = translateQuotaWindowName(
+    typeof name === "string" && name.length > 0 ? name : "额度",
+  );
   return {
     label,
     remainingPercent: Math.round(remaining * 10) / 10,
@@ -194,7 +230,7 @@ export function parseMagpieQuotas(payload: unknown): ExternalQuotaGroups {
     const account = magpieAccountHint(provider);
     return [
       {
-        name: typeof name === "string" && name.length > 0 ? name : "渠道",
+        name: translateQuotaGroupName(typeof name === "string" && name.length > 0 ? name : "渠道"),
         ...(account === undefined ? {} : { account }),
         windows: parsed,
       },

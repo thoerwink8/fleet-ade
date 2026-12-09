@@ -182,6 +182,54 @@ describe("parseMagpieQuotas", () => {
     ]);
   });
 
+  it("translates descriptive window and channel names, keeps product names", () => {
+    const names = [
+      "Cursor Models",
+      "Other Models",
+      "Free usage",
+      "Total",
+      "Grok Bot",
+      "Daily pool",
+      "Extra credits",
+      "Total credits",
+      "Weekly",
+      "Gemini · 7 days",
+      "1 day",
+      "5 hours",
+      "Brand New Thing",
+    ];
+    const result = parseMagpieQuotas({
+      data: [
+        { name: "Cursor", windows: names.map((name) => ({ name, remaining: 50 })) },
+        { name: "Devin · Remote magpie", windows: [{ name: "1 day", remaining: 1 }] },
+        { name: "Antigravity (local agy CLI)", windows: [{ name: "Limit", remaining: 1 }] },
+        { name: "Antigravity Quota", windows: [{ name: "Limit", remaining: 1 }] },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.groups[0]?.windows.map((w) => w.label)).toEqual([
+      "Cursor 模型",
+      "其他模型",
+      "免费用量",
+      "合计",
+      "Grok Bot",
+      "每日额度池",
+      "额外积分",
+      "积分合计",
+      "周额度",
+      "Gemini · 周额度",
+      "1 日额度",
+      "5 小时额度",
+      "Brand New Thing",
+    ]);
+    expect(result.groups.slice(1).map((g) => g.name)).toEqual([
+      "Devin · 远端 magpie",
+      "Antigravity（本机 agy）",
+      "Antigravity 额度",
+    ]);
+  });
+
   it("fails closed when the body is not a quota list", () => {
     expect(parseMagpieQuotas({ data: [] }).ok).toBe(false);
     expect(parseMagpieQuotas("down")).toEqual({

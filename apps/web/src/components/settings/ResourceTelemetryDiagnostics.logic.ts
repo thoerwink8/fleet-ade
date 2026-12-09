@@ -1,4 +1,8 @@
-import type { ResourceTelemetryProcess, ResourceTelemetrySourceStatus } from "@t3tools/contracts";
+import type {
+  HostPowerThermalState,
+  ResourceTelemetryProcess,
+  ResourceTelemetrySourceStatus,
+} from "@t3tools/contracts";
 
 export function processIdentityKey(process: Pick<ResourceTelemetryProcess, "identity">): string {
   return `${process.identity.pid}:${process.identity.startTimeMs}`;
@@ -57,4 +61,47 @@ export function resourceHistoryCpuScaleMax(
   buckets: ReadonlyArray<{ readonly avgCpuPercent: number }>,
 ): number {
   return Math.max(1, ...buckets.map((bucket) => bucket.avgCpuPercent));
+}
+
+export function resourceSourceStatusLabel(status: ResourceTelemetrySourceStatus): string {
+  switch (status) {
+    case "starting":
+      return "启动中";
+    case "healthy":
+      return "正常";
+    case "degraded":
+      return "降级";
+    case "unavailable":
+      return "不可用";
+    case "stopped":
+      return "已停止";
+  }
+}
+
+export function hostThermalStateLabel(state: HostPowerThermalState): string {
+  switch (state) {
+    case "nominal":
+      return "正常";
+    case "fair":
+      return "略高";
+    case "serious":
+      return "较高";
+    case "critical":
+      return "严重";
+    case "unknown":
+      return "未知";
+  }
+}
+
+/** A monitor that is not running reports a 0 ms interval; say it is unavailable rather than "every 0 ms". */
+export function formatSampleIntervalText(
+  valueMs: number,
+  nativeStatus: ResourceTelemetrySourceStatus,
+): string {
+  if (nativeStatus === "unavailable" || nativeStatus === "stopped" || !(valueMs > 0)) {
+    return "采样不可用";
+  }
+  if (valueMs < 1_000) return `每 ${Math.round(valueMs)} 毫秒采样一次`;
+  const seconds = valueMs / 1_000;
+  return `每 ${seconds.toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 秒采样一次`;
 }
