@@ -18,6 +18,7 @@ test("A question card from another session stays clear of the open session's con
   await expect(screen.getByText("This turn is a replay.", { exact: false })).toBeVisible();
   await expect(screen.getByRole("region", "其他会话在等你")).toBeVisible();
 
+  const underCard: Record<string, string[]> = {};
   for (const [label, width, height] of [
     ["desktop", 1440, 900],
     ["tablet", 820, 1180],
@@ -55,6 +56,12 @@ test("A question card from another session stays clear of the open session's con
       }
       return hits;
     });
-    expect(covered, `${label}: text under the card`).toEqual([]);
+    underCard[label] = covered;
   }
+  // Judged after all three widths, so a failing run still leaves a capture of each.
+  expect(underCard, "text under the card, by width").toEqual({
+    desktop: [],
+    tablet: [],
+    phone: [],
+  });
 });
