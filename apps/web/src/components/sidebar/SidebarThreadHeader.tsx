@@ -145,7 +145,7 @@ export function SidebarHeaderActions({
               >
                 <ListFilterIcon />
                 {/* Under this slot width the label would show a character or two and an ellipsis; the icon, aria-label and tooltip carry the filter instead. */}
-                <span className="pointer-events-none min-w-0 truncate @max-[6.5rem]/scope-slot:hidden">
+                <span className="pointer-events-none min-w-0 truncate @max-[6rem]/scope-slot:hidden">
                   {projectScopeLabel}
                 </span>
               </TooltipTrigger>
