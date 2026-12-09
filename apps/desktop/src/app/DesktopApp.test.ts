@@ -269,3 +269,9 @@ it.effect.each([
       assert.isTrue(yield* Deferred.isDone(registrationStopped));
     }).pipe(Effect.provide(DesktopShutdown.layer)),
 );
+
+it("shows the fatal startup dialog in Chinese", () => {
+  const dialog = DesktopApp.fatalStartupDialogText("bootstrap", "boom", "\nstack");
+  assert.equal(dialog.title, "无法启动 Fleet ADE");
+  assert.equal(dialog.content, "阶段：bootstrap\nboom\nstack");
+});

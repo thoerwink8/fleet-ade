@@ -111,11 +111,11 @@ export const make = Effect.gen(function* () {
             click: settingsClick,
           },
           { type: "separator" },
-          { role: "services" },
+          { role: "services", label: "服务" },
           { type: "separator" },
           { role: "hide", label: `隐藏 ${environment.displayName}` },
-          { role: "hideOthers" },
-          { role: "unhide" },
+          { role: "hideOthers", label: "隐藏其他" },
+          { role: "unhide", label: "全部显示" },
           { type: "separator" },
           { role: "quit", label: `退出 ${environment.displayName}` },
         ],
@@ -136,46 +136,53 @@ export const make = Effect.gen(function* () {
                 },
                 { type: "separator" as const },
               ]),
-          {
-            label: "关闭开发者工具",
-            accelerator: "CmdOrCtrl+W",
-            visible: false,
-            click: () => {
-              Electron.webContents
-                .getAllWebContents()
-                .find((contents) => !contents.isDestroyed() && contents.isDevToolsFocused())
-                ?.closeDevTools();
-            },
-          },
+          ...(environment.isDevelopment
+            ? [
+                {
+                  label: "关闭开发者工具",
+                  accelerator: "CmdOrCtrl+W",
+                  visible: false,
+                  click: () => {
+                    Electron.webContents
+                      .getAllWebContents()
+                      .find((contents) => !contents.isDestroyed() && contents.isDevToolsFocused())
+                      ?.closeDevTools();
+                  },
+                },
+              ]
+            : []),
           // Cmd/Ctrl+W belongs to the renderer's tab close; it must never close the window.
           environment.platform === "darwin"
             ? { label: "关闭窗口", click: (_item, window) => window?.close() }
-            : { role: "quit" },
+            : { role: "quit", label: "退出" },
         ],
       },
       {
         label: "编辑",
         submenu: [
-          { role: "undo" },
-          { role: "redo" },
+          { role: "undo", label: "撤销" },
+          { role: "redo", label: "重做" },
           { type: "separator" },
-          { role: "cut" },
-          { role: "copy" },
-          { role: "paste" },
+          { role: "cut", label: "剪切" },
+          { role: "copy", label: "复制" },
+          { role: "paste", label: "粘贴" },
           {
             label: "粘贴为纯文本",
             accelerator: "CmdOrCtrl+Shift+V",
             click: pasteAsTextClick,
           },
-          { role: "delete" },
+          { role: "delete", label: "删除" },
           { type: "separator" },
-          { role: "selectAll" },
+          { role: "selectAll", label: "全选" },
           ...(environment.platform === "darwin"
             ? [
                 { type: "separator" as const },
                 {
                   label: "语音",
-                  submenu: [{ role: "startSpeaking" as const }, { role: "stopSpeaking" as const }],
+                  submenu: [
+                    { role: "startSpeaking" as const, label: "开始朗读" },
+                    { role: "stopSpeaking" as const, label: "停止朗读" },
+                  ],
                 },
               ]
             : []),
@@ -191,11 +198,15 @@ export const make = Effect.gen(function* () {
             accelerator: "Shift+CmdOrCtrl+R",
             click: mainContentsClick("forceReload"),
           },
-          {
-            label: "切换开发者工具",
-            accelerator: environment.platform === "darwin" ? "Alt+Command+I" : "Ctrl+Shift+I",
-            click: mainContentsClick("toggleDevTools"),
-          },
+          ...(environment.isDevelopment
+            ? [
+                {
+                  label: "切换开发者工具",
+                  accelerator: environment.platform === "darwin" ? "Alt+Command+I" : "Ctrl+Shift+I",
+                  click: mainContentsClick("toggleDevTools"),
+                },
+              ]
+            : []),
           { type: "separator" },
           {
             label: "切换主侧栏",
@@ -242,17 +253,18 @@ export const make = Effect.gen(function* () {
             click: zoomClick("out"),
           },
           { type: "separator" },
-          { role: "togglefullscreen" },
+          { role: "togglefullscreen", label: "切换全屏" },
         ],
       },
       {
         // Electron's default Window submenu adds a Ctrl+W close role off macOS.
         role: "windowMenu",
+        label: "窗口",
         submenu: [
-          { role: "minimize" },
-          { role: "zoom" },
+          { role: "minimize", label: "最小化" },
+          { role: "zoom", label: "缩放" },
           ...(environment.platform === "darwin"
-            ? [{ type: "separator" as const }, { role: "front" as const }]
+            ? [{ type: "separator" as const }, { role: "front" as const, label: "全部置于顶层" }]
             : []),
         ],
       },
