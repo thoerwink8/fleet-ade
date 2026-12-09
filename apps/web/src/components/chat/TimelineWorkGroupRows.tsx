@@ -16,6 +16,7 @@ import {
 } from "./MessagesTimeline.logic";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Spinner } from "../ui/spinner";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorktreeSetupCard } from "./WorktreeSetupCard";
 import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
@@ -300,11 +301,28 @@ function CompactingLabel({ createdAt }: { createdAt: string | null }) {
   );
 }
 
-function AgentSilenceLabel({ since, fallback }: { since: string; fallback: string }) {
+/** Empty until the turn has been quiet for a minute; the activity label beside it stays. */
+function AgentSilenceNote({ since, heardFromAgent }: { since: string; heardFromAgent: boolean }) {
   return (
-    <span
-      ref={tickTextContent((nowMs) => formatAgentOutputSilence(since, nowMs) ?? fallback, true)}
-    />
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            role="status"
+            ref={tickTextContent(
+              (nowMs) => formatAgentOutputSilence(since, nowMs, heardFromAgent) ?? "",
+              true,
+            )}
+            className="min-w-0 text-sm leading-relaxed text-warning before:me-1.5 before:text-muted-foreground before:content-['·'] empty:hidden max-sm:basis-full max-sm:ps-8 max-sm:before:hidden"
+          />
+        }
+      />
+      <TooltipPopup side="top">
+        {heardFromAgent
+          ? "这一轮已经一段时间没有新输出，会话仍在运行。等太久可以按输入框右下角的停止。"
+          : "这一轮还没有收到模型的任何响应，会话仍在运行。等太久可以按输入框右下角的停止。"}
+      </TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -320,30 +338,21 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
   if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
   // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
   const live = ctx.pendingApprovals.size === 0;
-  const fallback = providerStartingLabel ?? liveAnswerPreview ?? "正在思考";
-  const showSilence = live && liveAnswerPreview == null && row.silenceSince !== null;
-  const activity = (
-    <LiveActivityRow
-      label={
-        showSilence && row.silenceSince !== null ? (
-          <AgentSilenceLabel
-            since={row.silenceSince}
-            fallback={providerStartingLabel ?? "正在思考"}
-          />
-        ) : (
-          fallback
-        )
-      }
-      iconName="brain"
-      active={live}
-      shimmer={live}
-      wrapLabel={showSilence}
-    />
-  );
+  // The silence clock falls back to the turn start only while the agent has sent nothing.
+  const heardFromAgent = row.silenceSince === null || row.silenceSince !== row.createdAt;
+  const label =
+    providerStartingLabel ?? liveAnswerPreview ?? (heardFromAgent ? "正在思考" : "等待模型响应");
+  const silenceSince = live && liveAnswerPreview == null ? row.silenceSince : null;
+  const activity = <LiveActivityRow label={label} iconName="brain" active={live} shimmer={live} />;
   const { groupId } = row;
   const line = (
     <>
-      <span className="min-w-0 flex-1">{activity}</span>
+      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5">
+        {activity}
+        {silenceSince !== null ? (
+          <AgentSilenceNote since={silenceSince} heardFromAgent={heardFromAgent} />
+        ) : null}
+      </span>
       <LiveStatusTrailing
         startIso={turnStartedAt ?? row.createdAt}
         expanded={row.expanded === true}
@@ -373,7 +382,6 @@ function LiveActivityRow({
   failed = false,
   active = false,
   shimmer = false,
-  wrapLabel = false,
 }: {
   label: ReactNode;
   iconName?: WorkEntryIconName;
@@ -381,17 +389,13 @@ function LiveActivityRow({
   failed?: boolean;
   active?: boolean;
   shimmer?: boolean;
-  wrapLabel?: boolean;
 }) {
   const animated = active && !failed;
   const showShimmer = animated && shimmer;
   return (
     <div
       ref={animated ? observeVisibleAnimation : undefined}
-      className={cn(
-        "relative min-h-6 max-w-full min-w-0 rounded-md text-sm leading-relaxed",
-        wrapLabel ? "w-full" : "w-fit overflow-hidden",
-      )}
+      className="relative min-h-6 w-fit max-w-full min-w-0 overflow-hidden rounded-md text-sm leading-relaxed"
     >
       <LiveActivityContent
         label={label}
@@ -400,17 +404,10 @@ function LiveActivityRow({
         failed={failed}
         announceFailure={failed}
         active={animated && !shimmer}
-        wrapLabel={wrapLabel}
       />
       {showShimmer ? (
         <ActivityShimmerOverlay>
-          <LiveActivityContent
-            label={label}
-            iconName={iconName}
-            toolIcon={toolIcon}
-            highlighted
-            wrapLabel={wrapLabel}
-          />
+          <LiveActivityContent label={label} iconName={iconName} toolIcon={toolIcon} highlighted />
         </ActivityShimmerOverlay>
       ) : null}
     </div>
@@ -425,7 +422,6 @@ function LiveActivityContent({
   announceFailure = false,
   active = false,
   highlighted = false,
-  wrapLabel = false,
 }: {
   label: ReactNode;
   iconName: WorkEntryIconName | undefined;
@@ -434,14 +430,12 @@ function LiveActivityContent({
   announceFailure?: boolean;
   active?: boolean;
   highlighted?: boolean;
-  wrapLabel?: boolean;
 }) {
   const showTrailingFailureMark =
     failed && iconName !== undefined && !toolIconAcceptsTint(toolIcon);
 
   return (
     <WorkLogRow
-      wrapLabel={wrapLabel}
       icon={
         iconName ? (
           <span
@@ -468,8 +462,7 @@ function LiveActivityContent({
       label={
         <span
           className={cn(
-            "block",
-            wrapLabel ? "whitespace-normal break-words" : "truncate",
+            "block truncate",
             highlighted && "text-foreground",
             active && "live-tool-shine",
           )}

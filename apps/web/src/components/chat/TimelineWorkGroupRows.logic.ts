@@ -21,13 +21,18 @@ export function formatWorkingTimerNow(startIso: string): string {
 
 export const AGENT_OUTPUT_SILENCE_MS = 60_000;
 
-export function formatAgentOutputSilence(silenceSinceIso: string, nowMs: number): string | null {
+export function formatAgentOutputSilence(
+  silenceSinceIso: string,
+  nowMs: number,
+  heardFromAgent: boolean,
+): string | null {
   const startedAtMs = Date.parse(silenceSinceIso);
   if (!Number.isFinite(startedAtMs)) return null;
   const silentMs = nowMs - startedAtMs;
   if (silentMs < AGENT_OUTPUT_SILENCE_MS) return null;
   // Whole minutes, so the line changes once a minute and never claims the agent is stuck.
-  return `已 ${Math.floor(silentMs / 60_000)} 分钟无输出`;
+  const minutes = Math.floor(silentMs / 60_000);
+  return heardFromAgent ? `已 ${minutes} 分钟无输出` : `已 ${minutes} 分钟没有收到模型响应`;
 }
 
 export function agentOutputSilenceSince(input: {
