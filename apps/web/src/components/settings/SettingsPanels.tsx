@@ -36,7 +36,7 @@ import { OpenAtLoginSettingsRow } from "./OpenAtLoginSettingsRow";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { isElectron } from "../../env";
-import { readAppearanceModePreference, readThemePreference, useTheme } from "../../hooks/useTheme";
+import { getThemeSnapshot, useTheme } from "../../hooks/useTheme";
 import { useClientSettings, useUpdatePrimarySettings } from "../../hooks/useSettings";
 import {
   useScopedSettings,
@@ -142,7 +142,7 @@ function AboutVersionSection() {
 }
 
 export function useSettingsRestore(onRestored?: () => void) {
-  const { theme, setTheme, appearanceMode, setAppearanceMode } = useTheme();
+  const { appearanceMode, setAppearanceMode } = useTheme();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
 
@@ -153,8 +153,7 @@ export function useSettingsRestore(onRestored?: () => void) {
   const isBackgroundActivityDirty = hasChangedBackgroundActivitySettings(settings);
 
   const changedSettingLabels = [
-    ...(theme !== "system" ? ["主题"] : []),
-    ...(appearanceMode !== "system" ? ["跟随系统"] : []),
+    ...(appearanceMode !== "system" ? ["配色模式"] : []),
     ...(settings.fontScale !== DEFAULT_UNIFIED_SETTINGS.fontScale ? ["阅读字号"] : []),
     ...(settings.diffColorScheme !== DEFAULT_UNIFIED_SETTINGS.diffColorScheme ? ["差异颜色"] : []),
     ...(settings.chatWidth !== DEFAULT_UNIFIED_SETTINGS.chatWidth ? ["会话宽度"] : []),
@@ -287,30 +286,15 @@ export function useSettingsRestore(onRestored?: () => void) {
     );
     if (!confirmed) return;
 
-    // Reset only dirty theme keys so storage failures cannot block other settings; re-read after confirmation
-    // for safe rollback.
-    let previousTheme = theme;
-    try {
-      previousTheme = readThemePreference();
-    } catch {}
-    const needsThemeReset = previousTheme !== "system";
-    const needsAppearanceModeReset = readAppearanceModePreference(previousTheme) !== "system";
-    const notifyThemeRestoreFailure = () => {
+    // Re-read after the confirmation: the stored mode may have changed meanwhile.
+    if (getThemeSnapshot().appearanceMode !== "system" && !setAppearanceMode("system")) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "无法恢复主题设置",
+          title: "无法恢复配色模式",
           description: "请重试。",
         }),
       );
-    };
-    if (needsThemeReset && !setTheme("system")) {
-      notifyThemeRestoreFailure();
-      return;
-    }
-    if (needsAppearanceModeReset && !setAppearanceMode("system")) {
-      if (needsThemeReset) setTheme(previousTheme);
-      notifyThemeRestoreFailure();
       return;
     }
     updateSettings({

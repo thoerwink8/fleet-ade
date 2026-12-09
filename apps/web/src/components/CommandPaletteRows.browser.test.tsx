@@ -7,7 +7,7 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../test/render";
-import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../themePalette";
+import { applyContextChipTheme } from "../themePalette";
 import {
   buildCommandPaletteRows,
   commandPaletteItemLineCount,
@@ -296,33 +296,29 @@ describe("command palette rows", () => {
     expect(tinted).toHaveLength(1);
   });
 
-  it("keeps highlighted text at 4.5:1 and does not restyle disabled rows across themes", async () => {
+  it("keeps highlighted text at 4.5:1 and does not restyle disabled rows in light and dark", async () => {
     const root = document.documentElement;
     try {
       await using _screen = await render(<Groups groups={stateGroups} highlighted="one" />);
       const one = page.getByRole("option", { name: /One line command/ }).element();
       const disabled = page.getByRole("button", { name: /Disabled command/ }).element();
       const readings: string[] = [];
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const appearance of ["light", "dark"] as const) {
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          applyThemePalette(themeId, appearance);
-          const title = one.querySelector(".l1")!;
-          const background = paintedBackground(one);
-          const ratio = contrastRatio(getComputedStyle(title).color, background);
-          readings.push(
-            `${themeId} ${appearance} ${getComputedStyle(title).color} on ${background} ${ratio.toFixed(2)}`,
-          );
-          expect(ratio, readings.at(-1)).toBeGreaterThanOrEqual(4.5);
-          expect(getComputedStyle(disabled).opacity, `${themeId} ${appearance} opacity`).toBe("1");
-          expect(getComputedStyle(disabled).backgroundImage, `${themeId} ${appearance} fill`).toBe(
-            "none",
-          );
-        }
+      for (const appearance of ["light", "dark"] as const) {
+        root.classList.toggle("dark", appearance === "dark");
+        root.dataset.theme = appearance;
+        applyContextChipTheme(appearance);
+        const title = one.querySelector(".l1")!;
+        const background = paintedBackground(one);
+        const ratio = contrastRatio(getComputedStyle(title).color, background);
+        readings.push(
+          `${appearance} ${getComputedStyle(title).color} on ${background} ${ratio.toFixed(2)}`,
+        );
+        expect(ratio, readings.at(-1)).toBeGreaterThanOrEqual(4.5);
+        expect(getComputedStyle(disabled).opacity, `${appearance} opacity`).toBe("1");
+        expect(getComputedStyle(disabled).backgroundImage, `${appearance} fill`).toBe("none");
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }

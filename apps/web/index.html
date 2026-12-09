@@ -16,53 +16,6 @@
         const DARK_BACKGROUND = "#18181b";
         const THEME_FOLLOW_SYSTEM_STORAGE_KEY = "t3code:theme-follow-system";
         const THEME_APPEARANCE_MODE_STORAGE_KEY = "t3code:theme-appearance-mode";
-        const SPLASH_COLORS = {
-          light: {
-            background: "#ffffff",
-            foreground: "#1b1b1f",
-            accent: "#2c5bd8",
-          },
-          dark: {
-            background: "#18181b",
-            foreground: "#ececee",
-            accent: "#7c9cf5",
-          },
-        };
-        // Keep this small boot-time copy in sync with the built-in palettes so
-        // the selected theme is visible before the app has mounted. A stored id
-        // missing here (a removed palette or an old custom theme) paints the
-        // default, as the runtime does.
-        const BUILT_IN_THEME_PALETTES = {
-          grove: {
-            light: {
-              background: "oklch(0.972369 0.005497 157.15)",
-              foreground: "oklch(0.222003 0.03479 328.979)",
-              accent: "oklch(0.523295 0.112292 158.089)",
-              chrome: "oklch(0.972369 0.005497 157.15)",
-            },
-            dark: {
-              background: "oklch(0.260865 0.02152 162.75)",
-              foreground: "oklch(0.990339 0.008411 325.64)",
-              accent: "oklch(0.796228 0.133058 157.319)",
-              chrome: "oklch(0.260865 0.02152 162.75)",
-            },
-          },
-          ember: {
-            light: {
-              background: "oklch(0.976527 0.002685 60.725)",
-              foreground: "oklch(0.222003 0.03479 328.979)",
-              accent: "oklch(0.552831 0.129438 44.656)",
-              chrome: "oklch(0.976527 0.002685 60.725)",
-            },
-            dark: {
-              background: "oklch(0.245899 0.019144 42.044)",
-              foreground: "oklch(0.990339 0.008411 325.64)",
-              accent: "oklch(0.762174 0.124117 52.082)",
-              chrome: "oklch(0.245899 0.019144 42.044)",
-            },
-          },
-        };
-        const LEGACY_THEME_IDS = { "t3-grove": "grove", "t3-ember": "ember" };
         const setThemeColor = (color) => {
           for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
             meta.setAttribute("content", color);
@@ -72,70 +25,32 @@
           value === "light" || value === "dark" || value === "system";
 
         try {
+          // t3code:theme is only read: older builds wrote light, dark, or a palette id there.
           const storedTheme = window.localStorage.getItem("t3code:theme");
           const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-          const themeId =
-            storedTheme === null ? "" : (LEGACY_THEME_IDS[storedTheme] ?? storedTheme);
-          const palette = Object.hasOwn(BUILT_IN_THEME_PALETTES, themeId)
-            ? BUILT_IN_THEME_PALETTES[themeId]
-            : null;
-          const isKnownTheme =
-            storedTheme === "light" ||
-            storedTheme === "dark" ||
-            storedTheme === "system" ||
-            palette !== null;
-          const theme = isKnownTheme && storedTheme ? storedTheme : "system";
+          const legacyMode = storedTheme === "light" || storedTheme === "dark" ? storedTheme : null;
           const storedAppearanceMode = window.localStorage.getItem(
             THEME_APPEARANCE_MODE_STORAGE_KEY,
           );
           const storedFollowSystem = window.localStorage.getItem(THEME_FOLLOW_SYSTEM_STORAGE_KEY);
-          const preferenceMode = theme === "light" || theme === "dark" ? theme : "light";
           const appearanceMode = isThemePreferenceMode(storedAppearanceMode)
             ? storedAppearanceMode
             : storedFollowSystem === "true"
               ? "system"
               : storedFollowSystem === "false"
-                ? preferenceMode
-                : theme === "system"
-                  ? "system"
-                  : preferenceMode;
+                ? (legacyMode ?? "light")
+                : (legacyMode ?? "system");
           const isDark = appearanceMode === "system" ? prefersDark : appearanceMode === "dark";
-          const mode = isDark ? "dark" : "light";
-          const builtInSplash = palette ? palette[mode] : null;
-          const fallbackSplash = SPLASH_COLORS[mode];
-          if (palette) {
-            document.documentElement.dataset.themeId = themeId;
-          } else {
-            delete document.documentElement.dataset.themeId;
-          }
-          const hasSelection = isKnownTheme && storedTheme !== null;
-          if (hasSelection) {
-            document.documentElement.dataset.themeSelected = "true";
-          } else {
-            delete document.documentElement.dataset.themeSelected;
-          }
           document.documentElement.classList.toggle("dark", isDark);
-          document.documentElement.dataset.theme = mode;
-          const chromeColor = builtInSplash
-            ? builtInSplash.chrome
-            : isDark
-              ? DARK_BACKGROUND
-              : LIGHT_BACKGROUND;
+          document.documentElement.dataset.theme = isDark ? "dark" : "light";
+          const chromeColor = isDark ? DARK_BACKGROUND : LIGHT_BACKGROUND;
           document.documentElement.style.backgroundColor = chromeColor;
-          if (hasSelection) {
-            const splashColors = builtInSplash ?? fallbackSplash;
-            for (const name of ["background", "foreground", "accent"]) {
-              document.documentElement.style.setProperty(`--boot-${name}`, splashColors[name]);
-            }
-          }
           setThemeColor(chromeColor);
         } catch {
           let prefersDark = true;
           try {
             prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
           } catch {}
-          delete document.documentElement.dataset.themeId;
-          delete document.documentElement.dataset.themeSelected;
           document.documentElement.classList.toggle("dark", prefersDark);
           document.documentElement.dataset.theme = prefersDark ? "dark" : "light";
           const fallbackColor = prefersDark ? DARK_BACKGROUND : LIGHT_BACKGROUND;
@@ -174,11 +89,6 @@
         justify-content: center;
         background: inherit;
         color: inherit;
-      }
-
-      html[data-theme-selected="true"] #boot-shell {
-        background: var(--boot-background);
-        color: var(--boot-foreground);
       }
 
       /* Shown until the app mounts; delayed so a fast start never flashes it. */
@@ -225,10 +135,6 @@
       html.dark #boot-error {
         --boot-error-fg: #ececee;
         --boot-error-bg: #18181b;
-      }
-      html[data-theme-selected="true"] #boot-error {
-        --boot-error-fg: var(--boot-foreground);
-        --boot-error-bg: var(--boot-background);
       }
 
       #boot-error h1 {

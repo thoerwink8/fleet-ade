@@ -8,7 +8,7 @@ import { openCommandPalette } from "../../commandPaletteBus";
 import { useCommandPaletteStore } from "../../commandPaletteStore";
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../../hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
-import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import type { Project, Thread } from "../../types";
 import { CommandPalette } from "../CommandPalette";
 import {
@@ -152,7 +152,7 @@ describe("command palette shell", () => {
     expect(getComputedStyle(popup).backdropFilter).toBe("none");
   });
 
-  it("reads overlay and border from the default, Grove and Ember themes", async () => {
+  it("reads overlay and border from the default theme", async () => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     await page.viewport(1280, 800);
     await using _viewport = {
@@ -164,22 +164,20 @@ describe("command palette shell", () => {
     await expect.element(page.getByRole("dialog", { name: "命令面板" })).toBeVisible();
     const root = document.documentElement;
     try {
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const appearance of ["light", "dark"] as const) {
-          root.classList.toggle("dark", appearance === "dark");
-          root.dataset.theme = appearance;
-          applyThemePalette(themeId, appearance);
-          const { popup } = paletteShell();
-          const style = getComputedStyle(popup);
-          const label = `${themeId} ${appearance}`;
-          expect(style.backgroundColor, label).toBe(roleColor("--fa-overlay"));
-          expect(style.borderTopColor, label).toBe(roleColor("--fa-border"));
-          expect(toRgb(style.backgroundColor)?.alpha ?? 1, label).toBe(1);
-          expect(style.borderTopWidth, label).toBe("1px");
-        }
+      for (const appearance of ["light", "dark"] as const) {
+        root.classList.toggle("dark", appearance === "dark");
+        root.dataset.theme = appearance;
+        applyContextChipTheme(appearance);
+        const { popup } = paletteShell();
+        const style = getComputedStyle(popup);
+        const label = `${appearance}`;
+        expect(style.backgroundColor, label).toBe(roleColor("--fa-overlay"));
+        expect(style.borderTopColor, label).toBe(roleColor("--fa-border"));
+        expect(toRgb(style.backgroundColor)?.alpha ?? 1, label).toBe(1);
+        expect(style.borderTopWidth, label).toBe("1px");
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }

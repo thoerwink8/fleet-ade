@@ -4,7 +4,7 @@ import { cdp, page } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "./empty";
 import { Input } from "./input";
 import { Label } from "./label";
@@ -108,64 +108,57 @@ describe("Empty, Label, and NumberField", () => {
       const referenceInvalid = screen.getByRole("textbox", { name: "Reference invalid" }).element();
 
       root.classList.add("no-transitions");
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const appearance of ["light", "dark"] as const) {
-          setAppearance(appearance);
-          applyThemePalette(themeId, appearance);
-          const colorProbe = document.createElement("div");
-          screen.container.append(colorProbe);
-          const resolvedColor = (name: string, property: "color" | "borderColor" = "color") => {
-            colorProbe.style.color = "";
-            colorProbe.style.borderColor = "";
-            colorProbe.style[property] = `var(${name})`;
-            return getComputedStyle(colorProbe)[property];
-          };
-          const fg = resolvedColor("--fa-fg");
-          const muted = resolvedColor("--fa-fg-muted");
+      for (const appearance of ["light", "dark"] as const) {
+        setAppearance(appearance);
+        applyContextChipTheme(appearance);
+        const colorProbe = document.createElement("div");
+        screen.container.append(colorProbe);
+        const resolvedColor = (name: string, property: "color" | "borderColor" = "color") => {
+          colorProbe.style.color = "";
+          colorProbe.style.borderColor = "";
+          colorProbe.style[property] = `var(${name})`;
+          return getComputedStyle(colorProbe)[property];
+        };
+        const fg = resolvedColor("--fa-fg");
+        const muted = resolvedColor("--fa-fg-muted");
 
-          const titleStyle = getComputedStyle(title);
-          expect(titleStyle.fontSize, `${themeId} ${appearance} title size`).toBe("18px");
-          expect(Number(titleStyle.fontWeight), `${themeId} title weight`).toBeLessThanOrEqual(500);
-          expect(titleStyle.color, `${themeId} title color`).toBe(fg);
-          const descriptionStyle = getComputedStyle(description);
-          expect(descriptionStyle.fontSize, `${themeId} description size`).toBe("14px");
-          expect(
-            Number(descriptionStyle.fontWeight),
-            `${themeId} description weight`,
-          ).toBeLessThanOrEqual(500);
-          expect(descriptionStyle.color, `${themeId} description color`).toBe(muted);
-          expect(media.classList.contains("fa-empty__media"), `${themeId} media class`).toBe(true);
-          expect(getComputedStyle(media).color, `${themeId} media color`).toBe(muted);
-          const warningMedia = screen.container.querySelector('[data-testid="warning-media"]')!;
-          expect(
-            warningMedia.classList.contains("fa-empty__media--warning"),
-            `${themeId} warning media class`,
-          ).toBe(true);
-          expect(getComputedStyle(warningMedia).color, `${themeId} warning media color`).toBe(
-            resolvedColor("--fa-warning"),
-          );
-          expect(getComputedStyle(warningMedia).color).not.toBe(muted);
-          expect(getComputedStyle(normalLabel).color, `${themeId} label color`).toBe(fg);
-          expect(getComputedStyle(disabledLabel).color, `${themeId} disabled label color`).toBe(
-            muted,
-          );
-          expect(getComputedStyle(disabledLabel).opacity, `${themeId} disabled opacity`).toBe("1");
-          expect(getComputedStyle(fieldsetLabel).color, `${themeId} fieldset label`).toBe(muted);
-          expect(getComputedStyle(fieldsetLabel).opacity, `${themeId} fieldset opacity`).toBe("1");
-          expect(getComputedStyle(groupLabel).color, `${themeId} group label`).toBe(muted);
-          expect(getComputedStyle(groupLabel).opacity, `${themeId} group opacity`).toBe("1");
+        const titleStyle = getComputedStyle(title);
+        expect(titleStyle.fontSize, `${appearance} title size`).toBe("18px");
+        expect(Number(titleStyle.fontWeight), `title weight`).toBeLessThanOrEqual(500);
+        expect(titleStyle.color, `title color`).toBe(fg);
+        const descriptionStyle = getComputedStyle(description);
+        expect(descriptionStyle.fontSize, `description size`).toBe("14px");
+        expect(Number(descriptionStyle.fontWeight), `description weight`).toBeLessThanOrEqual(500);
+        expect(descriptionStyle.color, `description color`).toBe(muted);
+        expect(media.classList.contains("fa-empty__media"), `media class`).toBe(true);
+        expect(getComputedStyle(media).color, `media color`).toBe(muted);
+        const warningMedia = screen.container.querySelector('[data-testid="warning-media"]')!;
+        expect(
+          warningMedia.classList.contains("fa-empty__media--warning"),
+          `warning media class`,
+        ).toBe(true);
+        expect(getComputedStyle(warningMedia).color, `warning media color`).toBe(
+          resolvedColor("--fa-warning"),
+        );
+        expect(getComputedStyle(warningMedia).color).not.toBe(muted);
+        expect(getComputedStyle(normalLabel).color, `label color`).toBe(fg);
+        expect(getComputedStyle(disabledLabel).color, `disabled label color`).toBe(muted);
+        expect(getComputedStyle(disabledLabel).opacity, `disabled opacity`).toBe("1");
+        expect(getComputedStyle(fieldsetLabel).color, `fieldset label`).toBe(muted);
+        expect(getComputedStyle(fieldsetLabel).opacity, `fieldset opacity`).toBe("1");
+        expect(getComputedStyle(groupLabel).color, `group label`).toBe(muted);
+        expect(getComputedStyle(groupLabel).opacity, `group opacity`).toBe("1");
 
-          expect(getComputedStyle(defaultGroup).borderColor, `${themeId} field border`).toBe(
-            getComputedStyle(referenceInput).borderColor,
-          );
-          expect(getComputedStyle(invalidGroup).borderColor, `${themeId} invalid border`).toBe(
-            getComputedStyle(referenceInvalid).borderColor,
-          );
-        }
+        expect(getComputedStyle(defaultGroup).borderColor, `field border`).toBe(
+          getComputedStyle(referenceInput).borderColor,
+        );
+        expect(getComputedStyle(invalidGroup).borderColor, `invalid border`).toBe(
+          getComputedStyle(referenceInvalid).borderColor,
+        );
       }
 
       setAppearance("light");
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       const emptyStyle = getComputedStyle(empty);
       expect(emptyStyle.backgroundColor).toBe("rgba(0, 0, 0, 0)");
       expect(emptyStyle.backdropFilter).toBe("none");
@@ -216,7 +209,7 @@ describe("Empty, Label, and NumberField", () => {
       await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     } finally {
       await page.viewport(viewport.width, viewport.height);
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }

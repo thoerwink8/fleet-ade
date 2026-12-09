@@ -5,7 +5,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { applyThemePalette } from "~/themePalette";
+import { applyContextChipTheme } from "~/themePalette";
 import { Button } from "../ui/button";
 import { render } from "../../../test/render";
 import { ComposerBanner } from "./ComposerBanner";
@@ -176,12 +176,8 @@ function tokenPx(name: string): number {
 }
 
 const THEMES = [
-  { id: "system", dark: false, label: "default light" },
-  { id: "system", dark: true, label: "default dark" },
-  { id: "grove", dark: false, label: "grove light" },
-  { id: "grove", dark: true, label: "grove dark" },
-  { id: "ember", dark: false, label: "ember light" },
-  { id: "ember", dark: true, label: "ember dark" },
+  { dark: false, label: "light" },
+  { dark: true, label: "dark" },
 ] as const;
 
 function errorNotice(title: string): ComposerBannerStackItem {
@@ -207,7 +203,7 @@ it("paints an opaque neutral surface, with tone only on the mark", async () => {
       root.classList.toggle("dark", hadDark);
       if (previousTheme === undefined) delete root.dataset.theme;
       else root.dataset.theme = previousTheme;
-      applyThemePalette("system", hadDark ? "dark" : "light");
+      applyContextChipTheme(hadDark ? "dark" : "light");
       await page.viewport(viewport.width, viewport.height);
     },
   };
@@ -226,7 +222,7 @@ it("paints an opaque neutral surface, with tone only on the mark", async () => {
       const appearance = theme.dark ? "dark" : "light";
       root.classList.toggle("dark", theme.dark);
       root.dataset.theme = appearance;
-      applyThemePalette(theme.id, appearance);
+      applyContextChipTheme(appearance);
       const where = `${width}px ${theme.label}`;
       const banner = screen.container.querySelector<HTMLElement>("[data-variant='error']");
       if (!banner) throw new Error(`missing banner at ${where}`);

@@ -7,12 +7,7 @@ import "~/index.css";
 import { requestConfirmDialog, resetConfirmDialogForTests } from "~/confirmDialog";
 import { act, render } from "../../../test/render";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
-import {
-  applyThemePalette,
-  EMBER_THEME,
-  getThemeColorsForMode,
-  GROVE_THEME,
-} from "../../themePalette";
+import { applyContextChipTheme } from "../../themePalette";
 import { Badge } from "./badge";
 import { Button, type ButtonSize } from "./button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./menu";
@@ -148,7 +143,7 @@ describe("Button", () => {
     }
   });
 
-  it("keeps expanded/pressed fill, neutral outline/solid glass, and excludes theme accent from disabled targets", async () => {
+  it("keeps expanded/pressed fill, neutral outline/solid glass, and excludes the accent from disabled targets", async () => {
     const root = document.documentElement;
     try {
       await using screen = await render(
@@ -166,12 +161,6 @@ describe("Button", () => {
           </Button>
           <Button variant="secondary">Neutral Outline</Button>
           <Button variant="glass">Solid Glass</Button>
-          <div data-chat-header="">
-            <Button variant="secondary">Header Enabled</Button>
-            <Button variant="secondary" disabled>
-              Header Disabled
-            </Button>
-          </div>
         </div>,
       );
       const btn = (name: string) => screen.getByRole("button", { name }).element();
@@ -192,37 +181,18 @@ describe("Button", () => {
       expect(glassStyle.backgroundColor).toBe(resolveStyle("backgroundColor", "var(--fa-overlay)"));
       expect(glassStyle.borderTopColor).toBe(resolveStyle("backgroundColor", "var(--fa-border)"));
 
-      for (const themeId of ["system", GROVE_THEME.id, EMBER_THEME.id] as const) {
-        for (const mode of ["light", "dark"] as const) {
-          root.classList.toggle("dark", mode === "dark");
-          root.dataset.theme = mode;
-          applyThemePalette(themeId, mode);
-          const enabledBg = getComputedStyle(btn("Enabled Primary")).backgroundColor;
-          if (themeId !== "system") {
-            const theme = themeId === GROVE_THEME.id ? GROVE_THEME : EMBER_THEME;
-            expect(enabledBg).toBe(
-              resolveStyle("backgroundColor", getThemeColorsForMode(theme, mode)!.messageAction),
-            );
-          }
-          expect(getComputedStyle(btn("Disabled Primary")).backgroundColor).not.toBe(enabledBg);
-          expect(getComputedStyle(btn("Disabled Primary")).backgroundColor).toBe(
-            "rgba(0, 0, 0, 0)",
-          );
-          // The Grove/Ember toolbar fill in the chat header must not reach a disabled button.
-          if (themeId !== "system") {
-            expect(getComputedStyle(btn("Header Disabled")).backgroundColor).toBe(
-              "rgba(0, 0, 0, 0)",
-            );
-            expect(getComputedStyle(btn("Header Enabled")).backgroundColor).not.toBe(
-              "rgba(0, 0, 0, 0)",
-            );
-          }
-          expect(getComputedStyle(disabledLink).backgroundColor).toBe("rgba(0, 0, 0, 0)");
-          expect(getComputedStyle(disabledLink).cursor).toBe("not-allowed");
-        }
+      for (const mode of ["light", "dark"] as const) {
+        root.classList.toggle("dark", mode === "dark");
+        root.dataset.theme = mode;
+        applyContextChipTheme(mode);
+        const enabledBg = getComputedStyle(btn("Enabled Primary")).backgroundColor;
+        expect(getComputedStyle(btn("Disabled Primary")).backgroundColor).not.toBe(enabledBg);
+        expect(getComputedStyle(btn("Disabled Primary")).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+        expect(getComputedStyle(disabledLink).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+        expect(getComputedStyle(disabledLink).cursor).toBe("not-allowed");
       }
     } finally {
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }
@@ -522,113 +492,106 @@ describe("destructive contrast", () => {
     const toastMark = byContrast("toast-mark");
 
     const failures: string[] = [];
-    const themeIds = ["system", GROVE_THEME.id, EMBER_THEME.id] as const;
     const modes = ["light", "dark"] as const;
-    const paintTheme = (themeId: (typeof themeIds)[number], mode: (typeof modes)[number]) => {
+    const paintTheme = (mode: (typeof modes)[number]) => {
       root.classList.toggle("dark", mode === "dark");
       root.dataset.theme = mode;
-      applyThemePalette(themeId, mode);
+      applyContextChipTheme(mode);
     };
 
     try {
-      for (const themeId of themeIds) {
-        for (const mode of modes) {
-          paintTheme(themeId, mode);
-          const where = `${themeId} ${mode}`;
-          const pageColor = paintedBackground(document.body);
+      for (const mode of modes) {
+        paintTheme(mode);
+        const where = mode;
+        const pageColor = paintedBackground(document.body);
 
-          if (themeId === "system") {
-            expect(getComputedStyle(filled).backgroundColor, where).toBe(
-              resolvedColor("--fa-palette-red"),
-            );
-            expect(getComputedStyle(filled).color, where).toBe(resolvedColor("--fa-on-danger"));
-          }
+        expect(getComputedStyle(filled).backgroundColor, where).toBe(
+          resolvedColor("--fa-palette-red"),
+        );
+        expect(getComputedStyle(filled).color, where).toBe(resolvedColor("--fa-on-danger"));
 
-          expect(getComputedStyle(disabled).backgroundColor, where).toBe("rgba(0, 0, 0, 0)");
-          expect(getComputedStyle(disabled).color, where).toBe(resolvedColor("--fa-fg-muted"));
+        expect(getComputedStyle(disabled).backgroundColor, where).toBe("rgba(0, 0, 0, 0)");
+        expect(getComputedStyle(disabled).color, where).toBe(resolvedColor("--fa-fg-muted"));
 
-          const samples = [
-            ["filled", filled],
-            ["outline", outline],
-            ["ghost", ghost],
-            ["confirm", confirm],
-          ] as const;
-          for (const [label, element] of samples) {
-            let previous = "";
-            // Force after paintTheme. A pseudo forced under the previous theme
-            // stays stale after the palette switches.
-            for (const state of [null, "hover", ["hover", "active"], "focus-visible"] as const) {
-              await pseudo.force(element, state);
-              const style = getComputedStyle(element);
-              const background = paintedBackground(element);
-              const foreground = readColor(style.color);
-              expect(foreground, `${where} ${label} ${state ?? "rest"} color`).not.toBeNull();
-              const ratio = contrastRatio(foreground!, background);
-              const stateLabel =
-                state === null
-                  ? "rest"
-                  : state === "hover"
-                    ? "hover"
-                    : state === "focus-visible"
-                      ? "focus-visible"
-                      : "pressed";
-              // The default outline label is the library red. Its hover and pressed washes
-              // fall under 4.5; changing that red or the shared wash would recolor the default theme.
-              const libraryOutlineWash =
-                themeId === "system" &&
-                label === "outline" &&
-                (stateLabel === "hover" || stateLabel === "pressed");
-              if (!libraryOutlineWash && ratio < 4.5) {
-                failures.push(`${where} ${label} ${stateLabel} ${ratio.toFixed(2)}`);
-              }
-              const painted = formatRgba(background);
-              if (stateLabel === "hover" || stateLabel === "pressed") {
-                if (painted === previous) {
-                  failures.push(
-                    `${where} ${label} ${stateLabel} same as previous ${style.backgroundImage}`,
-                  );
-                }
-              }
-              if (state === "focus-visible") {
-                const ring = readColor(style.outlineColor);
-                expect(ring, `${where} ${label} ring`).not.toBeNull();
-                expect(
-                  Number.parseFloat(style.outlineWidth),
-                  `${where} ${label} ring width`,
-                ).toBeGreaterThan(0);
-                const ringRatio = contrastRatio(ring!, pageColor);
-                if (ringRatio < 3) failures.push(`${where} ${label} ring ${ringRatio.toFixed(2)}`);
-              }
-              previous = painted;
+        const samples = [
+          ["filled", filled],
+          ["outline", outline],
+          ["ghost", ghost],
+          ["confirm", confirm],
+        ] as const;
+        for (const [label, element] of samples) {
+          let previous = "";
+          // Force after paintTheme. A pseudo forced under the previous theme
+          // stays stale after the palette switches.
+          for (const state of [null, "hover", ["hover", "active"], "focus-visible"] as const) {
+            await pseudo.force(element, state);
+            const style = getComputedStyle(element);
+            const background = paintedBackground(element);
+            const foreground = readColor(style.color);
+            expect(foreground, `${where} ${label} ${state ?? "rest"} color`).not.toBeNull();
+            const ratio = contrastRatio(foreground!, background);
+            const stateLabel =
+              state === null
+                ? "rest"
+                : state === "hover"
+                  ? "hover"
+                  : state === "focus-visible"
+                    ? "focus-visible"
+                    : "pressed";
+            // The default outline label is the library red. Its hover and pressed washes
+            // fall under 4.5; changing that red or the shared wash would recolor the default theme.
+            const libraryOutlineWash =
+              label === "outline" && (stateLabel === "hover" || stateLabel === "pressed");
+            if (!libraryOutlineWash && ratio < 4.5) {
+              failures.push(`${where} ${label} ${stateLabel} ${ratio.toFixed(2)}`);
             }
-            await pseudo.force(element, null);
-          }
-
-          for (const [label, element, states] of [
-            ["menu", menuItem, [null, "hover"]],
-            ["badge", badge, [null]],
-            ["toast", toastMark, [null]],
-          ] as const) {
-            for (const state of states) {
-              if (state !== null) await pseudo.force(element, state);
-              const style = getComputedStyle(element);
-              const background = paintedBackground(element);
-              const foreground = readColor(style.color);
-              expect(foreground, `${where} ${label} color`).not.toBeNull();
-              const ratio = contrastRatio(foreground!, background);
-              // The destructive badge is white on --error. Another slice owns Badge.
-              if (label !== "badge" && ratio < 4.5) {
-                failures.push(`${where} ${label} ${state ?? "rest"} ${ratio.toFixed(2)}`);
+            const painted = formatRgba(background);
+            if (stateLabel === "hover" || stateLabel === "pressed") {
+              if (painted === previous) {
+                failures.push(
+                  `${where} ${label} ${stateLabel} same as previous ${style.backgroundImage}`,
+                );
               }
             }
-            if (states.some((state) => state !== null)) await pseudo.force(element, null);
+            if (state === "focus-visible") {
+              const ring = readColor(style.outlineColor);
+              expect(ring, `${where} ${label} ring`).not.toBeNull();
+              expect(
+                Number.parseFloat(style.outlineWidth),
+                `${where} ${label} ring width`,
+              ).toBeGreaterThan(0);
+              const ringRatio = contrastRatio(ring!, pageColor);
+              if (ringRatio < 3) failures.push(`${where} ${label} ring ${ringRatio.toFixed(2)}`);
+            }
+            previous = painted;
           }
+          await pseudo.force(element, null);
+        }
+
+        for (const [label, element, states] of [
+          ["menu", menuItem, [null, "hover"]],
+          ["badge", badge, [null]],
+          ["toast", toastMark, [null]],
+        ] as const) {
+          for (const state of states) {
+            if (state !== null) await pseudo.force(element, state);
+            const style = getComputedStyle(element);
+            const background = paintedBackground(element);
+            const foreground = readColor(style.color);
+            expect(foreground, `${where} ${label} color`).not.toBeNull();
+            const ratio = contrastRatio(foreground!, background);
+            // The destructive badge is white on --error. Another slice owns Badge.
+            if (label !== "badge" && ratio < 4.5) {
+              failures.push(`${where} ${label} ${state ?? "rest"} ${ratio.toFixed(2)}`);
+            }
+          }
+          if (states.some((state) => state !== null)) await pseudo.force(element, null);
         }
       }
       expect(failures, failures.join("\n")).toEqual([]);
     } finally {
       resetConfirmDialogForTests();
-      applyThemePalette("system", "light");
+      applyContextChipTheme("light");
       root.classList.remove("dark");
       delete root.dataset.theme;
     }

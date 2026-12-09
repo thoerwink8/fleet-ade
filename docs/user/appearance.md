@@ -1,16 +1,13 @@
-# Appearance and themes
+# Appearance
 
 On web and desktop, open **Settings → Appearance** to follow the system appearance or stay in light
-or dark mode, and to pick one of three themes: the default, Grove, or Ember. Each theme has a light
-and a dark palette, so the mode and the theme are chosen independently. Appearance preferences are
-saved separately on each device or browser. A theme from an older version that is no longer offered,
-including a custom or imported theme, opens as the default theme.
+or dark mode. The choice is saved separately on each device or browser. A theme from an older
+version that is no longer offered, such as Grove or Ember, opens in the standard look and follows the
+system appearance unless you chose light or dark.
 
-On web and desktop, use **Change theme** in the command palette to select a theme without leaving chat.
-Press **Cmd+Option+A** on macOS or **Ctrl+Alt+A** on Windows/Linux to open the theme picker directly.
-Use **Change appearance** in the command palette to choose System, Light, or Dark independently of
-the theme. **Cmd+Option+Shift+A** on macOS or **Ctrl+Alt+Shift+A** on Windows/Linux cycles through
-those modes. Customize these shortcuts under **Settings → General → Keybindings**.
+Use **Change appearance** in the command palette to choose System, Light, or Dark without leaving
+chat. **Cmd+Option+Shift+A** on macOS or **Ctrl+Alt+Shift+A** on Windows/Linux cycles through those
+modes. Customize this shortcut under **Settings → General → Keybindings**.
 
 A phone uses these same settings. [Mobile setup](./install.md#mobile-app)
 

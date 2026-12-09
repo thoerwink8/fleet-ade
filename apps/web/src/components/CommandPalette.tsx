@@ -76,7 +76,6 @@ import {
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
-  PaletteIcon,
   RotateCcwIcon,
   KeyboardIcon,
   SettingsIcon,
@@ -262,7 +261,7 @@ import {
 } from "./CommandPaletteAddProject";
 import { useCommandPaletteThreadItems } from "./CommandPaletteThreadItems";
 import { useCommandPaletteEnvironmentFilterItem } from "./CommandPaletteEnvironmentFilterItems";
-import { useCommandPaletteThemeItems } from "./CommandPaletteThemeItems";
+import { useCommandPaletteAppearanceItems } from "./CommandPaletteAppearanceItems";
 import {
   CommandPaletteVirtualizedResults,
   scrollCommandPaletteRowIntoView,
@@ -310,11 +309,6 @@ function openIntentView(intent: CommandPaletteOpenIntent | null): CommandPalette
       return {
         addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
         groups: [{ value: NEW_THREAD_IN_GROUP, label: "项目", items: [] }],
-      };
-    case "change-theme":
-      return {
-        addonIcon: <PaletteIcon className={ADDON_ICON_CLASS} />,
-        groups: [{ value: "themes", label: "切换主题", items: [] }],
       };
     case "search":
     case undefined:
@@ -549,7 +543,7 @@ function OpenCommandPaletteDialog(props: {
   const threads = useVisibleThreadShells().filter((thread) => !isSidebarHiddenThread(thread));
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const providersByEnvironment = useEnvironmentProviders();
-  const { changeThemeItem, changeAppearanceItem } = useCommandPaletteThemeItems();
+  const { changeAppearanceItem } = useCommandPaletteAppearanceItems();
   const environmentFilterItem = useCommandPaletteEnvironmentFilterItem();
   const currentView = viewStack.at(-1)?.view ?? null;
   const threadSearchQuery = currentView === null && !isActionsOnly ? deferredQuery : "";
@@ -1776,7 +1770,6 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  actionItems.push(changeThemeItem);
   actionItems.push(changeAppearanceItem);
   if (environmentFilterItem !== null) actionItems.push(environmentFilterItem);
 
@@ -2096,11 +2089,9 @@ function OpenCommandPaletteDialog(props: {
                 items: projectThreadItems.length > 0 ? projectThreadItems : [addProjectAction],
               },
             ]
-          : currentView?.groups[0]?.value === "themes"
-            ? changeThemeItem.groups
-            : currentView?.groups[0]?.value === "appearance"
-              ? changeAppearanceItem.groups
-              : (currentView?.groups ?? rootGroups);
+          : currentView?.groups[0]?.value === "appearance"
+            ? changeAppearanceItem.groups
+            : (currentView?.groups ?? rootGroups);
 
   const isLinkedThreadSearch =
     linkedThreadSearch?.linkedThreads !== undefined && deferredQuery === linkedThreadSearch.query;

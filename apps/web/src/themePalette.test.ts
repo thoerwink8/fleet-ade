@@ -1,14 +1,11 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { converter } from "culori/fn";
-import { BUILT_IN_THEMES } from "@t3tools/shared/themePalettes";
 
 import { CONTEXT_CHIP_ACCENTS, contextChipColorVariable } from "./lib/contextChipAccents";
 
 import {
-  applyThemePalette,
+  applyContextChipTheme,
   contextChipVariables,
-  getThemeColorsForMode,
-  getThemeModes,
   getStandardThemeColors,
   themeColorToHex,
 } from "./themePalette";
@@ -35,19 +32,15 @@ function contrastRatio(first: string, second: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-describe("built-in palettes", () => {
-  it("keeps built-in and standard search pairs readable and distinct from inline code", () => {
+describe("standard palettes", () => {
+  it("keeps standard search pairs readable and distinct from inline code", () => {
     const toOklab = converter("oklab");
     const distance = (first: string, second: string) => {
       const a = toOklab(first)!;
       const b = toOklab(second)!;
       return Math.hypot(a.l - b.l, a.a - b.a, a.b - b.b);
     };
-    const palettes = [
-      getStandardThemeColors("light"),
-      getStandardThemeColors("dark"),
-      ...BUILT_IN_THEMES.flatMap((theme) => [theme.colors, ...Object.values(theme.variants ?? {})]),
-    ];
+    const palettes = [getStandardThemeColors("light"), getStandardThemeColors("dark")];
     for (const colors of palettes) {
       expect(
         contrastRatio(colors.searchMatchForeground, colors.searchMatchBackground),
@@ -111,15 +104,9 @@ describe("context chip colors", () => {
     const second = luminance(painted);
     return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
   };
-  const palettes = [
-    getStandardThemeColors("light"),
-    getStandardThemeColors("dark"),
-    ...BUILT_IN_THEMES.flatMap((theme) =>
-      getThemeModes(theme).map((mode) => getThemeColorsForMode(theme, mode)!),
-    ),
-  ];
+  const palettes = [getStandardThemeColors("light"), getStandardThemeColors("dark")];
 
-  it("reads at 5:1 on every chip surface of every built-in theme and keeps each hue", () => {
+  it("reads at 5:1 on every chip surface of both appearances and keeps each hue", () => {
     for (const colors of palettes) {
       const variables = contextChipVariables(colors);
       expect(variables["--context-chip-message"]).toBeUndefined();
@@ -161,7 +148,7 @@ describe("context chip colors", () => {
     });
     try {
       for (const appearance of ["light", "dark"] as const) {
-        applyThemePalette("system", appearance);
+        applyContextChipTheme(appearance);
         for (const kind of Object.keys(CONTEXT_CHIP_ACCENTS) as Array<
           keyof typeof CONTEXT_CHIP_ACCENTS
         >) {
