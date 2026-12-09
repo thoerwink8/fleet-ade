@@ -39,3 +39,33 @@ it("keeps the other search params when it clears a handled target hash", async (
     instanceId: "claudeAgent",
   });
 });
+
+it("marks an anchor jump with the pulse, never a focus ring, also under reduced motion", async () => {
+  const realMatchMedia = window.matchMedia.bind(window);
+  vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+    query.includes("prefers-reduced-motion")
+      ? ({ ...realMatchMedia(query), matches: true } as MediaQueryList)
+      : realMatchMedia(query),
+  );
+  const rootRoute = createRootRoute();
+  const projectsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "settings/projects",
+    component: () => (
+      <SettingsPageContainer>
+        <SettingsSearchTarget id="worktree-creation">创建</SettingsSearchTarget>
+      </SettingsPageContainer>
+    ),
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([projectsRoute]),
+    history: createMemoryHistory({ initialEntries: ["/settings/projects#worktree-creation"] }),
+    disableGlobalCatchBoundary: true,
+  });
+  await using screen = await render(<RouterProvider router={router} />, { router: false });
+
+  const target = screen.container.querySelector<HTMLElement>("#worktree-creation");
+  await vi.waitFor(() => expect(document.activeElement).toBe(target));
+  expect(target?.classList.contains("settings-search-target-pulse")).toBe(true);
+  expect(getComputedStyle(target!).outlineStyle).toBe("none");
+});

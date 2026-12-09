@@ -252,14 +252,14 @@ export const ChatHeader = memo(function ChatHeader({
     <div
       ref={breadcrumbContainerRef}
       className={cn(
-        "flex min-w-0 flex-1 items-center gap-2",
+        "@container/thread-header flex min-w-0 flex-1 items-center gap-2",
         rightPanelOpen ? "pr-10 pointer-coarse:pr-12" : "pr-32",
       )}
       onContextMenu={handleHeaderContextMenu}
     >
       <WorkspaceBreadcrumb
         ariaLabel="会话路径导航"
-        className="min-w-0 shrink overflow-x-clip overflow-y-visible [overflow-clip-margin:2px]"
+        className="min-w-24 shrink overflow-x-clip overflow-y-visible [overflow-clip-margin:2px]"
         listClassName="gap-2 sm:gap-2"
       >
         {activeProject ? (

@@ -712,10 +712,19 @@
     border-radius: 0.75rem;
   }
 
-  /* The pulse is the destination indicator; without it (reduced motion), the
-     focus outline takes over, so exactly one indicator shows at a time. */
-  [data-settings-page-scroll] .settings-search-target-pulse:focus {
+  /* The pulse is the destination indicator, and it is the only one: a jump focuses a
+     tabindex="-1" target so scrolling and screen readers land there, which is not a keyboard
+     position, so it shows no focus ring (controls inside keep theirs). Reduced motion gets
+     the same ring pulsed once instead of twice. */
+  [data-settings-page-scroll] [id][tabindex="-1"]:focus,
+  [data-settings-page-scroll] [id][tabindex="-1"]:focus-visible {
     outline: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [data-settings-page-scroll] div.settings-search-target-pulse,
+    [data-settings-page-scroll] section.settings-search-target-pulse > div:first-child {
+      animation-iteration-count: 1;
+    }
   }
 
   [data-preview-panel-mode="inline"] [data-right-panel-surface-content] [data-surface-subheader] {

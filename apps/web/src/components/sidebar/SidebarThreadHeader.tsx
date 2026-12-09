@@ -143,7 +143,10 @@ export function SidebarHeaderActions({
               }
             >
               <ListFilterIcon />
-              <span className="pointer-events-none min-w-0 truncate">{projectScopeLabel}</span>
+              {/* Below this width the label would only show its first character and an ellipsis; the icon, aria-label and tooltip carry the filter instead. */}
+              <span className="pointer-events-none min-w-0 truncate @max-[7rem]/sidebar-actions:hidden">
+                {projectScopeLabel}
+              </span>
             </TooltipTrigger>
             <TooltipPopup side="top">按项目筛选会话</TooltipPopup>
           </Tooltip>
