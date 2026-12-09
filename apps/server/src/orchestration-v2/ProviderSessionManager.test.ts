@@ -1220,12 +1220,24 @@ it.effect(
           .pipe(Effect.forkScoped);
         yield* Deferred.await(rebuilding);
 
+        // cwd null: the open does no file read before the adapter, so an ungated open reaches
+        // beforeOpen without waiting on anything but the lock under test.
         const openFiber = yield* manager
-          .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+          .open({ threadId, providerSessionId, modelSelection, runtimePolicy: noCwdPolicy })
           .pipe(Effect.forkScoped);
-        for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow;
+        // Whichever comes first under the test clock: the open reaching the adapter, or the
+        // clock moving on with the open still waiting.
+        const outcome = yield* Deferred.await(openStarted).pipe(
+          Effect.as("opened"),
+          Effect.timeoutOrElse({
+            duration: "1 second",
+            orElse: () => Effect.succeed("waiting"),
+          }),
+          Effect.forkScoped,
+        );
+        yield* TestClock.adjust("1 second");
         // The instance was judged idle and is being rebuilt: the open must not read it yet.
-        assert.isFalse(yield* Deferred.isDone(openStarted));
+        assert.equal(yield* Fiber.join(outcome), "waiting");
 
         yield* Deferred.succeed(finishRebuild, undefined);
         assert.deepStrictEqual(yield* Fiber.join(rebuild), [modelSelection.instanceId]);
@@ -1235,6 +1247,126 @@ it.effect(
 
       yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, beforeOpen })));
     }),
+);
+
+it.effect("ProviderSessionManagerV2 lets an open that waits for a rebuild be interrupted", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const openStarted = yield* Deferred.make<void>();
+    const effect = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const threadId = ThreadId.make("thread-provider-session-manager-interrupt-waiting-open");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+        ],
+      });
+      const rebuilding = yield* Deferred.make<void>();
+      const finishRebuild = yield* Deferred.make<void>();
+      const rebuild = yield* manager
+        .withIdleInstances([modelSelection.instanceId], (idle) =>
+          Deferred.succeed(rebuilding, undefined).pipe(
+            Effect.andThen(Deferred.await(finishRebuild)),
+            Effect.as(idle),
+          ),
+        )
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(rebuilding);
+      const openFiber = yield* manager
+        .open({ threadId, providerSessionId, modelSelection, runtimePolicy: noCwdPolicy })
+        .pipe(Effect.forkScoped);
+      // Interrupting must not wait for the rebuild to end.
+      yield* Fiber.interrupt(openFiber);
+      assert.isFalse(yield* Deferred.isDone(openStarted));
+
+      yield* Deferred.succeed(finishRebuild, undefined);
+      yield* Fiber.join(rebuild);
+      assert.deepStrictEqual(
+        yield* manager.withIdleInstances([modelSelection.instanceId], Effect.succeed),
+        [modelSelection.instanceId],
+      );
+    });
+    yield* effect.pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          beforeOpen: () => Deferred.succeed(openStarted, undefined),
+        }),
+      ),
+    );
+  }),
+);
+
+const noCwdPolicy = { ...runtimePolicy, cwd: null };
+
+const idleAfterOpenEnds = (
+  name: string,
+  input: {
+    readonly beforeOpen: () => Effect.Effect<void>;
+    readonly end: (fiber: Fiber.Fiber<unknown, unknown>) => Effect.Effect<void>;
+  },
+) =>
+  it.effect(name, () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const openStarted = yield* Deferred.make<void>();
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = ThreadId.make("thread-provider-session-manager-idle-after-open-ends");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+          ],
+        });
+        const idleOf = manager.withIdleInstances([modelSelection.instanceId], Effect.succeed);
+        const openFiber = yield* manager
+          .open({ threadId, providerSessionId, modelSelection, runtimePolicy: noCwdPolicy })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(openStarted);
+        assert.deepStrictEqual(yield* idleOf, []);
+
+        yield* input.end(openFiber);
+        yield* Fiber.await(openFiber);
+        // The open ended without a session: a rebuild may go ahead again.
+        assert.deepStrictEqual(yield* idleOf, [modelSelection.instanceId]);
+      });
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            beforeOpen: () =>
+              Deferred.succeed(openStarted, undefined).pipe(Effect.andThen(input.beforeOpen())),
+          }),
+        ),
+      );
+    }),
+  );
+
+idleAfterOpenEnds("ProviderSessionManagerV2 calls an instance idle again after its open fails", {
+  beforeOpen: () => Effect.die("adapter open failed"),
+  end: () => Effect.void,
+});
+
+idleAfterOpenEnds(
+  "ProviderSessionManagerV2 calls an instance idle again after its open is interrupted",
+  {
+    beforeOpen: () => Effect.never,
+    end: (fiber) => Fiber.interrupt(fiber),
+  },
 );
 
 it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
