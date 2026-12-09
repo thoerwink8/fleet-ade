@@ -43,8 +43,10 @@ const SIGN_IN_TTL = Duration.minutes(2);
 const SHOT_TIMEOUT = "30 seconds";
 // Starting the browser and signing in; a page that never loads must not hold the run, or the gate behind it.
 const LOGIN_TIMEOUT = "60 seconds";
-// A command killed mid-run cannot revoke its session; the next run does. An hour keeps a run in progress elsewhere.
+// A command killed mid-run cannot revoke its session; the next run does. The whole run must end
+// well inside this hour, or another process (the CLI and the server share no lock) would revoke a live one.
 const STALE_SESSION_MS = 60 * 60 * 1000;
+const RUN_TIMEOUT = "45 minutes";
 const RUN_DIRECTORY_PREFIX = "run-";
 const SHOT_CONCURRENCY = 3;
 const SHOT_SESSION_SUBJECT = "ui-shoot";
@@ -272,7 +274,20 @@ export const make = Effect.fn("UiShoot.make")(function* (options: {
       yield* fs.writeFileString(path.join(outDir, MANIFEST_FILE), manifestText(manifest));
       return manifest;
     },
-    (effect) => Effect.scoped(gate.withPermits(1)(effect)),
+    (effect) =>
+      Effect.scoped(
+        gate.withPermits(1)(
+          effect.pipe(
+            Effect.timeoutOrElse({
+              duration: RUN_TIMEOUT,
+              orElse: () =>
+                Effect.fail(
+                  new UiShootError({ reason: `the run took longer than ${RUN_TIMEOUT}` }),
+                ),
+            }),
+          ),
+        ),
+      ),
     Effect.mapError(toShootError),
   );
 

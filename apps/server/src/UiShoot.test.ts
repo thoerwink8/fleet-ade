@@ -308,7 +308,10 @@ it.effect("gives up on a sign-in that never finishes, and revokes what it issued
 it.effect("times out one shot and still captures the next", () =>
   Effect.gen(function* () {
     const reached = yield* Deferred.make<void>();
-    const { shooter, outDir, closes } = yield* setup({ hang: new Set(["/usage"]), reached });
+    const { shooter, outDir, closes, opened } = yield* setup({
+      hang: new Set(["/usage"]),
+      reached,
+    });
     const fiber = yield* Effect.forkChild(
       Effect.result(
         shooter.shoot({ paths: ["/usage", "/settings/general"], widths: [1440] }, outDir),
@@ -316,6 +319,11 @@ it.effect("times out one shot and still captures the next", () =>
     );
     yield* Deferred.await(reached);
     yield* TestClock.adjust("30 seconds");
+    // The first shot gave up, so the run is already on the second page.
+    expect(
+      opened.some((line) => line.endsWith("/settings/general")),
+      "the shot timed out",
+    ).toBe(true);
     const result = yield* Fiber.join(fiber);
     if (result._tag !== "Success") return expect.fail("expected the run to finish");
     expect(result.success.shots.map((shot) => shot.error)).toEqual([
@@ -323,6 +331,27 @@ it.effect("times out one shot and still captures the next", () =>
       undefined,
     ]);
     expect(closes).toHaveLength(2);
+  }),
+);
+
+it.effect("ends a run that outlasts its limit, before its sessions could look stale", () =>
+  Effect.gen(function* () {
+    const reached = yield* Deferred.make<void>();
+    const { shooter, outDir, log, closes } = yield* setup({ hang: new Set(["/hang"]), reached });
+    // Every shot hangs for its own 30 seconds; a hundred of them in turn are 50 minutes.
+    const paths = Array.from({ length: 100 }, () => "/hang") as [string, ...string[]];
+    const fiber = yield* Effect.forkChild(Effect.result(shooter.shoot({ paths }, outDir)));
+    yield* Deferred.await(reached);
+    yield* TestClock.adjust("45 minutes");
+    expect(fiber.pollUnsafe(), "the run hit its limit").toBeDefined();
+    const result = yield* Fiber.join(fiber);
+    if (result._tag !== "Failure") return expect.fail("expected the run to fail");
+    expect(result.failure.reason).toBe("the run took longer than 45 minutes");
+    expect(closes.length).toBeGreaterThan(0);
+    expect(log.filter((line) => line.startsWith("revoke"))).toEqual([
+      "revoke link link-1",
+      "revoke session ours",
+    ]);
   }),
 );
 
