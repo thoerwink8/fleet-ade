@@ -7,9 +7,25 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { expect, it, vi } from "vite-plus/test";
+import { cdp } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { SettingsPageContainer, SettingsSearchTarget } from "./settingsLayout";
+
+// Puts the real page in reduced-motion mode, so both matchMedia and the CSS media query see it.
+async function emulateReducedMotion(): Promise<AsyncDisposable> {
+  const session = cdp();
+  const emulate = (value: string) =>
+    session.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value }],
+    });
+  await emulate("reduce");
+  return {
+    [Symbol.asyncDispose]: async () => {
+      await emulate("no-preference");
+    },
+  };
+}
 
 it("keeps the other search params when it clears a handled target hash", async () => {
   const rootRoute = createRootRoute();
@@ -41,12 +57,7 @@ it("keeps the other search params when it clears a handled target hash", async (
 });
 
 it("marks an anchor jump with the pulse, never a focus ring, also under reduced motion", async () => {
-  const realMatchMedia = window.matchMedia.bind(window);
-  vi.spyOn(window, "matchMedia").mockImplementation((query) =>
-    query.includes("prefers-reduced-motion")
-      ? ({ ...realMatchMedia(query), matches: true } as MediaQueryList)
-      : realMatchMedia(query),
-  );
+  await using _reducedMotion = await emulateReducedMotion();
   const rootRoute = createRootRoute();
   const projectsRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -68,4 +79,6 @@ it("marks an anchor jump with the pulse, never a focus ring, also under reduced 
   await vi.waitFor(() => expect(document.activeElement).toBe(target));
   expect(target?.classList.contains("settings-search-target-pulse")).toBe(true);
   expect(getComputedStyle(target!).outlineStyle).toBe("none");
+  // The pulse styles a section's first child and a plain target itself; this one is plain.
+  expect(getComputedStyle(target!).animationIterationCount).toBe("1");
 });

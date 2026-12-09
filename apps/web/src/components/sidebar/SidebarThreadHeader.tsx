@@ -5,8 +5,12 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
+  useLayoutEffect,
+  useRef,
+  useState,
 } from "react";
 
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import {
   useHideKeyboardShortcutHints,
@@ -107,6 +111,48 @@ export interface SidebarHeaderActionsProps {
   newThreadSecondaryHint?: string | null | undefined;
 }
 
+/** Chrome of the scope button around its label: horizontal padding, icon and gap. */
+const SCOPE_BUTTON_CHROME_PX = 40;
+/** Below this much room the label would only show a character or two and an ellipsis. */
+const MIN_USEFUL_SCOPE_LABEL_PX = 64;
+
+/**
+ * Whether the project filter button has room for a readable label. It measures the label's own
+ * room: the row's width minus its other children (new-thread button, computer filter), against the
+ * label's natural width from a hidden sizer.
+ */
+function useScopeLabelFits(
+  rowRef: RefObject<HTMLDivElement | null>,
+  anchorRef: RefObject<HTMLSpanElement | null>,
+  sizerRef: RefObject<HTMLSpanElement | null>,
+  deps: readonly unknown[],
+): boolean {
+  const [fits, setFits] = useState(true);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the label shown or hidden in step with the row's laid-out width, which only the DOM knows
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    const container = row?.parentElement;
+    if (!row || !container) return;
+    const measure = () => {
+      const natural = sizerRef.current?.offsetWidth ?? 0;
+      const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
+      const others = [...row.children].filter((child) => child !== anchorRef.current);
+      const othersWidth =
+        others.reduce((sum, child) => sum + child.getBoundingClientRect().width, 0) +
+        gap * others.length;
+      const room = container.clientWidth - othersWidth - SCOPE_BUTTON_CHROME_PX;
+      setFits(room >= Math.min(natural, MIN_USEFUL_SCOPE_LABEL_PX));
+    };
+    measure();
+    return observeResize(
+      [container, ...[...row.children].filter((child) => child !== anchorRef.current)],
+      measure,
+    );
+    // The caller passes what changes the row's children or the label text.
+  }, deps);
+  return fits;
+}
+
 export function SidebarHeaderActions({
   hasProjects,
   projectScope,
@@ -122,13 +168,23 @@ export function SidebarHeaderActions({
 }: SidebarHeaderActionsProps) {
   const hideKeyboardHints = useHideKeyboardShortcutHints();
   const visibleNewThreadShortcutLabel = hideKeyboardHints ? null : newThreadShortcutLabel;
+  const rowRef = useRef<HTMLDivElement>(null);
+  const sizerRef = useRef<HTMLSpanElement>(null);
+  const scopeLabelFits = useScopeLabelFits(rowRef, projectScopeAnchorRef, sizerRef, [
+    projectScopeLabel,
+    hasProjects,
+    environmentFilter !== undefined,
+  ]);
   const newThreadBaseTitle = newThreadTooltipTitle ?? "新建会话";
   const newThreadLabel = visibleNewThreadShortcutLabel
     ? `${newThreadBaseTitle}（${visibleNewThreadShortcutLabel}）`
     : newThreadBaseTitle;
 
   return (
-    <div className="fa-touch-row fa-touch-row--gap-3 flex min-w-0 items-center pointer-coarse:gap-3">
+    <div
+      ref={rowRef}
+      className="fa-touch-row fa-touch-row--gap-3 flex min-w-0 items-center pointer-coarse:gap-3"
+    >
       {hasProjects ? (
         <span ref={projectScopeAnchorRef} className="flex min-w-0">
           <Tooltip>
@@ -143,12 +199,23 @@ export function SidebarHeaderActions({
               }
             >
               <ListFilterIcon />
-              {/* Below this width the label would only show its first character and an ellipsis; the icon, aria-label and tooltip carry the filter instead. */}
-              <span className="pointer-events-none min-w-0 truncate @max-[7rem]/sidebar-actions:hidden">
+              {/* Hidden sizer: the label's natural width, so the room check never depends on whether the label is shown. */}
+              <span
+                ref={sizerRef}
+                aria-hidden
+                className="pointer-events-none invisible absolute whitespace-nowrap"
+              >
+                {projectScopeLabel}
+              </span>
+              <span
+                className={cn("pointer-events-none min-w-0 truncate", !scopeLabelFits && "hidden")}
+              >
                 {projectScopeLabel}
               </span>
             </TooltipTrigger>
-            <TooltipPopup side="top">按项目筛选会话</TooltipPopup>
+            <TooltipPopup side="top">
+              {scopeLabelFits ? "按项目筛选会话" : "按项目筛选：" + projectScopeLabel}
+            </TooltipPopup>
           </Tooltip>
           {projectScope}
         </span>

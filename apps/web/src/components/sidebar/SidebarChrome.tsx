@@ -101,9 +101,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
         ) : null}
       </div>
       {actions ? (
-        <div className="@container/sidebar-actions relative z-10 flex min-w-0 flex-1 items-center justify-end">
-          {actions}
-        </div>
+        <div className="relative z-10 flex min-w-0 flex-1 items-center justify-end">{actions}</div>
       ) : null}
     </div>
   );

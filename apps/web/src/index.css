@@ -716,9 +716,12 @@
      tabindex="-1" target so scrolling and screen readers land there, which is not a keyboard
      position, so it shows no focus ring (controls inside keep theirs). Reduced motion gets
      the same ring pulsed once instead of twice. */
-  [data-settings-page-scroll] [id][tabindex="-1"]:focus,
-  [data-settings-page-scroll] [id][tabindex="-1"]:focus-visible {
-    outline: none;
+  /* Forced colors drop box-shadow, so there the outline stays as the indicator. */
+  @media (forced-colors: none) {
+    [data-settings-page-scroll] [id][tabindex="-1"]:focus,
+    [data-settings-page-scroll] [id][tabindex="-1"]:focus-visible {
+      outline: none;
+    }
   }
   @media (prefers-reduced-motion: reduce) {
     [data-settings-page-scroll] div.settings-search-target-pulse,
