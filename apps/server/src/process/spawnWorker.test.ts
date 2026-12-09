@@ -4,7 +4,12 @@ import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import { ChildProcessSpawner } from "effect/process";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { activeSpawnWorker, setActiveSpawnWorker, startSpawnWorker } from "./spawnWorker.ts";
 
 // A spawn that blocks its thread until `data` (an Int32Array on shared memory) becomes 1.
@@ -29,6 +34,12 @@ return () => {
   return child;
 };
 `;
+
+const sharedFlag = () => {
+  const flag = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.store(flag, 0, 1);
+  return flag.buffer;
+};
 
 const CRASHING_FAKE_SPAWN = `return () => { process.exit(1); };`;
 
@@ -189,6 +200,29 @@ describe("spawn worker", () => {
         );
         expect(missing).toBeNull();
       }),
+    ),
+  );
+
+  it.live("spawns the Git driver's commands on the worker", () =>
+    withWorker({ spawnSource: BLOCKING_FAKE_SPAWN, spawnData: sharedFlag() }, () =>
+      Effect.gen(function* () {
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const result = yield* driver.execute({
+          operation: "spawnWorker.test",
+          cwd: process.cwd(),
+          args: ["status"],
+        });
+        // The fake spawn exists only inside the worker; a real status would print a report.
+        expect(result.stdout).toBe("not-equal:false");
+      }).pipe(
+        Effect.provide(
+          GitVcsDriver.layer.pipe(
+            Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-spawn-worker-" })),
+            Layer.provideMerge(VcsProcess.layer),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      ),
     ),
   );
 });
