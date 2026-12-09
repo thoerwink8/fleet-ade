@@ -6,8 +6,10 @@ import {
   getProviderStatusDismissalKey,
   getProviderStatusMessage,
   isProviderStatusBannerDismissedForSession,
+  providerStatusFallbackPresentation,
   shouldShowProviderStatusBanner,
 } from "./ProviderStatusBanner";
+import { classifyProviderError } from "./providerErrorClassification";
 
 const provider: ServerProvider = {
   instanceId: ProviderInstanceId.make("codex-work"),
@@ -106,6 +108,64 @@ describe("compatibility banners", () => {
     expect(getProviderStatusMessage({ ...broken, auth: { status: "unauthenticated" } })).toBe(
       broken.message,
     );
+  });
+});
+
+describe("provider status the classifier cannot name", () => {
+  // The real shape: Grok installed and signed in, but its ACP initialize probe failed.
+  const { compatibilityAdvisory: _advisory, ...healthyProvider } = provider;
+  const grokWarning: ServerProvider = {
+    ...healthyProvider,
+    instanceId: ProviderInstanceId.make("grok"),
+    driver: ProviderDriverKind.make("grok"),
+    displayName: "Grok",
+    version: "1.0.106",
+    status: "warning",
+    auth: { status: "authenticated" },
+    message: "Grok CLI 已安装，但 ACP 初始化失败，模型选项可能不完整。",
+  };
+
+  it("shows the provider's own sentence in the warning tone, not the internal-error fallback", () => {
+    const classified = classifyProviderError({
+      agentName: "Grok",
+      rawError: grokWarning.message ?? null,
+      providerStatus: grokWarning,
+    });
+    expect(classified.message).toBe("Grok 出错了");
+    expect(providerStatusFallbackPresentation(grokWarning, classified)).toEqual({
+      title: "Grok CLI 已安装，但 ACP 初始化失败，模型选项可能不完整。",
+      variant: "warning",
+    });
+    expect(
+      providerStatusFallbackPresentation(
+        { ...grokWarning, status: "error", message: "Grok CLI 已安装但无法运行。" },
+        classified,
+      ),
+    ).toEqual({ title: "Grok CLI 已安装但无法运行。", variant: "error" });
+  });
+
+  it("falls back to a plain sentence when the status has no message", () => {
+    const { message: _message, ...withoutMessage } = grokWarning;
+    const classified = classifyProviderError({ agentName: "Grok", providerStatus: withoutMessage });
+    expect(providerStatusFallbackPresentation(withoutMessage, classified)?.title).toBe(
+      "Grok 部分可用。",
+    );
+  });
+
+  it("leaves a status the classifier recognises to its own copy", () => {
+    const signedOut: ServerProvider = {
+      ...grokWarning,
+      status: "error",
+      auth: { status: "unauthenticated" },
+      message: "Grok CLI 已安装但未登录。请运行 `grok login`。",
+    };
+    const classified = classifyProviderError({
+      agentName: "Grok",
+      rawError: signedOut.message ?? null,
+      providerStatus: signedOut,
+    });
+    expect(classified.category).toBe("auth");
+    expect(providerStatusFallbackPresentation(signedOut, classified)).toBeNull();
   });
 });
 

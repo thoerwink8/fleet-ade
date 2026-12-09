@@ -285,7 +285,7 @@ describe("chat banner lane", () => {
     expect(lane.querySelectorAll('[data-slot="alert"]')).toHaveLength(3);
     const text = lane.textContent!;
     expect(text.indexOf("智能体出错了")).toBeLessThan(text.indexOf("连不上机群服务"));
-    expect(text.indexOf("连不上机群服务")).toBeLessThan(text.indexOf("Codex 出错了"));
+    expect(text.indexOf("连不上机群服务")).toBeLessThan(text.indexOf("连接在路由上"));
     expect(screen.getByRole("button", { name: "收起" })).toBeTruthy();
 
     await userEvent.click(screen.getByRole("button", { name: "收起" }));
@@ -404,7 +404,7 @@ describe("chat banner lane", () => {
   it("keeps the provider warning's alert role and its dismissal key", async () => {
     const provider = warningProvider();
     await using screen = await render(<LaneHarness providerStatus={provider} />);
-    const strip = screen.getByText("Codex 出错了").element().closest("[data-slot=alert]")!;
+    const strip = screen.getByText("连接在路由上").element().closest("[data-slot=alert]")!;
     expect(strip.getAttribute("role")).toBe("alert");
     expect(getProviderStatusBannerKey(provider)).not.toBeNull();
     expect(
