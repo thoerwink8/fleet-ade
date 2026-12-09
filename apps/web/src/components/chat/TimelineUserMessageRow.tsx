@@ -92,7 +92,7 @@ import {
   resolvePreviewAnnotationImage,
   userMessageFileLabel,
 } from "./TimelineUserMessageRow.logic";
-import { revertButtonLabel } from "./revertConfirm.logic";
+import { isRevertDisabled, revertButtonLabel } from "./revertConfirm.logic";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -1092,10 +1092,7 @@ function RevertUserMessageButton({
           size="sm"
           icon
           variant="ghost"
-          disabled={
-            activity.isRevertingCheckpoint ||
-            (activity.isWorking && !activity.canRewindWhileWorking)
-          }
+          disabled={isRevertDisabled(activity)}
           onClick={() => ctx.onRevertToTurnCount(turnCount, messageId)}
           aria-label={label}
         >

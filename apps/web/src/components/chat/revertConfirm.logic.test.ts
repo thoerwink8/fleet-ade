@@ -12,6 +12,7 @@ import {
   RewindFailureError,
   countRollbackTurns,
   describeRevertConfirm,
+  isRevertDisabled,
   formatRollbackFailureMessage,
   revertButtonLabel,
   rollbackFailurePresentation,
@@ -205,5 +206,17 @@ describe("rollbackFailurePresentation", () => {
     expect(formatRollbackFailureMessage(failure)).toBe(
       rollbackFailurePresentation("target-invalid").message,
     );
+  });
+});
+
+describe("isRevertDisabled", () => {
+  it.each([
+    [{ isWorking: false, isRevertingCheckpoint: false }, false],
+    [{ isWorking: false, isRevertingCheckpoint: true }, true],
+    [{ isWorking: true, isRevertingCheckpoint: false }, true],
+    [{ isWorking: true, isRevertingCheckpoint: false, canRewindWhileWorking: true }, false],
+    [{ isWorking: true, isRevertingCheckpoint: true, canRewindWhileWorking: true }, true],
+  ])("%j -> %s", (input, expected) => {
+    expect(isRevertDisabled(input)).toBe(expected);
   });
 });

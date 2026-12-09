@@ -232,6 +232,15 @@ export function formatRollbackFailureMessage(error: unknown): string {
   return failure instanceof Error ? failure.message : "无法回退会话。";
 }
 
+/** True when a revert button must be inert: one is under way, or the agent runs and cannot be rewound live. */
+export function isRevertDisabled(input: {
+  readonly isWorking: boolean;
+  readonly isRevertingCheckpoint: boolean;
+  readonly canRewindWhileWorking?: boolean;
+}): boolean {
+  return input.isRevertingCheckpoint || (input.isWorking && input.canRewindWhileWorking !== true);
+}
+
 export function revertButtonLabel(input: {
   readonly isWorking: boolean;
   readonly isRevertingCheckpoint: boolean;
