@@ -95,13 +95,20 @@ describe("index.html boot script", () => {
     name: string;
     storage: Record<string, string>;
     prefersDark: boolean;
+    expected: "light" | "dark";
   }> = [
-    { name: "no stored preference on a dark OS", storage: {}, prefersDark: true },
-    { name: "no stored preference on a light OS", storage: {}, prefersDark: false },
+    { name: "no stored preference on a dark OS", storage: {}, prefersDark: true, expected: "dark" },
+    {
+      name: "no stored preference on a light OS",
+      storage: {},
+      prefersDark: false,
+      expected: "light",
+    },
     {
       name: "a stored Grove with follow-system on follows a dark OS",
       storage: { [THEME_STORAGE_KEY]: "grove", [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "true" },
       prefersDark: true,
+      expected: "dark",
     },
     {
       name: "a stored Ember keeps the explicit dark mode saved beside it",
@@ -111,47 +118,58 @@ describe("index.html boot script", () => {
         [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "false",
       },
       prefersDark: false,
+      expected: "dark",
     },
     {
       name: "a stored Ember with follow-system off and no saved mode reads as light",
       storage: { [THEME_STORAGE_KEY]: "ember", [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "false" },
       prefersDark: true,
+      expected: "light",
     },
     ...["grove", "ember", "t3-grove", "t3-ember", "t3-chat", "ocean", "aurora:dark"].map(
       (removed) => ({
         name: `a removed theme id (${removed}) with nothing else stored follows the system`,
         storage: { [THEME_STORAGE_KEY]: removed },
         prefersDark: true,
+        expected: "dark" as const,
       }),
     ),
     {
       name: "a corrupted follow-system value falls back to inference",
       storage: { [THEME_STORAGE_KEY]: "system", [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "1" },
       prefersDark: true,
+      expected: "dark",
     },
     {
       name: "follow-system off keeps an explicit light preference on a dark OS",
       storage: { [THEME_STORAGE_KEY]: "light", [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "false" },
       prefersDark: true,
+      expected: "light",
     },
     {
       name: "a bare dark preference stays dark on a light OS",
       storage: { [THEME_STORAGE_KEY]: "dark" },
       prefersDark: false,
+      expected: "dark",
     },
     {
       name: "follow-system off keeps a bare dark preference on a light OS",
       storage: { [THEME_STORAGE_KEY]: "dark", [THEME_FOLLOW_SYSTEM_STORAGE_KEY]: "false" },
       prefersDark: false,
+      expected: "dark",
     },
   ];
 
-  it.each(parityCases)("matches the runtime appearance: $name", ({ storage, prefersDark }) => {
-    const boot = runBootScript({ storage, prefersDark });
-    const resolved = runtimeResolvedAppearance(storage, prefersDark);
-    expect(boot.isDark).toBe(resolved === "dark");
-    expect(boot.theme).toBe(resolved);
-  });
+  it.each(parityCases)(
+    "matches the runtime appearance: $name",
+    ({ storage, prefersDark, expected }) => {
+      const boot = runBootScript({ storage, prefersDark });
+      const resolved = runtimeResolvedAppearance(storage, prefersDark);
+      expect(resolved).toBe(expected);
+      expect(boot.isDark).toBe(resolved === "dark");
+      expect(boot.theme).toBe(resolved);
+    },
+  );
 
   it("paints the default splash for a removed theme id, ignoring old custom data", () => {
     for (const removed of ["grove", "ember", "t3-chat", "ocean", "iris", "aurora"]) {
