@@ -164,6 +164,18 @@ function quotaWindow(entry: unknown): ExternalQuotaWindow | null {
   };
 }
 
+/** Alias wins; otherwise the user, with an email cut to its local part so it fits a phone row. */
+function magpieAccountHint(provider: object): string | undefined {
+  const pick = (key: string): string | undefined => {
+    const value = Reflect.get(provider, key);
+    return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+  };
+  const raw = pick("alias") ?? pick("user");
+  if (raw === undefined) return undefined;
+  const at = raw.indexOf("@");
+  return at > 0 ? raw.slice(0, at) : raw;
+}
+
 export function parseMagpieQuotas(payload: unknown): ExternalQuotaGroups {
   const data =
     payload !== null && typeof payload === "object" ? Reflect.get(payload, "data") : undefined;
@@ -178,9 +190,11 @@ export function parseMagpieQuotas(payload: unknown): ExternalQuotaGroups {
     });
     if (parsed.length === 0) return [];
     const name = Reflect.get(provider, "name");
+    const account = magpieAccountHint(provider);
     return [
       {
         name: typeof name === "string" && name.length > 0 ? name : "渠道",
+        ...(account === undefined ? {} : { account }),
         windows: parsed,
       },
     ];

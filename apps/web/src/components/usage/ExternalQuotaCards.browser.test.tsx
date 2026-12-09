@@ -37,6 +37,39 @@ describe("ExternalQuotaCards", () => {
     await expect.element(screen.getByText("omp：调用 2，3万 词元，花费 0.50 美元")).toBeVisible();
     await expect.element(screen.getByText("Claude：12万 词元")).toBeVisible();
   });
+  it("tells same-named groups apart and keeps the reset time in one piece", async () => {
+    const resetsAt = new Date(2099, 11, 17, 3, 8, 36).toISOString();
+    await using screen = await render(
+      <ExternalQuotaCards
+        pending={false}
+        onRefresh={() => undefined}
+        localLines={[]}
+        agy={null}
+        magpieUsage={null}
+        magpieQuotas={{
+          ok: true,
+          groups: [
+            {
+              name: "WorkBuddy",
+              account: "acct-one",
+              windows: [{ label: "Credits", remainingPercent: 100, resetsAt }],
+            },
+            {
+              name: "WorkBuddy",
+              account: "acct-two",
+              windows: [{ label: "Credits", remainingPercent: 90 }],
+            },
+          ],
+        }}
+      />,
+    );
+
+    await expect.element(screen.getByText("WorkBuddy · acct-one")).toBeVisible();
+    await expect.element(screen.getByText("WorkBuddy · acct-two")).toBeVisible();
+    const reset = screen.getByText("2099/12/17 03:08 重置");
+    await expect.element(reset).toBeVisible();
+    expect(reset.element().className).toContain("whitespace-nowrap");
+  });
   it("turns a stalled read into a failure with retry", async () => {
     const onRefresh = vi.fn();
     const props = {
