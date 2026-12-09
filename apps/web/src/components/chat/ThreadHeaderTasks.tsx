@@ -13,6 +13,18 @@ import { useBackgroundTaskDetailStore } from "./backgroundTaskDetailStore";
 import { resolveThreadDetailsVisibility } from "./threadDetailsItems";
 import { useBackgroundWork } from "./useBackgroundWork";
 
+/** Opens the overview, scrolled to the 后台任务 section when that section is shown. */
+export function openBackgroundTasks(
+  threadRef: ScopedThreadRef,
+  presentation: ThreadPanelPresentation,
+  sectionShown: boolean,
+): void {
+  if (sectionShown) {
+    useBackgroundTaskDetailStore.getState().requestReveal(scopedThreadKey(threadRef));
+  }
+  useRightPanelStore.getState().setThreadPanelOpen(threadRef, presentation, true);
+}
+
 /**
  * A commander session's header count, "N 运行中 · M 等你处理". It reads the same rows as the
  * 后台任务 heading (one derivation, the live child-summary subscription), and opens the overview
@@ -34,11 +46,7 @@ export function ThreadHeaderTasks(props: {
   );
   const idle = counts.running === 0 && counts.attention === 0;
   const text = `${counts.running} 运行中 · ${counts.attention} 等你处理`;
-  const open = () => {
-    if (sectionShown)
-      useBackgroundTaskDetailStore.getState().requestReveal(scopedThreadKey(threadRef));
-    useRightPanelStore.getState().setThreadPanelOpen(threadRef, presentation, true);
-  };
+  const open = () => openBackgroundTasks(threadRef, presentation, sectionShown);
   return (
     <Tooltip>
       <TooltipTrigger render={<span className="flex shrink-0" />}>
