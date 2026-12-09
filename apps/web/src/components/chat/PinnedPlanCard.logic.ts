@@ -145,7 +145,7 @@ export function togglePinnedPlanExpanded(input: {
 }
 
 export function pinnedPlanHeadingLabel(phase: PinnedPlanPhase): string {
-  return phase === "active" ? "当前计划" : "上一条消息之前的计划";
+  return phase === "active" ? "当前计划" : "上一轮的计划";
 }
 
 export function pinnedPlanStepStatusLabel(status: OrchestrationV2PlanStep["status"]): string {

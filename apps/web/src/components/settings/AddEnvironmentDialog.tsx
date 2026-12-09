@@ -84,6 +84,9 @@ export function AddEnvironmentDialog({
   readonly onErrorChange: (error: string | null) => void;
 }) {
   const desktopBridge = window.desktopBridge;
+  // SSH is only offered by the desktop bridge; with a single way to add a
+  // computer there is nothing to choose, so the mode cards are hidden.
+  const hasMultipleAddModes = desktopBridge !== undefined;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const connectPairing = useAtomCommand(connectPairingAtom, { reportFailure: false });
   const connectSshEnvironment = useAtomCommand(connectSshEnvironmentAtom, {
@@ -585,27 +588,29 @@ export function AddEnvironmentDialog({
           <DialogDescription>
             {routeTarget
               ? "使用其他地址（例如 Tailscale 名称）再次配对这台电脑。该地址将加入现有线路，不会重复添加电脑。"
-              : "将其他电脑与此客户端配对。"}
+              : hasMultipleAddModes
+                ? "将其他电脑与此客户端配对。"
+                : "将其他电脑与此客户端配对：输入主机地址和配对码。"}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              {renderConnectionModeCard({
-                mode: "remote",
-                title: "远程连接",
-                description: "输入主机地址和配对码。",
-                icon: <ChevronsLeftRightEllipsisIcon aria-hidden className="size-4" />,
-              })}
-              {desktopBridge
-                ? renderConnectionModeCard({
-                    mode: "ssh",
-                    title: "SSH",
-                    description: "使用本地 SSH 配置、认证代理和隧道连接电脑。",
-                    icon: <TerminalIcon aria-hidden className="size-4" />,
-                  })
-                : null}
-            </div>
+            {hasMultipleAddModes ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {renderConnectionModeCard({
+                  mode: "remote",
+                  title: "远程连接",
+                  description: "输入主机地址和配对码。",
+                  icon: <ChevronsLeftRightEllipsisIcon aria-hidden className="size-4" />,
+                })}
+                {renderConnectionModeCard({
+                  mode: "ssh",
+                  title: "SSH",
+                  description: "使用本地 SSH 配置、认证代理和隧道连接电脑。",
+                  icon: <TerminalIcon aria-hidden className="size-4" />,
+                })}
+              </div>
+            ) : null}
             <AnimatedHeight>
               {savedBackendMode === "ssh" ? renderSshFields() : renderRemoteModeBody()}
             </AnimatedHeight>
