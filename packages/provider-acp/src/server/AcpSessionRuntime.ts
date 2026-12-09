@@ -1467,15 +1467,21 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           ELECTRON_RUN_AS_NODE: "1",
           T3_ACP_CGROUP_WRAPPER: "1",
         };
+  // A detached Windows child has no console, and a cmd.exe running a .cmd/.bat wrapper then never
+  // connects its piped stdio, so the agent starts but never answers. Windows tears the tree down
+  // with taskkill rather than a process group, so the shell launch loses nothing by staying attached.
+  const detachChild =
+    options.ownDetachedProcessGroup === undefined
+      ? undefined
+      : options.ownDetachedProcessGroup &&
+        !(containedSpawnCommand.shell && (yield* HostProcess.Platform) === "win32");
   const child = yield* spawner
     .spawn(
       ChildProcess.make(containedSpawnCommand.command, containedSpawnCommand.args, {
         ...(options.spawn.cwd ? { cwd: options.spawn.cwd } : {}),
         ...(spawnEnvironment ? { env: spawnEnvironment } : {}),
         extendEnv: options.spawn.extendEnv ?? true,
-        ...(options.ownDetachedProcessGroup === undefined
-          ? {}
-          : { detached: options.ownDetachedProcessGroup }),
+        ...(detachChild === undefined ? {} : { detached: detachChild }),
         shell: containedSpawnCommand.shell,
       }),
     )
