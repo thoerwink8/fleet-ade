@@ -149,6 +149,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.pullRequestsReportState]: "pull-requests",
   [WS_METHODS.pullRequestsSubscribeRefreshes]: "pull-requests",
   [WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes]: "pull-requests",
+  [WS_METHODS.pullRequestsSubscribeListRefreshes]: "pull-requests",
   [WS_METHODS.sourceControlLookupRepository]: "source-control",
   [WS_METHODS.sourceControlCloneRepository]: "source-control",
   [WS_METHODS.sourceControlPublishRepository]: "source-control",

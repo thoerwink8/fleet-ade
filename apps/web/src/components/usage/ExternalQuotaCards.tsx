@@ -1,6 +1,7 @@
-import type { ExternalQuotaGroups, ExternalUsageReport } from "@t3tools/contracts";
+import type { DataFreshness, ExternalQuotaGroups, ExternalUsageReport } from "@t3tools/contracts";
 import { formatCountWan } from "@t3tools/shared/usageFormat";
 
+import { DataFreshnessNote } from "../DataFreshnessNote";
 import { Button } from "../ui/button";
 import { QUOTA_STALL_TIMEOUT_MS, usePendingStall } from "./usePendingStall";
 
@@ -82,6 +83,7 @@ export function ExternalQuotaCards({
   magpieQuotas,
   magpieUsage,
   localLines,
+  freshness,
   pending,
   error = null,
   stallTimeoutMs = QUOTA_STALL_TIMEOUT_MS,
@@ -91,6 +93,8 @@ export function ExternalQuotaCards({
   readonly magpieQuotas: ExternalQuotaGroups | null;
   readonly magpieUsage: ExternalUsageReport | null;
   readonly localLines: readonly string[];
+  /** Set when the server answered from a cache; says how old the numbers are. */
+  readonly freshness?: DataFreshness | undefined;
   readonly pending: boolean;
   readonly error?: string | null;
   readonly stallTimeoutMs?: number;
@@ -98,11 +102,14 @@ export function ExternalQuotaCards({
 }) {
   const stall = usePendingStall(pending, stallTimeoutMs);
   const reading = pending && !stall.stalled;
-  const failure = stall.stalled
-    ? `读取失败：超过 ${stallTimeoutMs / 1000} 秒没有读到额度数据。`
-    : !pending && error
-      ? `读取失败：${error}`
-      : null;
+  const hasData = agy !== null || magpieQuotas !== null || magpieUsage !== null;
+  // Numbers already on screen are the answer; a slow refresh behind them is not a failed read.
+  const failure =
+    stall.stalled && !hasData
+      ? `读取失败：超过 ${stallTimeoutMs / 1000} 秒没有读到额度数据。`
+      : !pending && error
+        ? `读取失败：${error}`
+        : null;
   const retry = () => {
     stall.reset();
     onRefresh();
@@ -115,7 +122,16 @@ export function ExternalQuotaCards({
           刷新
         </Button>
       </div>
-      {reading ? <p className="text-sm text-muted-foreground">正在读取</p> : null}
+      {reading && freshness === undefined ? (
+        <p className="text-sm text-muted-foreground">正在读取</p>
+      ) : null}
+      <DataFreshnessNote
+        freshness={
+          freshness === undefined
+            ? freshness
+            : { ...freshness, refreshing: freshness.refreshing || pending }
+        }
+      />
       {failure ? (
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-sm text-muted-foreground">{failure}</p>

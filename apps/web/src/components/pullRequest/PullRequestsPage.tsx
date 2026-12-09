@@ -43,6 +43,7 @@ import {
   type PullRequestListPreferencePatch,
   writePullRequestListPreferences,
 } from "./pullRequestListPreferences";
+import { DataFreshnessNote } from "../DataFreshnessNote";
 import { environmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PullRequestDetailPanel } from "./PullRequestDetailPanel";
 import {
@@ -1003,6 +1004,11 @@ export function PullRequestsPage() {
     (!querySettled || (showingCarried && listQuery.isPending));
   const listBody = (
     <>
+      {shownCount > 0 ? (
+        <div className="px-3 py-1">
+          <DataFreshnessNote freshness={listData?.freshness} />
+        </div>
+      ) : null}
       {!capabilityKnown ? (
         <PullRequestListGhost rows={7} caption="正在加载 PR…" />
       ) : !pullRequestsSupported ? (

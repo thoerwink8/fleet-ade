@@ -2758,7 +2758,7 @@ export const layerWsRpc = (
         [WS_METHODS.serverGetSessionUsage]: (input) => usage.readSessionUsage(input),
         [WS_METHODS.serverGetThreadTurnUsage]: (input) => usage.readThreadTurnUsage(input),
         [WS_METHODS.serverGetThreadUsage]: (input) => usage.readThreadUsage(input),
-        [WS_METHODS.serverGetExternalQuotas]: () => usage.readExternalQuotas(),
+        [WS_METHODS.serverGetExternalQuotas]: (input) => usage.readExternalQuotas(input),
         [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
         [WS_METHODS.serverRetryResourceTelemetry]: (_input) => resourceTelemetry.retry,
         [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
@@ -2782,7 +2782,8 @@ export const layerWsRpc = (
           backgroundPolicy
             .watchOthersInUse(input.clientId)
             .pipe(Stream.map((othersInUse) => ({ othersInUse }))),
-        [WS_METHODS.pullRequestsList]: (input) => pullRequests.list(input),
+        [WS_METHODS.pullRequestsList]: (input) =>
+          pullRequests.list(input, { staleWhileRevalidate: true }),
         [WS_METHODS.pullRequestsListStats]: (input) => pullRequests.listStats(input),
         [WS_METHODS.pullRequestsFilterOptions]: (input) => pullRequests.filterOptions(input),
         [WS_METHODS.pullRequestsRoutingIdentity]: (input) => pullRequests.routingIdentity(input),
@@ -2841,6 +2842,7 @@ export const layerWsRpc = (
               ),
             ),
         [WS_METHODS.pullRequestsSubscribeRefreshes]: () => pullRequests.subscribeRefreshes,
+        [WS_METHODS.pullRequestsSubscribeListRefreshes]: () => pullRequests.subscribeListRefreshes,
         [WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes]: () =>
           pullRequests.subscribeLinkedThreadRefreshes,
         [WS_METHODS.sourceControlLookupRepository]: (input) =>
