@@ -481,6 +481,26 @@ const forgetPeerLinksPreviewHistory = Effect.fn("forgetPeerLinksPreviewHistory")
   );
 });
 
+/**
+ * A fresh worktree home defaults to archiving threads idle 14 days, which would archive every old
+ * seeded thread on first boot and redirect its route home. An absent key is written as off; a
+ * present key or an unparseable file is left as is.
+ */
+const SettingsObject = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown));
+const decodeSettingsObject = Schema.decodeUnknownOption(SettingsObject);
+const encodeSettingsObject = Schema.encodeSync(SettingsObject);
+
+const keepSeededThreadsOpen = Effect.fn("keepSeededThreadsOpen")(function* (settingsPath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const existing = (yield* fs.exists(settingsPath)) ? yield* fs.readFileString(settingsPath) : "{}";
+  const settings = decodeSettingsObject(existing);
+  if (Option.isNone(settings) || Object.hasOwn(settings.value, "autoArchiveAfterDays")) return;
+  yield* fs.writeFileString(
+    settingsPath,
+    `${encodeSettingsObject({ ...settings.value, autoArchiveAfterDays: null })}\n`,
+  );
+});
+
 export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
   input: RunMigrateDevDbInput,
   options: RunMigrateDevDbOptions = {},
@@ -606,6 +626,8 @@ export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
     Effect.provide(NodeSqliteClient.layer({ filename: databasePath })),
     wrapPhase("compact", databasePath),
   );
+
+  yield* keepSeededThreadsOpen(path.join(stateDir, "settings.json"));
 
   const size = (yield* fs.stat(databasePath)).size;
   return {
