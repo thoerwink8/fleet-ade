@@ -180,8 +180,8 @@ import { type LegendListRef } from "@legendapp/list/react";
 import { useWorkspaceMutationRefresh } from "../hooks/useWorkspaceMutationRefresh";
 import { DEFAULT_INTERACTION_MODE, type ChatMessage } from "../types";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { COMPOSER_INSET_BOTTOM_VAR } from "./ThreadRequestCards.logic";
-import { setRequestCardsSlot } from "./ThreadRequestCards.slot";
+import { COMPOSER_INSET_BOTTOM_VAR, takesRequestCardsSlot } from "./ThreadRequestCards.logic";
+import { requestCardsSlotRef } from "./ThreadRequestCards.slot";
 import { useTheme } from "../hooks/useTheme";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { openThreadInNewWindowOrToast } from "../lib/openThreadInNewWindow";
@@ -3962,8 +3962,15 @@ export default function ChatView(props: ChatViewProps) {
                       </div>
                     </div>
                   ) : null}
-                  {isDraftHeroState ? null : (
-                    <div ref={setRequestCardsSlot} data-request-cards-slot="true" />
+                  {/* Only the foreground main session takes the strip: a side chat, a session kept behind settings, a maximized right panel or a rewind in progress is inert or not the one in front, and a card inside would be dead. */}
+                  {!takesRequestCardsSlot({
+                    draftHero: isDraftHeroState,
+                    embedded,
+                    backgroundThread,
+                    rightPanelMaximized,
+                    rewinding: isLocallyRewinding && !stopRewindActive,
+                  }) ? null : (
+                    <div ref={requestCardsSlotRef} data-request-cards-slot="true" />
                   )}
                   <div className="relative z-10">
                     <ChatBannerLane

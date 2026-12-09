@@ -56,7 +56,7 @@ vi.mock("../state/threads", () => ({
 }));
 
 import { ThreadRequestCards } from "./ThreadRequestCards";
-import { setRequestCardsSlot } from "./ThreadRequestCards.slot";
+import { requestCardsSlotRef } from "./ThreadRequestCards.slot";
 
 const LONG_COMMAND = Array.from({ length: 40 }, (_, i) => `pnpm run step-${i}`).join("\n");
 
@@ -305,8 +305,9 @@ it("docks in the composer's strip so the column makes room for it", async () => 
   document.body.append(column);
   using _column = { [Symbol.dispose]: () => column.remove() };
   const before = column.getBoundingClientRect().height;
-  await act(() => setRequestCardsSlot(strip));
-  using _slot = { [Symbol.dispose]: () => setRequestCardsSlot(null) };
+  const release = requestCardsSlotRef(strip);
+  await act(() => {});
+  using _slot = { [Symbol.dispose]: () => release() };
 
   const docked = stackOf(strip);
   expect(docked.getAttribute("data-request-cards")).toBe("docked");
@@ -317,6 +318,53 @@ it("docks in the composer's strip so the column makes room for it", async () => 
     composer.getBoundingClientRect().top,
   );
 
-  await act(() => setRequestCardsSlot(null));
+  await act(() => release());
   expect(stackOf(screen.container).getAttribute("data-request-cards")).toBe("floating");
+});
+
+function stripIn(parent: HTMLElement, id: string) {
+  const strip = document.createElement("div");
+  strip.id = id;
+  parent.append(strip);
+  return strip;
+}
+
+it("lets go of only its own strip, falling back to the one registered before", async () => {
+  setup(["a"]);
+  await using screen = await render(<ThreadRequestCards />);
+  const first = stripIn(screen.container, "first");
+  const second = stripIn(screen.container, "second");
+  const releaseFirst = requestCardsSlotRef(first);
+  const releaseSecond = requestCardsSlotRef(second);
+  await act(() => {});
+  expect(stackOf(second).parentElement?.id).toBe("second");
+
+  // The latest one goes: the one before it takes over again.
+  await act(() => releaseSecond());
+  expect(stackOf(first).parentElement?.id).toBe("first");
+  await act(() => releaseFirst());
+  expect(stackOf(screen.container).getAttribute("data-request-cards")).toBe("floating");
+
+  // The earlier one goes while a later one is up: the later one stays.
+  const releaseA = requestCardsSlotRef(first);
+  const releaseB = requestCardsSlotRef(second);
+  await act(() => releaseA());
+  expect(stackOf(second).parentElement?.id).toBe("second");
+  await act(() => releaseB());
+  expect(stackOf(screen.container).getAttribute("data-request-cards")).toBe("floating");
+});
+
+it("is not inert while the session sits behind settings", async () => {
+  setup(["a"]);
+  await using screen = await render(
+    <>
+      {/* The kept session's column is inert and registers no strip, so the cards float outside it. */}
+      <div inert data-testid="kept-session" />
+      <ThreadRequestCards />
+    </>,
+  );
+  const cards = stackOf(screen.container);
+  expect(cards.getAttribute("data-request-cards")).toBe("floating");
+  expect(cards.closest("[inert]")).toBeNull();
+  await expect.element(page.getByRole("button", { name: "关闭这张卡片" }).first()).toBeVisible();
 });

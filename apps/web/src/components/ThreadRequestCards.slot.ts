@@ -1,17 +1,25 @@
 import { useSyncExternalStore } from "react";
 
-/**
- * Where the cards dock: an in-flow strip the open session's composer keeps above itself. The
- * composer's height then already counts the cards, so the timeline makes room for them instead
- * of running under them. No slot (no composer on screen) leaves the cards floating.
- */
-let slot: HTMLElement | null = null;
+// The strip above the open session's composer, where the cards dock so the timeline makes room.
+// Composers can stack (side chat), so the latest strip wins and letting go removes only its own.
+const slots: HTMLElement[] = [];
 const listeners = new Set<() => void>();
 
-export function setRequestCardsSlot(element: HTMLElement | null): void {
-  if (slot === element) return;
-  slot = element;
+function publish() {
   for (const listener of listeners) listener();
+}
+
+/** A stable ref callback for the strip: registers on mount, lets go on unmount. */
+export function requestCardsSlotRef(element: HTMLElement | null): () => void {
+  if (element === null) return () => {};
+  slots.push(element);
+  publish();
+  return () => {
+    const index = slots.lastIndexOf(element);
+    if (index === -1) return;
+    slots.splice(index, 1);
+    publish();
+  };
 }
 
 function subscribe(listener: () => void) {
@@ -22,7 +30,7 @@ function subscribe(listener: () => void) {
 export function useRequestCardsSlot(): HTMLElement | null {
   return useSyncExternalStore(
     subscribe,
-    () => slot,
+    () => slots[slots.length - 1] ?? null,
     () => null,
   );
 }

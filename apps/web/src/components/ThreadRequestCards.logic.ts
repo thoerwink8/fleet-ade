@@ -197,3 +197,24 @@ export function classifyAnswerRefusal(
 export function requestLeftAsAnswered(status: string | undefined): boolean {
   return status === "resolved" || status === "pending";
 }
+
+/**
+ * Whether this composer takes the cards' strip. Only the main session in front does: a side chat
+ * is a second composer, and a session kept behind settings, behind a maximized right panel or
+ * mid-rewind sits in an inert tree, where a docked card could not be clicked.
+ */
+export function takesRequestCardsSlot(input: {
+  readonly draftHero: boolean;
+  readonly embedded: boolean;
+  readonly backgroundThread: boolean;
+  readonly rightPanelMaximized: boolean;
+  readonly rewinding: boolean;
+}): boolean {
+  return !(
+    input.draftHero ||
+    input.embedded ||
+    input.backgroundThread ||
+    input.rightPanelMaximized ||
+    input.rewinding
+  );
+}
