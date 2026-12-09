@@ -23,7 +23,8 @@ import {
 } from "../../state/entities";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
-import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
+import { resolveAssistantMessageCopyState, type RevertTarget } from "./MessagesTimeline.logic";
+import { isRevertDisabled } from "./revertConfirm.logic";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
@@ -78,6 +79,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
         {ctx.onOpenTurnDiff ? (
           <AssistantChangedFilesSection
             turnSummary={row.assistantTurnDiffSummary}
+            revertTarget={row.assistantRevertTarget}
             routeThreadKey={ctx.routeThreadKey}
             resolvedTheme={ctx.resolvedTheme}
             onOpenTurnDiff={ctx.onOpenTurnDiff}
@@ -427,11 +429,13 @@ export function McpAppTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "
  *  so toggling re-renders only this component — not the entire list. */
 const AssistantChangedFilesSection = memo(function AssistantChangedFilesSection({
   turnSummary,
+  revertTarget,
   routeThreadKey,
   resolvedTheme,
   onOpenTurnDiff,
 }: {
   turnSummary: TurnDiffSummary | undefined;
+  revertTarget: RevertTarget | undefined;
   routeThreadKey: string;
   resolvedTheme: "light" | "dark";
   displayThreadKey?: string;
@@ -444,6 +448,7 @@ const AssistantChangedFilesSection = memo(function AssistantChangedFilesSection(
   return (
     <AssistantChangedFilesSectionInner
       turnSummary={turnSummary}
+      revertTarget={revertTarget}
       checkpointFiles={checkpointFiles}
       routeThreadKey={routeThreadKey}
       resolvedTheme={resolvedTheme}
@@ -454,12 +459,14 @@ const AssistantChangedFilesSection = memo(function AssistantChangedFilesSection(
 
 function AssistantChangedFilesSectionInner({
   turnSummary,
+  revertTarget,
   checkpointFiles,
   routeThreadKey,
   resolvedTheme,
   onOpenTurnDiff,
 }: {
   turnSummary: TurnDiffSummary;
+  revertTarget: RevertTarget | undefined;
   checkpointFiles: TurnDiffSummary["files"];
   routeThreadKey: string;
   resolvedTheme: "light" | "dark";
@@ -467,6 +474,7 @@ function AssistantChangedFilesSectionInner({
   onOpenTurnDiff: (runId: RunId, filePath?: string) => void;
 }) {
   const ctx = use(TimelineRowCtx);
+  const activity = use(TimelineRowActivityCtx);
   const persistedExpanded = useUiStateStore(
     (store) => store.threadChangedFilesExpandedById[routeThreadKey]?.[turnSummary.runId],
   );
@@ -492,6 +500,12 @@ function AssistantChangedFilesSectionInner({
         setExpanded(routeThreadKey, turnSummary.runId, !allDirectoriesExpanded)
       }
       onOpenTurnDiff={onOpenTurnDiff}
+      {...(revertTarget === undefined
+        ? {}
+        : {
+            onUndo: () => ctx.onRevertToTurnCount(revertTarget.turnCount, revertTarget.messageId),
+            undoDisabled: isRevertDisabled(activity),
+          })}
       onFileContextMenu={(filePath, event) =>
         onFileContextMenu(
           {

@@ -89,6 +89,25 @@ async function expectDefaultModeAfterReopen() {
 }
 
 describe("AddEnvironmentDialog", () => {
+  it("hides the mode cards and shows the form directly when only remote pairing exists", async () => {
+    using _bridge = stubGlobal("desktopBridge", undefined);
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "添加电脑" }));
+    await expect.element(page.getByPlaceholder("my-computer.example.com")).toBeInTheDocument();
+    await expect.element(remoteCard()).not.toBeInTheDocument();
+    await expect.element(sshCard()).not.toBeInTheDocument();
+  });
+
+  it("keeps the mode cards when the desktop bridge offers SSH", async () => {
+    using _bridge = setup();
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "添加电脑" }));
+    await expect.element(remoteCard()).toBeInTheDocument();
+    await expect.element(sshCard()).toBeInTheDocument();
+  });
+
   it("opens from the General settings control that owns its own state", async () => {
     using _bridge = setup();
     await using _screen = await render(

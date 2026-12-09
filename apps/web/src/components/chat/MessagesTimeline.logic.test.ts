@@ -1102,6 +1102,75 @@ describe("deriveMessagesTimelineRows", () => {
     expect(assistantRow?.assistantTurnDiffSummary).toBe(assistantTurnDiffSummary);
   });
 
+  describe("changed-files 撤销 target", () => {
+    const at = "2026-01-01T00:00:00Z";
+    const msg = (id: string, role: "user" | "assistant", runId: string) => ({
+      id: `${id}-entry`,
+      kind: "message" as const,
+      createdAt: at,
+      message: {
+        id: id as never,
+        role,
+        text: id,
+        runId: runId as never,
+        ...(role === "user" ? { inputIntent: "turn_start" as const } : {}),
+        createdAt: at,
+        updatedAt: at,
+        streaming: false,
+      },
+    });
+    const summary = (runId: string, assistant: string, turnCount: number) => ({
+      runId: runId as never,
+      completedAt: at,
+      assistantMessageId: assistant as never,
+      checkpointTurnCount: turnCount,
+      checkpointRef: `ref-${runId}` as never,
+      status: "ready" as const,
+      files: [{ path: "a.ts", kind: "modified", additions: 1, deletions: 0 }],
+    });
+    const timelineEntries = [
+      msg("user-1", "user", "run-1"),
+      msg("assistant-1", "assistant", "run-1"),
+      msg("user-2", "user", "run-2"),
+      msg("assistant-2", "assistant", "run-2"),
+    ];
+    const derive = (extra: { supportsConversationRollback?: boolean; available?: number[] }) =>
+      deriveMessagesTimelineRows({
+        timelineEntries,
+        isWorking: false,
+        activeTurnStartedAt: null,
+        turnDiffSummaries: [summary("run-1", "assistant-1", 1), summary("run-2", "assistant-2", 2)],
+        supportsConversationRollback: extra.supportsConversationRollback ?? true,
+        threadStartCheckpointAvailable: true,
+        ...(extra.available === undefined
+          ? {}
+          : { availableRevertTurnCounts: new Set(extra.available) }),
+      }).flatMap((row) =>
+        row.kind === "message" && row.message.role === "assistant"
+          ? [[row.message.id, row.assistantRevertTarget]]
+          : [],
+      );
+
+    it("offers the rewind only on the latest run, aimed at that run's user message", () => {
+      expect(derive({})).toEqual([
+        ["assistant-1", undefined],
+        ["assistant-2", { turnCount: 1, messageId: "user-2" }],
+      ]);
+    });
+
+    it("offers nothing when rewinding the latest run is unavailable", () => {
+      // turn count 1 is the target of run-2; only run-1's target (0) remains available.
+      expect(derive({ available: [0] })).toEqual([
+        ["assistant-1", undefined],
+        ["assistant-2", undefined],
+      ]);
+      expect(derive({ supportsConversationRollback: false })).toEqual([
+        ["assistant-1", undefined],
+        ["assistant-2", undefined],
+      ]);
+    });
+  });
+
   it("folds the first assistant message and settled work before the terminal response", () => {
     const timelineEntries = [
       {
