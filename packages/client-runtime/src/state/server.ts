@@ -1486,6 +1486,26 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:external-quotas",
       tag: WS_METHODS.serverGetExternalQuotas,
       staleTimeMs: 0,
+      // An expired server cache answers at once with the old numbers, flagged as refreshing.
+      // Show them, then wait on the same refresh and swap in the new ones when it lands.
+      execute: (input, emit) =>
+        request(WS_METHODS.serverGetExternalQuotas, input).pipe(
+          Effect.filterOrElse(
+            (quotas) => quotas.freshness?.refreshing !== true,
+            (quotas) =>
+              emit(quotas).pipe(
+                Effect.andThen(
+                  request(WS_METHODS.serverGetExternalQuotas, { ...input, awaitRefresh: true }),
+                ),
+                Effect.catch((error) =>
+                  Effect.logWarning("Could not wait for the refreshed quotas.").pipe(
+                    Effect.annotateLogs({ ...safeErrorLogAttributes(error) }),
+                    Effect.as(quotas),
+                  ),
+                ),
+              ),
+          ),
+        ),
     }),
     usageSummary: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:usage-summary",

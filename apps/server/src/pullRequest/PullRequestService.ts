@@ -82,6 +82,7 @@ import {
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
+import { makeStaleCache } from "../staleCache.ts";
 import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
 import { toChangeBreakdown } from "./pullRequestChangeBreakdown.ts";
 
@@ -109,6 +110,7 @@ const FILTERED_LIST_READS = 5;
 
 // Host reads spawn CLIs and hit low quotas; briefly share results and identical in-flight reads.
 const LIST_CACHE_TTL = Duration.seconds(30);
+const LIST_READ_TIMEOUT = Duration.minutes(1);
 const DETAIL_CACHE_TTL = Duration.seconds(60);
 const MERGED_DETAIL_CACHE_TTL = Duration.minutes(10);
 const detailTimeToLive = (state: PullRequestState | undefined) =>
@@ -160,6 +162,14 @@ export class PullRequestService extends Context.Service<
   {
     readonly list: (
       input: PullRequestListInput,
+      options?: {
+        /**
+         * Answer with an expired listing at once, flagged `refreshing`, while one read fetches
+         * the new one and `subscribeListRefreshes` signals when it lands. Without it the caller
+         * waits for the new listing.
+         */
+        readonly staleWhileRevalidate?: boolean;
+      },
     ) => Effect.Effect<PullRequestListResult, PullRequestError>;
     readonly listStats: (
       input: PullRequestListStatsInput,
@@ -205,6 +215,8 @@ export class PullRequestService extends Context.Service<
       input: PullRequestReportStateInput,
     ) => Effect.Effect<void, PullRequestError>;
     readonly subscribeRefreshes: Stream.Stream<number>;
+    /** Fires when a listing read in the background lands; only list readers refetch on it. */
+    readonly subscribeListRefreshes: Stream.Stream<number>;
     readonly subscribeLinkedThreadRefreshes: Stream.Stream<number>;
     /** Wakes linked-thread readers only; other pull request reads don't depend on thread links. */
     readonly notifyLinkedThreadsChanged: Effect.Effect<void>;
@@ -636,6 +648,29 @@ function httpRemoteHost(remoteUrl: string): string | null {
   }
 }
 
+/**
+ * A project that stops answering turns into an error entry, not a failed read, and swapping its
+ * rows for nothing would blank them. Each project that errored keeps the rows it had; every
+ * other project takes the new ones, and the errors still go out so the page can show them.
+ */
+function keepLastGoodListing(
+  next: PullRequestListResult,
+  previous: PullRequestListResult | undefined,
+): { readonly value: PullRequestListResult } {
+  if (previous === undefined || next.errors.length === 0) return { value: next };
+  const failed = new Set(next.errors.map(({ projectId }) => projectId));
+  const kept = previous.entries.filter((entry) => failed.has(entry.projectId));
+  if (kept.length === 0) return { value: next };
+  return {
+    value: {
+      ...next,
+      entries: [...next.entries, ...kept].toSorted((left, right) =>
+        right.updatedAt.localeCompare(left.updatedAt),
+      ),
+    },
+  };
+}
+
 // Capture before the provider read so a slow response keeps its original freshness through caches.
 const observeRead = Effect.fnUntraced(function* <A, E, R>(read: Effect.Effect<A, E, R>) {
   const observedAt = yield* Clock.currentTimeMillis;
@@ -647,6 +682,8 @@ export const make = Effect.gen(function* () {
   const stateChanges = yield* PubSub.sliding<ThreadPullRequestKey>(64);
   const pullRequestRefreshes = yield* SubscriptionRef.make(0);
   const linkedThreadRefreshes = yield* SubscriptionRef.make(0);
+  // Its own signal: a listing that finished in the background must not refetch every other read.
+  const listRefreshes = yield* SubscriptionRef.make(0);
   const registry = yield* PullRequestProviderRegistry.PullRequestProviderRegistry;
   const requirementOf: UnavailableRequirementOf = (kind) =>
     registry.get(kind)?.unavailableRequirement;
@@ -2550,8 +2587,13 @@ export const make = Effect.gen(function* () {
       stackUncached(input, options),
     );
 
-  const listCache = yield* Cache.makeWith(
-    (key: string) => {
+  const listCache = yield* makeStaleCache<PullRequestListResult, PullRequestError>({
+    freshMs: Duration.toMillis(LIST_CACHE_TTL),
+    capacity: LIST_CACHE_CAPACITY,
+    describeError: (error) => error.message,
+    // A listing that landed in the background is announced like any other refresh.
+    onRefreshed: SubscriptionRef.update(listRefreshes, (revision) => revision + 1),
+    load: (key, previous) => {
       const [
         ,
         state,
@@ -2585,14 +2627,24 @@ export const make = Effect.gen(function* () {
         ...(limit === null ? {} : { limit }),
         ...(query === null ? {} : { query }),
         ...(cursorEntries === null ? {} : { cursors: Object.fromEntries(cursorEntries) }),
-      } as PullRequestListInput);
+      } as PullRequestListInput).pipe(
+        // The read outlives the reader that started it, so a host that never answers must not
+        // hold the key forever: after this the next reader starts a new read.
+        Effect.timeoutOrElse({
+          duration: LIST_READ_TIMEOUT,
+          orElse: () =>
+            Effect.fail(
+              new PullRequestOperationError({
+                operation: "list",
+                detail: "读取 PR 列表超时，请稍后再试。",
+              }),
+            ),
+        }),
+        Effect.map((next) => keepLastGoodListing(next, previous)),
+      );
     },
-    {
-      capacity: LIST_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? LIST_CACHE_TTL : Duration.zero),
-    },
-  );
-  const list: PullRequestService["Service"]["list"] = (input) => {
+  });
+  const list: PullRequestService["Service"]["list"] = (input, options) => {
     const key = JSON.stringify([
       listingsEpoch,
       input.state,
@@ -2616,13 +2668,16 @@ export const make = Effect.gen(function* () {
         ? null
         : Object.entries(input.cursors).toSorted(([left], [right]) => left.localeCompare(right)),
     ]);
-    // A replacement reader can join a lookup still finishing its previous reader's cancellation.
-    return Cache.get(listCache, key).pipe(
-      Effect.catchCauseIf(
-        (cause) => Cause.hasInterruptsOnly(cause),
-        (_cause) => Cache.get(listCache, key),
-      ),
-    );
+    const staleWhileRevalidate = options?.staleWhileRevalidate === true;
+    // A continuation is the next page of rows already on screen; an old one would be stitched on.
+    const allowStale = staleWhileRevalidate && input.cursors === undefined;
+    return listCache
+      .get(key, { allowStale })
+      .pipe(
+        Effect.map(({ value, freshness }) =>
+          staleWhileRevalidate ? { ...value, freshness } : value,
+        ),
+      );
   };
 
   const checksCache = yield* Cache.makeWith(
@@ -3250,6 +3305,9 @@ export const make = Effect.gen(function* () {
     ),
     reportState,
     subscribeRefreshes: SubscriptionRef.changes(pullRequestRefreshes).pipe(
+      Stream.filter((revision) => revision > 0),
+    ),
+    subscribeListRefreshes: SubscriptionRef.changes(listRefreshes).pipe(
       Stream.filter((revision) => revision > 0),
     ),
     subscribeLinkedThreadRefreshes: SubscriptionRef.changes(linkedThreadRefreshes).pipe(

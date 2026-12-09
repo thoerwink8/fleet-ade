@@ -98,6 +98,30 @@ describe("ExternalQuotaCards", () => {
     expect(screen.getByRole("button", { name: "刷新", exact: true }).element()).toBeDisabled();
   });
 
+  it("a slow refresh behind numbers already shown says refreshing, not a failed read", async () => {
+    const props = {
+      pending: false,
+      stallTimeoutMs: 1_000,
+      onRefresh: () => undefined,
+      localLines: [] as string[],
+      agy: null,
+      magpieUsage: null,
+      magpieQuotas: {
+        ok: true as const,
+        groups: [{ name: "Cursor", windows: [{ label: "周额度", remainingPercent: 42 }] }],
+      },
+      freshness: { updatedAt: 1_700_000_000_000, refreshing: false },
+    };
+    await using screen = await render(<ExternalQuotaCards {...props} />);
+    using _timers = fakeTimers();
+
+    await act(() => screen.rerender(<ExternalQuotaCards {...props} pending={true} />));
+    await act(() => vi.advanceTimersByTime(1_000));
+    await expect.element(screen.getByText("正在刷新")).toBeVisible();
+    await expect.element(screen.getByText(/周额度 剩余 42%/)).toBeVisible();
+    expect(screen.getByText(/读取失败/).elements()).toHaveLength(0);
+  });
+
   const EMPTY_TEXT = /这段时间没有读到本机日志用量/;
   const emptyProps = {
     onRefresh: () => undefined,

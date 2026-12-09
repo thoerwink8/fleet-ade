@@ -103,3 +103,9 @@ textarea.fa-input[data-size="lg"] {
 .fa-input__control:-webkit-autofill {
   transition: background-color 5000000s ease-in-out 0s;
 }
+
+/* Popover input groups use color-mix(); the library forbids that, so it stays app-side. */
+.fa-input--group[data-variant="popover"]:has(.fa-input__control:focus-visible) {
+  outline: none;
+  border-color: color-mix(in srgb, var(--contrast-foreground) 18%, transparent);
+}

@@ -550,6 +550,22 @@ describe("merging the environments' own listings", () => {
     });
     expect(merged?.truncatedEnvironments).toEqual([ENV_1]);
   });
+
+  it("shows the oldest answer's age and any refresh still running or failed", () => {
+    const merged = mergePullRequestLists([
+      [ENV_1, answer({ freshness: { updatedAt: 5_000, refreshing: false } })],
+      [
+        ENV_1,
+        answer({ freshness: { updatedAt: 2_000, refreshing: true, refreshError: "host down" } }),
+      ],
+    ]);
+    expect(merged?.freshness).toEqual({
+      updatedAt: 2_000,
+      refreshing: true,
+      refreshError: "host down",
+    });
+    expect(mergePullRequestLists([[ENV_1, answer({})]])?.freshness).toBeNull();
+  });
 });
 
 describe('who "I" am, per server', () => {
