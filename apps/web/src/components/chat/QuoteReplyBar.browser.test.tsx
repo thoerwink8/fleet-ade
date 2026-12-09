@@ -3,7 +3,7 @@ import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { applyThemePalette } from "~/themePalette";
+import { applyContextChipTheme } from "~/themePalette";
 import { render } from "../../../test/render";
 import { createQuoteReply } from "./quoteReply.logic";
 import { QuoteReplyBar, QuoteReplyButton } from "./QuoteReplyBar";
@@ -49,12 +49,12 @@ it("keeps the preview and cancel button inside the strip at phone width", async 
       root.classList.toggle("dark", hadDark);
       if (previousTheme === undefined) delete root.dataset.theme;
       else root.dataset.theme = previousTheme;
-      applyThemePalette("system", hadDark ? "dark" : "light");
+      applyContextChipTheme(hadDark ? "dark" : "light");
       await page.viewport(viewport.width, viewport.height);
     },
   };
   root.classList.remove("dark");
-  applyThemePalette("light", "light");
+  applyContextChipTheme("light");
 
   // No route links here, so the router would only slow the render.
   await using screen = await render(fixture(390), { router: false });

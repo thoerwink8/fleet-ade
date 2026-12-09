@@ -78,10 +78,9 @@ library's density table and type scale (`--fa-ctrl-*`, `--fa-row-*`, `.fa-captio
   needs is an `ade-` class in `apps/web/src/styles/fleet-overrides/`. A generic variant is added
   to the library first, then used from the facade. A look that belongs to one feature stays in
   that feature, not in `components/ui`.
-- A theme override for the default theme, Grove, or Ember does not restyle a disabled control.
-  Disabled stays at full opacity, with `--fa-fg-muted` text and the library's disabled fill. An
-  opacity fade puts the text under the contrast target, and a theme colour on a disabled control
-  makes it look enabled.
+- An override does not restyle a disabled control. Disabled stays at full opacity, with
+  `--fa-fg-muted` text and the library's disabled fill. An opacity fade puts the text under the
+  contrast target, and an accent colour on a disabled control makes it look enabled.
 - Status is a coloured mark beside neutral text, not a tinted surface. In the chat view, errors
   and notices sit in the status strip above the composer. Restyling keeps what each colour or icon
   says: list every place one expresses an error, warning, or success before unifying them.
@@ -105,7 +104,7 @@ library's density table and type scale (`--fa-ctrl-*`, `--fa-row-*`, `.fa-captio
 - Keeping a `size` or `variant` name so callers do not change does not keep the old metrics. The
   painted height and type still fall on the sets above.
 - Check the computed style in a browser, or in a browser test, at 390 and 1280 wide, in light and
-  dark, for the default theme, Grove, and Ember. Put before and after screenshots in the PR.
+  dark. Put before and after screenshots in the PR.
 
 ## Styles
 

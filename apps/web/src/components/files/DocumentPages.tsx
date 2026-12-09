@@ -76,15 +76,15 @@ export default function DocumentPages(props: {
   readonly output?: boolean;
   readonly details?: string;
 }) {
-  const { theme, resolvedTheme } = useTheme();
+  const { resolvedTheme } = useTheme();
   const [colors, setColors] = useState(documentColors);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read the host DOM's applied theme tokens so the sandboxed document receives the current palette.
   useEffect(() => {
     // The iframe cannot inherit the host palette across its sandbox boundary.
-    // oxlint-disable-next-line react/set-state-in-effect -- Read tokens after useTheme applies the selected palette.
+    // oxlint-disable-next-line react/set-state-in-effect -- Read tokens after useTheme applies the appearance.
     setColors(documentColors());
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Theme values invalidate the palette read from the host DOM.
-  }, [theme, resolvedTheme]);
+  }, [resolvedTheme]);
   const [zoom, setZoom] = useState(1);
   const [outputHeight, setOutputHeight] = useState(0);
   const stopObserving = useRef<(() => void) | null>(null);

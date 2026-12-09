@@ -277,7 +277,7 @@ const KEYBINDING_GROUPS = [
   { id: "composer", title: "输入框", prefixes: ["composer", "modelPicker"] },
   { id: "terminal", title: "终端", prefixes: ["terminal"] },
   { id: "diff", title: "差异", prefixes: ["diff"] },
-  { id: "appearance", title: "外观", prefixes: ["theme", "appearance"] },
+  { id: "appearance", title: "外观", prefixes: ["appearance"] },
   { id: "scripts", title: "项目脚本", prefixes: ["script"] },
   { id: "window", title: "窗口", prefixes: ["window"] },
 ] as const;
@@ -459,7 +459,6 @@ const COMMAND_LABELS: Readonly<Record<string, string>> = {
   "projectSearch.toggle": "项目搜索：开关",
   "usage.open": "用量：打开",
   "fleet.open": "机群：打开",
-  "theme.select": "主题：选择",
   "appearance.cycle": "外观：循环切换",
   "composer.stash": "输入框：暂存",
   "composer.sendAlternate": "输入框：用另一种方式发送（排队／立即发送）",
