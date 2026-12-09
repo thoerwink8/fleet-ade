@@ -144,6 +144,23 @@ const reportShots = Effect.fn("cli.ui.reportShots")(function* (manifest: UiShoot
 });
 
 const decodePlan = Schema.decodeUnknownEffect(Schema.fromJsonString(UiShootPlan));
+const decodePlanValue = Schema.decodeUnknownEffect(UiShootPlan);
+
+/** The flags of one shot, checked by the same schema a plan file and the MCP tool go through. */
+export const ownWindowPlan = (flags: {
+  path: Option.Option<string>;
+  width: Option.Option<number>;
+  height: Option.Option<number>;
+  colorScheme: Option.Option<"light" | "dark">;
+}) =>
+  decodePlanValue({
+    paths: [Option.getOrElse(flags.path, () => "/")],
+    ...(Option.isSome(flags.width) ? { widths: [flags.width.value] } : {}),
+    ...(Option.isSome(flags.height) ? { height: flags.height.value } : {}),
+    ...(Option.isSome(flags.colorScheme) ? { colorSchemes: [flags.colorScheme.value] } : {}),
+  }).pipe(
+    Effect.mapError((error) => new UiCliError({ detail: `Invalid option: ${error.message}` })),
+  );
 
 const windowFlags = {
   path: Flag.String("path").pipe(
@@ -181,19 +198,8 @@ const screenshot = Effect.fn("cli.ui.screenshotOwn")(function* (options: {
     fs.makeTempDirectory({ prefix: "t3-ui-" }),
     (made) => fs.remove(made, { recursive: true }).pipe(Effect.ignore),
   );
-  const manifest = yield* withOwnWindow(options, (shooter) =>
-    shooter.shoot(
-      {
-        paths: [Option.getOrElse(options.path, () => "/")],
-        ...(Option.isSome(options.width) ? { widths: [options.width.value] } : {}),
-        ...(Option.isSome(options.height) ? { height: options.height.value } : {}),
-        ...(Option.isSome(options.colorScheme)
-          ? { colorSchemes: [options.colorScheme.value] }
-          : {}),
-      },
-      directory,
-    ),
-  );
+  const plan = yield* ownWindowPlan(options);
+  const manifest = yield* withOwnWindow(options, (shooter) => shooter.shoot(plan, directory));
   const output = path.resolve(options.out);
   const shot = manifest.shots[0];
   if (shot !== undefined && shot.error === undefined)

@@ -6,6 +6,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -40,6 +41,11 @@ const DEFAULT_WIDTH = 1440;
 const DEFAULT_HEIGHT = 900;
 const SIGN_IN_TTL = Duration.minutes(2);
 const SHOT_TIMEOUT = "30 seconds";
+// Starting the browser and signing in; a page that never loads must not hold the run, or the gate behind it.
+const LOGIN_TIMEOUT = "60 seconds";
+// A command killed mid-run cannot revoke its session; the next run does. An hour keeps a run in progress elsewhere.
+const STALE_SESSION_MS = 60 * 60 * 1000;
+const RUN_DIRECTORY_PREFIX = "run-";
 const SHOT_CONCURRENCY = 3;
 const SHOT_SESSION_SUBJECT = "ui-shoot";
 const MAX_KEPT_RUNS_AGE_MS = 24 * 60 * 60 * 1000;
@@ -113,12 +119,24 @@ export const expandPlan = (plan: UiShootPlan) => {
   );
 };
 
+/** The last check before any page is opened: a path must stay on the app's own origin. */
+const isAppPath = (route: string, appUrl: string) => {
+  try {
+    return new URL(route, appUrl).origin === new URL(appUrl).origin;
+  } catch {
+    return false;
+  }
+};
+
 export const make = Effect.fn("UiShoot.make")(function* (options: {
   /** Where a browser on this machine reaches the app: the dev server when there is one. */
   readonly appUrl: string;
   readonly launch: LaunchBrowser;
+  /** Runs before the sign-in clock starts: the first run downloads the browser, which takes minutes. */
+  readonly install?: Effect.Effect<void, Failure>;
   readonly baseDir: string;
 }) {
+  const install = options.install ?? Effect.void;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -155,14 +173,44 @@ export const make = Effect.fn("UiShoot.make")(function* (options: {
     page.takeConsoleMessages();
   }, Effect.mapError(toShootError));
 
+  const sweepStaleSessions = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const sessions = yield* auth.listSessions();
+    yield* Effect.forEach(
+      sessions.filter(
+        (session) =>
+          session.subject.startsWith(`${SHOT_SESSION_SUBJECT}:`) &&
+          now - DateTime.toEpochMillis(session.issuedAt) > STALE_SESSION_MS,
+      ),
+      (session) => auth.revokeSession(session.sessionId),
+      { discard: true },
+    );
+  }).pipe(Effect.ignore({ log: true }));
+
   const shoot = Effect.fn("UiShoot.shoot")(
     function* (plan: UiShootPlan, outDir: string) {
       const shots = expandPlan(plan);
+      const outside = shots.find((shot) => !isAppPath(shot.path, options.appUrl));
+      if (outside !== undefined)
+        return yield* new UiShootError({ reason: `${outside.path} is not a page of the app.` });
+      yield* sweepStaleSessions;
       yield* fs.makeDirectory(outDir, { recursive: true });
-      const browser = yield* options.launch;
-      const first = shots[0]!;
-      const login = yield* browser.openPage(first.width, first.height, first.colorScheme);
-      yield* signIn(login).pipe(Effect.ensuring(login.close));
+      yield* install;
+      const browser = yield* Effect.gen(function* () {
+        const launched = yield* options.launch;
+        const first = shots[0]!;
+        const login = yield* launched.openPage(first.width, first.height, first.colorScheme);
+        yield* signIn(login).pipe(Effect.ensuring(login.close));
+        return launched;
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: LOGIN_TIMEOUT,
+          orElse: () =>
+            Effect.fail(
+              new UiShootError({ reason: `the browser did not sign in within ${LOGIN_TIMEOUT}` }),
+            ),
+        }),
+      );
 
       // Pages of one width and color scheme share a window; the sign-in is shared by the browser.
       const groups = [
@@ -233,7 +281,9 @@ export const make = Effect.fn("UiShoot.make")(function* (options: {
     const root = path.join(options.baseDir, "ui-shots");
     yield* fs.makeDirectory(root, { recursive: true });
     const now = yield* Clock.currentTimeMillis;
-    for (const name of yield* fs.readDirectory(root)) {
+    for (const name of (yield* fs.readDirectory(root)).filter((entry) =>
+      entry.startsWith(RUN_DIRECTORY_PREFIX),
+    )) {
       const modified = yield* fs.stat(path.join(root, name)).pipe(
         Effect.map((info) => Option.map(info.mtime, (date) => date.getTime())),
         Effect.orElseSucceed(() => Option.none<number>()),
@@ -241,7 +291,7 @@ export const make = Effect.fn("UiShoot.make")(function* (options: {
       if (Option.isSome(modified) && now - modified.value > MAX_KEPT_RUNS_AGE_MS)
         yield* fs.remove(path.join(root, name), { recursive: true }).pipe(Effect.ignore);
     }
-    return yield* fs.makeTempDirectory({ directory: root, prefix: "run-" });
+    return yield* fs.makeTempDirectory({ directory: root, prefix: RUN_DIRECTORY_PREFIX });
   }, Effect.mapError(toShootError));
 
   return { shoot, newRunDirectory };
@@ -266,6 +316,12 @@ export const layer = (options: { readonly appUrl: string; readonly baseDir: stri
         Effect.flatMap((executable) => HeadlessChrome.launchAppBrowser({ executable, noSandbox })),
         Effect.provideContext(services),
       );
-      return UiShoot.of(yield* make({ ...options, launch }));
+      return UiShoot.of(
+        yield* make({
+          ...options,
+          launch,
+          install: previewBrowser.executable.pipe(Effect.asVoid, Effect.provideContext(services)),
+        }),
+      );
     }),
   );

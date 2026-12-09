@@ -2,6 +2,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import type { AuthClientSession, UiShootPlan } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -17,11 +19,13 @@ const RECENT = 47 * 3600;
 const APP = "http://127.0.0.1:4100";
 const PNG = Buffer.from("png").toString("base64");
 
-const asSession = (sessionId: string, subject: string) =>
-  ({ sessionId, subject }) as unknown as AuthClientSession;
+const HOUR = 3_600_000;
+
+const asSession = (sessionId: string, subject: string, issuedAt = 0) =>
+  ({ sessionId, subject, issuedAt: DateTime.makeUnsafe(issuedAt) }) as unknown as AuthClientSession;
 
 /** An auth service that records what the run issued and revoked. */
-const makeAuth = (log: Array<string>) =>
+const makeAuth = (log: Array<string>, others: ReadonlyArray<AuthClientSession>) =>
   Layer.mock(EnvironmentAuth.EnvironmentAuth)({
     createPairingLink: (input) =>
       Effect.sync(() => {
@@ -37,10 +41,14 @@ const makeAuth = (log: Array<string>) =>
       }),
     revokePairingLink: (id) => Effect.sync(() => (log.push(`revoke link ${id}`), true)),
     listSessions: () =>
-      Effect.succeed([
-        asSession("other", "someone-else"),
-        asSession("ours", log.find((line) => line.startsWith("create "))!.slice(7)),
-      ]),
+      Effect.sync(() => {
+        const created = log.find((line) => line.startsWith("create "));
+        return [
+          asSession("other", "someone-else"),
+          ...others,
+          ...(created === undefined ? [] : [asSession("ours", created.slice(7))]),
+        ];
+      }),
     revokeSession: (id) => Effect.sync(() => (log.push(`revoke session ${id}`), true)),
   });
 
@@ -50,14 +58,25 @@ interface Script {
   readonly consoleFor?: (url: string) => ReadonlyArray<{ level: string; text: string }>;
   readonly leavePairing?: boolean;
   readonly launch?: "fails";
+  /** Pages whose open never answers, by path; `reached` is set when one is opened. */
+  readonly hang?: ReadonlySet<string>;
+  readonly reached?: Deferred.Deferred<void>;
+  /** Sessions already in the store besides this run's own. */
+  readonly sessions?: ReadonlyArray<AuthClientSession>;
 }
 
-const makeLaunch = (opened: Array<string>, script: Script = {}): UiShoot.LaunchBrowser =>
+let pageCount = 0;
+const makeLaunch = (
+  opened: Array<string>,
+  closes: Array<number>,
+  script: Script = {},
+): UiShoot.LaunchBrowser =>
   script.launch === "fails"
     ? Effect.fail({ message: "the browser could not be started" })
     : Effect.succeed({
         openPage: (width, height, colorScheme) =>
           Effect.sync(() => {
+            const id = ++pageCount;
             let current = "";
             let messages: ReadonlyArray<{ level: string; text: string }> = [];
             return {
@@ -65,7 +84,12 @@ const makeLaunch = (opened: Array<string>, script: Script = {}): UiShoot.LaunchB
                 opened.push(`${width}x${height} ${colorScheme} ${url}`);
                 current = url;
                 messages = script.consoleFor?.(url) ?? [];
-                return script.failing?.has(new URL(url).pathname)
+                const pathname = new URL(url).pathname;
+                if (script.hang?.has(pathname))
+                  return (
+                    script.reached ? Deferred.succeed(script.reached, undefined) : Effect.void
+                  ).pipe(Effect.andThen(Effect.never));
+                return script.failing?.has(pathname)
                   ? Effect.fail({ message: "the page could not be opened" })
                   : Effect.void;
               },
@@ -80,7 +104,7 @@ const makeLaunch = (opened: Array<string>, script: Script = {}): UiShoot.LaunchB
                 messages = [];
                 return taken;
               },
-              close: Effect.void,
+              close: Effect.sync(() => void closes.push(id)),
             };
           }),
       });
@@ -91,22 +115,38 @@ const plan: UiShootPlan = {
   colorSchemes: ["light", "dark"],
 };
 
-const run = (script: Script, shootPlan: UiShootPlan = plan) =>
+const setup = (script: Script) =>
   Effect.gen(function* () {
+    pageCount = 0;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ui-shoot-" });
     const log: Array<string> = [];
     const opened: Array<string> = [];
+    const closes: Array<number> = [];
     const shooter = yield* UiShoot.make({
       appUrl: APP,
       baseDir: directory,
-      launch: makeLaunch(opened, script),
-    }).pipe(Effect.provide(makeAuth(log)));
-    const outDir = path.join(directory, "out");
-    const result = yield* Effect.result(shooter.shoot(shootPlan, outDir));
-    return { fs, path, directory, outDir, log, opened, result, shooter };
+      launch: makeLaunch(opened, closes, script),
+    }).pipe(Effect.provide(makeAuth(log, script.sessions ?? [])));
+    return {
+      fs,
+      path,
+      directory,
+      outDir: path.join(directory, "out"),
+      log,
+      opened,
+      closes,
+      shooter,
+    };
   }).pipe(Effect.provide(NodeServices.layer));
+
+const run = (script: Script, shootPlan: UiShootPlan = plan) =>
+  Effect.gen(function* () {
+    const state = yield* setup(script);
+    const result = yield* Effect.result(state.shooter.shoot(shootPlan, state.outDir));
+    return { ...state, result };
+  });
 
 it.effect("expands pages × widths × color schemes into distinct, safe file names", () =>
   Effect.sync(() => {
@@ -141,7 +181,7 @@ it.effect("expands pages × widths × color schemes into distinct, safe file nam
 
 it.effect("signs in with its own link, shoots every page in the app, and writes the manifest", () =>
   Effect.gen(function* () {
-    const { fs, path, outDir, log, opened, result } = yield* run({
+    const { fs, path, outDir, log, opened, closes, result } = yield* run({
       consoleFor: (url) =>
         url.endsWith("/usage")
           ? [
@@ -177,6 +217,9 @@ it.effect("signs in with its own link, shoots every page in the app, and writes 
     expect(urls.slice(1).every((url) => new URL(url).origin === APP)).toBe(true);
     expect(urls.filter((url) => url.endsWith("/usage"))).toHaveLength(4);
     expect(opened).toContain(`390x900 dark ${APP}/settings/general`);
+
+    // The sign-in window and the four windows of the shots are all closed.
+    expect([...closes].sort()).toEqual([1, 2, 3, 4, 5]);
 
     // The link and the session it made end with the run; another client's session stays.
     expect(log.filter((line) => line.startsWith("revoke"))).toEqual([
@@ -223,18 +266,99 @@ it.effect("fails with the browser's own reason when it cannot start, issuing not
   }),
 );
 
-it.effect("keeps a day of runs in the T3 home and removes older ones", () =>
+it.effect("keeps a day of runs in the T3 home and removes older ones, and nothing else", () =>
   Effect.gen(function* () {
     const { fs, path, directory, shooter } = yield* run({});
     const root = path.join(directory, "ui-shots");
-    yield* fs.makeDirectory(path.join(root, "old"), { recursive: true });
-    yield* fs.makeDirectory(path.join(root, "recent"), { recursive: true });
-    yield* fs.utimes(path.join(root, "old"), OLD, OLD);
-    yield* fs.utimes(path.join(root, "recent"), RECENT, RECENT);
+    yield* fs.makeDirectory(path.join(root, "run-old"), { recursive: true });
+    yield* fs.makeDirectory(path.join(root, "run-recent"), { recursive: true });
+    yield* fs.makeDirectory(path.join(root, "kept-by-the-user"), { recursive: true });
+    yield* fs.utimes(path.join(root, "run-old"), OLD, OLD);
+    yield* fs.utimes(path.join(root, "run-recent"), RECENT, RECENT);
+    yield* fs.utimes(path.join(root, "kept-by-the-user"), OLD, OLD);
     yield* TestClock.adjust("48 hours");
     const fresh = yield* shooter.newRunDirectory();
-    expect(yield* fs.exists(path.join(root, "old"))).toBe(false);
-    expect(yield* fs.exists(path.join(root, "recent"))).toBe(true);
+    expect(yield* fs.exists(path.join(root, "run-old"))).toBe(false);
+    expect(yield* fs.exists(path.join(root, "run-recent"))).toBe(true);
+    // Only the folders this service made are its to delete.
+    expect(yield* fs.exists(path.join(root, "kept-by-the-user"))).toBe(true);
     expect(path.dirname(fresh)).toBe(root);
+  }),
+);
+
+it.effect("gives up on a sign-in that never finishes, and revokes what it issued", () =>
+  Effect.gen(function* () {
+    const reached = yield* Deferred.make<void>();
+    const { shooter, outDir, log, closes } = yield* setup({ hang: new Set(["/pair"]), reached });
+    const fiber = yield* Effect.forkChild(Effect.result(shooter.shoot(plan, outDir)));
+    yield* Deferred.await(reached);
+    yield* TestClock.adjust("60 seconds");
+    expect(fiber.pollUnsafe(), "the sign-in timed out").toBeDefined();
+    const result = yield* Fiber.join(fiber);
+    if (result._tag !== "Failure") return expect.fail("expected the run to fail");
+    expect(result.failure.reason).toBe("the browser did not sign in within 60 seconds");
+    expect(closes).toEqual([1]);
+    expect(log.filter((line) => line.startsWith("revoke"))).toEqual([
+      "revoke link link-1",
+      "revoke session ours",
+    ]);
+  }),
+);
+
+it.effect("times out one shot and still captures the next", () =>
+  Effect.gen(function* () {
+    const reached = yield* Deferred.make<void>();
+    const { shooter, outDir, closes } = yield* setup({ hang: new Set(["/usage"]), reached });
+    const fiber = yield* Effect.forkChild(
+      Effect.result(
+        shooter.shoot({ paths: ["/usage", "/settings/general"], widths: [1440] }, outDir),
+      ),
+    );
+    yield* Deferred.await(reached);
+    yield* TestClock.adjust("30 seconds");
+    const result = yield* Fiber.join(fiber);
+    if (result._tag !== "Success") return expect.fail("expected the run to finish");
+    expect(result.success.shots.map((shot) => shot.error)).toEqual([
+      "no capture within 30 seconds",
+      undefined,
+    ]);
+    expect(closes).toHaveLength(2);
+  }),
+);
+
+it.effect("closes every window it opened, even when its pages fail", () =>
+  Effect.gen(function* () {
+    const { closes, result } = yield* run({ failing: new Set(["/usage", "/settings/general"]) });
+    expect(result._tag).toBe("Success");
+    expect([...closes].sort()).toEqual([1, 2, 3, 4, 5]);
+  }),
+);
+
+it.effect("refuses a path that leaves the app before opening any page", () =>
+  Effect.gen(function* () {
+    for (const route of ["//evil.example/x", "/\\evil.example", "https://evil.example/"]) {
+      const { opened, log, result } = yield* run({}, { paths: [route] });
+      if (result._tag !== "Failure") return expect.fail(`${route} was accepted`);
+      expect(result.failure.reason).toBe(`${route} is not a page of the app.`);
+      expect(opened).toEqual([]);
+      expect(log).toEqual([]);
+    }
+  }),
+);
+
+it.effect("revokes sessions an earlier run left behind, but only old ones of its own kind", () =>
+  Effect.gen(function* () {
+    yield* TestClock.adjust("2 hours");
+    const { log } = yield* run({
+      sessions: [
+        asSession("stale", "ui-shoot:dead-run", 0),
+        asSession("running-elsewhere", "ui-shoot:live-run", HOUR + HOUR / 2),
+        asSession("old-but-not-ours", "one-time-token", 0),
+      ],
+    });
+    expect(log.filter((line) => line.startsWith("revoke session"))).toEqual([
+      "revoke session stale",
+      "revoke session ours",
+    ]);
   }),
 );
