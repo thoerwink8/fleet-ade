@@ -523,7 +523,7 @@ describe("pinned plan expansion lifecycle", () => {
 
   it("formats heading and step status labels in Chinese", () => {
     expect(pinnedPlanHeadingLabel("active")).toBe("当前计划");
-    expect(pinnedPlanHeadingLabel("previous")).toBe("上一条消息之前的计划");
+    expect(pinnedPlanHeadingLabel("previous")).toBe("上一轮的计划");
     expect(pinnedPlanStepStatusLabel("completed")).toBe("已完成");
     expect(pinnedPlanStepStatusLabel("running")).toBe("进行中");
     expect(pinnedPlanStepStatusLabel("pending")).toBe("未开始");
