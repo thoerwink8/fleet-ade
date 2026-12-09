@@ -43,6 +43,11 @@ adds one fixture for what e2e cannot know about Fleet ADE:
 - `t3.thread({ project, title, messages })` starts a thread and plays one replayed turn per
   message before returning, so the thread has real history. `model` picks the recording. It
   returns the thread, which `t3.open` takes.
+- `t3.shoot({ paths, widths, colorSchemes })` runs `t3 ui shoot` against the scenario's app:
+  every path at every width in both color schemes, in a headless window of its own, with
+  the console errors each page logged. Use it to look at many pages or sizes, rather than
+  driving the browser to each one by hand. `t3.threadPath(thread)` gives a thread's path.
+  The headless browser is downloaded once and kept in the scenario home's `tools` folder.
 - `t3.open(path)` opens the app, already signed in, at a path. `t3.open(thread)` opens it on a
   thread.
 

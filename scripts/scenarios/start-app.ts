@@ -58,7 +58,13 @@ const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   // A database file the last run's process still held can take a moment to release on Windows.
-  yield* removeTree(fs, home);
+  // `tools` keeps the headless browser `t3 ui shoot` downloads (about 120 MB) across runs.
+  const kept = yield* fs.readDirectory(home).pipe(Effect.orElseSucceed(() => [] as Array<string>));
+  yield* Effect.forEach(
+    kept.filter((name) => name !== "tools"),
+    (name) => removeTree(fs, path.join(home, name)),
+    { discard: true },
+  );
   yield* fs.makeDirectory(path.join(home, "userdata"), { recursive: true });
   yield* fs.makeDirectory(path.join(home, "bin"));
   for (const command of ["hostnamectl", "scutil"]) {

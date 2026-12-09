@@ -164,6 +164,37 @@ the same rules: only a window you allowed answers, and its notice stays visible.
 Agents that connect from outside, such as ChatGPT, other MCP clients and linked
 computers, cannot use these tools at any access level.
 
+### Screenshot pages in a window of its own
+
+No open window, no permission, and the web app works too: the command starts a
+headless browser on this computer, signs it in with a link that only this run
+holds, takes the shots, and closes it. Nothing you have open is touched. The
+first run downloads the browser, as HTML previews do.
+
+```sh
+t3 ui screenshot --path /usage --width 820 --color-scheme dark --out usage.png
+t3 ui shoot --plan site.json --out-dir shots
+```
+
+`--path` is an app route; `--height` defaults to 900, `--width` to 1440 and
+`--color-scheme` to `light`. A plan lists pages, and optionally widths and color
+schemes; each page is shot at every width in every scheme:
+
+```json
+{
+  "paths": ["/usage", "/pull-requests", "/settings/general"],
+  "widths": [1440, 820, 390],
+  "colorSchemes": ["light", "dark"]
+}
+```
+
+`shoot` writes one PNG per shot and a `manifest.json` beside them: for each shot
+its page, size, scheme, file, the console errors and warnings the page logged,
+and an `error` when the page could not be captured (the command then exits
+non-zero). An agent in a T3 thread does the same with `t3_ui_shoot`, which takes
+the plan and returns the manifest; the PNGs are kept for a day in the T3 home.
+Only the command line on this computer and agents in your threads can do this.
+
 ## Scripts on the computer
 
 On the computer that runs the background service, `t3 thread` uses the same tools

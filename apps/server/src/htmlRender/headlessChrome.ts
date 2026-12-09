@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -180,13 +181,19 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
   readonly executable: string;
   readonly noSandbox: boolean;
   readonly profileDirectory: string;
+  /** `app` drives T3's own pages and reaches this machine; `preview` shows other people's HTML behind the public proxy. */
+  readonly network: "app" | "preview";
 }) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const proxy = yield* publicProxy.pipe(
-    Effect.mapError(
-      (cause) => new HtmlRenderBrowserError({ reason: "the preview proxy could not start", cause }),
-    ),
-  );
+  const proxy =
+    input.network === "app"
+      ? undefined
+      : yield* publicProxy.pipe(
+          Effect.mapError(
+            (cause) =>
+              new HtmlRenderBrowserError({ reason: "the preview proxy could not start", cause }),
+          ),
+        );
   const outgoing = yield* Queue.unbounded<Uint8Array>();
   const child = yield* spawner
     .spawn(
@@ -201,11 +208,15 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
           "--hide-scrollbars",
           "--mute-audio",
           "--block-new-web-contents",
-          `--proxy-server=socks5://127.0.0.1:${proxy.port}`,
-          // Loopback would otherwise skip the proxy.
-          "--proxy-bypass-list=<-loopback>",
-          // WebRTC would otherwise send UDP, which no proxy carries.
-          "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+          ...(proxy === undefined
+            ? []
+            : [
+                `--proxy-server=socks5://127.0.0.1:${proxy.port}`,
+                // Loopback would otherwise skip the proxy.
+                "--proxy-bypass-list=<-loopback>",
+                // WebRTC would otherwise send UDP, which no proxy carries.
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+              ]),
           ...(input.noSandbox ? ["--no-sandbox"] : []),
           `--user-data-dir=${input.profileDirectory}`,
           "about:blank",
@@ -425,7 +436,11 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     Schema.Struct({ browserContextId: Schema.String }),
   );
 
-  const openPage = Effect.fnUntraced(function* (width: number, appearance: ThemeAppearance) {
+  const openPage = Effect.fnUntraced(function* (
+    width: number,
+    appearance: ThemeAppearance,
+    app?: { readonly height: number },
+  ) {
     const { targetId } = yield* send(
       "Target.createTarget",
       { url: "about:blank", browserContextId },
@@ -454,32 +469,34 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       Ignored,
       sessionId,
     );
-    // Previews have no use for WebRTC, whose ICE servers can make the browser
-    // resolve names outside the proxy. Runs before page scripts in every frame.
-    yield* send(
-      "Page.addScriptToEvaluateOnNewDocument",
-      {
-        source: "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;",
-        runImmediately: true,
-      },
-      Ignored,
-      sessionId,
-    );
-    // Intercept T3's page and all document navigations to keep the main frame on it.
-    yield* send(
-      "Fetch.enable",
-      {
-        patterns: [
-          { urlPattern: `${PAGE_ORIGIN}/*` },
-          { urlPattern: "*", resourceType: "Document" },
-        ],
-      },
-      Ignored,
-      sessionId,
-    );
+    if (app === undefined) {
+      // Previews have no use for WebRTC, whose ICE servers can make the browser
+      // resolve names outside the proxy. Runs before page scripts in every frame.
+      yield* send(
+        "Page.addScriptToEvaluateOnNewDocument",
+        {
+          source: "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;",
+          runImmediately: true,
+        },
+        Ignored,
+        sessionId,
+      );
+      // Intercept T3's page and all document navigations to keep the main frame on it.
+      yield* send(
+        "Fetch.enable",
+        {
+          patterns: [
+            { urlPattern: `${PAGE_ORIGIN}/*` },
+            { urlPattern: "*", resourceType: "Document" },
+          ],
+        },
+        Ignored,
+        sessionId,
+      );
+    }
     yield* send(
       "Emulation.setDeviceMetricsOverride",
-      { width, height: VIEWPORT_HEIGHT, deviceScaleFactor: 1, mobile: false },
+      { width, height: app?.height ?? VIEWPORT_HEIGHT, deviceScaleFactor: 1, mobile: false },
       Ignored,
       sessionId,
     );
@@ -541,12 +558,77 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       Effect.ignore,
     );
 
-    return { load, screenshot, consoleMessages, close };
+    // T3's own app is a single-page app: it keeps loading after its load event.
+    const open = Effect.fnUntraced(function* (url: string) {
+      const loaded = yield* Deferred.make<void, BrowserFailure>();
+      events.loaded = loaded;
+      const navigation = yield* send("Page.navigate", { url }, Navigation, sessionId);
+      if (navigation.errorText) {
+        return yield* new HtmlRenderBrowserError({
+          reason: `the page could not be opened (${navigation.errorText})`,
+        });
+      }
+      yield* Deferred.await(loaded);
+      yield* send(
+        "Runtime.evaluate",
+        { expression: SETTLE_EXPRESSION, awaitPromise: true },
+        Ignored,
+        sessionId,
+      );
+    });
+
+    /** Resolves when the promise `expression` does; fails with `reason` when it rejects. */
+    const waitFor = Effect.fnUntraced(function* (expression: string, reason: string) {
+      const evaluated = yield* send(
+        "Runtime.evaluate",
+        { expression, awaitPromise: true, returnByValue: true },
+        Schema.Struct({ exceptionDetails: Schema.optional(Schema.Unknown) }),
+        sessionId,
+      );
+      if (evaluated.exceptionDetails !== undefined) {
+        return yield* new HtmlRenderBrowserError({ reason });
+      }
+    });
+
+    /** A page that navigates destroys the context an evaluation runs in, so ask again until `expression` is true. */
+    const pollUntil = Effect.fnUntraced(function* (expression: string, reason: string) {
+      yield* send(
+        "Runtime.evaluate",
+        { expression, returnByValue: true },
+        Schema.Struct({ result: Schema.Struct({ value: Schema.optional(Schema.Unknown) }) }),
+        sessionId,
+      ).pipe(
+        Effect.filterOrFail(
+          ({ result }) => result.value === true,
+          () => new HtmlRenderBrowserError({ reason }),
+        ),
+        Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 200 }),
+        Effect.mapError(() => new HtmlRenderBrowserError({ reason })),
+      );
+    });
+
+    const takeConsoleMessages = () => {
+      const messages = consoleMessages();
+      events.consoleMessages.length = 0;
+      events.omittedConsoleMessages = 0;
+      return messages;
+    };
+
+    return {
+      load,
+      screenshot,
+      consoleMessages,
+      close,
+      open,
+      waitFor,
+      pollUntil,
+      takeConsoleMessages,
+    };
   });
 
   // Each capture opens one page per browser, so this note belongs to that page alone.
   const fakeIpNote = (): ReadonlyArray<ConsoleMessage> =>
-    [...proxy.fakeIpHosts].map(([host, address]) => ({
+    [...(proxy?.fakeIpHosts ?? [])].map(([host, address]) => ({
       level: "warning",
       text: clipConsoleText(
         `DNS returned blocked 198.18.0.0/15 addresses, which may come from Clash or Mihomo fake-IP DNS. Inline the resource, add its host to fake-ip-filter, or switch DNS to redir-host. Affected host: ${host} (${address})`,
@@ -584,6 +666,7 @@ export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreen
       executable: input.executable,
       noSandbox: input.noSandbox,
       profileDirectory: path.join(directory, "profile"),
+      network: "preview",
     });
     const page = yield* browser.openPage(input.width, input.appearance);
     const contentHeight = yield* page.load(pageBody(input.html), input.urlFragment);
@@ -622,6 +705,7 @@ export const measureHtmlHeights = Effect.fn("headlessChrome.measureHtmlHeights")
     executable: input.executable,
     noSandbox: input.noSandbox,
     profileDirectory: path.join(directory, "profile"),
+    network: "preview",
   });
   const body = pageBody(input.html);
   return yield* Effect.forEach(
@@ -636,3 +720,25 @@ export const measureHtmlHeights = Effect.fn("headlessChrome.measureHtmlHeights")
     { concurrency: MEASURE_CONCURRENCY },
   );
 }, Effect.scoped);
+
+/** A browser that reaches this machine, for the caller to drive through T3's own pages. Lives as long as the scope. */
+export const launchAppBrowser = Effect.fn("headlessChrome.launchAppBrowser")(function* (input: {
+  readonly executable: string;
+  readonly noSandbox: boolean;
+}) {
+  const path = yield* Path.Path;
+  const directory = yield* scratchDirectory;
+  const browser = yield* launchBrowser({
+    ...input,
+    profileDirectory: path.join(directory, "profile"),
+    network: "app",
+  });
+  return {
+    openPage: (width: number, height: number, appearance: ThemeAppearance) =>
+      browser.openPage(width, appearance, { height }),
+  };
+});
+
+export type AppPage = Effect.Success<
+  ReturnType<Effect.Success<ReturnType<typeof launchAppBrowser>>["openPage"]>
+>;

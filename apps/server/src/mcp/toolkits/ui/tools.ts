@@ -1,8 +1,15 @@
-import { OrchestratorMcpFailure, UiCommandId, UiSettingsSection } from "@t3tools/contracts";
+import {
+  OrchestratorMcpFailure,
+  UiCommandId,
+  UiSettingsSection,
+  UiShootManifest,
+  UiShootPlan,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 
 import * as ClientControl from "../../../ClientControl.ts";
+import * as UiShoot from "../../../UiShoot.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
@@ -92,6 +99,24 @@ const RunTool = Tool.make("t3_ui_run", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false);
 
+const ShootTool = Tool.make("t3_ui_shoot", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    UiShoot.UiShoot,
+    ThreadManagementService.ThreadManagementService,
+  ],
+  description:
+    "Screenshot app pages in a headless window of its own on this computer: every path × width × color scheme in the plan, as PNG files in a new folder. No window needs to be open or allowed. Paths are app routes such as /usage or /settings/general. Defaults: widths [1440], height 900, colorSchemes [light]. Returns the folder and, per shot, its file, the console errors and warnings the page logged, and an error when the page could not be captured; read the PNG files from the folder.",
+  parameters: UiShootPlan,
+  success: UiShootManifest,
+})
+  .annotate(Tool.Title, "Screenshot app pages")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false);
+
 export const ScreenshotTool = Tool.make("t3_ui_screenshot", {
   // Raised, not returned: the image registration turns a failure into an error result.
   ...imageShared,
@@ -111,6 +136,6 @@ export const ScreenshotTool = Tool.make("t3_ui_screenshot", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
-export const UiToolkit = Toolkit.make(ClientsTool, ListTool, StateTool, RunTool);
+export const UiToolkit = Toolkit.make(ClientsTool, ListTool, StateTool, RunTool, ShootTool);
 
 export const UiScreenshotToolkit = Toolkit.make(ScreenshotTool);
