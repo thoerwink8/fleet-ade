@@ -117,6 +117,24 @@ it must not collect the entire event log before projecting it.
 The focused regression coverage lives in `OrchestrationEventStore.sequence.test.ts`,
 `ProjectionRecovery.test.ts`, and the provider runtime recovery tests under `apps/server/src`.
 
+## Web startup main-thread time
+
+A cold open on loopback is bound by main-thread execution, not bytes. In a production build the
+main thread is busy for about 850 ms (median of five CPU profiles, spread about 70 ms) before the
+composer shows, and Effect code is on the stack for about 200 ms of that. Most of the Effect share
+is runtime work that startup needs: fibers, atom registries, and the first decode of the shell
+snapshot and server config. Building schemas at module top level costs about 50 ms in
+`packages/contracts`, 13 ms in `packages/client-runtime`, and 8 ms in `packages/shared`.
+`Schema.decodeUnknownEffect(schema)` and `Schema.is(schema)` already compile on first use, so
+wrapping them in lazy getters saves nothing. Deferring contract schema construction would
+reshape `rpc.ts` and the id-table wrapper for a gain below the run-to-run spread, so do not
+start there.
+
+To attribute time per module, profile a build with `build.rolldownOptions.output.preserveModules`
+and `T3CODE_REACT_PROFILING=1` (unminified). The default build merges module top levels into
+one anonymous chunk function, so a CPU profile cannot tell which schema was being built. The
+chunk-cycle guard in `apps/web/vite.config.ts` must be skipped for that build.
+
 ## Background work and navigation
 
 The settlement worker reads active, unpinned threads without explicit settlement overrides from
