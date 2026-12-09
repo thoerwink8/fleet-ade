@@ -45,6 +45,7 @@ import {
 } from "../../orchestration-v2/Orchestrator.ts";
 
 import * as ClientControl from "../../ClientControl.ts";
+import * as UiShoot from "../../UiShoot.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -91,9 +92,30 @@ const decodeThreadSearchResult = Schema.decodeUnknownEffect(
   ThreadToolkit.tools.t3_thread_search.successSchema,
 );
 
+// Echoes the plan it was given, so a call shows what reached the service.
+const layerFakeUiShoot = Layer.succeed(
+  UiShoot.UiShoot,
+  UiShoot.UiShoot.of({
+    shoot: (plan, outDir) =>
+      Effect.succeed({
+        outDir,
+        shots: plan.paths.map((path) => ({
+          path,
+          width: plan.widths?.[0] ?? 1440,
+          height: 900,
+          colorScheme: "light" as const,
+          file: "01-page-1440-light.png",
+          console: [],
+        })),
+      }),
+    newRunDirectory: () => Effect.succeed("/runs/one"),
+  }),
+);
+
 const layerUiToolkit = McpHttpServer.layerUiToolkit.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provideMerge(ClientControl.layer),
+  Layer.provideMerge(layerFakeUiShoot),
 );
 
 const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
@@ -1332,6 +1354,9 @@ it.effect("t3_ui tools check the caller's UI grant, then route through ClientCon
         expect(text(yield* call("t3_ui_screenshot", {}, outside)), access).toContain(
           "does not hold ui:capture",
         );
+        expect(text(yield* call("t3_ui_shoot", { paths: ["/usage"] }, outside)), access).toContain(
+          "does not hold ui:capture",
+        );
       }
     }
 
@@ -1370,6 +1395,18 @@ it.effect("t3_ui tools check the caller's UI grant, then route through ClientCon
       screenshot: { mimeType: "image/png", width: 1, height: 1 },
     });
     expect(shot.result.content.at(-1)?.type).toBe("image");
+
+    // The shoot window is the run's own: no open window is asked, and a path off the app is refused.
+    const shoot = yield* call("t3_ui_shoot", { paths: ["/usage"], widths: [390] });
+    expect(shoot.isError).toBe(false);
+    expect(shoot.structuredContent).toMatchObject({
+      outDir: "/runs/one",
+      shots: [{ path: "/usage", width: 390 }],
+    });
+    expect(
+      (yield* Effect.result(call("t3_ui_shoot", { paths: ["//elsewhere.example"] })))._tag,
+    ).toBe("Failure");
+    expect(yield* Queue.size(desktop)).toBe(0);
 
     yield* control.register(windowC, true);
     expect(text(yield* call("t3_ui_state", {}))).toContain("Several windows allow control");

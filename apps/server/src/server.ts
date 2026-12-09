@@ -182,7 +182,8 @@ import * as ThreadPullRequestService from "./orchestration-v2/ThreadPullRequestS
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
-import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
+import { makePersistedServerRuntimeState, runtimeOriginForConfig } from "./serverRuntimeState.ts";
+import * as UiShoot from "./UiShoot.ts";
 import { loopbackUrlHostForAddress } from "./startupAccess.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as ProjectHttp from "./project/http.ts";
@@ -754,7 +755,22 @@ const layerMakeRoutes = Layer.mergeAll(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
   ),
 ).pipe(
-  Layer.provide(ClientControl.layer),
+  // The window controller, and a window of its own for screenshots that only agents on this server can ask for.
+  Layer.provide(
+    Layer.mergeAll(
+      ClientControl.layer,
+      Layer.unwrap(
+        ServerConfig.ServerConfig.pipe(
+          Effect.map((config) =>
+            UiShoot.layer({
+              appUrl: config.devUrl?.toString() ?? runtimeOriginForConfig(config, config.port),
+              baseDir: config.baseDir,
+            }),
+          ),
+        ),
+      ),
+    ),
+  ),
   // delegate_task to a linked environment, from /mcp and the follower above.
   Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.

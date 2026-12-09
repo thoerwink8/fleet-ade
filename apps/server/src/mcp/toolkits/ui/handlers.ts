@@ -1,8 +1,13 @@
-import { OrchestratorMcpFailure, WindowControlOperation } from "@t3tools/contracts";
+import {
+  OrchestratorMcpFailure,
+  uiControlScopes,
+  WindowControlOperation,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import * as ClientControl from "../../../ClientControl.ts";
+import * as UiShoot from "../../../UiShoot.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { UiScreenshotToolkit, UiToolkit } from "./tools.ts";
 
@@ -14,14 +19,14 @@ const failure = (code: OrchestratorMcpFailure["code"], message: string): Orchest
 const allowHint =
   "Ask the user to allow it from that window's command palette: Allow command-line control of this window.";
 
+const notHeld = (scope: string) =>
+  `This caller does not hold ${scope}: only an agent running in a T3 thread may use the app window tools.`;
+
 const controlFailure =
   (client: string | undefined) =>
   (error: ClientControl.ControlError | ClientControl.ControlScopeError) => {
     if (error._tag === "ControlScopeError")
-      return failure(
-        "capability_denied",
-        `This caller does not hold ${error.scope}: only an agent running in a T3 thread may use the app window tools.`,
-      );
+      return failure("capability_denied", notHeld(error.scope));
     switch (error.reason) {
       case "select an allowed window": {
         const candidates = error.candidates ?? [];
@@ -97,6 +102,19 @@ const handlers = {
         settingsSection,
       })),
     ),
+  ),
+  // Not routed through ClientControl: the window is the run's own, so no user's window is touched. Only a thread's agent holds the scope.
+  t3_ui_shoot: McpToolAccess.controlsWindow((plan, caller) =>
+    Effect.gen(function* () {
+      const scope = uiControlScopes.screenshot;
+      if (!caller.scopes.includes(scope))
+        return yield* failure("capability_denied", notHeld(scope));
+      const shooter = yield* UiShoot.UiShoot;
+      return yield* shooter.newRunDirectory().pipe(
+        Effect.flatMap((outDir) => shooter.shoot(plan, outDir)),
+        Effect.mapError((error) => failure("orchestration_error", error.message)),
+      );
+    }),
   ),
   t3_ui_run: McpToolAccess.controlsWindow(({ client, ...command }, caller) =>
     Effect.gen(function* () {
