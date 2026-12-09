@@ -215,4 +215,13 @@ describe("index.html boot script", () => {
     expect(dark.backgroundColor).toBe("#18181b");
     expect(dark.metaContent).toBe("#18181b");
   });
+
+  it("shows the brand and a static Chinese status from the first paint, with no animation", () => {
+    expect(indexHtml).toMatch(/<span id="boot-brand">Fleet ADE<\/span>/);
+    expect(indexHtml).toMatch(/<span id="boot-status">正在启动，请稍候…<\/span>/);
+    expect(indexHtml).not.toContain("正在连接…");
+    // Nothing to repaint while waiting: no keyframes, no animation, no delayed fade-in.
+    expect(indexHtml).not.toMatch(/@keyframes|animation\s*:|animation-/);
+    expect(indexHtml).not.toMatch(/#boot-loading\s*\{[^}]*opacity:\s*0\s*;/);
+  });
 });

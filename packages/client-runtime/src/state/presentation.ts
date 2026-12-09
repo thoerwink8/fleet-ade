@@ -377,12 +377,9 @@ export function createEnvironmentSummaryAtoms(input: {
     );
     return previous !== null && mapsEqual(previous, next) ? previous : next;
   });
-  const pullRequestsSupportedAtom = Atom.make((get) =>
-    get(environmentIdsAtom).some(
-      (environmentId) =>
-        (get(input.presentationAtom(environmentId))?.serverConfig ?? null) !== null,
-    ),
-  );
+  // Known from the catalog alone. Waiting for a server config made the sidebar's PR entry appear
+  // a beat after its neighbours; the PR page shows its own loading state until a config arrives.
+  const pullRequestsSupportedAtom = Atom.make((get) => get(environmentIdsAtom).length > 0);
   return {
     environmentIdsAtom,
     connectedEnvironmentIdsAtom,
