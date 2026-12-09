@@ -516,25 +516,43 @@ function startSpawnWorker(options: SpawnWorkerOptions = {}): Promise<SpawnWorker
   });
 }
 
+interface SharedWorker {
+  refs: number;
+  started: Promise<SpawnWorkerHost | undefined> | undefined;
+}
+
+// The CLI runtime and the server build their own layers in one process; both use this one worker.
+let sharedWorker: SharedWorker | undefined;
+
+const acquireShared = (): SharedWorker => {
+  sharedWorker ??= { refs: 0, started: undefined };
+  sharedWorker.refs += 1;
+  return sharedWorker;
+};
+
+const releaseShared = async (share: SharedWorker): Promise<void> => {
+  share.refs -= 1;
+  if (share.refs > 0) return;
+  if (sharedWorker === share) sharedWorker = undefined;
+  setSystemProxyExecutor(undefined);
+  await (await share.started)?.stop();
+};
+
 /**
- * Wraps a spawner: spawns marked ShortLivedProcess go to a spawn worker while it is healthy and to
- * the wrapped spawner otherwise, decided per spawn so retries never reuse a dead worker. The worker
- * starts on first use, so commands that never spawn a short-lived child pay nothing. A worker that
- * cannot start leaves everything on the wrapped spawner.
+ * Wraps a spawner: short-lived spawns go to a spawn worker while it is healthy (decided per spawn),
+ * else to the wrapped spawner. The worker starts on first use and is shared by every layer built
+ * in the process; the last one to close stops it. A worker that cannot start changes nothing.
  */
 export const layerOffload = (options: SpawnWorkerOptions = {}) =>
   Layer.effect(
     ChildProcessSpawner.ChildProcessSpawner,
     Effect.gen(function* () {
       const inner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      let started: Promise<SpawnWorkerHost | undefined> | undefined;
-      const ensureHost = () => (started ??= startSpawnWorker(options).catch(() => undefined));
-      yield* Effect.addFinalizer(() =>
-        Effect.promise(async () => {
-          setSystemProxyExecutor(undefined);
-          await (await started)?.stop();
-        }),
+      const share = yield* Effect.acquireRelease(
+        Effect.sync(() => acquireShared()),
+        (acquired) => Effect.promise(() => releaseShared(acquired)),
       );
+      const ensureHost = () => (share.started ??= startSpawnWorker(options).catch(() => undefined));
       setSystemProxyExecutor(async (input) => {
         const host = await ensureHost();
         return host?.isHealthy() ? host.execFile(input) : undefined;

@@ -5,9 +5,12 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
@@ -36,6 +39,12 @@ return () => {
   return child;
 };
 `;
+
+// Like THREAD_REPORTING_SPAWN, but reports which worker thread ran the spawn.
+const THREAD_ID_SPAWN = THREAD_REPORTING_SPAWN.replace(
+  '"worker:" + !threads.isMainThread',
+  '"thread:" + threads.threadId',
+);
 
 const CRASHING_SPAWN = `return () => { process.exit(1); };`;
 
@@ -102,6 +111,40 @@ describe("spawn worker", () => {
         }
       }),
     ),
+  );
+
+  it.live("layers built in one process share a single worker until the last one closes", () =>
+    Effect.gen(function* () {
+      const spawnOnWorker = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const handle = yield* spawner.spawn(ChildProcess.make("git", []));
+            return yield* handle.stdout.pipe(
+              Stream.decodeText(),
+              Stream.runFold(
+                () => "",
+                (acc, chunk) => acc + chunk,
+              ),
+            );
+          }),
+        ).pipe(Effect.provideService(ShortLivedProcess, true));
+      const options = { spawnSource: THREAD_ID_SPAWN };
+      const outer = yield* Layer.build(offloadLayer(options, unreachableSpawner));
+      const innerScope = yield* Scope.make();
+      const inner = yield* Layer.buildWithScope(
+        offloadLayer(options, unreachableSpawner),
+        innerScope,
+      );
+      const outerSpawner = Context.get(outer, ChildProcessSpawner.ChildProcessSpawner);
+      const innerSpawner = Context.get(inner, ChildProcessSpawner.ChildProcessSpawner);
+      const fromOuter = yield* spawnOnWorker(outerSpawner);
+      const fromInner = yield* spawnOnWorker(innerSpawner);
+      expect(fromOuter).toMatch(/^thread:[1-9]/);
+      expect(fromInner).toBe(fromOuter);
+      // Closing one layer must not stop the worker the other still uses.
+      yield* Scope.close(innerScope, Exit.void);
+      expect(yield* spawnOnWorker(outerSpawner)).toBe(fromOuter);
+    }).pipe(Effect.scoped),
   );
 
   it.live("leaves spawns that are not marked short-lived on the wrapped spawner", () => {
