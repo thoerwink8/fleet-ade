@@ -661,7 +661,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
     }
   });
   const listLabel = "environment-data:pull-requests:list";
-  const listPersistence = persistQuery(PullRequestListResult);
+  const listPersistence = persistQuery(PullRequestListResult, settleListFreshness);
 
   return {
     refreshes,
@@ -832,4 +832,13 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       concurrency: serialPerEnvironment,
     }),
   };
+}
+
+/**
+ * A stored listing keeps when it was read, never that a refresh was running or had failed: the
+ * page that reopens it is not running that refresh, and a spinner would be a lie.
+ */
+export function settleListFreshness(value: PullRequestListResult): PullRequestListResult {
+  if (value.freshness === undefined) return value;
+  return { ...value, freshness: { updatedAt: value.freshness.updatedAt, refreshing: false } };
 }

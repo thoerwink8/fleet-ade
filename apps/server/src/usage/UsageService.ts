@@ -185,6 +185,8 @@ export class UsageService extends Context.Service<
     readonly readExternalQuotas: (input?: {
       /** Wait for the refresh of an expired answer instead of returning the old one. */
       readonly awaitRefresh?: boolean | undefined;
+      /** The user asked to read again: skip the fresh window (a read already running is joined). */
+      readonly refresh?: boolean | undefined;
     }) => Effect.Effect<ExternalQuotas>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
     readonly readThreadTurnUsage: (
@@ -1372,9 +1374,11 @@ export const make = Effect.gen(function* () {
   });
   const readExternalQuotas = Effect.fn("UsageService.readExternalQuotas")(function* (input?: {
     readonly awaitRefresh?: boolean | undefined;
+    readonly refresh?: boolean | undefined;
   }) {
     const { value, freshness } = yield* externalQuotasCache.get("all", {
       allowStale: input?.awaitRefresh !== true,
+      force: input?.refresh === true,
     });
     return { ...value, freshness };
   });

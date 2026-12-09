@@ -161,3 +161,27 @@ it.effect("fails a caller that waits when the first read fails", () =>
     assert.strictEqual(yield* Fiber.join(first), "no host");
   }),
 );
+
+it.effect("reads again inside the fresh window when forced, joining a read already running", () =>
+  Effect.gen(function* () {
+    const { cache, gates, settleNext } = yield* gatedCache();
+    const first = yield* Effect.forkChild(cache.get("a", { allowStale: true }));
+    yield* TestClock.adjust(0);
+    yield* settleNext({ value: "one" });
+    yield* Fiber.join(first);
+
+    yield* TestClock.adjust(FRESH_MS / 2);
+    assert.strictEqual((yield* cache.get("a", { allowStale: true })).value, "one");
+    assert.strictEqual(gates.length, 1);
+
+    const forced = yield* Effect.forkChild(cache.get("a", { allowStale: false, force: true }));
+    yield* Effect.yieldNow;
+    const joined = yield* Effect.forkChild(cache.get("a", { allowStale: false, force: true }));
+    yield* Effect.yieldNow;
+    assert.strictEqual(gates.length, 2);
+    yield* settleNext({ value: "two" });
+    assert.strictEqual((yield* Fiber.join(forced)).value, "two");
+    assert.strictEqual((yield* Fiber.join(joined)).value, "two");
+    assert.strictEqual(gates.length, 2);
+  }),
+);

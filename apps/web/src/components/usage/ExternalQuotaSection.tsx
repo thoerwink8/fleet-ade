@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts";
 import { formatCountWan } from "@t3tools/shared/usageFormat";
 
+import { requestExternalQuotasRefresh } from "@t3tools/client-runtime/state/server";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentQuery } from "../../state/query";
 import { ExternalQuotaCards } from "./ExternalQuotaCards";
@@ -46,7 +47,10 @@ export function ExternalQuotaSection({
       freshness={query.data?.freshness}
       pending={query.isPending}
       error={query.error}
-      onRefresh={() => query.refresh()}
+      onRefresh={() => {
+        requestExternalQuotasRefresh();
+        query.refresh();
+      }}
     />
   );
 }

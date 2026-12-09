@@ -3239,6 +3239,30 @@ describe("UsageService external quotas", () => {
     }),
   );
 
+  it.effect("reads again on the user's refresh even inside the fresh window", () =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      const read = Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        const first = yield* service.readExternalQuotas();
+        yield* TestClock.adjust(5_000);
+        const inWindow = yield* service.readExternalQuotas();
+        const forced = yield* service.readExternalQuotas({ refresh: true });
+        return { first, inWindow, forced };
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(AgyRunnerReference, Effect.succeed(agyOut)),
+        Effect.provide(
+          layerService({ prefix: "usage-quotas-force", home, settings, providers: [] }),
+        ),
+      );
+      const { first, inWindow, forced } = yield* read;
+      assert.strictEqual(inWindow.freshness?.updatedAt, first.freshness?.updatedAt);
+      assert.strictEqual(forced.freshness?.updatedAt, 5_000);
+      assert.strictEqual(forced.freshness?.refreshing, false);
+    }),
+  );
+
   it.effect("keeps the last good numbers and says why when the refresh fails", () =>
     Effect.gen(function* () {
       const { first, settled } = yield* readExpired("fails");

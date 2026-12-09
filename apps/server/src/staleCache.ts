@@ -105,7 +105,11 @@ export const makeStaleCache = Effect.fn("StaleCache.make")(function* <A, E>(opti
 
   const get = Effect.fn("StaleCache.get")(function* (
     key: string,
-    mode: { readonly allowStale: boolean },
+    mode: {
+      readonly allowStale: boolean;
+      /** Read again even inside the fresh window. A read already running is joined, not doubled. */
+      readonly force?: boolean;
+    },
   ) {
     const now = yield* Clock.currentTimeMillis;
     const entry = entries.get(key);
@@ -114,8 +118,8 @@ export const makeStaleCache = Effect.fn("StaleCache.make")(function* <A, E>(opti
       return describe(key, loaded);
     }
     const lastAttempt = Math.max(entry.at, entry.failure?.at ?? 0);
-    if (now - lastAttempt < options.freshMs) return describe(key, entry);
-    if (mode.allowStale) {
+    if (mode.force !== true && now - lastAttempt < options.freshMs) return describe(key, entry);
+    if (mode.allowStale && mode.force !== true) {
       yield* refresh(key, true);
       return describe(key, entry);
     }

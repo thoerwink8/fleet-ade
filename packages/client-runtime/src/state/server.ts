@@ -95,6 +95,22 @@ const IDLE_SERVER_UPDATE_STATE: ServerUpdateState = { status: "idle" };
 const EMPTY_SERVER_UPDATE_STATE_ATOM = Atom.make<ServerUpdateState>(IDLE_SERVER_UPDATE_STATE).pipe(
   Atom.withLabel("environment-data:server:update-state:empty"),
 );
+let externalQuotasRefreshRequested = false;
+
+/**
+ * The refresh button asks the next quota read to skip the server's fresh window. A flag rather
+ * than query input, so the answer on screen stays in place while the read runs.
+ */
+export function requestExternalQuotasRefresh(): void {
+  externalQuotasRefreshRequested = true;
+}
+
+function takeExternalQuotasRefresh(): boolean {
+  const requested = externalQuotasRefreshRequested;
+  externalQuotasRefreshRequested = false;
+  return requested;
+}
+
 export const serverUpdateStateAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make<ServerUpdateState>(IDLE_SERVER_UPDATE_STATE).pipe(
     Atom.withLabel(`environment-data:server:update-state:${environmentId}`),
@@ -1489,7 +1505,10 @@ export function createServerEnvironmentAtoms<R, E>(
       // An expired server cache answers at once with the old numbers, flagged as refreshing.
       // Show them, then wait on the same refresh and swap in the new ones when it lands.
       execute: (input, emit) =>
-        request(WS_METHODS.serverGetExternalQuotas, input).pipe(
+        request(
+          WS_METHODS.serverGetExternalQuotas,
+          takeExternalQuotasRefresh() ? { ...input, refresh: true } : input,
+        ).pipe(
           Effect.filterOrElse(
             (quotas) => quotas.freshness?.refreshing !== true,
             (quotas) =>
