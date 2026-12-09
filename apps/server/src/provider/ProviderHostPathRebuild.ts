@@ -2,49 +2,39 @@ import type { ProviderInstanceId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as SqlClient from "effect/sql/SqlClient";
 
 import { HostPathSettled } from "../os-jank.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 
 export class ProviderLiveSessions extends Context.Service<
   ProviderLiveSessions,
   {
-    /** A failed lookup must answer true: a session may be running on the instance. */
-    readonly hasLiveSession: (instanceId: ProviderInstanceId) => Effect.Effect<boolean>;
+    /**
+     * Runs `use` with those of `instanceIds` that hold no session, live or starting, as the
+     * session manager sees it now. No session starts on any instance until `use` is done, so
+     * what `use` rebuilds is still idle when it does.
+     */
+    readonly withIdleInstances: <A, E, R>(
+      instanceIds: ReadonlyArray<ProviderInstanceId>,
+      use: (idle: ReadonlyArray<ProviderInstanceId>) => Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
   }
 >()("t3/provider/ProviderHostPathRebuild/ProviderLiveSessions") {}
 
-export const layerLiveSessionsFromProjection = Layer.effect(
+export const layerLiveSessionsFromManager = Layer.effect(
   ProviderLiveSessions,
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    return ProviderLiveSessions.of({
-      hasLiveSession: Effect.fn("ProviderLiveSessions.hasLiveSession")(
-        (instanceId: ProviderInstanceId) =>
-          sql<{ readonly found: number }>`
-          SELECT 1 AS found
-          FROM orchestration_v2_projection_provider_sessions
-          WHERE provider_instance_id = ${instanceId}
-            AND status NOT IN ('stopped', 'error')
-          LIMIT 1
-        `.pipe(
-            Effect.map((rows) => rows.length > 0),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Could not look up live provider sessions.", cause).pipe(
-                Effect.as(true),
-              ),
-            ),
-          ),
-      ),
-    });
+    const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    return ProviderLiveSessions.of({ withIdleInstances: manager.withIdleInstances });
   }),
 );
 
 // Drivers copy the environment when built, before the launch PATH read ends. If it grew PATH,
-// rebuild every enabled instance with no live session; a running one keeps its old PATH until its
-// next rebuild. Own fiber, so no caller's cancellation drops it half done.
+// rebuild every enabled instance with no session, live or starting; a busy one keeps its old PATH
+// until its next rebuild. The session manager judges and holds off new sessions while the rebuild
+// runs, so no turn is cut off. Own fiber, so no caller's cancellation drops it half done.
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const settled = yield* HostPathSettled;
@@ -57,16 +47,10 @@ export const layer = Layer.effectDiscard(
         grew
           ? providers.getProviders.pipe(
               Effect.flatMap((all) =>
-                Effect.filter(
-                  all.filter((provider) => provider.enabled),
-                  (provider) =>
-                    sessions.hasLiveSession(provider.instanceId).pipe(Effect.map((busy) => !busy)),
+                sessions.withIdleInstances(
+                  all.filter((provider) => provider.enabled).map((provider) => provider.instanceId),
+                  (idle) => (idle.length === 0 ? Effect.void : mutator.rebuild(idle)),
                 ),
-              ),
-              Effect.flatMap((idle) =>
-                idle.length === 0
-                  ? Effect.void
-                  : mutator.rebuild(idle.map((provider) => provider.instanceId)),
               ),
             )
           : Effect.void,
