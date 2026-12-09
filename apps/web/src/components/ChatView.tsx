@@ -3515,9 +3515,14 @@ export default function ChatView(props: ChatViewProps) {
     threadStatusLine === null &&
     !hasQueuedTurns ? null : (
       <>
-        {pinnedPlan === null ? null : (
+        {pinnedPlan === null || activeThreadRef === null ? null : (
           <div className="chat-content-lane overflow-x-clip pb-3">
-            <PinnedPlanCard key={routeThreadKey} threadKey={routeThreadKey} plan={pinnedPlan} />
+            <PinnedPlanCard
+              key={routeThreadKey}
+              threadRef={activeThreadRef}
+              presentation={threadPanelPresentation}
+              plan={pinnedPlan}
+            />
           </div>
         )}
         {pendingHandoff === null ? null : (
