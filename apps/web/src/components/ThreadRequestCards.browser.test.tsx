@@ -354,7 +354,7 @@ it("lets go of only its own strip, falling back to the one registered before", a
   expect(stackOf(screen.container).getAttribute("data-request-cards")).toBe("floating");
 });
 
-it("is not inert while the session sits behind settings", async () => {
+it("floats outside any inert tree when no strip is registered", async () => {
   setup(["a"]);
   await using screen = await render(
     <>
