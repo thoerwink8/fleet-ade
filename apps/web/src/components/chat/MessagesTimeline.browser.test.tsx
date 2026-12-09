@@ -2105,7 +2105,7 @@ it("renders automatic compaction as one live divider that finishes with its reas
   expect(container.textContent).not.toContain("Compacting before");
 });
 
-function TimelineChangedFilesCard() {
+function TimelineChangedFilesCard(props: Partial<ComponentProps<typeof ChangedFilesCard>> = {}) {
   const [expanded, setExpanded] = useState(true);
   return (
     <ChangedFilesCard
@@ -2121,6 +2121,7 @@ function TimelineChangedFilesCard() {
       resolvedTheme="light"
       onToggleAllDirectories={() => setExpanded((value) => !value)}
       onOpenTurnDiff={() => {}}
+      {...props}
     />
   );
 }
@@ -2141,6 +2142,21 @@ function ChangedFilesTimeline() {
 }
 
 describe("ChangedFilesCard", () => {
+  it("shows 撤销 only when the turn can be rewound, and calls it", async () => {
+    const onUndo = vi.fn();
+    await using plain = await render(<TimelineChangedFilesCard />);
+    expect(plain.container.querySelector("[data-changed-files-undo]")).toBeNull();
+    await using rewindable = await render(<TimelineChangedFilesCard onUndo={onUndo} />);
+    await rewindable.getByRole("button", { name: "撤销这一轮的改动" }).click();
+    expect(onUndo).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables 撤销 while a rewind is not possible", async () => {
+    const onUndo = vi.fn();
+    await using screen = await render(<TimelineChangedFilesCard onUndo={onUndo} undoDisabled />);
+    await expect.element(screen.getByRole("button", { name: "撤销这一轮的改动" })).toBeDisabled();
+  });
+
   it.each(["folder", "all folders"])(
     "measures %s collapse and expansion in the same commit",
     async (toggle) => {
