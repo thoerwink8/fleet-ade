@@ -125,6 +125,19 @@ service (`settled`), with `resolve` sharing that one probe. Measure start-up wit
 The focused regression coverage lives in `OrchestrationEventStore.sequence.test.ts`,
 `ProjectionRecovery.test.ts`, and the provider runtime recovery tests under `apps/server/src`.
 
+On Windows, a `t3` started without the desktop handoff reads the registry PATH through PowerShell
+(about 480 ms). `fixPath` does not wait for it: it merges the known CLI folders into the launch
+PATH at once and reads the registry in the background. A child started before the read ends sees
+the launch PATH plus those folders, so it can miss only a folder the registry gained after the
+launching shell began, or a node that only the user's profile provides. Drivers copy the process
+environment when built, which is before the read ends, so `ProviderHostPathRebuild` waits for it
+and, if PATH grew, rebuilds every enabled instance with no live session (missing CLI, not yet
+checked, Claude, custom environment). An instance with a live session keeps its old PATH, for its
+tools, MCP servers and scheduled tasks, until it is next rebuilt (a restart, or a settings change
+to it). Measured on the production bundle in web mode (seeded `.t3`, 7 alternating runs), HTTP
+answers at a median of 1108 ms before and 733 ms after. Coverage: `os-jank.test.ts`,
+`ProviderHostPathRebuild.test.ts`.
+
 ## Web startup main-thread time
 
 A cold open on loopback is bound by main-thread execution, not bytes. In a production build the
