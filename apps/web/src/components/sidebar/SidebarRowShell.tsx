@@ -7,9 +7,11 @@ import type {
   ReactNode,
   Ref,
 } from "react";
+import { useRef } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { formatRelativeTimeColumnLabel } from "../../timestampFormat";
+import { isContextMenuRestoringFocus } from "../../contextMenuFallback";
 import { cn } from "~/lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
@@ -131,6 +133,8 @@ export function SidebarRowShell({
   /** Rows listed under this one. They sit in its list item, so the pair moves as one. */
   nested?: ReactNode | undefined;
 }) {
+  // Focus a closing menu hands back is not the user arriving on the row, so it must not open the card.
+  const focusFromMenuRef = useRef(false);
   return (
     <li
       ref={liRef}
@@ -140,7 +144,17 @@ export function SidebarRowShell({
         liClassName,
       )}
     >
-      <Tooltip disabled={tooltipDisabled} open={detailsOpen} onOpenChange={onDetailsOpenChange}>
+      <Tooltip
+        disabled={tooltipDisabled}
+        open={detailsOpen}
+        onOpenChange={(open, details) => {
+          if (open && details.reason === "trigger-focus" && focusFromMenuRef.current) {
+            details.cancel();
+            return;
+          }
+          onDetailsOpenChange(open);
+        }}
+      >
         <TooltipTrigger
           render={
             <div
@@ -155,6 +169,9 @@ export function SidebarRowShell({
               data-testid={testId}
               aria-busy={busy || undefined}
               className={cn("fa-trow fa-trow--1 w-full text-left select-none", rowClassName)}
+              onFocus={() => {
+                focusFromMenuRef.current = isContextMenuRestoringFocus();
+              }}
               onClick={onClick}
               onDoubleClick={onDoubleClick}
               onKeyDown={onKeyDown}

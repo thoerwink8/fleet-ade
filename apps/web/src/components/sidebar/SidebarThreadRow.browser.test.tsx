@@ -13,7 +13,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
+import { showContextMenuFallback } from "../../contextMenuFallback";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { makeThreadFixture } from "../../test-fixtures";
 import { applyThemePalette, EMBER_THEME, GROVE_THEME } from "../../themePalette";
@@ -555,6 +556,58 @@ describe("sidebar thread row density", () => {
     await vi.waitFor(() => {
       expect(document.querySelector('[data-testid="sidebar-thread-details"]')).toBeNull();
     });
+  });
+
+  it("keeps the hover card closed while the row title is being renamed", async () => {
+    using _timers = fakeTimers();
+    await using screen = await render(
+      <Host>
+        <ul>
+          <SortableThreadRow
+            {...rowProps("renaming", "标题", {}, { isRenaming: true, renamingTitle: "标题" })}
+          />
+        </ul>
+      </Host>,
+    );
+    const row = screen.container.querySelector<HTMLElement>('[data-sidebar-row="local:renaming"]')!;
+    await userEvent.hover(row);
+    // The rename input takes focus inside the row, which would open the card on its own.
+    row.querySelector<HTMLInputElement>("input")!.focus();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(document.querySelector('[data-slot="tooltip-popup"]')).toBeNull();
+  });
+
+  it("does not open the hover card when a closing context menu hands focus back to the row", async () => {
+    using _timers = fakeTimers();
+    await using screen = await render(
+      <Host>
+        <ul>
+          <SortableThreadRow {...rowProps("menu", "标题")} />
+        </ul>
+      </Host>,
+    );
+    const row = screen.container.querySelector<HTMLElement>('[data-sidebar-row="local:menu"]')!;
+    const card = () => document.querySelector('[data-slot="tooltip-popup"]');
+    // Keyboard focus is the one way onto a row that opens the card.
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(row);
+    await vi.waitFor(() => expect(card()).not.toBeNull());
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(card()).toBeNull());
+
+    void showContextMenuFallback([{ id: "a", label: "操作" }], { x: 20, y: 20 });
+    await vi.waitFor(() => expect(document.activeElement).not.toBe(row));
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(document.activeElement).toBe(row));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(card()).toBeNull();
+
+    // Moving focus onto the row by keyboard still opens it.
+    row.blur();
+    await userEvent.keyboard("{Shift}");
+    row.focus();
+    expect(document.activeElement).toBe(row);
+    await vi.waitFor(() => expect(card()).not.toBeNull());
   });
 
   it("lays the hover card out from its left padding with a 12px project icon", async () => {
