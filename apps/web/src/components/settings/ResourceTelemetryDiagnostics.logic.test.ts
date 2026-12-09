@@ -3,7 +3,39 @@ import { describe, expect, it } from "vite-plus/test";
 import type { ResourceTelemetryProcess } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { visibleResourceTelemetryProcesses } from "./ResourceTelemetryDiagnostics.logic";
+import {
+  formatSampleIntervalText,
+  hostThermalStateLabel,
+  resourceSourceStatusLabel,
+  visibleResourceTelemetryProcesses,
+} from "./ResourceTelemetryDiagnostics.logic";
+
+describe("formatSampleIntervalText", () => {
+  it("writes Chinese units", () => {
+    expect(formatSampleIntervalText(500, "healthy")).toBe("每 500 毫秒采样一次");
+    expect(formatSampleIntervalText(1_000, "healthy")).toBe("每 1 秒采样一次");
+    expect(formatSampleIntervalText(2_500, "healthy")).toBe("每 2.5 秒采样一次");
+  });
+
+  it("says unavailable instead of every 0 ms", () => {
+    expect(formatSampleIntervalText(0, "unavailable")).toBe("采样不可用");
+    expect(formatSampleIntervalText(0, "healthy")).toBe("采样不可用");
+    expect(formatSampleIntervalText(2_000, "stopped")).toBe("采样不可用");
+  });
+});
+
+describe("status and thermal labels", () => {
+  it("never leaks the enum value", () => {
+    for (const status of ["starting", "healthy", "degraded", "unavailable", "stopped"] as const) {
+      expect(resourceSourceStatusLabel(status)).toMatch(/^[一-龥]+$/);
+    }
+    for (const state of ["unknown", "nominal", "fair", "serious", "critical"] as const) {
+      expect(hostThermalStateLabel(state)).toMatch(/^[一-龥]+$/);
+    }
+    expect(resourceSourceStatusLabel("unavailable")).toBe("不可用");
+    expect(hostThermalStateLabel("unknown")).toBe("未知");
+  });
+});
 
 const process = (pid: number, ppid: number, depth: number): ResourceTelemetryProcess => ({
   identity: { pid, startTimeMs: pid * 1_000 },

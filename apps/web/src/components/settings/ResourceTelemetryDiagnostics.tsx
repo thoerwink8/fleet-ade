@@ -57,6 +57,9 @@ import {
   resourceHistoryBarHeight,
   resourceHistoryCpuScaleMax,
   shouldShowResourceMonitorRetry,
+  formatSampleIntervalText,
+  hostThermalStateLabel,
+  resourceSourceStatusLabel,
   visibleResourceTelemetryProcesses,
 } from "./ResourceTelemetryDiagnostics.logic";
 import { SettingsSection } from "./settingsLayout";
@@ -84,14 +87,6 @@ function formatDurationMicros(value: number): string {
   if (value < 1_000) return `${Math.round(value)} µs`;
   if (value < 1_000_000) return `${(value / 1_000).toFixed(2).replace(/\.0+$/, "")} ms`;
   return `${(value / 1_000_000).toFixed(2).replace(/\.0+$/, "")} s`;
-}
-
-function formatSampleInterval(valueMs: number): string {
-  if (valueMs < 1_000) return `${Math.max(0, Math.round(valueMs))} ms`;
-  const seconds = valueMs / 1_000;
-  return `${seconds.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${
-    seconds === 1 ? "second" : "seconds"
-  }`;
 }
 
 function formatProcessName(process: Pick<ResourceTelemetryProcess, "command" | "name">): string {
@@ -195,7 +190,7 @@ function SourceStatusBadge({
           tone === "danger" && "bg-destructive",
         )}
       />
-      {label} {presentation?.label ?? status}
+      {label} {presentation?.label ?? resourceSourceStatusLabel(status)}
     </span>
   );
 }
@@ -1012,8 +1007,10 @@ function ResourceTelemetryDiagnosticsBody({
               </p>
             </div>
             <div className="flex items-center gap-2 text-3xs text-muted-foreground/65">
-              <span className="size-1.5 rounded-full bg-success" />每{" "}
-              {snapshot ? formatSampleInterval(snapshot.sampleIntervalMs) : "…"} 采样一次
+              <span className="size-1.5 rounded-full bg-success" />
+              {snapshot
+                ? formatSampleIntervalText(snapshot.sampleIntervalMs, snapshot.health.native.status)
+                : "…"}
             </div>
           </div>
           <div className="grid grid-cols-2 divide-x divide-y divide-border/55 md:grid-cols-3">
@@ -1062,7 +1059,11 @@ function ResourceTelemetryDiagnosticsBody({
               value={
                 snapshot ? (speedLimit === null ? "未知" : `${speedLimit.toFixed(0)}%`) : "..."
               }
-              detail={snapshot ? `温度状态：${snapshot.power.thermalState}` : undefined}
+              detail={
+                snapshot
+                  ? `温度状态：${hostThermalStateLabel(snapshot.power.thermalState)}`
+                  : undefined
+              }
               tone={speedLimit !== null && speedLimit < 80 ? "warning" : "default"}
             />
           </div>
@@ -1154,7 +1155,7 @@ function ResourceTelemetryDiagnosticsBody({
                 />
                 <DetailRow
                   label="温度状态"
-                  value={snapshot.power.thermalState}
+                  value={hostThermalStateLabel(snapshot.power.thermalState)}
                   valueClassName={
                     snapshot.power.thermalState === "serious" ||
                     snapshot.power.thermalState === "critical"
