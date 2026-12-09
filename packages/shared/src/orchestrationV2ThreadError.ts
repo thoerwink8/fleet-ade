@@ -44,30 +44,10 @@ export function latestRootProviderFailure(
   return latestRootProviderFailureItem(run, turnItems)?.failure ?? null;
 }
 
-/** What the runtime fills in when a provider failure carried no text of its own. */
-const PLACEHOLDER_FAILURE_MESSAGE = /^Provider (?:turn|runtime) failed\.?$/i;
-
-/**
- * An interrupted run is a stop, not a failure, so it reports no error of its own. A session still
- * holding an old, textless failure (blank, or only the runtime's placeholder) says nothing about
- * it; a session error with real text stays, since it names something the user can act on.
- */
-function sessionErrorForRun(
-  sessionError: string | null,
-  runStatus: OrchestrationV2Run["status"] | null,
-): string | null {
-  if (sessionError === null || runStatus !== "interrupted") return sessionError;
-  const text = sessionError.trim();
-  return text.length === 0 || PLACEHOLDER_FAILURE_MESSAGE.test(text) ? null : sessionError;
-}
-
 export function threadErrorSummary(
   failureOrItem: OrchestrationV2ProviderFailure | ErrorTurnItem | null,
-  rawSessionError: string | null,
-  /** The run the summary describes; omit when it is not about one run. */
-  runStatus: OrchestrationV2Run["status"] | null = null,
+  sessionError: string | null,
 ) {
-  const sessionError = sessionErrorForRun(rawSessionError, runStatus);
   const failure =
     failureOrItem !== null && "failure" in failureOrItem ? failureOrItem.failure : failureOrItem;
   const retryCount =
