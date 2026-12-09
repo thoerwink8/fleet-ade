@@ -5,6 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import { applyWebBrandAssets } from "./apply-web-brand-assets.ts";
+import { DEVELOPMENT_PUBLIC_ICON_OVERRIDES } from "./lib/brand-assets.ts";
 
 const WEB_ICON_FILENAMES = [
   "apple-touch-icon.png",
@@ -59,6 +60,22 @@ it.layer(NodeServices.layer)("apply-web-brand-assets", (it) => {
 
       for (const destination of destinations) {
         assert.isTrue(yield* fs.exists(destination));
+      }
+    }),
+  );
+
+  it.effect("keeps the committed development icons in apps/web/public equal to their sources", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const repoRoot = yield* path.fromFileUrl(new URL("..", import.meta.url));
+      for (const override of DEVELOPMENT_PUBLIC_ICON_OVERRIDES) {
+        const source = yield* fs.readFile(path.join(repoRoot, override.sourceRelativePath));
+        const target = yield* fs.readFile(path.join(repoRoot, override.targetRelativePath));
+        assert.isTrue(
+          Buffer.from(source).equals(Buffer.from(target)),
+          `${override.targetRelativePath} differs from ${override.sourceRelativePath}`,
+        );
       }
     }),
   );

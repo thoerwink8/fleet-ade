@@ -174,7 +174,7 @@ function renderPng(browser: string, workDirectory: string, request: RenderReques
       `--window-size=${size},${size}`,
       `file:///${htmlPath.replaceAll("\\", "/")}`,
     ],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", timeout: 30_000, windowsHide: true },
   );
   if (!NodeFS.existsSync(pngPath)) {
     throw new Error(
