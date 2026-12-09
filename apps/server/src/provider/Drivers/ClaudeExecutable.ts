@@ -45,7 +45,7 @@ export const ClaudeExecutableFileCheck = Context.Reference<ExecutableFileCheck>(
   },
 );
 
-function commandStem(filePath: string): string {
+export function commandStem(filePath: string): string {
   const trimmed = filePath.trim().replace(/^"(.*)"$/, "$1");
   const base = trimmed.split(/[\\/]/).pop() ?? trimmed;
   return base.replace(/\.(?:exe|cmd|bat|ps1)$/i, "").toLowerCase();

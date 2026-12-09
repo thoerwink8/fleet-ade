@@ -320,6 +320,44 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(persisted.includes("browserProfiles"), false);
     }).pipe(Effect.provide(layerServerSettings())),
   );
+  it.effect("does not show the launch command reclaude as the Claude agent label (#799)", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          providerInstances: {
+            claudeAgent: {
+              driver: "claudeAgent",
+              displayName: "reclaude",
+              config: { binaryPath: "reclaude" },
+            },
+            claude_work: {
+              driver: "claudeAgent",
+              displayName: "Reclaude.exe",
+              config: { binaryPath: "C:/Users/x/.local/bin/reclaude.exe" },
+            },
+            claude_named: {
+              driver: "claudeAgent",
+              displayName: "Claude (工作)",
+              config: { binaryPath: "reclaude" },
+            },
+            omp: { driver: "acpRegistry", displayName: "reclaude" },
+          },
+        }),
+      );
+      const instances = (yield* service.getSettings).providerInstances as Record<
+        string,
+        { readonly displayName?: string }
+      >;
+      assert.equal(instances.claudeAgent?.displayName, undefined);
+      assert.equal(instances.claude_work?.displayName, undefined);
+      assert.equal(instances.claude_named?.displayName, "Claude (工作)");
+      assert.equal(instances.omp?.displayName, "reclaude");
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect("reads a settings file that omits automatic archiving as 14 days", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

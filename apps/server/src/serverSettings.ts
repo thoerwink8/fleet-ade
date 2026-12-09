@@ -50,6 +50,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import * as ServerConfig from "./config.ts";
+import { commandStem } from "./provider/Drivers/ClaudeExecutable.ts";
 import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
 import {
@@ -123,12 +124,42 @@ const foldProviderInstanceEnabledFlags = (settings: ServerSettings): ServerSetti
   };
 };
 
+const CLAUDE_DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
+
+// The Claude channel starts through reclaude, but that is a command, not the agent's name. A label
+// that only repeats the launch command is dropped so every surface falls back to "Claude".
+const dropLaunchCommandLabels = (settings: ServerSettings): ServerSettings => {
+  let changed = false;
+  const providerInstances: Record<string, ProviderInstanceConfig> = {};
+  for (const [instanceId, instance] of Object.entries(settings.providerInstances)) {
+    const label = instance.displayName?.trim();
+    if (instance.driver !== CLAUDE_DRIVER_KIND || !label) {
+      providerInstances[instanceId] = instance;
+      continue;
+    }
+    const config = instance.config as { readonly binaryPath?: unknown } | null | undefined;
+    const binaryPath = typeof config?.binaryPath === "string" ? config.binaryPath : "";
+    const labelStem = commandStem(label);
+    if (labelStem !== "reclaude" && (binaryPath === "" || labelStem !== commandStem(binaryPath))) {
+      providerInstances[instanceId] = instance;
+      continue;
+    }
+    changed = true;
+    const { displayName: _omit, ...rest } = instance;
+    providerInstances[instanceId] = rest as ProviderInstanceConfig;
+  }
+  return changed
+    ? { ...settings, providerInstances: providerInstances as ServerSettings["providerInstances"] }
+    : settings;
+};
+
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
   encodeServerSettings(settings).pipe(
     Effect.flatMap(decodeServerSettings),
     Effect.map(foldProviderInstanceEnabledFlags),
+    Effect.map(dropLaunchCommandLabels),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
     Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
     Effect.mapError(
@@ -905,10 +936,12 @@ const make = Effect.gen(function* () {
             ),
           );
 
-    const loaded = foldProviderInstanceEnabledFlags(
-      legacyProviders === undefined
-        ? settings
-        : migrateLegacyProviderSettings(settings, legacyProviders, providerHistory),
+    const loaded = dropLaunchCommandLabels(
+      foldProviderInstanceEnabledFlags(
+        legacyProviders === undefined
+          ? settings
+          : migrateLegacyProviderSettings(settings, legacyProviders, providerHistory),
+      ),
     );
     const folded = settingsFileTrusted
       ? foldLegacyProjectSettings(loaded, legacyProjectRows)
