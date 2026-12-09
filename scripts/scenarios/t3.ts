@@ -26,6 +26,32 @@ export interface T3State {
     readonly messages: ReadonlyArray<string>;
     readonly model?: string;
   }) => Promise<T3Thread>;
+  /**
+   * Screenshots pages with `t3 ui shoot`: a headless window of its own, signed in by the CLI,
+   * for every path × width × color scheme. Rejects when a page cannot be captured; the manifest
+   * lists each shot with its file and the console errors the page logged.
+   */
+  readonly shoot: (plan: ShootPlan) => Promise<ShootManifest>;
+}
+
+/** What `t3 ui shoot` takes: each page is shot at every width in every color scheme. */
+export interface ShootPlan {
+  readonly paths: ReadonlyArray<string>;
+  readonly widths?: ReadonlyArray<number>;
+  readonly height?: number;
+  readonly colorSchemes?: ReadonlyArray<"light" | "dark">;
+}
+
+export interface ShootManifest {
+  readonly outDir: string;
+  readonly shots: ReadonlyArray<{
+    readonly path: string;
+    readonly width: number;
+    readonly colorScheme: string;
+    readonly file: string;
+    readonly console: ReadonlyArray<{ readonly level: string; readonly text: string }>;
+    readonly error?: string | undefined;
+  }>;
 }
 
 export interface T3Thread {
@@ -38,11 +64,33 @@ export interface T3 extends T3State {
    * by its link is the reliable way to reach it: a sidebar row covers its own title text.
    */
   readonly open: (target?: string | T3Thread) => Promise<void>;
+  /** The app path of a thread `t3.thread` returned, for `t3.shoot` and `t3.open`. */
+  readonly threadPath: (thread: T3Thread) => Promise<string>;
 }
 
 /** e2e's fixtures are promise functions; this is the one place an Effect becomes a promise. */
 export const runPromise = <A, E>(effect: Effect.Effect<A, E, NodeServices.NodeServices>) =>
   Effect.runPromise(effect.pipe(Effect.provide(NodeServices.layer)));
+
+const encodePlan = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+const decodeManifest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      outDir: Schema.String,
+      shots: Schema.Array(
+        Schema.Struct({
+          path: Schema.String,
+          width: Schema.Number,
+          colorScheme: Schema.String,
+          file: Schema.String,
+          console: Schema.Array(Schema.Struct({ level: Schema.String, text: Schema.String })),
+          error: Schema.optional(Schema.String),
+        }),
+      ),
+    }),
+  ),
+);
 
 const decodeLaunched = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ threadId: Schema.String })),
@@ -119,11 +167,29 @@ export function makeState(home: string, env: NodeJS.ProcessEnv = {}) {
     return { threadId } satisfies T3Thread;
   });
 
+  const shoot = Effect.fn("scenario.shoot")(function* (plan: ShootPlan) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectory({ directory: home, prefix: "shots-" });
+    const planFile = path.join(directory, "plan.json");
+    yield* fs.writeFileString(planFile, yield* encodePlan(plan));
+    const done = yield* cli([
+      "ui",
+      "shoot",
+      "--plan",
+      planFile,
+      "--out-dir",
+      path.join(directory, "out"),
+    ]);
+    return yield* decodeManifest(done.stdout);
+  });
+
   return {
     cli,
     state: {
       project: (title, files = {}) => runPromise(project(title, files)),
       thread: (input) => runPromise(thread(input)),
+      shoot: (plan) => runPromise(shoot(plan)),
     } satisfies T3State,
     // The server outlives the test, so the next one must not see this one's projects.
     cleanup: Effect.forEach(
@@ -154,16 +220,18 @@ const environmentId = (baseUrl: string) =>
 export const test = base.extend<{ t3: T3 }>({
   t3: async ({ app, browser }, use) => {
     const { state, cleanup } = makeState(T3_HOME);
+    const threadPath = async (thread: T3Thread) =>
+      `/${await runPromise(environmentId(app.baseUrl ?? ""))}/${thread.threadId}`;
     await use({
       ...state,
+      threadPath,
       open: async (target = "/") => {
         await app.open(await runPromise(readPairingPath));
         // The pairing page signs in and then leaves itself. Going anywhere before it has done
         // so cancels the sign-in, and the next page is the pairing page again.
         await expect(browser).not.toHaveURL(/\/pair(?:[?#]|$)/, { timeout: 60_000 });
         if (typeof target !== "string") {
-          const environment = await runPromise(environmentId(app.baseUrl ?? ""));
-          await app.open(`/${environment}/${target.threadId}`);
+          await app.open(await threadPath(target));
         } else if (target !== "/") await app.open(target);
       },
     });

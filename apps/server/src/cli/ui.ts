@@ -194,10 +194,14 @@ const screenshot = Effect.fn("cli.ui.screenshotOwn")(function* (options: {
       directory,
     ),
   );
+  const output = path.resolve(options.out);
   const shot = manifest.shots[0];
   if (shot !== undefined && shot.error === undefined)
-    yield* fs.copyFile(path.join(directory, shot.file), path.resolve(options.out));
-  yield* reportShots({ ...manifest, outDir: path.resolve(options.out) });
+    yield* fs.copyFile(path.join(directory, shot.file), output);
+  yield* reportShots({
+    outDir: path.dirname(output),
+    shots: manifest.shots.map((entry) => ({ ...entry, file: path.basename(output) })),
+  });
 }, Effect.scoped);
 
 export const uiCommand = Command.make("ui").pipe(

@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -589,6 +590,23 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       }
     });
 
+    /** A page that navigates destroys the context an evaluation runs in, so ask again until `expression` is true. */
+    const pollUntil = Effect.fnUntraced(function* (expression: string, reason: string) {
+      yield* send(
+        "Runtime.evaluate",
+        { expression, returnByValue: true },
+        Schema.Struct({ result: Schema.Struct({ value: Schema.optional(Schema.Unknown) }) }),
+        sessionId,
+      ).pipe(
+        Effect.filterOrFail(
+          ({ result }) => result.value === true,
+          () => new HtmlRenderBrowserError({ reason }),
+        ),
+        Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 200 }),
+        Effect.mapError(() => new HtmlRenderBrowserError({ reason })),
+      );
+    });
+
     const takeConsoleMessages = () => {
       const messages = consoleMessages();
       events.consoleMessages.length = 0;
@@ -596,7 +614,16 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       return messages;
     };
 
-    return { load, screenshot, consoleMessages, close, open, waitFor, takeConsoleMessages };
+    return {
+      load,
+      screenshot,
+      consoleMessages,
+      close,
+      open,
+      waitFor,
+      pollUntil,
+      takeConsoleMessages,
+    };
   });
 
   // Each capture opens one page per browser, so this note belongs to that page alone.

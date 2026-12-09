@@ -46,15 +46,9 @@ const MAX_KEPT_RUNS_AGE_MS = 24 * 60 * 60 * 1000;
 const MANIFEST_FILE = "manifest.json";
 
 // The pairing page signs in and then leaves itself; going on earlier cancels the sign-in.
-const LEFT_PAIRING_PAGE = `new Promise((resolve, reject) => {
-  const deadline = Date.now() + 20000;
-  const check = () => {
-    if (!location.pathname.startsWith("/pair")) resolve(true);
-    else if (Date.now() > deadline) reject(new Error("still on the pairing page"));
-    else setTimeout(check, 100);
-  };
-  check();
-})`;
+const LEFT_PAIRING_PAGE = `!location.pathname.startsWith("/pair")`;
+// The page ships with a boot shell that the app replaces once it has rendered.
+const APP_STARTED = `document.getElementById("boot-shell") === null`;
 // A page shows its data after the load event; wait until the DOM has stopped changing, at most 6 seconds.
 const PAGE_QUIET = `new Promise((resolve) => {
   let timer;
@@ -73,7 +67,10 @@ interface Failure {
 /** What a shot needs of a browser page; `HeadlessChrome.AppPage` is the real one. */
 export interface ShootPage {
   readonly open: (url: string) => Effect.Effect<void, Failure>;
+  /** Resolves when the promise `expression` does. */
   readonly waitFor: (expression: string, reason: string) => Effect.Effect<void, Failure>;
+  /** Resolves when `expression` is true, asking again across navigations. */
+  readonly pollUntil: (expression: string, reason: string) => Effect.Effect<void, Failure>;
   readonly screenshot: (height: number) => Effect.Effect<string, Failure>;
   readonly takeConsoleMessages: () => ReadonlyArray<{
     readonly level: string;
@@ -154,7 +151,7 @@ export const make = Effect.fn("UiShoot.make")(function* (options: {
     const url = new URL("/pair", options.appUrl);
     url.hash = new URLSearchParams([["token", link.credential]]).toString();
     yield* page.open(url.toString());
-    yield* page.waitFor(LEFT_PAIRING_PAGE, "the app did not accept the command's sign-in");
+    yield* page.pollUntil(LEFT_PAIRING_PAGE, "the app did not accept the command's sign-in");
     page.takeConsoleMessages();
   }, Effect.mapError(toShootError));
 
@@ -181,6 +178,7 @@ export const make = Effect.fn("UiShoot.make")(function* (options: {
               Effect.gen(function* () {
                 page.takeConsoleMessages();
                 yield* page.open(new URL(shot.path, options.appUrl).toString());
+                yield* page.pollUntil(APP_STARTED, "the app did not start");
                 yield* page.waitFor(PAGE_QUIET, "the page never settled");
                 const png = yield* page.screenshot(shot.height);
                 yield* fs.writeFile(path.join(outDir, shot.file), Buffer.from(png, "base64"));

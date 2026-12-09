@@ -11,6 +11,9 @@ import * as TestClock from "effect/testing/TestClock";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as UiShoot from "./UiShoot.ts";
 
+// File times in seconds, against a test clock at 48 hours: one folder is 48 hours old, the other 1.
+const OLD = 0;
+const RECENT = 47 * 3600;
 const APP = "http://127.0.0.1:4100";
 const PNG = Buffer.from("png").toString("base64");
 
@@ -66,7 +69,8 @@ const makeLaunch = (opened: Array<string>, script: Script = {}): UiShoot.LaunchB
                   ? Effect.fail({ message: "the page could not be opened" })
                   : Effect.void;
               },
-              waitFor: (_expression: string, reason: string) =>
+              waitFor: () => Effect.void,
+              pollUntil: (_expression: string, reason: string) =>
                 current.includes("/pair") && script.leavePairing === false
                   ? Effect.fail({ message: reason })
                   : Effect.void,
@@ -225,9 +229,8 @@ it.effect("keeps a day of runs in the T3 home and removes older ones", () =>
     const root = path.join(directory, "ui-shots");
     yield* fs.makeDirectory(path.join(root, "old"), { recursive: true });
     yield* fs.makeDirectory(path.join(root, "recent"), { recursive: true });
-    const hour = 3_600_000;
-    yield* fs.utimes(path.join(root, "old"), new Date(0), new Date(0));
-    yield* fs.utimes(path.join(root, "recent"), new Date(47 * hour), new Date(47 * hour));
+    yield* fs.utimes(path.join(root, "old"), OLD, OLD);
+    yield* fs.utimes(path.join(root, "recent"), RECENT, RECENT);
     yield* TestClock.adjust("48 hours");
     const fresh = yield* shooter.newRunDirectory();
     expect(yield* fs.exists(path.join(root, "old"))).toBe(false);
