@@ -482,6 +482,16 @@ let controller: ReturnType<typeof createWorkspaceFocusController> | undefined;
 let focusRequestVersion = 0;
 export const getWorkspaceFocusRequestVersion = () => focusRequestVersion;
 
+/** A finger-first or narrow screen: focusing a text field there raises the keyboard over the page. */
+const KEYBOARD_COVERS_PAGE_QUERY = "(pointer: coarse), (max-width: 767px)";
+
+/** Whether entering a page may put the cursor in its search field on its own. Desktop only. */
+export function canFocusTextOnPageEntry(
+  win: Pick<Window, "matchMedia"> | undefined = typeof window === "undefined" ? undefined : window,
+): boolean {
+  return !win?.matchMedia(KEYBOARD_COVERS_PAGE_QUERY).matches;
+}
+
 /**
  * Starts workspace focus for the app: F6 area moves, focus requests, focus-loss recovery,
  * focus into a panel the user opens, and focus into the Pull Requests page on entry.
@@ -500,7 +510,11 @@ export function startWorkspaceFocus(router: AnyRouter): () => void {
     }
   });
   const stopRoute = router.subscribe("onResolved", ({ fromLocation, toLocation }) => {
-    if (toLocation.pathname === "/pull-requests" && fromLocation?.pathname !== "/pull-requests")
+    if (
+      toLocation.pathname === "/pull-requests" &&
+      fromLocation?.pathname !== "/pull-requests" &&
+      canFocusTextOnPageEntry()
+    )
       requestWorkspaceFocus({ area: "pull-requests" });
   });
   return () => {
