@@ -662,6 +662,8 @@ type MessagesTimelineRowContent =
       assistantCopyStreaming: boolean;
       assistantTurnDiffSummary?: TurnDiffSummary | undefined;
       revertTurnCount?: number | undefined;
+      /** The rewind the changed-files card's 撤销 runs; only on the latest run, when rewinding it is available. */
+      assistantRevertTarget?: RevertTarget | undefined;
       /** Another of your messages follows directly, so the two sit closer together. */
       groupedWithNext?: boolean;
       /** Another of your messages sits directly above, so the joined corners tighten. */
@@ -1727,6 +1729,45 @@ function deriveTimelineTurnFolds(
   });
 }
 
+export interface RevertTarget {
+  readonly turnCount: number;
+  readonly messageId: MessageId;
+}
+
+/**
+ * The rewind that takes back the newest run: its user message and that message's revert turn
+ * count. Null when the newest run cannot be rewound, so an older run never offers it.
+ */
+export function deriveLatestRunRevertTarget(
+  timelineEntries: ReadonlyArray<TimelineEntry>,
+  revertTurnCountByUserMessageId: ReadonlyMap<MessageId, number>,
+): (RevertTarget & { readonly runId: RunId }) | null {
+  let latestRunId: RunId | null = null;
+  let target: (RevertTarget & { readonly runId: RunId }) | null = null;
+  for (const entry of timelineEntries) {
+    if (entry.kind !== "message") continue;
+    const { message } = entry;
+    if (entry.projectedItem?.visibility === "inherited" || message.runId == null) continue;
+    if (message.runId !== latestRunId) {
+      latestRunId = message.runId;
+      target = null;
+    }
+    const turnCount = revertTurnCountByUserMessageId.get(message.id);
+    if (message.role === "user" && turnCount !== undefined && target === null) {
+      target = { runId: message.runId, turnCount, messageId: message.id };
+    }
+  }
+  return target;
+}
+
+function assistantRevertTargetFor(
+  latest: (RevertTarget & { readonly runId: RunId }) | null,
+  summary: TurnDiffSummary | undefined,
+): RevertTarget | undefined {
+  if (latest === null || summary === undefined || summary.runId !== latest.runId) return undefined;
+  return { turnCount: latest.turnCount, messageId: latest.messageId };
+}
+
 export function deriveMessagesTimelineRows(input: {
   timelineEntries: ReadonlyArray<TimelineEntry>;
   pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId>;
@@ -1780,6 +1821,10 @@ export function deriveMessagesTimelineRows(input: {
         availableRevertTurnCounts: input.availableRevertTurnCounts,
       })
     : new Map<MessageId, number>();
+  const latestRevertTarget = deriveLatestRunRevertTarget(
+    input.timelineEntries,
+    revertTurnCountByUserMessageId,
+  );
   const nextRows: MessagesTimelineRow[] = [];
   const terminalAssistantMessageIds = deriveTerminalAssistantMessageIds(timelineEntries);
   const failedRunIds = failedTimelineRunIds(timelineEntries, input.latestRun ?? null);
@@ -2495,6 +2540,13 @@ export function deriveMessagesTimelineRows(input: {
         timelineEntry.message.role === "assistant"
           ? turnDiffSummaryByAssistantMessageId.get(timelineEntry.message.id)
           : undefined,
+      assistantRevertTarget:
+        timelineEntry.message.role === "assistant"
+          ? assistantRevertTargetFor(
+              latestRevertTarget,
+              turnDiffSummaryByAssistantMessageId.get(timelineEntry.message.id),
+            )
+          : undefined,
       revertTurnCount:
         timelineEntry.message.role === "user"
           ? revertTurnCountByUserMessageId.get(timelineEntry.message.id)
@@ -3121,6 +3173,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.assistantCopyStreaming === bm.assistantCopyStreaming &&
         a.assistantTurnDiffSummary === bm.assistantTurnDiffSummary &&
         a.revertTurnCount === bm.revertTurnCount &&
+        a.assistantRevertTarget?.turnCount === bm.assistantRevertTarget?.turnCount &&
+        a.assistantRevertTarget?.messageId === bm.assistantRevertTarget?.messageId &&
         a.groupedWithNext === bm.groupedWithNext &&
         a.groupedWithPrevious === bm.groupedWithPrevious &&
         a.continuesSteer === bm.continuesSteer &&
