@@ -9,6 +9,8 @@ export type ExternalQuotaWindow = typeof ExternalQuotaWindow.Type;
 
 export const ExternalQuotaGroup = Schema.Struct({
   name: Schema.String,
+  /** Short account hint from magpie (alias, else the user name); tells same-named groups apart. */
+  account: Schema.optional(Schema.String),
   windows: Schema.Array(ExternalQuotaWindow),
 });
 export type ExternalQuotaGroup = typeof ExternalQuotaGroup.Type;

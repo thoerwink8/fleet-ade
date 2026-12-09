@@ -164,6 +164,24 @@ describe("parseMagpieQuotas", () => {
     });
   });
 
+  it("carries an account hint: alias first, else the user cut to its local part", () => {
+    const window = { name: "5 hours", remaining: 80 };
+    const result = parseMagpieQuotas({
+      data: [
+        { name: "A", alias: "work", user: "a@example.com", windows: [window] },
+        { name: "A", user: "b@example.com", windows: [window] },
+        { name: "A", user: "plain-user", windows: [window] },
+        { name: "A", windows: [window] },
+      ],
+    });
+    expect(result.ok && result.groups.map((group) => group.account)).toEqual([
+      "work",
+      "b",
+      "plain-user",
+      undefined,
+    ]);
+  });
+
   it("fails closed when the body is not a quota list", () => {
     expect(parseMagpieQuotas({ data: [] }).ok).toBe(false);
     expect(parseMagpieQuotas("down")).toEqual({
