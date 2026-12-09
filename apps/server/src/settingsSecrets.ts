@@ -71,6 +71,10 @@ const providerConfigSecretName = (
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
+const environmentReferenceName = (key: unknown): string | undefined =>
+  isPlainRecord(key) && key.provider === "environment" && typeof key.reference === "string"
+    ? key.reference
+    : undefined;
 const isEnvironmentVariableName = Schema.is(ProviderInstanceEnvironmentVariableName);
 const decodeRelayUrl = Schema.decodeUnknownOption(CodexRelay.fields.baseUrl);
 
@@ -101,10 +105,14 @@ export const relayCredentialAddressError = (relay: unknown, saved: unknown): str
  * or the saved one, to an address of its choosing.
  */
 export const relayKeyEnvError = (relay: unknown, saved: unknown): string | undefined => {
-  if (!isPlainRecord(relay) || relay.apiKeyEnv === undefined) return undefined;
+  if (!isPlainRecord(relay)) return undefined;
+  // The reference an earlier build saved for an env_key names a variable just as well, and the
+  // file reader turns it into one: a client gets it no more freely than `apiKeyEnv` itself.
+  const named = relay.apiKeyEnv ?? environmentReferenceName(relay.apiKey);
+  if (named === undefined) return undefined;
   if (
     isPlainRecord(saved) &&
-    saved.apiKeyEnv === relay.apiKeyEnv &&
+    (saved.apiKeyEnv ?? environmentReferenceName(saved.apiKey)) === named &&
     Option.getOrUndefined(decodeRelayUrl(relay.baseUrl)) !== undefined &&
     Option.getOrUndefined(decodeRelayUrl(relay.baseUrl)) ===
       Option.getOrUndefined(decodeRelayUrl(saved.baseUrl))

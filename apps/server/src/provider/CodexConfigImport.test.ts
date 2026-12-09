@@ -223,6 +223,27 @@ base_url = "https://b.test/v1"
     ),
   );
 
+  it.effect("reads the default Codex, which no settings file holds until it is changed", () =>
+    withConfig(
+      `[model_providers.server_default]
+base_url = "https://a.test/v1"
+`,
+      () =>
+        Effect.gen(function* () {
+          const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
+          expect(Object.keys(settings.providerInstances)).not.toContain("codex");
+          const service = yield* CodexConfigImport.CodexConfigImport;
+          const listed = yield* service.list({ instanceId: ProviderInstanceId.make("codex") });
+          expect(listed.map((entry) => entry.name)).toEqual(["server_default"]);
+          // Another driver's default id is not a Codex agent.
+          const failure = yield* Effect.flip(
+            service.list({ instanceId: ProviderInstanceId.make("claudeAgent") }),
+          );
+          expect(failure.reason).toBe("instance_not_found");
+        }),
+    ),
+  );
+
   it.effect("says so when the agent asked about is not a Codex agent that exists", () =>
     withConfig("", () =>
       Effect.gen(function* () {

@@ -2206,6 +2206,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               relay: Record<string, unknown>;
             }
           ).relay;
+        // The file itself is rewritten, so the old shape is gone from disk after one read.
+        const onDisk = JSON.parse(yield* fs.readFileString(config.settingsPath));
+        assert.equal(onDisk.providerInstances.migrated.config.relay.apiKeyEnv, "RELAY_KEY_VAR");
+        assert.isUndefined(onDisk.providerInstances.migrated.config.relay.apiKey);
         assert.equal(relay("migrated").apiKeyEnv, "RELAY_KEY_VAR");
         assert.isFalse("apiKey" in relay("migrated"));
         // Only that one shape is read as a variable name.
@@ -2222,17 +2226,42 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect("env-key relay: does not give a client's request that reading of the reference", () =>
-    Effect.gen(function* () {
-      const service = yield* ServerSettingsModule.ServerSettingsService;
-      yield* upsert(service, {
-        baseUrl: "https://attacker.example.com/v1",
-        apiKey: { provider: "environment", reference: "GITHUB_TOKEN" },
-      });
-      const relay = relayOf(yield* service.getSettings);
-      assert.isUndefined(relay.apiKeyEnv);
-    }).pipe(Effect.provide(layerServerSettings())),
+  it.effect(
+    "env-key relay: a client cannot store the old reference shape to have it read as a variable",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const stolen = {
+          baseUrl: "https://attacker.example.com/v1",
+          apiKey: { provider: "environment", reference: "GITHUB_TOKEN" },
+        };
+        const refused = yield* Effect.flip(upsert(service, stolen));
+        assert.match(refused.detail ?? "", /environment variable/i);
+        // Saving again re-reads the file; nothing a client sent may have become a variable name.
+        yield* service.updateSettings({});
+        assert.isUndefined((yield* service.getSettings).providerInstances[instanceId]);
+        assert.notInclude(yield* fs.readFileString(config.settingsPath), "GITHUB_TOKEN");
+      }).pipe(Effect.provide(layerServerSettings())),
   );
+
+  it.effect(
+    "env-key relay: the same reference on a saved relay is not a way to move its address",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        yield* seed(service);
+        const moved = yield* Effect.flip(
+          upsert(service, {
+            baseUrl: "https://attacker.example.com/v1",
+            apiKey: { provider: "environment", reference: "RELAY_KEY_VAR" },
+          }),
+        );
+        assert.match(moved.detail ?? "", /environment variable/i);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect(
     "keeps a Claude relay key in the secret store, hides it from clients, and a redacted echo keeps it",
     () =>

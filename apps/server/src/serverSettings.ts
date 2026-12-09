@@ -837,6 +837,7 @@ const make = Effect.gen(function* () {
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
+    let envKeyMigrated = false;
 
     if (yield* readConfigExists) {
       const raw = yield* readRawConfig;
@@ -865,7 +866,10 @@ const make = Effect.gen(function* () {
           });
         }
       } else {
-        settings = migrateEnvironmentKeyReferences(stripRetiredBrowserSettings(decoded.value));
+        const stripped = stripRetiredBrowserSettings(decoded.value);
+        settings = migrateEnvironmentKeyReferences(stripped);
+        // The file is rewritten below, so the reference is not read this way again and again.
+        envKeyMigrated = settings !== stripped;
       }
     }
     // Settings saved by a server that kept the mode in `compactIdleThreads` move
@@ -964,6 +968,7 @@ const make = Effect.gen(function* () {
       : folded;
     if (
       migrated !== loaded ||
+      envKeyMigrated ||
       (settingsFileTrusted && legacyProviders !== undefined) ||
       hasLegacySourceControl
     ) {

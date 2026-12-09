@@ -3,6 +3,7 @@ import {
   CodexRelay,
   CodexRelayHeader,
   CodexSettings,
+  defaultInstanceIdForDriver,
   ProviderDriverKind,
   ProviderInstanceId,
   type CodexConfigProvider,
@@ -33,6 +34,7 @@ const toListing = (entry: CodexConfigEntry): CodexConfigProvider => ({
   hasExperimentalBearerToken: entry.bearerToken !== undefined,
 });
 
+const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const decodeCodexSettings = Schema.decodeUnknownOption(CodexSettings);
 const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 const decodeRelay = Schema.decodeUnknownOption(CodexRelay);
@@ -125,12 +127,18 @@ const make = Effect.gen(function* () {
     );
     const instance = Object.hasOwn(settings.providerInstances, instanceId)
       ? settings.providerInstances[ProviderInstanceId.make(instanceId)]
-      : undefined;
-    if (instance === undefined || instance.driver !== "codex") {
+      : // The default Codex is filled in when the server starts and is in no settings file until
+        // someone changes it; it still runs with the default settings.
+        instanceId === defaultInstanceIdForDriver(CODEX_DRIVER)
+        ? { driver: CODEX_DRIVER }
+        : undefined;
+    if (instance === undefined || instance.driver !== CODEX_DRIVER) {
       return yield* fail("instance_not_found", "There is no Codex agent with that id.");
     }
     const config = Option.getOrUndefined(decodeCodexSettings(instance.config ?? {}));
-    const fromEnvironment = (instance.environment ?? []).find(
+    const fromEnvironment = (
+      ("environment" in instance ? instance.environment : undefined) ?? []
+    ).find(
       (variable) =>
         variable.name === "CODEX_HOME" &&
         typeof variable.value === "string" &&
