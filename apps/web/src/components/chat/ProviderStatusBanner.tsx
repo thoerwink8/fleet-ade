@@ -135,6 +135,23 @@ export function getProviderStatusMessage(status: ServerProvider): string {
       : `${providerName} 部分可用。`;
 }
 
+/**
+ * A provider's own status sentence, such as "Grok CLI 已安装，但 ACP 初始化失败…", is already
+ * written for the user. When no rule recognises it, the thread-failure fallback ("出错了 · 没有
+ * 归类的内部错误") would hide it and call a degraded provider an internal error, so the banner
+ * shows the sentence itself and keeps the warning tone a warning status has.
+ */
+export function providerStatusFallbackPresentation(
+  status: ServerProvider,
+  classified: Pick<ReturnType<typeof classifyProviderError>, "category">,
+): { readonly title: string; readonly variant: "warning" | "error" } | null {
+  if (classified.category !== "other") return null;
+  return {
+    title: getProviderStatusMessage(status),
+    variant: getProviderStatusBannerVariant(status),
+  };
+}
+
 export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   environmentId,
   onDismiss,
@@ -199,18 +216,22 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
         })
       : null;
 
+  const statusSentence =
+    classified === null ? null : providerStatusFallbackPresentation(status, classified);
   const title = incompatible
     ? `${providerName} ${status.version ?? ""} ${incompatible.status === "broken" ? "已知不兼容" : "版本不受支持"}`.trim()
     : guidance.action
       ? guidance.message
-      : classified!.message;
+      : (statusSentence?.title ?? classified!.message);
   // The sign-in button does the login, so the server's note about commands and folders stays out.
   const rawDetail = incompatible
     ? (incompatible.message ?? status.message ?? null)
-    : guidance.action
+    : guidance.action || statusSentence !== null
       ? null
       : classified!.rawDetail;
-  const variant = incompatible ? getProviderStatusBannerVariant(status) : classified!.variant;
+  const variant = incompatible
+    ? getProviderStatusBannerVariant(status)
+    : (statusSentence?.variant ?? classified!.variant);
 
   const primaryAction = (() => {
     if (incompatible) {
