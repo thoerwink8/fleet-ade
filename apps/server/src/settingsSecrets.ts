@@ -3,6 +3,7 @@ import {
   ClaudeSettings,
   CodexSettings,
   CodexRelay,
+  ProviderInstanceEnvironmentVariableName,
   type ProviderInstanceConfig,
   type ServerSettings,
   SETTINGS_SECRET_PLACEHOLDER,
@@ -70,6 +71,11 @@ const providerConfigSecretName = (
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
+const environmentReferenceName = (key: unknown): string | undefined =>
+  isPlainRecord(key) && key.provider === "environment" && typeof key.reference === "string"
+    ? key.reference
+    : undefined;
+const isEnvironmentVariableName = Schema.is(ProviderInstanceEnvironmentVariableName);
 const decodeRelayUrl = Schema.decodeUnknownOption(CodexRelay.fields.baseUrl);
 
 export const relayCredentialAddressError = (relay: unknown, saved: unknown): string | undefined => {
@@ -90,6 +96,49 @@ export const relayCredentialAddressError = (relay: unknown, saved: unknown): str
   )
     return undefined;
   return "Enter the key and sensitive header values again for this relay address.";
+};
+
+/**
+ * A relay can name an environment variable of the server's computer for its key, but only the
+ * Codex config import may write that name. A client's relay keeps one only unchanged: the same
+ * variable and the same address as saved. Otherwise a client could send any variable's value,
+ * or the saved one, to an address of its choosing.
+ */
+export const relayKeyEnvError = (relay: unknown, saved: unknown): string | undefined => {
+  if (!isPlainRecord(relay)) return undefined;
+  // The reference an earlier build saved for an env_key names a variable just as well, and the
+  // file reader turns it into one: a client gets it no more freely than `apiKeyEnv` itself.
+  const named = relay.apiKeyEnv ?? environmentReferenceName(relay.apiKey);
+  if (named === undefined) return undefined;
+  if (
+    isPlainRecord(saved) &&
+    (saved.apiKeyEnv ?? environmentReferenceName(saved.apiKey)) === named &&
+    Option.getOrUndefined(decodeRelayUrl(relay.baseUrl)) !== undefined &&
+    Option.getOrUndefined(decodeRelayUrl(relay.baseUrl)) ===
+      Option.getOrUndefined(decodeRelayUrl(saved.baseUrl))
+  )
+    return undefined;
+  return "The relay key cannot come from an environment variable here; enter the key itself.";
+};
+
+/**
+ * Settings saved by an earlier build kept an imported `env_key` as a reference to a secret
+ * provider named `environment`, which does not exist. Only that shape becomes the variable name
+ * it always meant; any other reference is left as it is.
+ */
+export const migrateEnvironmentKeyReference = (relay: unknown): unknown => {
+  if (!isPlainRecord(relay)) return relay;
+  const key = relay.apiKey;
+  if (
+    !isPlainRecord(key) ||
+    key.provider !== "environment" ||
+    typeof key.reference !== "string" ||
+    relay.apiKeyEnv !== undefined ||
+    !isEnvironmentVariableName(key.reference)
+  )
+    return relay;
+  const { apiKey: _drop, ...rest } = relay;
+  return { ...rest, apiKeyEnv: key.reference };
 };
 
 // Both drivers keep a `relay` object in their config, and its credentials are stored the same way.

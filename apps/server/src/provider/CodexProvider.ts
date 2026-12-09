@@ -39,7 +39,8 @@ import {
 } from "@t3tools/shared/model";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { codexAppServerArgs, resolveCodexLaunchArgs } from "./codexLaunchArgs.ts";
-import { applyCodexRelay } from "./codexRelay.ts";
+import { checkCodexEndpoint, CODEX_SETTINGS_PATH } from "./codexEndpoint.ts";
+import { applyCodexRouting } from "./codexRelay.ts";
 import type { CodexRelayCheck } from "./codexRelayCheck.ts";
 import {
   buildServerProvider,
@@ -664,11 +665,15 @@ export const withCodexAppServerClient = Effect.fn("withCodexAppServerClient")(fu
   readonly homePath?: string | undefined;
   readonly launchArgs?: string | undefined;
   readonly relay?: CodexRelay | undefined;
+  readonly modelProvider?: string | undefined;
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv | undefined;
 }) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const relay = applyCodexRelay(input.relay, yield* codexProcessEnvironment(input));
+  const relay = applyCodexRouting(
+    { relay: input.relay, modelProvider: input.modelProvider },
+    yield* codexProcessEnvironment(input),
+  );
   const environment = relay.environment;
   const spawnCommand = yield* resolveSpawnCommand(
     input.binaryPath,
@@ -737,6 +742,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   readonly homePath?: string;
   readonly launchArgs?: string;
   readonly relay?: CodexRelay;
+  readonly modelProvider?: string;
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv;
   readonly skipNativeUsage?: boolean;
@@ -748,8 +754,13 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   const version = versionMatch ? versionMatch[1] : undefined;
 
   const accountResponse = yield* client.request("account/read", {});
-  // A relay has its own credentials; Codex asking for an OpenAI login is not a reason to stop.
-  if (!accountResponse.account && accountResponse.requiresOpenaiAuth && !input.relay) {
+  // A relay or a named provider has its own credentials; Codex asking for an OpenAI login is not a reason to stop.
+  if (
+    !accountResponse.account &&
+    accountResponse.requiresOpenaiAuth &&
+    !input.relay &&
+    !input.modelProvider
+  ) {
     return {
       account: accountResponse,
       version,
@@ -860,6 +871,7 @@ export const probeCodexSkillsForCwd = Effect.fn("probeCodexSkillsForCwd")(functi
   readonly homePath?: string;
   readonly launchArgs?: string;
   readonly relay?: CodexRelay;
+  readonly modelProvider?: string;
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv;
 }) {
@@ -915,6 +927,9 @@ const makePendingCodexProvider = Effect.fn("CodexProvider.makePendingCodexProvid
 
 const quotePath = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 
+/** Not logging in is a supported way to use Codex; say so where the login is asked for. */
+const CODEX_NO_LOGIN_ALTERNATIVE = `也可以不登录：在“${CODEX_SETTINGS_PATH}”里选择本机 Codex 配置里的接入点，或填写兼容接口。`;
+
 const CODEX_RELAY_AUTH = { status: "authenticated", type: "relay", label: "兼容接口" } as const;
 
 function relayCheckProblem(check: Exclude<CodexRelayCheck, { status: "available" }>): {
@@ -951,6 +966,7 @@ function accountProbeStatus(
   { account, rateLimits }: CodexAppServerProviderSnapshot,
   codexHome: string | undefined,
   relay: CodexRelay | undefined,
+  endpointName?: string,
 ): {
   readonly status: Exclude<ServerProviderState, "disabled">;
   readonly auth: ServerProvider["auth"];
@@ -958,6 +974,13 @@ function accountProbeStatus(
 } {
   // Whatever login the home holds, a relay instance sends its requests with the relay's credentials.
   if (relay !== undefined) return { status: "ready", auth: CODEX_RELAY_AUTH };
+  // A named provider of the Codex config sends with its own key, whatever login the home holds.
+  if (endpointName !== undefined) {
+    return {
+      status: "ready",
+      auth: { status: "authenticated", type: "apiKey", label: `接入点：${endpointName}` },
+    };
+  }
 
   const authLabel = codexAccountAuthLabel(
     account.account,
@@ -982,9 +1005,10 @@ function accountProbeStatus(
     return {
       status: "error",
       auth: { status: "unauthenticated" },
-      message: codexHome
-        ? `Codex CLI 未登录。请将 CODEX_HOME 设为 ${quotePath(codexHome)} 后运行 \`codex login\`，再重试。`
-        : "Codex CLI 未登录。请运行 `codex login` 后重试。",
+      message:
+        (codexHome
+          ? `Codex CLI 未登录。请将 CODEX_HOME 设为 ${quotePath(codexHome)} 后运行 \`codex login\`，再重试。`
+          : "Codex CLI 未登录。请运行 `codex login` 后重试。") + CODEX_NO_LOGIN_ALTERNATIVE,
     };
   }
 
@@ -999,6 +1023,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     readonly homePath?: string;
     readonly launchArgs?: string;
     readonly relay?: CodexRelay;
+    readonly modelProvider?: string;
     readonly cwd: string;
     readonly environment?: NodeJS.ProcessEnv;
     readonly skipNativeUsage?: boolean;
@@ -1045,6 +1070,41 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     CODEX_AUTH_PROBE_TIMEOUT_MS,
     resolvedEnvironment,
   );
+  const endpointName =
+    codexSettings.relay === undefined && codexSettings.modelProvider.trim() !== ""
+      ? codexSettings.modelProvider.trim()
+      : undefined;
+  const endpoint = endpointName === undefined ? undefined : { name: endpointName };
+  if (endpoint !== undefined) {
+    const endpointCheck = yield* checkCodexEndpoint({
+      name: endpoint.name,
+      homePath: codexSettings.homePath
+        ? expandHomePath(codexSettings.homePath, yield* HostProcess.HomeDirectory)
+        : undefined,
+      environment: resolvedEnvironment,
+    });
+    if (endpointCheck.status === "problem") {
+      return buildServerProvider({
+        presentation: CODEX_PRESENTATION,
+        enabled: codexSettings.enabled,
+        checkedAt,
+        models: emptyModels,
+        skills: [],
+        probe: {
+          installed: true,
+          version: yield* probeCodexCliVersion({
+            binaryPath: codexSettings.binaryPath,
+            homePath: codexSettings.homePath,
+            cwd: process.cwd(),
+            environment: resolvedEnvironment,
+          }),
+          status: "error",
+          auth: { status: endpointCheck.auth },
+          message: endpointCheck.message,
+        },
+      });
+    }
+  }
   // The relay answers on its own clock; start asking while the app-server probe runs.
   const relayChecking =
     codexSettings.relay === undefined ? undefined : yield* Effect.forkChild(relayCheck);
@@ -1056,6 +1116,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     homePath: codexSettings.homePath,
     launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
     ...(codexSettings.relay ? { relay: codexSettings.relay } : {}),
+    ...(endpoint ? { modelProvider: endpoint.name } : {}),
     cwd: process.cwd(),
     environment: resolvedEnvironment,
     ...(managedAuth ? { skipNativeUsage: true } : {}),
@@ -1159,6 +1220,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
           ? expandHomePath(codexSettings.homePath, yield* HostProcess.HomeDirectory)
           : undefined,
         codexSettings.relay,
+        endpointName,
       );
   // Sign-in guidance still applies when Codex itself says it needs an OpenAI login.
   const usageLimits =

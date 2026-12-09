@@ -15,11 +15,19 @@ import { SECRET_REDACTED } from "../settingsSecrets.ts";
 import * as CodexRelayTester from "./CodexRelayTester.ts";
 
 const SAVED = ProviderInstanceId.make("codex_relay");
+const ENV_SAVED = ProviderInstanceId.make("codex_env_relay");
 
 const layer = Layer.effect(CodexRelayTester.CodexRelayTester, CodexRelayTester.make).pipe(
   Layer.provideMerge(
     ServerSettings.layerTest({
       providerInstances: {
+        [ENV_SAVED]: {
+          driver: "codex",
+          config: {
+            setupMode: "existing",
+            relay: { baseUrl: "https://env.test/v1", apiKeyEnv: "T3_TEST_RELAY_KEY_VAR" },
+          },
+        },
         [SAVED]: {
           driver: "codex",
           config: {
@@ -149,4 +157,53 @@ it.effect("reports a rejected key as unauthorized without the relay's reply", ()
     const { result } = yield* run({ relay: relay({ apiKey: "wrong" }) }, 401);
     expect(result).toEqual({ status: "unauthorized", reason: "key_rejected" });
   }),
+);
+
+it.effect("tests with the key held in the environment variable the saved relay names", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("T3_TEST_RELAY_KEY_VAR", "env-held-key");
+    const { upstream } = yield* run({
+      instanceId: ENV_SAVED,
+      relay: relay({ baseUrl: "https://env.test/v1", apiKeyEnv: "T3_TEST_RELAY_KEY_VAR" }),
+    }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
+    const [, init] = upstream.mock.calls[0]!;
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer env-held-key");
+  }),
+);
+
+it.effect.each([
+  {
+    name: "a variable the client names on an unsaved relay",
+    input: { relay: relay({ apiKeyEnv: "GITHUB_TOKEN" }) },
+  },
+  {
+    name: "a different variable than the saved one",
+    input: {
+      instanceId: ENV_SAVED,
+      relay: relay({ baseUrl: "https://env.test/v1", apiKeyEnv: "GITHUB_TOKEN" }),
+    },
+  },
+  {
+    name: "the saved variable sent to another address",
+    input: {
+      instanceId: ENV_SAVED,
+      relay: relay({ baseUrl: "https://attacker.test/v1", apiKeyEnv: "T3_TEST_RELAY_KEY_VAR" }),
+    },
+  },
+])("refuses $name without sending anything", ({ input }) =>
+  Effect.gen(function* () {
+    vi.stubEnv("GITHUB_TOKEN", "must-not-leave");
+    vi.stubEnv("T3_TEST_RELAY_KEY_VAR", "must-not-leave");
+    const upstream = vi.fn<typeof fetch>(async () => new Response("{}", { status: 200 }));
+    const tester = yield* CodexRelayTester.CodexRelayTester;
+    const failure = yield* tester
+      .test(input)
+      .pipe(
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+        Effect.flip,
+        Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())),
+      );
+    expect(failure.detail).toMatch(/environment variable/i);
+    expect(upstream).not.toHaveBeenCalled();
+  }).pipe(Effect.provide(layer)),
 );

@@ -35,9 +35,11 @@ describe("describeCodexConfigEntry", () => {
     expect(
       describeCodexConfigEntry({ ...entry, hasExperimentalBearerToken: true }).keyNote,
     ).toContain("保存在这台电脑上");
-    expect(describeCodexConfigEntry({ ...entry, envKey: "RELAY_KEY" }).keyNote).toContain(
-      "RELAY_KEY",
-    );
+    const envNote = describeCodexConfigEntry({ ...entry, envKey: "RELAY_KEY" }).keyNote;
+    expect(envNote).toContain("RELAY_KEY");
+    // The variable is read when the agent starts; it is not a key to type in again.
+    expect(envNote).not.toContain("暂时用不了");
+    expect(envNote).not.toContain("另填");
     expect(describeCodexConfigEntry(entry).keyNote).toBe("密钥：没有。");
   });
 

@@ -2,10 +2,14 @@ import {
   CodexConfigImportError,
   CodexRelay,
   CodexRelayHeader,
+  CodexSettings,
+  defaultInstanceIdForDriver,
   ProviderDriverKind,
+  ProviderInstanceId,
   type CodexConfigProvider,
   type ImportCodexConfigProviderInput,
   type ImportedCodexConfigProvider,
+  type ListCodexConfigProvidersInput,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
@@ -16,69 +20,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { parse, TomlError } from "smol-toml";
 
+import { resolveCodexHomeLayout } from "./Drivers/CodexHomeLayout.ts";
+import { parseCodexConfigEntries, type CodexConfigEntry } from "./codexConfigEntries.ts";
 import * as ServerSettings from "../serverSettings.ts";
-
-/** A `[model_providers.*]` entry as written, credentials included: it never leaves this module. */
-interface CodexConfigEntry {
-  readonly name: string;
-  readonly baseUrl: string | undefined;
-  readonly wireApi: string | undefined;
-  readonly envKey: string | undefined;
-  readonly bearerToken: string | undefined;
-  readonly httpHeaders: Readonly<Record<string, string>>;
-  readonly envHeaderNames: ReadonlyArray<string>;
-}
-
-const isTable = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-
-const text = (value: unknown): string | undefined =>
-  typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
-
-/**
- * The provider entries of a `config.toml`. A TOML error says where it stopped, never what the
- * line held: smol-toml's own message quotes the source, which may be a token.
- */
-const parseCodexConfigEntries = (
-  source: string,
-): Effect.Effect<ReadonlyArray<CodexConfigEntry>, CodexConfigImportError> =>
-  Effect.try({
-    try: () => parse(source),
-    catch: (cause) =>
-      new CodexConfigImportError({
-        reason: "invalid_toml",
-        detail:
-          cause instanceof TomlError
-            ? `The Codex config is not valid TOML (line ${cause.line}).`
-            : "The Codex config is not valid TOML.",
-      }),
-  }).pipe(
-    Effect.map((root) => {
-      const providers = isTable(root.model_providers) ? root.model_providers : {};
-      return Object.entries(providers).flatMap(([name, raw]): ReadonlyArray<CodexConfigEntry> => {
-        if (!isTable(raw)) return [];
-        const headers = isTable(raw.http_headers) ? raw.http_headers : {};
-        const envHeaders = isTable(raw.env_http_headers) ? raw.env_http_headers : {};
-        return [
-          {
-            name,
-            baseUrl: text(raw.base_url),
-            wireApi: text(raw.wire_api),
-            envKey: text(raw.env_key),
-            bearerToken: text(raw.experimental_bearer_token),
-            httpHeaders: Object.fromEntries(
-              Object.entries(headers).filter(
-                (entry): entry is [string, string] => typeof entry[1] === "string",
-              ),
-            ),
-            envHeaderNames: Object.keys(envHeaders),
-          },
-        ];
-      });
-    }),
-  );
 
 const toListing = (entry: CodexConfigEntry): CodexConfigProvider => ({
   name: entry.name,
@@ -89,6 +34,9 @@ const toListing = (entry: CodexConfigEntry): CodexConfigProvider => ({
   hasExperimentalBearerToken: entry.bearerToken !== undefined,
 });
 
+const CODEX_DRIVER = ProviderDriverKind.make("codex");
+const decodeCodexSettings = Schema.decodeUnknownOption(CodexSettings);
+const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 const decodeRelay = Schema.decodeUnknownOption(CodexRelay);
 const decodeHeader = Schema.decodeUnknownOption(CodexRelayHeader);
 
@@ -120,15 +68,14 @@ const relayFromCodexConfigEntry = Effect.fn("CodexConfigImport.relayFromEntry")(
     if (Option.isNone(header) || taken) skipped.push(name);
     else headers.push(header.value);
   }
-  const apiKey =
-    entry.bearerToken !== undefined
-      ? entry.bearerToken
-      : entry.envKey !== undefined
-        ? { provider: "environment", reference: entry.envKey }
-        : undefined;
+  // A token written in the file is kept as the key. An `env_key` is the name of a variable on
+  // this computer, so only the name is kept and the value is read when Codex starts.
   const relay = decodeRelay({
     baseUrl: entry.baseUrl,
-    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(entry.bearerToken === undefined ? {} : { apiKey: entry.bearerToken }),
+    ...(entry.bearerToken === undefined && entry.envKey !== undefined
+      ? { apiKeyEnv: entry.envKey }
+      : {}),
     headers,
   });
   if (Option.isNone(relay)) {
@@ -150,7 +97,9 @@ const relayFromCodexConfigEntry = Effect.fn("CodexConfigImport.relayFromEntry")(
 export class CodexConfigImport extends Context.Service<
   CodexConfigImport,
   {
-    readonly list: () => Effect.Effect<ReadonlyArray<CodexConfigProvider>, CodexConfigImportError>;
+    readonly list: (
+      input?: ListCodexConfigProvidersInput,
+    ) => Effect.Effect<ReadonlyArray<CodexConfigProvider>, CodexConfigImportError>;
     readonly import: (
       input: ImportCodexConfigProviderInput,
     ) => Effect.Effect<ImportedCodexConfigProvider, CodexConfigImportError>;
@@ -166,9 +115,48 @@ const make = Effect.gen(function* () {
   const codexHome = Option.filter(configuredHome, (value) => value.trim() !== "").pipe(
     Option.getOrElse(() => path.join(homeDirectory, ".codex")),
   );
-  const configPath = path.join(codexHome, "config.toml");
+  /**
+   * The home Codex runs with for an agent, as the status check and the launch see it: its own
+   * home path, else a `CODEX_HOME` variable set on the agent, else the server's own, else
+   * `~/.codex`. Without an agent, the server's default.
+   */
+  const homeOf = Effect.fn("CodexConfigImport.homeOf")(function* (instanceId: string | undefined) {
+    if (instanceId === undefined) return codexHome;
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError(() => fail("unreadable", "Couldn't read this environment's settings.")),
+    );
+    const instance = Object.hasOwn(settings.providerInstances, instanceId)
+      ? settings.providerInstances[ProviderInstanceId.make(instanceId)]
+      : // The default Codex is filled in when the server starts and is in no settings file until
+        // someone changes it; it still runs with the default settings.
+        instanceId === defaultInstanceIdForDriver(CODEX_DRIVER)
+        ? { driver: CODEX_DRIVER }
+        : undefined;
+    if (instance === undefined || instance.driver !== CODEX_DRIVER) {
+      return yield* fail("instance_not_found", "There is no Codex agent with that id.");
+    }
+    const config = Option.getOrUndefined(decodeCodexSettings(instance.config ?? {}));
+    const fromEnvironment = (
+      ("environment" in instance ? instance.environment : undefined) ?? []
+    ).find(
+      (variable) =>
+        variable.name === "CODEX_HOME" &&
+        typeof variable.value === "string" &&
+        variable.value.trim() !== "",
+    )?.value;
+    const homePath =
+      config?.homePath.trim() ||
+      (typeof fromEnvironment === "string" ? fromEnvironment.trim() : "") ||
+      codexHome;
+    const layout = yield* resolveCodexHomeLayout({
+      ...(config ?? DEFAULT_CODEX_SETTINGS),
+      homePath,
+    }).pipe(Effect.provideService(Path.Path, path));
+    return layout.effectiveHomePath ?? layout.sharedHomePath;
+  });
 
-  const readEntries = Effect.fn("CodexConfigImport.read")(function* () {
+  const readEntries = Effect.fn("CodexConfigImport.read")(function* (instanceId?: string) {
+    const configPath = path.join(yield* homeOf(instanceId), "config.toml");
     const source = yield* fs
       .readFileString(configPath)
       .pipe(
@@ -181,8 +169,10 @@ const make = Effect.gen(function* () {
     return yield* parseCodexConfigEntries(source);
   });
 
-  const list = Effect.fn("CodexConfigImport.list")(function* () {
-    return (yield* readEntries()).map(toListing);
+  const list = Effect.fn("CodexConfigImport.list")(function* (
+    input?: ListCodexConfigProvidersInput,
+  ) {
+    return (yield* readEntries(input?.instanceId)).map(toListing);
   });
 
   const importProvider = Effect.fn("CodexConfigImport.import")(function* (
@@ -202,16 +192,21 @@ const make = Effect.gen(function* () {
     // The key goes in with the instance: the settings save moves it into the secret store and
     // keeps only the placeholder, so no later step holds it.
     yield* serverSettings
-      .updateProviderInstance({
-        operation: "create",
-        instanceId: input.instanceId,
-        instance: {
-          driver: ProviderDriverKind.make("codex"),
-          enabled: true,
-          displayName: input.displayName ?? entry.name,
-          config: { setupMode: "existing", relay },
+      .updateProviderInstance(
+        {
+          operation: "create",
+          instanceId: input.instanceId,
+          instance: {
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            displayName: input.displayName ?? entry.name,
+            config: { setupMode: "existing", relay },
+          },
         },
-      })
+        // Only this import may name an environment variable for the key: a client cannot.
+        {},
+        { allowRelayKeyEnv: true },
+      )
       .pipe(Effect.mapError(() => fail("save_failed", "Couldn't save the new agent.")));
     return { instanceId: input.instanceId, credential, skippedHeaderNames };
   });

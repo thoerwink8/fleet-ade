@@ -22,6 +22,7 @@ const decodeCodexSettings = (input: {
   readonly customModels?: readonly string[];
   readonly binaryPath?: string;
   readonly relay?: { readonly baseUrl: string };
+  readonly modelProvider?: string;
 }): CodexSettings => decodeCodexSettingsValue(input);
 
 const makeTempDir = Effect.fn("CodexHomeLayout.test.makeTempDir")(function* (prefix: string) {
@@ -61,6 +62,22 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           effectiveHomePath: shadowHome,
           continuationKey: `codex:home:${sharedHome}`,
         });
+      }),
+    );
+
+    it.effect("keeps threads from continuing across Codex config providers", () =>
+      Effect.gen(function* () {
+        const sharedHome = yield* makeTempDir("t3code-codex-provider-home-");
+        const keyOf = (input: Parameters<typeof decodeCodexSettings>[0]) =>
+          resolveCodexHomeLayout(decodeCodexSettings({ homePath: sharedHome, ...input })).pipe(
+            Effect.map((layout) => layout.continuationKey),
+          );
+        const plain = yield* keyOf({});
+        const gateway = yield* keyOf({ modelProvider: "gateway" });
+        expect(gateway).toBe(`codex:home:${sharedHome}:provider:gateway`);
+        expect(gateway).not.toBe(yield* keyOf({ modelProvider: "hosted" }));
+        expect(gateway).not.toBe(plain);
+        expect(yield* keyOf({ modelProvider: "" })).toBe(plain);
       }),
     );
 

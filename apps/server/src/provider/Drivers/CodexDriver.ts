@@ -33,7 +33,7 @@ import {
   withCodexAppServerClient,
 } from "../CodexProvider.ts";
 import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
-import { relayKeySourceError } from "../codexRelay.ts";
+import { relayKeySourceError, withResolvedRelayApiKey } from "../codexRelay.ts";
 import { checkCodexRelay, fetchCodexRelayModels } from "../codexRelayCheck.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
@@ -169,6 +169,22 @@ export const CodexDriver: ProviderDriver<
     enabled,
     config,
   }) {
+    if (config.relay !== undefined && config.modelProvider.trim() !== "") {
+      return yield* new ProviderDriverError({
+        driver: DRIVER_KIND,
+        instanceId,
+        detail:
+          "A relay and a Codex config provider cannot be used together; remove the relay or clear the provider.",
+      });
+    }
+    if (config.modelProvider.trim() !== "" && config.setupMode === "managed") {
+      return yield* new ProviderDriverError({
+        driver: DRIVER_KIND,
+        instanceId,
+        detail:
+          "A Codex config provider works only with an existing Codex install; clear the provider or switch this account off managed setup.",
+      });
+    }
     if (config.relay !== undefined) {
       // Managed Codex signs requests with its own token; a relay would take that token's traffic elsewhere.
       if (config.setupMode === "managed") {
@@ -292,13 +308,13 @@ export const CodexDriver: ProviderDriver<
     const relayCheck =
       effectiveConfig.relay === undefined
         ? undefined
-        : checkCodexRelay(effectiveConfig.relay).pipe(
+        : checkCodexRelay(withResolvedRelayApiKey(effectiveConfig.relay, processEnv)).pipe(
             Effect.provideService(HttpClient.HttpClient, httpClient),
           );
     const relayModels =
       effectiveConfig.relay === undefined
         ? undefined
-        : fetchCodexRelayModels(effectiveConfig.relay).pipe(
+        : fetchCodexRelayModels(withResolvedRelayApiKey(effectiveConfig.relay, processEnv)).pipe(
             Effect.provideService(HttpClient.HttpClient, httpClient),
           );
     const checkProvider = Effect.zipWith(
@@ -378,6 +394,9 @@ export const CodexDriver: ProviderDriver<
               homePath: effectiveConfig.homePath,
               launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
               ...(effectiveConfig.relay ? { relay: effectiveConfig.relay } : {}),
+              ...(effectiveConfig.modelProvider
+                ? { modelProvider: effectiveConfig.modelProvider }
+                : {}),
               cwd,
               environment: processEnv,
             }).pipe(
@@ -411,6 +430,9 @@ export const CodexDriver: ProviderDriver<
               homePath: effectiveConfig.homePath,
               launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
               ...(effectiveConfig.relay ? { relay: effectiveConfig.relay } : {}),
+              ...(effectiveConfig.modelProvider
+                ? { modelProvider: effectiveConfig.modelProvider }
+                : {}),
               cwd: process.cwd(),
               environment: processEnv,
             });

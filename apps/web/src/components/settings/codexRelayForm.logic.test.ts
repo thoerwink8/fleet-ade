@@ -9,6 +9,7 @@ import {
   emptyRelayDraft,
   relayDraftFromConfig,
   relayFromDraft,
+  withRelayAddress,
   setRelayHeaderSensitive,
   shouldRefreshModelsAfterTest,
   splitRelayPaste,
@@ -44,6 +45,27 @@ describe("relayFromDraft", () => {
         ],
       },
     });
+  });
+
+  it("keeps an imported environment variable name until a key is typed in", () => {
+    const stored = { baseUrl: "http://127.0.0.1:3425/v1", apiKeyEnv: "RELAY_KEY", headers: [] };
+    const fromConfig = relayDraftFromConfig(stored);
+    expect(fromConfig.apiKeyEnv).toBe("RELAY_KEY");
+    const kept = relayFromDraft(fromConfig);
+    expect(kept.ok && kept.relay).toMatchObject({ apiKeyEnv: "RELAY_KEY" });
+    const typed = relayFromDraft({ ...fromConfig, apiKey: "sk-typed" });
+    expect(typed.ok && "apiKeyEnv" in typed.relay).toBe(false);
+  });
+
+  it("drops an imported variable name when the address changes, and keeps it otherwise", () => {
+    const imported = {
+      ...draft({ baseUrl: "https://relay.example.com/v1" }),
+      apiKeyEnv: "RELAY_KEY",
+    };
+    expect(withRelayAddress(imported, "https://relay.example.com/v1 ").apiKeyEnv).toBe("RELAY_KEY");
+    const moved = withRelayAddress(imported, "https://other.example.com/v1");
+    expect(moved.baseUrl).toBe("https://other.example.com/v1");
+    expect("apiKeyEnv" in moved).toBe(false);
   });
 
   it("omits an empty key so a local proxy needs none", () => {

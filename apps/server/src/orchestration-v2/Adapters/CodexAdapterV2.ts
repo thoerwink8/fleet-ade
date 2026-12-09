@@ -127,7 +127,7 @@ import {
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { isCommandMissingCause } from "@t3tools/provider-core/server/snapshotProbe";
 import { codexAppServerArgs, resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
-import { applyCodexRelay } from "../../provider/codexRelay.ts";
+import { applyCodexRouting } from "../../provider/codexRelay.ts";
 import {
   classifyRelaySendFailure,
   RELAY_SEND_FAILURE_MESSAGE,
@@ -1857,10 +1857,13 @@ export const layerAppServerClientFactory: Layer.Layer<
     return CodexAppServerClientFactory.of({
       open: Effect.fn("CodexAdapterV2.open")(function* (input) {
         const scope = yield* Scope.Scope;
-        const relay = applyCodexRelay(input.settings.relay, {
-          ...codexAppServerEnvironment(input.environment),
-          ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
-        });
+        const relay = applyCodexRouting(
+          { relay: input.settings.relay, modelProvider: input.settings.modelProvider },
+          {
+            ...codexAppServerEnvironment(input.environment),
+            ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
+          },
+        );
         const command = yield* makeCodexAppServerSpawnCommand({
           command: input.settings.binaryPath || "codex",
           args: codexAppServerArgs(
@@ -2101,11 +2104,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ProviderAdapter.ProviderAdapterV2Event,
           ProviderAdapter.ProviderAdapterEventStreamError
         >();
-        // A relay instance is rebuilt on any settings change and its sessions keep the app-server
-        // they started with. Failing the event stream retires the session, so the next turn starts
-        // an app-server that reads the new relay.
+        // A relay or named-provider instance is rebuilt on any settings change and its sessions
+        // keep the app-server they started with. Failing the event stream retires the session, so
+        // the next turn starts an app-server that reads the new route.
         const instanceRetired = adapterOptions.instanceRetired;
-        if (adapterOptions.settings.relay !== undefined && instanceRetired !== undefined) {
+        if (
+          (adapterOptions.settings.relay !== undefined ||
+            adapterOptions.settings.modelProvider.trim() !== "") &&
+          instanceRetired !== undefined
+        ) {
           yield* Deferred.await(instanceRetired).pipe(
             Effect.andThen(
               Queue.fail(
@@ -2113,7 +2120,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 new ProviderAdapter.ProviderAdapterEventStreamError({
                   driver: CODEX_PROVIDER,
                   providerSessionId: input.providerSessionId,
-                  cause: "The relay settings changed; Codex restarts on the next turn.",
+                  cause: "The relay or provider settings changed; Codex restarts on the next turn.",
                 }),
               ),
             ),

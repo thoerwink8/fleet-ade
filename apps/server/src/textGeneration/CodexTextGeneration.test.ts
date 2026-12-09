@@ -189,6 +189,7 @@ function withFakeCodexEnv<A, E, R>(
   input: FakeCodexInput & {
     launchArgs?: string;
     relay?: (typeof CodexSettings)["Encoded"]["relay"];
+    modelProvider?: string;
     environment?: NodeJS.ProcessEnv;
     models?: ReadonlyArray<string>;
     defaultModel?: string;
@@ -206,6 +207,7 @@ function withFakeCodexEnv<A, E, R>(
       launchArgs: input.launchArgs,
       customModels: input.customModels,
       ...(input.relay ? { relay: input.relay } : {}),
+      ...(input.modelProvider ? { modelProvider: input.modelProvider } : {}),
     });
     const textGeneration = yield* makeCodexTextGeneration(
       config,
@@ -465,6 +467,49 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
           T3_RELAY_HEADER_0: "header-secret-value",
         },
         forbidEnv: ["OPENAI_API_KEY"],
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const result = yield* textGeneration.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "Name this thread",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          });
+          expect(result.title).toBe("Through the relay");
+        }),
+    ),
+  );
+
+  it.effect("runs codex exec with the provider picked from the Codex config", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ title: "Through the provider" }),
+        modelProvider: "gateway",
+        environment: { OPENAI_API_KEY: "sk-official" },
+        requireArg: '-c model_provider="gateway"',
+        // Codex reads this provider's own key from the environment, so nothing is stripped.
+        requireEnv: { OPENAI_API_KEY: "sk-official" },
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const result = yield* textGeneration.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "Name this thread",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          });
+          expect(result.title).toBe("Through the provider");
+        }),
+    ),
+  );
+
+  it.effect("sends a relay's environment key to codex exec", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ title: "Through the relay" }),
+        relay: { baseUrl: "https://relay.example.com/v1", apiKeyEnv: "HOSTED_KEY_VAR" },
+        environment: { HOSTED_KEY_VAR: "hosted-value" },
+        argvMustNotContain: ["hosted-value"],
+        requireEnv: { T3_RELAY_API_KEY: "hosted-value" },
       },
       (textGeneration) =>
         Effect.gen(function* () {
