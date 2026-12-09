@@ -275,6 +275,13 @@ export function isContextMenuOpen(): boolean {
   return activeContextMenuDismiss !== null;
 }
 
+let restoringFocus = false;
+
+/** True while a closing menu hands focus back, which tells a focus listener it is not the user moving focus. */
+export function isContextMenuRestoringFocus(): boolean {
+  return restoringFocus;
+}
+
 export function dismissContextMenu(restoreFocus = true): void {
   activeContextMenuDismiss?.(restoreFocus);
   activeContextMenuDismiss = null;
@@ -317,7 +324,12 @@ export function showContextMenuFallback<T extends string>(
         menu.remove();
       }
       if (shouldRestoreFocus && previouslyFocusedElement?.isConnected) {
-        previouslyFocusedElement.focus({ preventScroll: true });
+        restoringFocus = true;
+        try {
+          previouslyFocusedElement.focus({ preventScroll: true });
+        } finally {
+          restoringFocus = false;
+        }
       }
       resolve(result);
     };
