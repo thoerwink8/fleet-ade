@@ -1,8 +1,10 @@
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Option from "effect/Option";
+import { Command } from "effect/cli";
 
-import { ownWindowPlan } from "./ui.ts";
+import { ownWindowPlan, uiCommand } from "./ui.ts";
 
 const flags = {
   path: Option.none<string>(),
@@ -32,5 +34,20 @@ it.effect("turns the flags of one shot into a plan, and checks them like any pla
       const error = yield* Effect.flip(ownWindowPlan({ ...flags, ...bad }));
       expect(error.detail).toContain("Invalid option");
     }
+  }),
+);
+
+// Through the command itself, so a handler that stops decoding is caught, not only the helper.
+it.effect("t3 ui screenshot refuses out-of-range and off-app flags before any window starts", () =>
+  Effect.gen(function* () {
+    const run = (args: ReadonlyArray<string>) =>
+      Command.runWith(uiCommand, { version: "0.0.0" })(args).pipe(
+        Effect.provide(NodeServices.layer),
+        Effect.flip,
+      );
+    const narrow = yield* run(["screenshot", "--width", "5", "--out", "unused.png"]);
+    expect(String(narrow)).toContain("Expected a value between 240 and 4000");
+    const offApp = yield* run(["screenshot", "--path", "//host", "--out", "unused.png"]);
+    expect(String(offApp)).toContain("Invalid option");
   }),
 );
