@@ -411,6 +411,57 @@ int main(int argc, char **argv) {
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.effect("shows a neutral checking state, and a start during the first look waits for it", () =>
+    Effect.gen(function* () {
+      const first = yield* makeHarness();
+      yield* first.installation.start;
+      yield* terminalState(first.installation);
+      expect(first.downloads()).toBe(1);
+
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const gate = yield* Deferred.make<void>();
+      const spawner: ChildProcessSpawner.ChildProcessSpawner["Service"] = {
+        ...real,
+        spawn: (command) => Deferred.await(gate).pipe(Effect.andThen(real.spawn(command))),
+      };
+      // An unsupported local CLI keeps the first look busy before it reaches the managed install.
+      const restarted = yield* makeHarness({
+        baseDir: first.baseDir,
+        local: { version: "0.128.9" },
+        spawner,
+        unsettled: true,
+      });
+      expect(yield* restarted.installation.state).toMatchObject({
+        phase: "verifying",
+        message: "正在检查 Codex。",
+        installedVersion: null,
+      });
+      const starting = yield* Effect.forkChild(restarted.installation.start);
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(gate, undefined);
+      // The answer comes from the settled state, not from the placeholder.
+      expect(yield* Fiber.join(starting)).toMatchObject({ installedVersion: "0.156.1" });
+      yield* restarted.installation.settled;
+      // Starting early did not reinstall the pinned release over the managed one it found.
+      expect(restarted.downloads()).toBe(0);
+      expect(yield* restarted.installation.state).toMatchObject({
+        source: "managed",
+        installedVersion: "0.156.1",
+      });
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("ends the checking state as plain not-installed when nothing is found", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      expect(yield* h.installation.state).toMatchObject({
+        phase: "idle",
+        message: null,
+        installedVersion: null,
+      });
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect("requires an update before running an older activated managed installation", () =>
     Effect.gen(function* () {
       const first = yield* makeHarness();

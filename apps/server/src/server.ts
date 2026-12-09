@@ -513,21 +513,7 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
     const codex = yield* CodexInstallation.CodexInstallation;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const providers = yield* ProviderRegistry.ProviderRegistry;
-    yield* Stream.merge(
-      antigravity.changes.pipe(
-        Stream.changesWith((a, b) => a.installedVersion === b.installedVersion),
-        Stream.drop(1),
-      ),
-      // Codex finds a local install after start-up, which is not a change to refresh for.
-      Stream.fromEffect(codex.settled).pipe(
-        Stream.flatMap(() =>
-          codex.changes.pipe(
-            Stream.changesWith((a, b) => a.installedVersion === b.installedVersion),
-            Stream.drop(1),
-          ),
-        ),
-      ),
-    ).pipe(
+    yield* ProviderInstallation.installedVersionChanges(antigravity, codex).pipe(
       Stream.runForEach((state) =>
         instances.listInstances.pipe(
           Effect.flatMap((entries) =>

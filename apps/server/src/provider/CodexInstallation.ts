@@ -227,16 +227,18 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     };
   };
 
+  const settled = yield* Deferred.make<void>();
   const state = yield* SubscriptionRef.make<ProviderInstallState>({
     driver: DRIVER,
     operationId: null,
-    phase: "idle",
+    // Neutral while the first look runs, so a client does not offer a download that may not be needed.
+    phase: "verifying",
     downloadedBytes: 0,
     ...offer(null),
     installedVersion: null,
     executablePath: null,
     canRemove: false,
-    message: null,
+    message: "正在检查 Codex。",
   });
   const readRecord = Effect.fn("CodexInstallation.readRecord")(function* <A>(
     file: string,
@@ -781,7 +783,8 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
       ),
     ),
   );
-  const start = gate
+  // Settling itself calls this one; the public `start` waits for settling, which would wait on itself.
+  const startNow = gate
     .withPermit(
       Effect.gen(function* () {
         const current = yield* SubscriptionRef.get(state);
@@ -838,6 +841,9 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
       }).pipe(Effect.uninterruptible),
     )
     .pipe(Effect.mapError(wrapFailure("start", "无法启动 Codex 安装。")));
+  // Until the first look is done the state is a guess: starting now could install the pinned
+  // release over a newer local or managed Codex that the look is about to find.
+  const start = Effect.suspend(() => Deferred.await(settled)).pipe(Effect.andThen(startNow));
 
   const cancel = Effect.fn("CodexInstallation.cancel")(function* (operationId: string) {
     return yield* gate.withPermit(
@@ -856,6 +862,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
 
   const remove = Effect.fn("CodexInstallation.remove")(
     function* (protectedBinaryPaths: ReadonlyArray<string> = []) {
+      yield* Deferred.await(settled);
       yield* gate.withPermit(
         Effect.gen(function* () {
           if (isRunning(yield* SubscriptionRef.get(state)) || leases > 0) {
@@ -905,7 +912,6 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     ),
   );
 
-  const settled = yield* Deferred.make<void>();
   const settle = Effect.gen(function* () {
     // Shared-home installs do not refresh parent mtimes; remove only staging directories far older than the 45-minute download cap.
     let canRemove = false;
@@ -942,6 +948,8 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
         ({
           ...current,
           ...offer(kept),
+          phase: "idle",
+          message: null,
           installedVersion: installed.version,
           executablePath: installed.executablePath,
           source: "managed",
@@ -949,7 +957,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     );
     // A supported older runtime still resolves, so a raised pin needs its own update.
     if (asset && compareSemverVersions(installed.version, asset.version) < 0)
-      yield* start.pipe(Effect.ignore);
+      yield* startNow.pipe(Effect.ignore);
   }).pipe(
     Effect.catch(() =>
       SubscriptionRef.update(
@@ -962,7 +970,14 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
           }) satisfies ProviderInstallState,
       ),
     ),
-    Effect.ensuring(Deferred.succeed(settled, undefined)),
+    // Nothing found: the neutral "checking" state ends as plain not-installed.
+    Effect.ensuring(
+      SubscriptionRef.update(state, (current) =>
+        current.phase === "verifying" && current.operationId === null
+          ? ({ ...current, phase: "idle", message: null } satisfies ProviderInstallState)
+          : current,
+      ).pipe(Effect.andThen(Deferred.succeed(settled, undefined))),
+    ),
   );
   yield* Effect.forkIn(settle, serviceScope);
 
