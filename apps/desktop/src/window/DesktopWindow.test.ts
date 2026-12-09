@@ -874,6 +874,24 @@ describe("DesktopWindow", () => {
     }),
   );
 
+  it.effect("shows the WSL connecting splash in Chinese", () =>
+    Effect.gen(function* () {
+      const fake = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      yield* Effect.gen(function* () {
+        const windows = yield* DesktopWindow.DesktopWindow;
+        yield* windows.showConnectingSplash;
+        assert.equal(fake.loadURL.mock.calls.length, 1);
+        const url = String((fake.loadURL.mock.calls as unknown as string[][])[0]?.[0]);
+        assert.isTrue(url.startsWith("data:text/html"));
+        const html = decodeURIComponent(url.slice(url.indexOf(",") + 1));
+        assert.include(html, "正在连接 WSL…");
+        assert.notInclude(html, "Connecting");
+      }).pipe(Effect.provide(layerTest({ window: fake.window, createCount, mainWindow })));
+    }),
+  );
+
   it.effect("does not open main or splash windows once quitting has started", () =>
     Effect.gen(function* () {
       const fake = makeFakeBrowserWindow();

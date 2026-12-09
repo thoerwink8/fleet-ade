@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import { it as effectIt } from "@effect/vitest";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { readSystemProxy, refreshSystemProxy } from "./systemProxy.ts";
+import { readSystemProxy, refreshSystemProxy, setSystemProxyExecutor } from "./systemProxy.ts";
 
 type ProxyReadCallback = (error: Error | null, stdout: string, stderr: string) => void;
 type ExecFileMock = (...args: ReadonlyArray<unknown>) => unknown;
@@ -66,6 +66,36 @@ describe("system proxy refresh", () => {
       }
     }).pipe(Effect.provide(TestClock.layer())),
   );
+
+  it("reads through the registered executor, and directly when it declines", async () => {
+    nativeProbe.execFile.mockReset();
+    try {
+      setSystemProxyExecutor(() =>
+        Promise.resolve({ code: 0, stdout: windowsProxyOutput("http://proxy-w.test:8080") }),
+      );
+      expect(await refreshSystemProxy("win32", true, 0)).toMatchObject({
+        proxyUrl: "http://proxy-w.test:8080",
+      });
+      expect(nativeProbe.execFile).not.toHaveBeenCalled();
+
+      setSystemProxyExecutor(() => undefined);
+      nativeProbe.execFile.mockImplementation((...args: ReadonlyArray<unknown>) => {
+        (args[args.length - 1] as ProxyReadCallback)(
+          null,
+          windowsProxyOutput("http://proxy-d.test:8080"),
+          "",
+        );
+        return undefined;
+      });
+      expect(await refreshSystemProxy("win32", true, 0)).toMatchObject({
+        proxyUrl: "http://proxy-d.test:8080",
+      });
+      expect(nativeProbe.execFile).toHaveBeenCalledTimes(1);
+    } finally {
+      setSystemProxyExecutor(undefined);
+      nativeProbe.execFile.mockReset();
+    }
+  });
 
   it("keeps the Linux direct-connection behavior", () => {
     expect(readSystemProxy("linux").proxyUrl).toBeNull();

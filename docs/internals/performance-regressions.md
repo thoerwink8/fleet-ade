@@ -114,8 +114,34 @@ Projection verification decodes canonical rows in bounded pages, including share
 and fork ancestry. Rebuild replays event pages through a fixed sequence within its transaction;
 it must not collect the entire event log before projecting it.
 
+Building the server's layers is sequential in long `provideMerge` chains, so a child process launched
+while a layer is built delays every layer after it and the HTTP listener. A layer does not launch
+`gh` or the local `codex` CLI to learn something a first caller can wait for: `GitHubHttpClient` looks
+up gh's socket on the first request, and `CodexInstallation` looks at the local CLI behind the
+service (`settled`), with `resolve` sharing that one probe. Measure start-up with the trace in
+`server.trace.ndjson` (`T3CODE_TRACE_MIN_LEVEL=Info`): the spans between `makeWithDatabase` and
+`server.startup` are the layer build.
+
 The focused regression coverage lives in `OrchestrationEventStore.sequence.test.ts`,
 `ProjectionRecovery.test.ts`, and the provider runtime recovery tests under `apps/server/src`.
+
+## Web startup main-thread time
+
+A cold open on loopback is bound by main-thread execution, not bytes. In a production build the
+main thread is busy for about 850 ms (median of five CPU profiles, spread about 70 ms) before the
+composer shows, and Effect code is on the stack for about 200 ms of that. Most of the Effect share
+is runtime work that startup needs: fibers, atom registries, and the first decode of the shell
+snapshot and server config. Building schemas at module top level costs about 50 ms in
+`packages/contracts`, 13 ms in `packages/client-runtime`, and 8 ms in `packages/shared`.
+`Schema.decodeUnknownEffect(schema)` and `Schema.is(schema)` already compile on first use, so
+wrapping them in lazy getters saves nothing. Deferring contract schema construction would
+reshape `rpc.ts` and the id-table wrapper for a gain below the run-to-run spread, so do not
+start there.
+
+To attribute time per module, profile a build with `build.rolldownOptions.output.preserveModules`
+and `T3CODE_REACT_PROFILING=1` (unminified). The default build merges module top levels into
+one anonymous chunk function, so a CPU profile cannot tell which schema was being built. The
+chunk-cycle guard in `apps/web/vite.config.ts` must be skipped for that build.
 
 ## Background work and navigation
 

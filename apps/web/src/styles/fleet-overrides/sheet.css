@@ -154,3 +154,8 @@
 .fa-drawer.ade-sheet-popup[hidden] {
   box-shadow: none;
 }
+
+/* Blend muted text toward the foreground so sheet descriptions stay readable on the overlay. */
+.ade-sheet-description {
+  color: color-mix(in oklab, var(--fa-fg-muted) 65%, var(--fa-fg));
+}
