@@ -3948,7 +3948,8 @@ export default function ChatView(props: ChatViewProps) {
               className={
                 isDraftHeroState
                   ? "pointer-events-none absolute inset-0 z-20 flex items-center [@media(max-height:34rem)]:items-end"
-                  : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
+                  : // Solid page colour behind the composer so messages scrolled under it stay hidden below and beside it; the short fade softens the cut above. The list already reserves this height at its end, so the last message still rests above.
+                    "pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-background pt-1.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-3 before:bg-linear-to-t before:from-background before:to-transparent sm:pt-2"
               }
             >
               <div className="chat-composer-lane w-full">
