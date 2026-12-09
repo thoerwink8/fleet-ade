@@ -19,6 +19,7 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeStdio from "@effect/platform-node/NodeStdio";
 import * as NodeTerminal from "@effect/platform-node/NodeTerminal";
 import * as NetworkChildProcess from "./network/childProcess.ts";
+import * as SpawnWorker from "./process/spawnWorker.ts";
 import { EnvironmentHttpApi, type RepositoryIdentity } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
@@ -320,6 +321,10 @@ const layerPlatformServices = DocumentText.layer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
       NetworkChildProcess.layer,
+      // CreateProcess stalls are a Windows problem; other platforms keep spawning on the main thread.
+      HostProcess.Platform.defaultValue() === "win32"
+        ? SpawnWorker.layer({ prepareCommand: NetworkChildProcess.rewriteCommand })
+        : Layer.empty,
       NodeFileSystem.layer,
       NodePath.layer,
       NodeStdio.layer,

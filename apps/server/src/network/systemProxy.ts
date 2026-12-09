@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off -- The OS proxy read must not use the wrapped spawner, or the read recurses into itself.
 import * as NodeChildProcess from "node:child_process";
 
+import { activeSpawnWorker } from "../process/spawnWorker.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   parseMacScutilProxy,
@@ -34,6 +35,26 @@ function readUncached(platform: NodeJS.Platform): Promise<SystemProxyRead> {
   try {
     if (platform === "win32") {
       const systemRoot = process.env.SystemRoot || "C:\\Windows";
+      const worker = activeSpawnWorker();
+      if (worker) {
+        void worker
+          .execFile({
+            command: `${systemRoot}\\System32\\reg.exe`,
+            args: [
+              "query",
+              "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+            ],
+            timeoutMs: 3_000,
+          })
+          .then((result) =>
+            resolve(
+              result === null || result.code !== 0
+                ? UNAVAILABLE
+                : parseWindowsInternetSettings(result.stdout),
+            ),
+          );
+        return promise;
+      }
       NodeChildProcess.execFile(
         `${systemRoot}\\System32\\reg.exe`,
         ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],

@@ -35,7 +35,7 @@ function materializeEnv(
   return base;
 }
 
-function rewriteCommand(command: Command): void {
+export function rewriteCommand(command: Command): void {
   if (command._tag === "PipedCommand") {
     rewriteCommand(command.left);
     rewriteCommand(command.right);
