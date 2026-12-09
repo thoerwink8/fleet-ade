@@ -19,7 +19,13 @@ import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
+import {
+  SettingsPageContainer,
+  SettingsRow,
+  SettingsSearchTarget,
+  SettingsSectionHeader,
+} from "./settingsLayout";
+import { SettingsGroup } from "./SettingsGroup";
 import { searchableSetting } from "./settingsSearch";
 import { ProjectFavicon } from "../ProjectFavicon";
 
@@ -220,99 +226,106 @@ export function ArchivedThreadsPanel() {
 
   return (
     <SettingsPageContainer>
-      {archivedGroups.length === 0 ? (
-        <SettingsSection
-          id={searchableSetting("archive").id}
-          title={searchableSetting("archive").title}
-        >
-          <SettingsRow
-            title={
-              <span className="inline-flex items-center gap-2">
-                {isLoadingArchive ? (
-                  <Spinner size="sm" tone="muted" />
-                ) : (
-                  <ArchiveIcon className="size-3.5 text-muted-foreground" />
-                )}
-                {isLoadingArchive
-                  ? "正在加载已归档会话"
-                  : archiveError
-                    ? "无法加载已归档会话"
-                    : "没有已归档会话"}
-              </span>
-            }
-            description={
-              isLoadingArchive
-                ? "正在检查已连接的电脑。"
-                : (archiveError ?? "已归档会话将显示在这里。")
-            }
-          />
-        </SettingsSection>
-      ) : (
-        archivedGroups.map(({ key, project, title, threads: projectThreads }, index) => (
-          <SettingsSection
-            key={key}
-            id={index === 0 ? searchableSetting("archive").id : undefined}
-            title={title}
-            icon={<ProjectFavicon project={project} />}
-            headerAction={
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => void unarchiveGroup(projectThreads)}
-              >
-                {`取消归档（${projectThreads.length}）`}
-              </Button>
-            }
-          >
-            {projectThreads.map((thread) => {
-              const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-              return (
-                <SettingsRow
-                  key={`${thread.environmentId}:${thread.id}`}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    void handleContextMenu(thread, { x: event.clientX, y: event.clientY });
-                  }}
-                  title={thread.title}
-                  description={
-                    <span className={hasMultipleEnvironments ? "block truncate" : undefined}>
-                      {hasMultipleEnvironments ? `${thread.environmentLabel} · ` : null}
-                      已归档 <RelativeTime timestamp={thread.archivedAt ?? thread.createdAt} />
-                      {" · 创建于 "}
-                      <RelativeTime timestamp={thread.createdAt} />
-                    </span>
-                  }
-                  control={
-                    <div className="flex shrink-0 items-center gap-2">
-                      {ARCHIVE_ACTIONS.map(({ action, label, Icon }) => (
-                        <Tooltip key={action}>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                type="button"
-                                variant={action === "delete" ? "danger-secondary" : "secondary"}
-                                size="sm"
-                                icon
-                                aria-label={`${label} ${thread.title}`}
-                                disabled={pendingKeys.has(threadKey)}
-                                onClick={() => void handleThreadAction(action, thread)}
-                              />
-                            }
-                          >
-                            <Icon className="size-3.5" />
-                          </TooltipTrigger>
-                          <TooltipPopup>{label}</TooltipPopup>
-                        </Tooltip>
-                      ))}
-                    </div>
-                  }
-                />
-              );
-            })}
-          </SettingsSection>
-        ))
-      )}
+      <SettingsSearchTarget
+        id={searchableSetting("archive").id}
+        className="-m-2 flex flex-col gap-3 p-2"
+      >
+        <SettingsSectionHeader title={searchableSetting("archive").title} />
+        {archivedGroups.length === 0 ? (
+          <SettingsGroup>
+            <SettingsRow
+              title={
+                <span className="inline-flex items-center gap-2">
+                  {isLoadingArchive ? (
+                    <Spinner size="sm" tone="muted" />
+                  ) : (
+                    <ArchiveIcon className="size-3.5 text-muted-foreground" />
+                  )}
+                  {isLoadingArchive
+                    ? "正在加载已归档会话"
+                    : archiveError
+                      ? "无法加载已归档会话"
+                      : "没有已归档会话"}
+                </span>
+              }
+              description={
+                isLoadingArchive
+                  ? "正在检查已连接的电脑。"
+                  : (archiveError ?? "已归档会话将显示在这里。")
+              }
+            />
+          </SettingsGroup>
+        ) : (
+          archivedGroups.map(({ key, project, title, threads: projectThreads }) => (
+            <section key={key} className="space-y-1.5">
+              <SettingsSectionHeader
+                as="h3"
+                title={title}
+                icon={<ProjectFavicon project={project} />}
+                headerAction={
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void unarchiveGroup(projectThreads)}
+                  >
+                    {`取消归档（${projectThreads.length}）`}
+                  </Button>
+                }
+              />
+              <SettingsGroup>
+                {projectThreads.map((thread) => {
+                  const threadKey = scopedThreadKey(
+                    scopeThreadRef(thread.environmentId, thread.id),
+                  );
+                  return (
+                    <SettingsRow
+                      key={`${thread.environmentId}:${thread.id}`}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        void handleContextMenu(thread, { x: event.clientX, y: event.clientY });
+                      }}
+                      title={thread.title}
+                      description={
+                        <span className={hasMultipleEnvironments ? "block truncate" : undefined}>
+                          {hasMultipleEnvironments ? `${thread.environmentLabel} · ` : null}
+                          已归档 <RelativeTime timestamp={thread.archivedAt ?? thread.createdAt} />
+                          {" · 创建于 "}
+                          <RelativeTime timestamp={thread.createdAt} />
+                        </span>
+                      }
+                      control={
+                        <div className="flex shrink-0 items-center gap-2">
+                          {ARCHIVE_ACTIONS.map(({ action, label, Icon }) => (
+                            <Tooltip key={action}>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    type="button"
+                                    variant={action === "delete" ? "danger-secondary" : "secondary"}
+                                    size="sm"
+                                    icon
+                                    aria-label={`${label} ${thread.title}`}
+                                    disabled={pendingKeys.has(threadKey)}
+                                    onClick={() => void handleThreadAction(action, thread)}
+                                  />
+                                }
+                              >
+                                <Icon className="size-3.5" />
+                              </TooltipTrigger>
+                              <TooltipPopup>{label}</TooltipPopup>
+                            </Tooltip>
+                          ))}
+                        </div>
+                      }
+                    />
+                  );
+                })}
+              </SettingsGroup>
+            </section>
+          ))
+        )}
+      </SettingsSearchTarget>
     </SettingsPageContainer>
   );
 }
