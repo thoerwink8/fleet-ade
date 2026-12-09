@@ -9,6 +9,7 @@ import {
   OrchestrationV2ThreadLaunchError,
   type OrchestrationV2ThreadLaunchInput,
   MessageId,
+  NodeId,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
   type OrchestrationV2DelegatedFrom,
@@ -17,6 +18,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ServerConfig,
   ThreadId,
   TurnItemId,
@@ -223,6 +225,8 @@ function run(
 }
 
 export interface FakeThread {
+  /** The latest run is running and waits on this open question (a `userInputItem` in `items`). */
+  readonly pendingUserInput?: RuntimeRequestId;
   /** Marks the session as a commander, which shows the header count. */
   readonly commander?: true;
   /** The child sessions the live child-summary subscription starts with. */
@@ -300,10 +304,12 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     ...(thread.delegatedFrom === undefined ? {} : { delegatedFrom: thread.delegatedFrom }),
     ...(thread.commander === true ? { commander: true } : {}),
     latestRunId: latest?.id ?? null,
-    activeRunId: null,
+    activeRunId: thread.pendingUserInput ? (latest?.id ?? null) : null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
-    status: latest ? "completed" : "idle",
-    pendingRuntimeRequest: null,
+    status: thread.pendingUserInput ? "running" : latest ? "completed" : "idle",
+    pendingRuntimeRequest: thread.pendingUserInput
+      ? { id: thread.pendingUserInput, kind: "user_input", createdAt: AT }
+      : null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
@@ -362,7 +368,21 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
     providerSessions: [],
     providerThreads: [...(thread.providerThreads ?? [])],
     providerTurns: [],
-    runtimeRequests: [],
+    runtimeRequests: thread.pendingUserInput
+      ? [
+          {
+            id: thread.pendingUserInput,
+            nodeId: NodeId.make(`${thread.id}-node`),
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "message" },
+            createdAt: AT,
+            resolvedAt: null,
+          },
+        ]
+      : [],
     messages: [],
     plans: [],
     turnItems: [...thread.items],
@@ -761,6 +781,32 @@ export function runningRun(threadId: ThreadId, id: string, ordinal: number, user
 }
 
 export { userItem };
+
+export function userInputItem(
+  threadId: ThreadId,
+  runId: RunId,
+  ordinal: number,
+  requestId: RuntimeRequestId,
+) {
+  return {
+    ...base(threadId, runId, `${threadId}-question`, ordinal),
+    type: "user_input_request",
+    status: "running",
+    completedAt: null,
+    requestId,
+    questions: [
+      {
+        id: "q",
+        header: "Fixture",
+        question: "Strict schemas or UI flexibility?",
+        options: [
+          { label: "Strict schemas", description: "Validate at the boundary" },
+          { label: "UI flexibility", description: "Accept looser input" },
+        ],
+      },
+    ],
+  } satisfies OrchestrationV2TurnItem;
+}
 
 export async function emitVcsStatus(event: VcsStatusStreamEvent): Promise<void> {
   if (vcsStatusSubscriber === null) throw new Error("No VCS status subscription");
