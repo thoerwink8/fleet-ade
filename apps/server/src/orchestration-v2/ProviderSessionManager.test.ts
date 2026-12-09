@@ -1139,6 +1139,181 @@ it.effect("ProviderSessionManagerV2 opens provider sessions inside the installat
   }),
 );
 
+it.effect(
+  "ProviderSessionManagerV2 does not call an instance idle while a session is starting",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const openStarted = yield* Deferred.make<void>();
+      const releaseOpen = yield* Deferred.make<void>();
+      const beforeOpen = () =>
+        Deferred.succeed(openStarted, undefined).pipe(Effect.andThen(Deferred.await(releaseOpen)));
+
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = ThreadId.make("thread-provider-session-manager-idle-starting");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+          ],
+        });
+        const idleOf = manager.withIdleInstances([modelSelection.instanceId], Effect.succeed);
+
+        assert.deepStrictEqual(yield* idleOf, [modelSelection.instanceId]);
+
+        const openFiber = yield* manager
+          .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(openStarted);
+        // The projection has no row for it yet: only the manager knows it is starting.
+        assert.deepStrictEqual(yield* idleOf, []);
+
+        yield* Deferred.succeed(releaseOpen, undefined);
+        yield* Fiber.join(openFiber);
+        assert.deepStrictEqual(yield* idleOf, []);
+
+        yield* manager.closeInstance(modelSelection.instanceId);
+        assert.deepStrictEqual(yield* idleOf, [modelSelection.instanceId]);
+      });
+
+      yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, beforeOpen })));
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 starts no session on an instance while it is being rebuilt",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const openStarted = yield* Deferred.make<void>();
+      const beforeOpen = () => Deferred.succeed(openStarted, undefined);
+
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = ThreadId.make("thread-provider-session-manager-idle-rebuilding");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+          ],
+        });
+        const rebuilding = yield* Deferred.make<void>();
+        const finishRebuild = yield* Deferred.make<void>();
+        const rebuild = yield* manager
+          .withIdleInstances([modelSelection.instanceId], (idle) =>
+            Deferred.succeed(rebuilding, undefined).pipe(
+              Effect.andThen(Deferred.await(finishRebuild)),
+              Effect.as(idle),
+            ),
+          )
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(rebuilding);
+
+        // cwd null: the open does no file read before the adapter, so an ungated open reaches
+        // beforeOpen without waiting on anything but the lock under test.
+        const openFiber = yield* manager
+          .open({ threadId, providerSessionId, modelSelection, runtimePolicy: noCwdPolicy })
+          .pipe(Effect.forkScoped);
+        // Whichever comes first under the test clock: the open reaching the adapter, or the
+        // clock moving on with the open still waiting.
+        const outcome = yield* Deferred.await(openStarted).pipe(
+          Effect.as("opened"),
+          Effect.timeoutOrElse({
+            duration: "1 second",
+            orElse: () => Effect.succeed("waiting"),
+          }),
+          Effect.forkScoped,
+        );
+        yield* TestClock.adjust("1 second");
+        // The instance was judged idle and is being rebuilt: the open must not read it yet.
+        assert.equal(yield* Fiber.join(outcome), "waiting");
+
+        yield* Deferred.succeed(finishRebuild, undefined);
+        assert.deepStrictEqual(yield* Fiber.join(rebuild), [modelSelection.instanceId]);
+        yield* Fiber.join(openFiber);
+        assert.isTrue(yield* Deferred.isDone(openStarted));
+      });
+
+      yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, beforeOpen })));
+    }),
+);
+
+const noCwdPolicy = { ...runtimePolicy, cwd: null };
+
+const idleAfterOpenEnds = (
+  name: string,
+  input: {
+    readonly beforeOpen: () => Effect.Effect<void>;
+    readonly end: (fiber: Fiber.Fiber<unknown, unknown>) => Effect.Effect<void>;
+  },
+) =>
+  it.effect(name, () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const openStarted = yield* Deferred.make<void>();
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = ThreadId.make("thread-provider-session-manager-idle-after-open-ends");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+          ],
+        });
+        const idleOf = manager.withIdleInstances([modelSelection.instanceId], Effect.succeed);
+        const openFiber = yield* manager
+          .open({ threadId, providerSessionId, modelSelection, runtimePolicy: noCwdPolicy })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(openStarted);
+        assert.deepStrictEqual(yield* idleOf, []);
+
+        yield* input.end(openFiber);
+        yield* Fiber.await(openFiber);
+        // The open ended without a session: a rebuild may go ahead again.
+        assert.deepStrictEqual(yield* idleOf, [modelSelection.instanceId]);
+      });
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            beforeOpen: () =>
+              Deferred.succeed(openStarted, undefined).pipe(Effect.andThen(input.beforeOpen())),
+          }),
+        ),
+      );
+    }),
+  );
+
+idleAfterOpenEnds("ProviderSessionManagerV2 calls an instance idle again after its open fails", {
+  beforeOpen: () => Effect.die("adapter open failed"),
+  end: () => Effect.void,
+});
+
+idleAfterOpenEnds(
+  "ProviderSessionManagerV2 calls an instance idle again after its open is interrupted",
+  {
+    beforeOpen: () => Effect.never,
+    end: (fiber) => Fiber.interrupt(fiber),
+  },
+);
+
 it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

@@ -623,7 +623,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderHostPathRebuild.layer.pipe(
-    Layer.provide(ProviderHostPathRebuild.layerLiveSessionsFromProjection),
+    Layer.provide(ProviderHostPathRebuild.layerLiveSessionsFromManager),
   ),
   ProviderInstallation.layer,
   ReplayMarkers.layer,
