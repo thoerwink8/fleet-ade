@@ -320,11 +320,12 @@ const layerHttpServer = Layer.unwrap(
 const layerPlatformServices = DocumentText.layer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
-      NetworkChildProcess.layer,
       // CreateProcess stalls are a Windows problem; other platforms keep spawning on the main thread.
       HostProcess.Platform.defaultValue() === "win32"
-        ? SpawnWorker.layer({ prepareCommand: NetworkChildProcess.rewriteCommand })
-        : Layer.empty,
+        ? SpawnWorker.layerOffload({ prepareCommand: NetworkChildProcess.rewriteCommand }).pipe(
+            Layer.provide(NetworkChildProcess.layer),
+          )
+        : NetworkChildProcess.layer,
       NodeFileSystem.layer,
       NodePath.layer,
       NodeStdio.layer,

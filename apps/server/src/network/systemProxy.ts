@@ -1,7 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off -- The OS proxy read must not use the wrapped spawner, or the read recurses into itself.
 import * as NodeChildProcess from "node:child_process";
 
-import { activeSpawnWorker } from "../process/spawnWorker.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   parseMacScutilProxy,
@@ -23,6 +22,22 @@ const LINUX: SystemProxyRead = {
   available: false,
 };
 
+interface RegistryQuery {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly timeoutMs: number;
+}
+type RegistryExecutor = (
+  input: RegistryQuery,
+) => Promise<{ readonly code: number | null; readonly stdout: string } | null> | undefined;
+
+let executor: RegistryExecutor | undefined;
+
+/** Lets the server run the Windows registry read on its spawn worker; undefined restores the direct read. */
+export function setSystemProxyExecutor(next: RegistryExecutor | undefined): void {
+  executor = next;
+}
+
 let cached: SystemProxyRead = UNAVAILABLE;
 let lastRefreshAt = 0;
 let pendingRefresh: Promise<SystemProxyRead> | undefined;
@@ -35,24 +50,19 @@ function readUncached(platform: NodeJS.Platform): Promise<SystemProxyRead> {
   try {
     if (platform === "win32") {
       const systemRoot = process.env.SystemRoot || "C:\\Windows";
-      const worker = activeSpawnWorker();
-      if (worker) {
-        void worker
-          .execFile({
-            command: `${systemRoot}\\System32\\reg.exe`,
-            args: [
-              "query",
-              "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
-            ],
-            timeoutMs: 3_000,
-          })
-          .then((result) =>
-            resolve(
-              result === null || result.code !== 0
-                ? UNAVAILABLE
-                : parseWindowsInternetSettings(result.stdout),
-            ),
-          );
+      const viaWorker = executor?.({
+        command: `${systemRoot}\\System32\\reg.exe`,
+        args: ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
+        timeoutMs: 3_000,
+      });
+      if (viaWorker) {
+        void viaWorker.then((result) =>
+          resolve(
+            result === null || result.code !== 0
+              ? UNAVAILABLE
+              : parseWindowsInternetSettings(result.stdout),
+          ),
+        );
         return promise;
       }
       NodeChildProcess.execFile(
