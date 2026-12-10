@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
 import { ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -9,6 +10,7 @@ import { assert } from "vite-plus/test";
 
 import { HostPathSettled } from "../os-jank.ts";
 import * as ProviderHostPathRebuild from "./ProviderHostPathRebuild.ts";
+import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 
@@ -26,17 +28,38 @@ const providersFixture = [
 const start = Effect.fn("start")(function* (input: {
   readonly settled: Effect.Effect<boolean>;
   readonly busy: (instanceId: ProviderInstanceId) => boolean;
+  readonly signingIn?: (instanceId: ProviderInstanceId) => boolean;
+  // What the registry knows about an instance: absent from it, or present without a sign-in.
+  readonly lookup?: (instanceId: ProviderInstanceId) => "unlisted" | "no-auth" | undefined;
 }) {
   const rebuilt: Array<ReadonlyArray<ProviderInstanceId>> = [];
   const judged: Array<ReadonlyArray<ProviderInstanceId>> = [];
   let judging = false;
   const rebuiltWhileJudging: Array<boolean> = [];
+  const signInReadWhileJudging: Array<boolean> = [];
   const scope = yield* Scope.make();
   yield* Layer.build(
     ProviderHostPathRebuild.layer.pipe(
       Layer.provide(
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed(providersFixture),
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          getInstance: (instanceId) => {
+            const known = input.lookup?.(instanceId);
+            if (known === "unlisted") return Effect.undefined;
+            if (known === "no-auth") return Effect.succeed({} as unknown as ProviderInstance);
+            return Effect.succeed({
+              auth: {
+                isChangingCredentials: Effect.sync(() => {
+                  signInReadWhileJudging.push(judging);
+                  return input.signingIn?.(instanceId) ?? false;
+                }),
+              },
+            } as unknown as ProviderInstance);
+          },
         }),
       ),
       Layer.provide(
@@ -61,13 +84,13 @@ const start = Effect.fn("start")(function* (input: {
       ),
     ),
   ).pipe(Scope.provide(scope), Effect.provideService(HostPathSettled, input.settled));
-  return { rebuilt, judged, rebuiltWhileJudging, scope };
+  return { rebuilt, judged, rebuiltWhileJudging, signInReadWhileJudging, scope };
 });
 
 it.effect("rebuilds idle enabled instances once the launch PATH read grew PATH", () =>
   Effect.gen(function* () {
     const gate = yield* Deferred.make<boolean>();
-    const { rebuilt, judged, rebuiltWhileJudging, scope } = yield* start({
+    const { rebuilt, judged, rebuiltWhileJudging, signInReadWhileJudging, scope } = yield* start({
       settled: Deferred.await(gate),
       busy: (instanceId) => instanceId === id("claude-busy"),
     });
@@ -86,6 +109,9 @@ it.effect("rebuilds idle enabled instances once the launch PATH read grew PATH",
     // Every enabled instance is put to the live check, and the rebuild runs inside it.
     assert.deepStrictEqual(judged, [[id("missing"), id("claude-idle"), id("claude-busy")]]);
     assert.deepStrictEqual(rebuiltWhileJudging, [true]);
+    // Each idle instance is checked for a sign-in inside the same judgement, so none starts
+    // between the check and the rebuild.
+    assert.deepStrictEqual(signInReadWhileJudging, [true, true]);
     yield* Scope.close(scope, Exit.void);
   }),
 );
@@ -105,5 +131,36 @@ it.effect("keeps instances with a live or starting session on their old PATH", (
     yield* Effect.yieldNow;
     yield* Effect.yieldNow;
     assert.deepStrictEqual(rebuilt, []);
+  }),
+);
+
+it.effect("keeps instances with a sign-in in progress on their old PATH", () =>
+  Effect.gen(function* () {
+    const { rebuilt } = yield* start({
+      settled: Effect.succeed(true),
+      busy: () => false,
+      signingIn: (instanceId) => instanceId === id("claude-idle"),
+    });
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+    assert.deepStrictEqual(rebuilt, [[id("missing"), id("claude-busy")]]);
+  }),
+);
+
+it.effect("rebuilds instances that have no sign-in or are not in the registry", () =>
+  Effect.gen(function* () {
+    const { rebuilt } = yield* start({
+      settled: Effect.succeed(true),
+      busy: () => false,
+      lookup: (instanceId) =>
+        instanceId === id("missing")
+          ? "unlisted"
+          : instanceId === id("claude-idle")
+            ? "no-auth"
+            : undefined,
+    });
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+    assert.deepStrictEqual(rebuilt, [[id("missing"), id("claude-idle"), id("claude-busy")]]);
   }),
 );

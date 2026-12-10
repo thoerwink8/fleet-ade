@@ -90,6 +90,7 @@ import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts"
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as CodexInstallation from "./provider/CodexInstallation.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceUse from "./provider/ProviderInstanceUse.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderHostPathRebuild from "./provider/ProviderHostPathRebuild.ts";
@@ -667,7 +668,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
   // reference, so the runtime layer shares it.
-  Layer.provideMerge(ProviderInstallationGate.layer),
+  // The use lock goes with the gate, so every one-off call and the PATH rebuild see one lock.
+  Layer.provideMerge(Layer.merge(ProviderInstallationGate.layer, ProviderInstanceUse.layer)),
   Layer.provideMerge(
     Layer.mergeAll(
       AntigravityInstallation.AntigravityInstallation.layer.pipe(

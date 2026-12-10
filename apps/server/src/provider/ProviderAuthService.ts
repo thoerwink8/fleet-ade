@@ -18,6 +18,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
+import * as ProviderInstanceUse from "./ProviderInstanceUse.ts";
 import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
 
 export type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
@@ -72,6 +73,11 @@ export const makeProviderAuthService = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const credentialChanges = yield* Semaphore.make(1);
+  const instanceUse = yield* ProviderInstanceUse.ProviderInstanceUse;
+  // Counted as in use, so a PATH rebuild neither cuts the change off nor swaps the controller
+  // under it: the controller is read only after the instance is counted.
+  const changing = <A, E, R>(instanceId: ProviderInstanceId, effect: Effect.Effect<A, E, R>) =>
+    credentialChanges.withPermit(instanceUse.track(instanceId, effect));
 
   const getController = Effect.fn("ProviderAuthService.getController")(function* (
     instanceId: ProviderInstanceId,
@@ -209,7 +215,8 @@ export const makeProviderAuthService = Effect.gen(function* () {
       return yield* auth.reconnectProfile(input.methodId);
     }),
     importProfile: Effect.fn("ProviderAuthService.importProfile")(function (input) {
-      return credentialChanges.withPermit(
+      return changing(
+        input.instanceId,
         Effect.gen(function* () {
           const auth = yield* getController(input.instanceId, "import");
           yield* checkSharedBinding(input.instanceId, "start", auth);
@@ -227,7 +234,8 @@ export const makeProviderAuthService = Effect.gen(function* () {
       );
     }),
     start: Effect.fn("ProviderAuthService.start")(function* (input, ownerSessionId) {
-      return yield* credentialChanges.withPermit(
+      return yield* changing(
+        input.instanceId,
         Effect.gen(function* () {
           const auth = yield* getController(input.instanceId, "start");
           yield* checkSharedBinding(input.instanceId, "start", auth);
@@ -261,7 +269,8 @@ export const makeProviderAuthService = Effect.gen(function* () {
       return yield* auth.cancel(ownerSessionId, input.flowId);
     }),
     removeMethod: Effect.fn("ProviderAuthService.removeMethod")(function (input) {
-      return credentialChanges.withPermit(
+      return changing(
+        input.instanceId,
         Effect.gen(function* () {
           const auth = yield* getController(input.instanceId, "removeMethod");
           yield* checkSharedBinding(input.instanceId, "removeMethod", auth);
@@ -276,7 +285,8 @@ export const makeProviderAuthService = Effect.gen(function* () {
       );
     }),
     logout: Effect.fn("ProviderAuthService.logout")(function* (input) {
-      return yield* credentialChanges.withPermit(
+      return yield* changing(
+        input.instanceId,
         Effect.gen(function* () {
           const auth = yield* getController(input.instanceId, "logout");
           yield* checkSharedBinding(input.instanceId, "logout", auth);
@@ -306,7 +316,8 @@ export const makeProviderAuthService = Effect.gen(function* () {
         if (!instance?.auth?.isLogoutPrompt?.(input.text, input.hasAttachments)) {
           return false;
         }
-        return yield* credentialChanges.withPermit(
+        return yield* changing(
+          input.instanceId,
           Effect.gen(function* () {
             const auth = yield* getController(input.instanceId, "logout");
             if (!auth.isLogoutPrompt?.(input.text, input.hasAttachments)) return false;

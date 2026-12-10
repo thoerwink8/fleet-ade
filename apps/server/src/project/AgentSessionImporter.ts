@@ -36,6 +36,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
+import * as ProviderInstanceUse from "../provider/ProviderInstanceUse.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
 import * as ProjectService from "./ProjectService.ts";
 
@@ -194,6 +195,7 @@ const make = Effect.gen(function* () {
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
   const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+  const instanceUse = yield* ProviderInstanceUse.ProviderInstanceUse;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const importRecentAgentThreads = Effect.fn("importRecentAgentThreadsV2")(function* (
     input: AgentSessionImportInput,
@@ -526,30 +528,37 @@ const make = Effect.gen(function* () {
       providerInstanceId: providerThread.providerInstanceId,
       threadId: input.threadId,
     });
-    // The registry admits this open against sign-in changes, like any other open.
-    const adapter = yield* registry.get(thread.modelSelection.instanceId);
-    const snapshot = yield* adapter
-      .openSession({
-        threadId: input.threadId,
-        providerSessionId,
-        modelSelection: thread.modelSelection,
-        runtimePolicy: {
-          runtimeMode: thread.runtimeMode,
-          interactionMode: thread.interactionMode,
-          cwd: thread.worktreePath ?? input.workspaceRoot,
-        },
-        initialNativeThreadId: nativeThreadId,
-        ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
-          ? {}
-          : {
-              initialProviderItemIdentityVersion: providerThread.nativeMetadata.itemIdentityVersion,
-            }),
-      })
-      .pipe(
-        Effect.flatMap((session) => session.readThreadSnapshot({ providerThread })),
-        Effect.timeout(NATIVE_HISTORY_READ_TIMEOUT),
-        Effect.scoped,
-      );
+    // The registry admits this open against sign-in changes, like any other open. The instance
+    // counts as in use until the session is closed, so a PATH rebuild does not cut it off.
+    const snapshot = yield* instanceUse.track(
+      thread.modelSelection.instanceId,
+      Effect.gen(function* () {
+        const adapter = yield* registry.get(thread.modelSelection.instanceId);
+        return yield* adapter
+          .openSession({
+            threadId: input.threadId,
+            providerSessionId,
+            modelSelection: thread.modelSelection,
+            runtimePolicy: {
+              runtimeMode: thread.runtimeMode,
+              interactionMode: thread.interactionMode,
+              cwd: thread.worktreePath ?? input.workspaceRoot,
+            },
+            initialNativeThreadId: nativeThreadId,
+            ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+              ? {}
+              : {
+                  initialProviderItemIdentityVersion:
+                    providerThread.nativeMetadata.itemIdentityVersion,
+                }),
+          })
+          .pipe(
+            Effect.flatMap((session) => session.readThreadSnapshot({ providerThread })),
+            Effect.timeout(NATIVE_HISTORY_READ_TIMEOUT),
+            Effect.scoped,
+          );
+      }),
+    );
     const reasoningIds = new Set(snapshot.reasoningMessageIds);
     const messages = snapshot.messages.flatMap((message) =>
       (message.role === "user" || message.role === "assistant") && message.text.trim() !== ""

@@ -30,6 +30,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
+import * as ProviderInstanceUse from "./ProviderInstanceUse.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -1064,6 +1065,7 @@ describe("providerMaintenanceRunner", () => {
       Effect.provide(
         Layer.mergeAll(
           ProviderInstallationGate.layer,
+          ProviderInstanceUse.layer,
           layerNonWindowsPlatform,
           layerLatestVersionHttpClient("1.0.0"),
           layerMockSpawner(() => ({
@@ -1130,6 +1132,122 @@ describe("providerMaintenanceRunner", () => {
           })),
         ),
       ),
+    );
+  });
+
+  const makeTitleTextGeneration = (
+    generateThreadTitle: () => Effect.Effect<{ readonly title: string }>,
+    getInstanceCalls: Array<string>,
+  ) => {
+    const instance: ProviderInstance = {
+      instanceId: CODEX_INSTANCE_ID,
+      driverKind: CODEX_DRIVER,
+      continuationIdentity: { driverKind: CODEX_DRIVER, continuationKey: CODEX_INSTANCE_ID },
+      displayName: undefined,
+      enabled: true,
+      snapshot: { getSnapshot: Effect.succeed(baseProvider) } as ProviderInstance["snapshot"],
+      orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+      textGeneration: TextGeneration.TextGeneration.of({
+        generateCommitMessage: () => Effect.die("unused"),
+        generatePrContent: () => Effect.die("unused"),
+        generateBranchName: () => Effect.die("unused"),
+        generateThreadTitle,
+      }),
+    };
+    return TextGeneration.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+            listInstances: Effect.succeed([instance]),
+            getInstance: (id) =>
+              Effect.sync(() => {
+                getInstanceCalls.push(id);
+                return id === CODEX_INSTANCE_ID ? instance : undefined;
+              }),
+          }),
+          ServerSettings.layerTest(),
+          Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+          Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+            resolveLink: () => Effect.die("unused"),
+          }),
+        ),
+      ),
+    );
+  };
+  const titleInput = {
+    cwd: "/tmp",
+    message: "hello",
+    linkedContext: "",
+    modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5" },
+  };
+
+  it.effect("counts an instance as in use while its text generation runs", () => {
+    const started = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    return Effect.gen(function* () {
+      const use = yield* ProviderInstanceUse.ProviderInstanceUse;
+      const textGeneration = yield* makeTitleTextGeneration(
+        () =>
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as({ title: "Generated title" }),
+          ),
+        [],
+      );
+      const inUse = use.exclusive((instances) => Effect.succeed([...instances]));
+
+      const generation = yield* textGeneration
+        .generateThreadTitle(titleInput)
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(started);
+      assert.deepStrictEqual(yield* inUse, [CODEX_INSTANCE_ID]);
+
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(generation);
+      assert.deepStrictEqual(yield* inUse, []);
+    }).pipe(
+      Effect.provide(Layer.mergeAll(ProviderInstallationGate.layer, ProviderInstanceUse.layer)),
+    );
+  });
+
+  it.effect("holds text generation back while a rebuild holds the instance lock", () => {
+    const started = Deferred.makeUnsafe<void>();
+    const getInstanceCalls: Array<string> = [];
+    return Effect.gen(function* () {
+      const use = yield* ProviderInstanceUse.ProviderInstanceUse;
+      const textGeneration = yield* makeTitleTextGeneration(
+        () => Deferred.succeed(started, undefined).pipe(Effect.as({ title: "Generated title" })),
+        getInstanceCalls,
+      );
+      const rebuilding = yield* Deferred.make<void>();
+      const finishRebuild = yield* Deferred.make<void>();
+      const rebuild = yield* use
+        .exclusive(() =>
+          Deferred.succeed(rebuilding, undefined).pipe(
+            Effect.andThen(Deferred.await(finishRebuild)),
+          ),
+        )
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(rebuilding);
+
+      const generation = yield* textGeneration
+        .generateThreadTitle(titleInput)
+        .pipe(Effect.forkScoped);
+      const outcome = yield* Deferred.await(started).pipe(
+        Effect.as("generated"),
+        Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.succeed("waiting") }),
+        Effect.forkScoped,
+      );
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* Fiber.join(outcome), "waiting");
+      assert.deepStrictEqual(getInstanceCalls, []);
+
+      yield* Deferred.succeed(finishRebuild, undefined);
+      yield* Fiber.join(rebuild);
+      yield* Fiber.join(generation);
+      assert.deepStrictEqual(getInstanceCalls, [CODEX_INSTANCE_ID]);
+    }).pipe(
+      Effect.provide(Layer.mergeAll(ProviderInstallationGate.layer, ProviderInstanceUse.layer)),
     );
   });
 

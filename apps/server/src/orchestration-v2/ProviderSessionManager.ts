@@ -53,6 +53,7 @@ import {
 } from "../observability/Metrics.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceUse from "../provider/ProviderInstanceUse.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -468,6 +469,7 @@ export const layerWithOptions = (
   | ProviderEventIngestor.ProviderEventIngestorV2
   | ProviderAdapterRegistry.ProviderAdapterRegistryV2
   | ProviderInstallationGate.ProviderInstallationGate
+  | ProviderInstanceUse.ProviderInstanceUse
 > =>
   Layer.effect(
     ProviderSessionManagerV2,
@@ -523,26 +525,8 @@ export const layerWithOptions = (
       const releaseRecordRetries = yield* FiberSet.make();
       const nextSubscriberId = yield* Ref.make(0);
       const sessionOpen = yield* KeyedLock.make<ProviderSessionId>();
-      // Instances with an open in flight: a session is not in `sessions` until its adapter has opened.
-      const openingInstances = yield* Ref.make(new Map<ProviderInstanceId, number>());
-      // Held while an open registers and for the whole of a rebuild, never across an adapter open.
-      const instanceLifecycle = yield* Semaphore.make(1);
-      const adjustOpening = (instanceId: ProviderInstanceId, delta: 1 | -1) =>
-        Ref.update(openingInstances, (current) => {
-          const updated = new Map(current);
-          const count = (current.get(instanceId) ?? 0) + delta;
-          if (count > 0) updated.set(instanceId, count);
-          else updated.delete(instanceId);
-          return updated;
-        });
-      const trackOpening =
-        (instanceId: ProviderInstanceId) =>
-        <A, E, R>(open: Effect.Effect<A, E, R>) =>
-          Effect.acquireUseRelease(
-            instanceLifecycle.withPermits(1)(adjustOpening(instanceId, 1)),
-            () => open,
-            () => adjustOpening(instanceId, -1),
-          );
+      // A session is not in `sessions` until its adapter has opened, so an open in flight is tracked.
+      const instanceUse = yield* ProviderInstanceUse.ProviderInstanceUse;
       const threadAttachment = yield* KeyedLock.make<string>();
       const threadAttachmentKey = (input: {
         readonly providerSessionId: ProviderSessionId;
@@ -3331,13 +3315,13 @@ export const layerWithOptions = (
                 return exposedRuntime;
               }),
             )
-            .pipe(trackOpening(input.modelSelection.instanceId)),
+            .pipe((open) => instanceUse.track(input.modelSelection.instanceId, open)),
         withIdleInstances: (instanceIds, use) =>
-          instanceLifecycle.withPermits(1)(
+          instanceUse.exclusive((inUse) =>
             Effect.gen(function* () {
               const busy = new Set<ProviderInstanceId>([
                 ...(yield* Ref.get(sessions)).values().map((entry) => entry.runtime.instanceId),
-                ...(yield* Ref.get(openingInstances)).keys(),
+                ...inUse,
               ]);
               return yield* use(instanceIds.filter((instanceId) => !busy.has(instanceId)));
             }),

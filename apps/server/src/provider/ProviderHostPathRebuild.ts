@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 
 import { HostPathSettled } from "../os-jank.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 
@@ -32,7 +33,7 @@ export const layerLiveSessionsFromManager = Layer.effect(
 );
 
 // Drivers copy the environment when built, before the launch PATH read ends. If it grew PATH,
-// rebuild every enabled instance with no session, live or starting; a busy one keeps its old PATH
+// rebuild every enabled instance with no session, live or starting, no one-off call and no sign-in; a busy one keeps its old PATH
 // until its next rebuild. The session manager judges and holds off new sessions while the rebuild
 // runs, so no turn is cut off. Own fiber, so no caller's cancellation drops it half done.
 export const layer = Layer.effectDiscard(
@@ -41,6 +42,16 @@ export const layer = Layer.effectDiscard(
     const providers = yield* ProviderRegistry.ProviderRegistry;
     const mutator = yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
     const sessions = yield* ProviderLiveSessions;
+    const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    // A sign-in lives in the instance scope, so a rebuild would drop it without a word. This runs
+    // under the lock a sign-in registers through, so none starts between the check and the rebuild.
+    const notSigningIn = (instanceId: ProviderInstanceId) =>
+      instances.getInstance(instanceId).pipe(
+        Effect.flatMap(
+          (instance) => instance?.auth?.isChangingCredentials ?? Effect.succeed(false),
+        ),
+        Effect.map((changing) => !changing),
+      );
 
     yield* settled.pipe(
       Effect.flatMap((grew) =>
@@ -49,7 +60,12 @@ export const layer = Layer.effectDiscard(
               Effect.flatMap((all) =>
                 sessions.withIdleInstances(
                   all.filter((provider) => provider.enabled).map((provider) => provider.instanceId),
-                  (idle) => (idle.length === 0 ? Effect.void : mutator.rebuild(idle)),
+                  (idle) =>
+                    Effect.filter(idle, notSigningIn).pipe(
+                      Effect.flatMap((rebuildable) =>
+                        rebuildable.length === 0 ? Effect.void : mutator.rebuild(rebuildable),
+                      ),
+                    ),
                 ),
               ),
             )
