@@ -8,6 +8,7 @@ import * as NodeOS from "node:os";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - builds the Windows single-executable fixture once per file.
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - feeds a fake server output stream to the launcher.
 import * as NodeStream from "node:stream";
 import * as NodeUtil from "node:util";
 
