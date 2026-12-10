@@ -1,5 +1,9 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -32,5 +36,76 @@ describe("KeepAwake.holdWhileWanted", () => {
       expect(yield* Queue.take(transitions)).toBe("released");
       expect(yield* Queue.size(transitions)).toBe(0);
     }),
+  );
+});
+
+const WAIT_LOOP = 'while kill -0 "$0" 2>/dev/null; do sleep 5; done';
+
+/** What systemd-inhibit runs: everything after `--mode=block`. */
+function linuxHelperArgs(pid: number): ReadonlyArray<string> {
+  const args = KeepAwake.inhibitorCommand("linux", pid)?.args ?? [];
+  return args.slice(args.indexOf("--mode=block") + 1);
+}
+
+describe("KeepAwake.inhibitorCommand", () => {
+  it("linux waits with a sh loop, not tail --pid on /dev/null (uutils tail spins on it)", () => {
+    const command = KeepAwake.inhibitorCommand("linux", 4242);
+    expect(command?.command).toBe("systemd-inhibit");
+    expect(command?.args).not.toContain("tail");
+    expect(linuxHelperArgs(4242)).toEqual(["sh", "-c", WAIT_LOOP, "4242"]);
+  });
+
+  it("darwin and win32 commands are unchanged", () => {
+    expect(KeepAwake.inhibitorCommand("darwin", 4242)).toEqual({
+      command: "caffeinate",
+      args: ["-i", "-w", "4242"],
+    });
+    expect(KeepAwake.inhibitorCommand("win32", 4242)).toEqual({
+      command: "powershell.exe",
+      args: [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$t = Add-Type -Name Power -Namespace T3 -PassThru -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'; [void]$t::SetThreadExecutionState([uint32]2147483649); Wait-Process -Id 4242`,
+      ],
+    });
+  });
+});
+
+// Runs the helper directly, without systemd-inhibit (CI has no logind). Real processes, so Linux
+// and macOS only: the Windows shell cannot see native pids.
+describe("KeepAwake linux helper process", () => {
+  const spawnHelper = (pid: number) => {
+    const [command = "sh", ...args] = linuxHelperArgs(pid);
+    return Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      return yield* spawner.spawn(ChildProcess.make(command, args));
+    });
+  };
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "exits with code 0 after the server process exits, and not before",
+    () =>
+      Effect.gen(function* () {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const server = yield* spawner.spawn(ChildProcess.make("sleep", ["60"]));
+        const helper = yield* spawnHelper(server.pid);
+        expect(yield* helper.isRunning).toBe(true);
+
+        yield* server.kill();
+        expect(yield* helper.exitCode).toBe(0);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "exits with code 0 when the server pid is already gone",
+    () =>
+      Effect.gen(function* () {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const gone = yield* spawner.spawn(ChildProcess.make("true", []));
+        yield* gone.exitCode;
+        const helper = yield* spawnHelper(gone.pid);
+        expect(yield* helper.exitCode).toBe(0);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
