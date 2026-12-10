@@ -8,10 +8,11 @@ import * as NodeOS from "node:os";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - builds the Windows single-executable fixture once per file.
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
+import * as NodeStream from "node:stream";
 import * as NodeUtil from "node:util";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -25,6 +26,7 @@ import {
   renderBootServiceUnit,
 } from "./cloud/bootService.ts";
 import {
+  appendOutput,
   databaseBackupBlocker,
   Launcher,
   main,
@@ -1993,6 +1995,107 @@ setInterval(() => {}, 1_000);
       assert.isUndefined(state.update);
     }),
   );
+
+  it.effect(
+    "gives the server a pipe, not the log file itself, when the launcher's output is a regular file",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-pipe-" });
+        const statePath = path.join(root, "runtime", "service-state.json");
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", "1.0.0"),
+          'process.send("up"); setInterval(() => {}, 1_000);',
+        );
+        yield* Effect.promise(() =>
+          writeServiceState(statePath, {
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.0.0",
+          }),
+        );
+        const state = yield* Effect.promise(() => readServiceState(statePath));
+        const start = (isRegularFile: boolean) =>
+          Effect.gen(function* () {
+            const up = Promise.withResolvers<NodeChildProcess.ChildProcess>();
+            spawnHook.current = (child) => child.once("message", () => up.resolve(child));
+            const launcher = new Launcher(root, state, {
+              isRegularFile: () => isRegularFile,
+              appendOutput: () => undefined,
+            });
+            const running = launcher.run();
+            const child = yield* Effect.promise(() => up.promise);
+            const piped = [child.stdout !== null, child.stderr !== null];
+            yield* Effect.promise(() => launcher.stop("SIGTERM"));
+            yield* Effect.promise(() => running);
+            return piped;
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                spawnHook.current = undefined;
+              }),
+            ),
+          );
+        assert.deepEqual(yield* start(true), [true, true]);
+        assert.deepEqual(yield* start(false), [false, false]);
+      }),
+  );
+
+  describe("appendOutput", () => {
+    const openLog = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-log-" });
+      const logPath = path.join(root, "server.log");
+      return { logPath, fd: NodeFS.openSync(logPath, "a") };
+    });
+
+    it.effect("appends everything the server printed to the log file", () =>
+      Effect.gen(function* () {
+        const { logPath, fd } = yield* openLog;
+        const source = new NodeStream.PassThrough();
+        const done = Promise.withResolvers<void>();
+        let bytes = 0;
+        appendOutput(source, fd, (target, chunk, callback) =>
+          NodeFS.write(target, chunk, (error) => {
+            bytes += chunk.length;
+            callback(error);
+            if (bytes === 8) done.resolve();
+          }),
+        );
+        source.write("one\n");
+        source.write("two\n");
+        yield* Effect.promise(() => done.promise);
+        assert.equal(NodeFS.readFileSync(logPath, "utf8"), "one\ntwo\n");
+        NodeFS.closeSync(fd);
+      }),
+    );
+
+    it.effect("keeps taking output while one append is stuck, and drops what passes the cap", () =>
+      Effect.gen(function* () {
+        const source = new NodeStream.PassThrough();
+        const written: string[] = [];
+        let release: (() => void) | undefined;
+        appendOutput(source, 1, (_fd, chunk, callback) => {
+          written.push(chunk.toString());
+          // The first append never answers until released: a stalled volume.
+          if (written.length === 1) release = () => callback(null);
+          else callback(null);
+        });
+        source.write("first");
+        assert.deepEqual(written, ["first"]);
+        // While the append hangs, the source is never held back (no backpressure to the server).
+        for (let i = 0; i < 3; i++) assert.isTrue(source.write(Buffer.alloc(3 * 1024 * 1024, "x")));
+        source.write("tail");
+        release?.();
+        const sizes = written.map((chunk) => chunk.length);
+        // 3 + 3 MiB fit under the 8 MiB cap, the third 3 MiB chunk does not; the small tail still fits.
+        assert.deepEqual(sizes, [5, 6 * 1024 * 1024 + 4]);
+      }),
+    );
+  });
 
   it.effect("reclaims partial backups left by killed updates before checking space", () =>
     Effect.gen(function* () {

@@ -90,6 +90,52 @@ export interface ServiceUnit {
   readonly reload: () => Promise<void>;
 }
 
+function isRegularFile(fd: number): boolean {
+  try {
+    return NodeFS.fstatSync(fd).isFile();
+  } catch {
+    return false;
+  }
+}
+
+const MAX_PENDING_OUTPUT_BYTES = 8 * 1024 * 1024;
+
+type AppendWrite = (
+  fd: number,
+  chunk: Buffer,
+  callback: (error: NodeJS.ErrnoException | null) => void,
+) => void;
+
+/**
+ * Node writes to a regular file synchronously, so a server whose output is the log file freezes
+ * while the filesystem stalls one append. It gets a pipe instead, drained here without backpressure;
+ * output beyond the cap is dropped while a write is stuck.
+ */
+export function appendOutput(
+  source: NodeJS.ReadableStream,
+  fd: number,
+  write: AppendWrite = (target, chunk, callback) => NodeFS.write(target, chunk, callback),
+): void {
+  let pending: Array<Buffer> = [];
+  let pendingBytes = 0;
+  let writing = false;
+  const flush = (): void => {
+    writing = pending.length > 0;
+    if (!writing) return;
+    const chunk = Buffer.concat(pending, pendingBytes);
+    pending = [];
+    pendingBytes = 0;
+    // Best effort, like the launcher's own diagnostics: a failed append drops that output.
+    write(fd, chunk, flush);
+  };
+  source.on("data", (chunk: Buffer) => {
+    if (pendingBytes + chunk.length > MAX_PENDING_OUTPUT_BYTES) return;
+    pending.push(chunk);
+    pendingBytes += chunk.length;
+    if (!writing) flush();
+  });
+}
+
 const runSchtasks = (...args: ReadonlyArray<string>) =>
   NodeUtil.promisify(NodeChildProcess.execFile)("schtasks", args, {
     windowsHide: true,
@@ -848,6 +894,8 @@ export class Launcher {
   readonly #stateDirOwnerPollMs: number;
   #stateDirFreeProbes = 0;
   readonly #output: number | undefined;
+  readonly #isRegularFile: (fd: number) => boolean;
+  readonly #appendOutput: (source: NodeJS.ReadableStream, fd: number) => void;
   readonly #lockPath: string | undefined;
   readonly #stopChildOverIpc: boolean;
 
@@ -861,6 +909,9 @@ export class Launcher {
       readonly stateDirOwnerPollMs?: number;
       /** Launcher and server output, for managers that cannot redirect it. */
       readonly output?: number;
+      /** Tells whether the launcher's own stdout or stderr is a log file; tests stand in for the volume. */
+      readonly isRegularFile?: (fd: number) => boolean;
+      readonly appendOutput?: (source: NodeJS.ReadableStream, fd: number) => void;
       /** Makes this the only launcher for its home; a replacement waits for the one stopping. */
       readonly lockPath?: string;
       /** Windows `kill()` is TerminateProcess, which skips the server's shutdown finalizers. */
@@ -873,6 +924,8 @@ export class Launcher {
     this.#serviceUnit = options.serviceUnit;
     this.#environment = { ...(options.environment ?? process.env) };
     this.#output = options.output;
+    this.#isRegularFile = options.isRegularFile ?? isRegularFile;
+    this.#appendOutput = options.appendOutput ?? ((source, fd) => appendOutput(source, fd));
     this.#lockPath = options.lockPath;
     // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
     this.#stopChildOverIpc = options.stopChildOverIpc ?? process.platform === "win32";
@@ -1077,13 +1130,17 @@ export class Launcher {
       ...(update === undefined ? {} : { update }),
     };
     const spawnArguments = runtimeSpawnArguments(paths);
+    const appendStdout = this.#output === undefined && this.#isRegularFile(1);
+    const appendStderr = this.#output === undefined && this.#isRegularFile(2);
     const child = NodeChildProcess.spawn(spawnArguments.command, spawnArguments.args, {
       env: { ...this.#environment, [SERVICE_LAUNCHER_CONTEXT_ENV]: JSON.stringify(context) },
       stdio:
         this.#output === undefined
-          ? ["inherit", "inherit", "inherit", "ipc"]
+          ? ["inherit", appendStdout ? "pipe" : "inherit", appendStderr ? "pipe" : "inherit", "ipc"]
           : ["ignore", this.#output, this.#output, "ipc"],
     });
+    if (child.stdout !== null) this.#appendOutput(child.stdout, 1);
+    if (child.stderr !== null) this.#appendOutput(child.stderr, 2);
     await new Promise<void>((resolve, reject) => {
       const onError = (error: Error) => reject(error);
       child.once("error", onError);
