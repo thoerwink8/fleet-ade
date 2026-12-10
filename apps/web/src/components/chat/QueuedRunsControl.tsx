@@ -26,6 +26,7 @@ import { isImageAttachment, type ChatMessage } from "../../types";
 import { useVisibleShortcutLabel } from "~/hooks/useKeyboardShortcutHints";
 import { cn } from "~/lib/utils";
 import { Button, InlineButton } from "../ui/button";
+import { Kbd } from "../ui/kbd";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { useScheduledTaskTitle } from "./TimelineUserMessageRow";
@@ -316,6 +317,15 @@ export function QueuedRunsControl({
                         >
                           <ArrowUpIcon />
                           立即发送
+                          {item.serverIndex === 0 && steerShortcutLabel ? (
+                            <Kbd
+                              aria-hidden
+                              data-testid="steer-keycap"
+                              className="pointer-coarse:hidden"
+                            >
+                              {steerShortcutLabel.replace("Enter", "↵")}
+                            </Kbd>
+                          ) : null}
                         </Button>
                       </TooltipTrigger>
                       <TooltipPopup>

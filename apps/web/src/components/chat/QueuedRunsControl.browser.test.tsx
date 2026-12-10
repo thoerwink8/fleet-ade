@@ -454,3 +454,30 @@ it("keeps ::after inactive on desktop fine pointer for queued message controls",
   expect(getComputedStyle(withdrawBtn, "::after").content).toBe("none");
   expect(getComputedStyle(openThreadBtn, "::after").content).toBe("none");
 });
+
+it("shows the send-now keycap on the first queued message only, and no keycap without a shortcut", async () => {
+  setup();
+  state.projection = { projection: { messages: [] } };
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      { run: { id: "run:first", userMessageId: "message:first" }, text: "第一条", attachments: [] },
+      {
+        run: { id: "run:second", userMessageId: "message:second" },
+        text: "第二条",
+        attachments: [],
+      },
+    ],
+  };
+  {
+    await using screen = await renderQueue({ steerShortcutLabel: "Ctrl+Shift+Enter" });
+    const keycaps = screen.container.querySelectorAll('[data-testid="steer-keycap"]');
+    expect(keycaps).toHaveLength(1);
+    expect(keycaps[0]?.textContent).toBe("Ctrl+Shift+↵");
+    expect(keycaps[0]?.closest("li")?.getAttribute("aria-posinset")).toBe("1");
+    expect(keycaps[0]?.closest("button")?.textContent).toContain("立即发送");
+  }
+  await using screen = await renderQueue({ steerShortcutLabel: null });
+  expect(screen.container.querySelector('[data-testid="steer-keycap"]')).toBeNull();
+});
