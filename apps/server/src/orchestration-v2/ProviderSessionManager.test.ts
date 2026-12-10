@@ -61,6 +61,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceUse from "../provider/ProviderInstanceUse.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -783,6 +784,7 @@ function layerTest(input: {
           layerConfiguredMcpRegistry,
           layerStores,
           input.installationGateLayer ?? ProviderInstallationGate.layer,
+          ProviderInstanceUse.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
         ),
       ),
