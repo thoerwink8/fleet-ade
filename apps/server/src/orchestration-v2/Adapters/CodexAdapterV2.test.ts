@@ -8676,6 +8676,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       notification: false,
       expectedClass: "transport_error",
     },
+    // 429 that is not retry exhaustion is a rate hint on one request, not a refusal
+    {
+      name: "stream-429",
+      code: "responseStreamConnectionFailed",
+      errorInfo: { responseStreamConnectionFailed: { httpStatusCode: 429 } },
+      notification: false,
+      expectedClass: "transport_error",
+    },
     {
       name: "http-503",
       code: "httpConnectionFailed",

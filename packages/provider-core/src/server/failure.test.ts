@@ -325,9 +325,14 @@ it("names a process that ended mid-turn by code, and nothing else", () => {
     providerProcessExitCode(Cause.fail({ _tag: "AcpProcessExitedError", signal: "SIGKILL" })),
     "process_killed_by_signal",
   );
+  // Exit code 0 and an unknown status are not "nonzero".
+  assert.equal(
+    providerProcessExitCode({ _tag: "AcpProcessExitedError", code: 0 }),
+    "process_exited",
+  );
   assert.equal(
     providerProcessExitCode({ _tag: "Wrapper", cause: { _tag: "AcpProcessExitedError" } }),
-    "process_exited_nonzero",
+    "process_exited",
   );
   // A dropped connection and unrelated errors carry no exit code.
   assert.isUndefined(providerProcessExitCode({ _tag: "AcpTransportError", detail: "reset" }));

@@ -307,6 +307,11 @@ describe("grok failure classification", () => {
       new EffectAcpErrors.AcpProcessExitedError({ signal: "SIGKILL" }),
     );
     assert.equal(killed.code, "process_killed_by_signal");
+    // Exit code 0 is not "nonzero".
+    assert.equal(
+      grokPromptFailure(new EffectAcpErrors.AcpProcessExitedError({ code: 0 })).code,
+      "process_exited",
+    );
     assert.equal(grokPromptFailure(transportErr).code, null);
 
     assert.equal(grokPromptFailure(new Error("unknown error")).class, "provider_error");

@@ -4257,6 +4257,12 @@ describe("AcpAdapterV2", () => {
       expectedCode: "process_exited_nonzero",
     },
     {
+      name: "a process that exited with code 0",
+      error: () => new EffectAcpErrors.AcpProcessExitedError({ code: 0, pid: 42 }),
+      expectedClass: "provider_error",
+      expectedCode: "process_exited",
+    },
+    {
       name: "a killed process",
       error: () => new EffectAcpErrors.AcpProcessExitedError({ signal: "SIGKILL", pid: 42 }),
       expectedClass: "provider_error",
@@ -4345,6 +4351,179 @@ describe("AcpAdapterV2", () => {
         const failure = terminal.type === "turn.terminal" ? terminal.failure : undefined;
         assert.equal(failure?.class, scenario.expectedClass);
         assert.equal(failure?.code, scenario.expectedCode);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live(
+    "fails the running turn of a replaced runtime with the exit code when its process exits",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const selfInvocation = yield* resolveSelfInvocation();
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const runtimeInputs: AcpAdapterV2RuntimeInput[] = [];
+        const promptStarted = yield* Deferred.make<void>();
+        const baseMakeRuntime = makeMockRuntime({
+          childProcessSpawner,
+          mockAgentPath,
+          wrapRuntime: (runtime) => ({
+            ...runtime,
+            prompt: () =>
+              Deferred.succeed(promptStarted, undefined).pipe(Effect.andThen(Effect.never)),
+          }),
+        });
+        const instanceId = ProviderInstanceId.make("acp-test-exit-failure-path");
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            followAgentWorkState: true,
+            makeRuntime: (runtimeInput) =>
+              Effect.sync(() => {
+                runtimeInputs.push(runtimeInput);
+              }).pipe(Effect.andThen(baseMakeRuntime(runtimeInput))),
+          },
+          selfInvocation,
+          continuationRequests: { offer: () => Effect.void },
+        });
+        const threadId = ThreadId.make("thread-acp-exit-failure-path");
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-exit-failure-path"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        yield* runtime.events.pipe(
+          Stream.runForEach((event) => Queue.offer(events, event)),
+          Effect.forkScoped,
+        );
+        let providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const rolledBack = yield* runtime.rollbackThread({
+          providerThread,
+          providerThreadTurns: [],
+          target: {
+            type: "thread_start",
+            checkpointId: CheckpointId.make("checkpoint-acp-exit-code-replacement"),
+            appRunOrdinal: 0,
+          },
+        });
+        providerThread = rolledBack.providerThread;
+        yield* runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now: yield* DateTime.now,
+          }),
+        );
+        yield* Deferred.await(promptStarted);
+        assert.lengthOf(runtimeInputs, 2);
+        yield* runtimeInputs[1]!.onTermination!(
+          new EffectAcpErrors.AcpProcessExitedError({ code: 1, pid: 42 }),
+        );
+        let terminal: ProviderAdapter.ProviderAdapterV2Event | undefined;
+        while (terminal === undefined) {
+          const event = yield* Queue.take(events);
+          if (event.type === "turn.terminal") terminal = event;
+        }
+        assert.equal(terminal.type === "turn.terminal" ? terminal.status : null, "failed");
+        const failure = terminal.type === "turn.terminal" ? terminal.failure : undefined;
+        assert.equal(failure?.class, "provider_error");
+        assert.equal(failure?.code, "process_exited_nonzero");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live(
+    "fails a prompt whose agent process exits with the exit code on the default failure path",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const selfInvocation = yield* resolveSelfInvocation();
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const runtimeInputs: AcpAdapterV2RuntimeInput[] = [];
+        const promptStarted = yield* Deferred.make<void>();
+        const baseMakeRuntime = makeMockRuntime({
+          childProcessSpawner,
+          mockAgentPath,
+          wrapRuntime: (runtime) => ({
+            ...runtime,
+            prompt: () =>
+              Deferred.succeed(promptStarted, undefined).pipe(
+                Effect.andThen(
+                  Effect.fail(new EffectAcpErrors.AcpProcessExitedError({ code: 1, pid: 42 })),
+                ),
+              ),
+          }),
+        });
+        const instanceId = ProviderInstanceId.make("acp-test-exit-failure-path");
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            makeRuntime: (runtimeInput) =>
+              Effect.sync(() => {
+                runtimeInputs.push(runtimeInput);
+              }).pipe(Effect.andThen(baseMakeRuntime(runtimeInput))),
+          },
+          selfInvocation,
+          continuationRequests: { offer: () => Effect.void },
+        });
+        const threadId = ThreadId.make("thread-acp-exit-failure-path");
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-exit-failure-path"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        yield* runtime.events.pipe(
+          Stream.runForEach((event) => Queue.offer(events, event)),
+          Effect.forkScoped,
+        );
+        let providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now: yield* DateTime.now,
+          }),
+        );
+        yield* Deferred.await(promptStarted);
+        let terminal: ProviderAdapter.ProviderAdapterV2Event | undefined;
+        while (terminal === undefined) {
+          const event = yield* Queue.take(events);
+          if (event.type === "turn.terminal") terminal = event;
+        }
+        assert.equal(terminal.type === "turn.terminal" ? terminal.status : null, "failed");
+        const failure = terminal.type === "turn.terminal" ? terminal.failure : undefined;
+        assert.equal(failure?.class, "provider_error");
+        assert.equal(failure?.code, "process_exited_nonzero");
       }).pipe(Effect.provide(layerTest)),
   );
 
