@@ -19,6 +19,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
@@ -26,6 +27,7 @@ import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter"
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ProviderAuthService from "./ProviderAuthService.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
+import * as ProviderInstanceUse from "./ProviderInstanceUse.ts";
 
 const instanceId = ProviderInstanceId.make("antigravity-personal");
 const otherInstanceId = ProviderInstanceId.make("antigravity-work");
@@ -148,6 +150,7 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
   let state = idle;
   let flowOwner: string | undefined;
   let gateClosed = false;
+  const instanceUse = yield* ProviderInstanceUse.make;
 
   const checkOwner = Effect.fn("ProviderAuthService.test.checkOwner")(function* (
     ownerSessionId: string,
@@ -240,6 +243,7 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
   const service = yield* ProviderAuthService.makeProviderAuthService.pipe(
     Effect.provide(
       Layer.mergeAll(
+        Layer.succeed(ProviderInstanceUse.ProviderInstanceUse, instanceUse),
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
           getInstance: (id) =>
             Effect.gen(function* () {
@@ -300,6 +304,7 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
   );
   return {
     service,
+    instanceUse,
     actions,
     released,
     sessions,
@@ -415,6 +420,65 @@ describe("ProviderAuthService", () => {
         assert.deepStrictEqual([...sessions.keys()], [ThreadId.make("unrelated")]);
         assert.isBelow(actions.indexOf("stop:shared"), actions.indexOf("invalidate-shared"));
         assert.isBelow(actions.indexOf("invalidate-shared"), actions.indexOf("native-logout"));
+      }),
+  );
+  it.effect("counts the instance as in use while a sign-in change runs", () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const proceed = yield* Deferred.make<void>();
+      const { service, instanceUse } = yield* makeHarness({
+        beforeLogout: Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(proceed)),
+        ),
+      });
+      const inUse = instanceUse.exclusive((instances) => Effect.succeed([...instances]));
+      const running = yield* service.logout({ instanceId }).pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      assert.deepStrictEqual(yield* inUse, [instanceId]);
+      yield* Deferred.succeed(proceed, undefined);
+      yield* Fiber.join(running);
+      assert.deepStrictEqual(yield* inUse, []);
+    }),
+  );
+  it.effect.each(["start", "logout", "prompt"] as const)(
+    "%s waits for a rebuild of the instance before taking its controller",
+    (action) =>
+      Effect.gen(function* () {
+        const { service, instanceUse, actions } = yield* makeHarness();
+        const rebuilding = yield* Deferred.make<void>();
+        const finishRebuild = yield* Deferred.make<void>();
+        const rebuild = yield* instanceUse
+          .exclusive(() =>
+            Deferred.succeed(rebuilding, undefined).pipe(
+              Effect.andThen(Deferred.await(finishRebuild)),
+            ),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(rebuilding);
+        const operation =
+          action === "start"
+            ? service.start({ instanceId }, owner)
+            : action === "logout"
+              ? service.logout({ instanceId })
+              : service.tryHandlePromptCommand({
+                  instanceId,
+                  text: "/logout",
+                  hasAttachments: false,
+                });
+        const running = yield* operation.pipe(Effect.forkChild);
+        const outcome = yield* Fiber.await(running).pipe(
+          Effect.as("finished"),
+          Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.succeed("waiting") }),
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust("1 second");
+        assert.equal(yield* Fiber.join(outcome), "waiting");
+        assert.deepStrictEqual(actions, []);
+
+        yield* Deferred.succeed(finishRebuild, undefined);
+        yield* Fiber.join(rebuild);
+        yield* Fiber.join(running);
+        assert.include(actions, action === "start" ? "start-sign-in" : "native-logout");
       }),
   );
   it.effect("rejects overlapping changes to a shared sign-in", () =>

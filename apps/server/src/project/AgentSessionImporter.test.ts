@@ -41,6 +41,7 @@ import {
 } from "../orchestration-v2/testkit/fixtures/shared.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProviderInstanceUse from "../provider/ProviderInstanceUse.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSessionImporter from "./AgentSessionImporter.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
@@ -57,6 +58,7 @@ const persistence = Layer.mergeAll(
   EventSink.layer.pipe(Layer.provide(stores)),
   ProviderSessionRuntime.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
   IdAllocator.layer,
+  ProviderInstanceUse.layer,
 );
 
 function candidate(
@@ -211,11 +213,13 @@ const makeImporter = Effect.fn(function* (
       ),
     ),
   );
+  const instanceUse = yield* ProviderInstanceUse.ProviderInstanceUse;
   const context = yield* Layer.build(
     AgentSessionImporter.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           sinkLayer,
+          Layer.succeed(ProviderInstanceUse.ProviderInstanceUse, instanceUse),
           settings,
           Layer.succeed(IdAllocator.IdAllocatorV2, yield* IdAllocator.IdAllocatorV2),
           Layer.succeed(
@@ -264,6 +268,7 @@ const makeImporter = Effect.fn(function* (
     run: importer.importRecentAgentThreads({ projectId }),
     importNativeHistory: importer.importNativeHistory,
     published,
+    instanceUse,
   };
 });
 
@@ -657,6 +662,74 @@ it.effect("releases the ACP import lock when a native session never answers", ()
     Effect.scoped,
     Effect.provide(Layer.merge(persistence, AcpRegistryRuntimeCoordinator.layer)),
   ),
+);
+
+const emptyHistoryAdapter = {
+  openSession: () =>
+    Effect.succeed({
+      readThreadSnapshot: ({ providerThread }) =>
+        Effect.succeed({
+          providerThread,
+          providerTurns: [],
+          runtimeRequests: [],
+          messages: [],
+        }),
+    } as Pick<ProviderAdapter.ProviderAdapterV2SessionRuntime, "readThreadSnapshot">),
+} as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+
+it.effect("counts the instance as in use while a native session is opening for an import", () =>
+  Effect.gen(function* () {
+    const threadId = yield* seedOwner(candidate(CODEX_MODEL_SELECTION, "native-history-in-use"));
+    const opened = yield* Deferred.make<void>();
+    const adapter = {
+      openSession: () => Deferred.succeed(opened, undefined).pipe(Effect.andThen(Effect.never)),
+    } as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+    const importer = yield* makeImporter([], Effect.void, () => Effect.succeed(adapter));
+    const inUse = importer.instanceUse.exclusive((instances) => Effect.succeed([...instances]));
+
+    const importing = yield* importer
+      .importNativeHistory({ threadId, workspaceRoot: "/workspace/project" })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(opened);
+    expect(yield* inUse).toEqual([CODEX_MODEL_SELECTION.instanceId]);
+
+    yield* Fiber.interrupt(importing);
+    expect(yield* inUse).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("waits for a rebuild of the instance before reading it for an import", () =>
+  Effect.gen(function* () {
+    const threadId = yield* seedOwner(candidate(CODEX_MODEL_SELECTION, "native-history-rebuild"));
+    const read = yield* Deferred.make<void>();
+    const importer = yield* makeImporter([], Effect.void, () =>
+      Deferred.succeed(read, undefined).pipe(Effect.as(emptyHistoryAdapter)),
+    );
+    const rebuilding = yield* Deferred.make<void>();
+    const finishRebuild = yield* Deferred.make<void>();
+    const rebuild = yield* importer.instanceUse
+      .exclusive(() =>
+        Deferred.succeed(rebuilding, undefined).pipe(Effect.andThen(Deferred.await(finishRebuild))),
+      )
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(rebuilding);
+
+    const importing = yield* importer
+      .importNativeHistory({ threadId, workspaceRoot: "/workspace/project" })
+      .pipe(Effect.forkChild);
+    const outcome = yield* Deferred.await(read).pipe(
+      Effect.as("read"),
+      Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.succeed("waiting") }),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust("1 second");
+    expect(yield* Fiber.join(outcome)).toBe("waiting");
+
+    yield* Deferred.succeed(finishRebuild, undefined);
+    yield* Fiber.join(rebuild);
+    yield* Fiber.join(importing);
+    expect(yield* Deferred.isDone(read)).toBe(true);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
 /**

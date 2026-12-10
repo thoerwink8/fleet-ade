@@ -28,33 +28,32 @@ export class ProviderInstanceUse extends Context.Service<
 
 // A provider instance rebuild closes the instance scope, which cuts off anything running on it.
 // `track` holds the lock only while it registers, never across `effect`.
-export const layer = Layer.effect(
-  ProviderInstanceUse,
-  Effect.gen(function* () {
-    const counts = yield* Ref.make(new Map<ProviderInstanceId, number>());
-    const lifecycle = yield* Semaphore.make(1);
-    const adjust = (instanceId: ProviderInstanceId, delta: 1 | -1) =>
-      Ref.update(counts, (current) => {
-        const updated = new Map(current);
-        const count = (current.get(instanceId) ?? 0) + delta;
-        if (count > 0) updated.set(instanceId, count);
-        else updated.delete(instanceId);
-        return updated;
-      });
-    return ProviderInstanceUse.of({
-      track: (instanceId, effect) =>
-        Effect.acquireUseRelease(
-          lifecycle.withPermits(1)(adjust(instanceId, 1)),
-          () => effect,
-          () => adjust(instanceId, -1),
-        ),
-      exclusive: (use) =>
-        lifecycle.withPermits(1)(
-          Effect.gen(function* () {
-            const inUse = new Set((yield* Ref.get(counts)).keys());
-            return yield* use(inUse);
-          }),
-        ),
+export const make = Effect.gen(function* () {
+  const counts = yield* Ref.make(new Map<ProviderInstanceId, number>());
+  const lifecycle = yield* Semaphore.make(1);
+  const adjust = (instanceId: ProviderInstanceId, delta: 1 | -1) =>
+    Ref.update(counts, (current) => {
+      const updated = new Map(current);
+      const count = (current.get(instanceId) ?? 0) + delta;
+      if (count > 0) updated.set(instanceId, count);
+      else updated.delete(instanceId);
+      return updated;
     });
-  }),
-);
+  return ProviderInstanceUse.of({
+    track: (instanceId, effect) =>
+      Effect.acquireUseRelease(
+        lifecycle.withPermits(1)(adjust(instanceId, 1)),
+        () => effect,
+        () => adjust(instanceId, -1),
+      ),
+    exclusive: (use) =>
+      lifecycle.withPermits(1)(
+        Effect.gen(function* () {
+          const inUse = new Set((yield* Ref.get(counts)).keys());
+          return yield* use(inUse);
+        }),
+      ),
+  });
+});
+
+export const layer = Layer.effect(ProviderInstanceUse, make);

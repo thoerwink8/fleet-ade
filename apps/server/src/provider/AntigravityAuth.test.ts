@@ -430,12 +430,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth"
       const harness = yield* makeHarness();
       const state = yield* harness.auth.controller.start(owner);
       yield* phase(harness.auth, "waiting");
+      assert.isTrue(yield* harness.auth.controller.isChangingCredentials!);
       const wrongOwner = yield* harness.auth.controller
         .cancel(otherOwner, state.flowId!)
         .pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(wrongOwner));
       const cancelled = yield* harness.auth.controller.cancel(owner, state.flowId!);
       assert.equal(cancelled.phase, "cancelled");
+      assert.isFalse(yield* harness.auth.controller.isChangingCredentials!);
       assert.isNull(cancelled.authorizationUrl);
       assert.equal(harness.forwarded(), 0);
       yield* Deferred.await(harness.closed);

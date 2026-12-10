@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
 import { ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -9,6 +10,7 @@ import { assert } from "vite-plus/test";
 
 import { HostPathSettled } from "../os-jank.ts";
 import * as ProviderHostPathRebuild from "./ProviderHostPathRebuild.ts";
+import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 
@@ -26,6 +28,7 @@ const providersFixture = [
 const start = Effect.fn("start")(function* (input: {
   readonly settled: Effect.Effect<boolean>;
   readonly busy: (instanceId: ProviderInstanceId) => boolean;
+  readonly signingIn?: (instanceId: ProviderInstanceId) => boolean;
 }) {
   const rebuilt: Array<ReadonlyArray<ProviderInstanceId>> = [];
   const judged: Array<ReadonlyArray<ProviderInstanceId>> = [];
@@ -37,6 +40,16 @@ const start = Effect.fn("start")(function* (input: {
       Layer.provide(
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed(providersFixture),
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          getInstance: (instanceId) =>
+            Effect.succeed({
+              auth: {
+                isChangingCredentials: Effect.succeed(input.signingIn?.(instanceId) ?? false),
+              },
+            } as unknown as ProviderInstance),
         }),
       ),
       Layer.provide(
@@ -105,5 +118,18 @@ it.effect("keeps instances with a live or starting session on their old PATH", (
     yield* Effect.yieldNow;
     yield* Effect.yieldNow;
     assert.deepStrictEqual(rebuilt, []);
+  }),
+);
+
+it.effect("keeps instances with a sign-in in progress on their old PATH", () =>
+  Effect.gen(function* () {
+    const { rebuilt } = yield* start({
+      settled: Effect.succeed(true),
+      busy: () => false,
+      signingIn: (instanceId) => instanceId === id("claude-idle"),
+    });
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+    assert.deepStrictEqual(rebuilt, [[id("missing"), id("claude-busy")]]);
   }),
 );
