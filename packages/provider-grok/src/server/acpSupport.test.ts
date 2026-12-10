@@ -3,7 +3,11 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as EffectAcpErrors from "effect-acp/errors";
 
-import { applyGrokAcpModelSelection, grokAcpSpawnArgs } from "./acpSupport.ts";
+import {
+  applyGrokAcpModelSelection,
+  buildGrokAcpSpawnInput,
+  grokAcpSpawnArgs,
+} from "./acpSupport.ts";
 
 describe("grokAcpSpawnArgs", () => {
   it("inherits the Grok CLI config when no T3 runtime mode is set", () => {
@@ -125,4 +129,19 @@ describe("applyGrokAcpModelSelection", () => {
       expect(result).toBe("grok-4.6");
     }),
   );
+});
+
+describe("buildGrokAcpSpawnInput", () => {
+  it("stops Grok importing Claude Code MCP servers, which keeps its turns from ending", () => {
+    const input = buildGrokAcpSpawnInput({ binaryPath: "grok" }, "/work", { PATH: "/bin" });
+    expect(input.env?.GROK_CLAUDE_MCPS_ENABLED).toBe("false");
+    expect(input.env?.PATH).toBe("/bin");
+  });
+
+  it("keeps an explicit user choice for the same switch", () => {
+    const input = buildGrokAcpSpawnInput({ binaryPath: "grok" }, "/work", {
+      GROK_CLAUDE_MCPS_ENABLED: "true",
+    });
+    expect(input.env?.GROK_CLAUDE_MCPS_ENABLED).toBe("true");
+  });
 });

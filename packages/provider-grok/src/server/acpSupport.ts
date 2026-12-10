@@ -22,6 +22,10 @@ import { makeXAiPromptCompletionRuntime } from "./xaiAcpExtension.ts";
 const GROK_API_KEY_ENV = "XAI_API_KEY";
 const GROK_OAUTH2_REFERRER_ENV = "GROK_OAUTH2_REFERRER";
 const T3_CODE_OAUTH_REFERRER = "t3code";
+// Grok imports every MCP server in ~/.claude.json by default; with them on, a plain reply
+// finished streaming but session/prompt never returned. Fleet passes its own MCP servers
+// per session, so the Claude import is switched off unless the user set it explicitly.
+const GROK_CLAUDE_MCPS_ENV = "GROK_CLAUDE_MCPS_ENABLED";
 const GROK_AUTH_METHOD_API_KEY = "xai.api_key";
 const GROK_AUTH_METHOD_CACHED_TOKEN = "cached_token";
 const GROK_DRIVER_KIND = ProviderDriverKind.make("grok");
@@ -58,7 +62,7 @@ export function grokAcpSpawnArgs(runtimeMode?: RuntimeMode): ReadonlyArray<strin
   }
 }
 
-function buildGrokAcpSpawnInput(
+export function buildGrokAcpSpawnInput(
   grokSettings: GrokAcpRuntimeGrokSettings | null | undefined,
   cwd: string,
   environment?: NodeJS.ProcessEnv,
@@ -69,6 +73,7 @@ function buildGrokAcpSpawnInput(
     args: [...grokAcpSpawnArgs(runtimeMode)],
     cwd,
     env: {
+      [GROK_CLAUDE_MCPS_ENV]: "false",
       ...environment,
       [GROK_OAUTH2_REFERRER_ENV]: T3_CODE_OAUTH_REFERRER,
     },
