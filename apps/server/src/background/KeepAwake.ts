@@ -10,6 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import { detectWsl } from "../environment/wsl.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
@@ -17,11 +18,36 @@ import * as Settings from "../serverSettings.ts";
 // Bridges gaps between back-to-back runs, so a long-idle machine does not sleep mid-queue.
 const RELEASE_GRACE = Duration.seconds(60);
 
+// ES_CONTINUOUS | ES_SYSTEM_REQUIRED, held by the calling thread until the script ends.
+const WINDOWS_HOLD_SCRIPT = `$t = Add-Type -Name Power -Namespace T3 -PassThru -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'; [void]$t::SetThreadExecutionState([uint32]2147483649)`;
+
 /** Each command holds its inhibitor until it exits, and exits on its own if the server dies. */
 export function inhibitorCommand(
   platform: NodeJS.Platform,
   serverPid: number,
-): { readonly command: string; readonly args: ReadonlyArray<string> } | undefined {
+  isWsl: boolean,
+):
+  | {
+      readonly command: string;
+      readonly args: ReadonlyArray<string>;
+      /** Only set when the command must be spawned with a stdin pipe; otherwise stdin is ignored. */
+      readonly stdin?: "pipe";
+    }
+  | undefined {
+  // logind inside the WSL VM cannot block Windows sleep. Windows cannot wait on a Linux pid, so
+  // the hold ends when its stdin pipe closes, which also happens if the server dies.
+  if (isWsl && platform === "linux") {
+    return {
+      command: "powershell.exe",
+      args: [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `${WINDOWS_HOLD_SCRIPT}; [void][Console]::In.ReadToEnd()`,
+      ],
+      stdin: "pipe",
+    };
+  }
   switch (platform) {
     case "darwin":
       return { command: "caffeinate", args: ["-i", "-w", String(serverPid)] };
@@ -48,14 +74,23 @@ export function inhibitorCommand(
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          // ES_CONTINUOUS | ES_SYSTEM_REQUIRED, held by this thread until Wait-Process returns.
-          `$t = Add-Type -Name Power -Namespace T3 -PassThru -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'; [void]$t::SetThreadExecutionState([uint32]2147483649); Wait-Process -Id ${serverPid}`,
+          `${WINDOWS_HOLD_SCRIPT}; Wait-Process -Id ${serverPid}`,
         ],
       };
     default:
       return undefined;
   }
 }
+
+/** The process that holds the inhibitor: stdin is a pipe only when the command waits on it. */
+export const inhibitorProcess = (command: NonNullable<ReturnType<typeof inhibitorCommand>>) =>
+  ChildProcess.make(command.command, command.args, {
+    detached: false,
+    shell: false,
+    stdin: command.stdin ?? "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+  });
 
 /**
  * Runs `hold` while `wanted` is true and for `grace` after it turns false; a true inside the
@@ -98,7 +133,9 @@ class KeepAwakeInhibitorExited extends Schema.TaggedError<KeepAwakeInhibitorExit
 
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
-    const command = inhibitorCommand(yield* HostProcess.Platform, process.pid);
+    const platform = yield* HostProcess.Platform;
+    const isWsl = yield* detectWsl(platform);
+    const command = inhibitorCommand(platform, process.pid, isWsl);
     if (command === undefined) return;
     const settings = yield* Settings.ServerSettingsService;
     const events = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -155,29 +192,19 @@ export const layer = Layer.effectDiscard(
       }),
     );
 
-    const holdOnce = spawner
-      .spawn(
-        ChildProcess.make(command.command, command.args, {
-          detached: false,
-          shell: false,
-          stdin: "ignore",
-          stdout: "ignore",
-          stderr: "ignore",
-        }),
-      )
-      .pipe(
-        Effect.tap((child) =>
-          Effect.logInfo("keep-awake holding sleep inhibitor", { pid: Number(child.pid) }),
-        ),
-        Effect.tap(() =>
-          Effect.addFinalizer(() => Effect.logInfo("keep-awake released sleep inhibitor")),
-        ),
-        Effect.flatMap((child) => child.exitCode),
-        Effect.flatMap((exitCode) =>
-          Effect.fail(new KeepAwakeInhibitorExited({ exitCode: Number(exitCode) })),
-        ),
-        Effect.scoped,
-      );
+    const holdOnce = spawner.spawn(inhibitorProcess(command)).pipe(
+      Effect.tap((child) =>
+        Effect.logInfo("keep-awake holding sleep inhibitor", { pid: Number(child.pid) }),
+      ),
+      Effect.tap(() =>
+        Effect.addFinalizer(() => Effect.logInfo("keep-awake released sleep inhibitor")),
+      ),
+      Effect.flatMap((child) => child.exitCode),
+      Effect.flatMap((exitCode) =>
+        Effect.fail(new KeepAwakeInhibitorExited({ exitCode: Number(exitCode) })),
+      ),
+      Effect.scoped,
+    );
     const hold = holdOnce.pipe(
       retryWithBackoff("keep-awake sleep inhibitor stopped"),
       Effect.ignore,
