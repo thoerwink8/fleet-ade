@@ -48,7 +48,11 @@ import {
   toolGroupSummaryIconName,
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
-import { formatAgentOutputSilence, formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import {
+  formatAgentOutputSilence,
+  formatWorkingTimerNow,
+  thinkingRowPresentation,
+} from "./TimelineWorkGroupRows.logic";
 import { describeWorkStep, formatCoarseElapsed } from "./workStepSentence.logic";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
@@ -361,7 +365,7 @@ function AgentSilenceNote({ since, heardFromAgent }: { since: string; heardFromA
               (nowMs) => formatAgentOutputSilence(since, nowMs, heardFromAgent) ?? "",
               true,
             )}
-            className="min-w-0 text-sm leading-relaxed text-warning before:me-1.5 before:text-muted-foreground before:content-['·'] empty:hidden max-sm:basis-full max-sm:ps-8 max-sm:before:hidden"
+            className="min-w-0 text-sm leading-relaxed text-warning before:me-1.5 before:text-muted-foreground before:content-['·'] empty:hidden max-sm:order-last max-sm:basis-full max-sm:ps-8 max-sm:before:hidden"
           />
         }
       />
@@ -386,15 +390,22 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
   if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
   // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
   const live = ctx.pendingApprovals.size === 0;
-  // The silence clock falls back to the turn start only while the agent has sent nothing.
-  const heardFromAgent = row.silenceSince === null || row.silenceSince !== row.createdAt;
-  const label =
-    providerStartingLabel ?? liveAnswerPreview ?? (heardFromAgent ? "正在思考" : "等待模型响应");
+  const { heardFromAgent } = row;
+  const { label, waiting } = thinkingRowPresentation({
+    heardFromAgent,
+    providerStartingLabel,
+    liveAnswerPreview,
+  });
   const silenceSince = live && liveAnswerPreview == null ? row.silenceSince : null;
-  const waiting = !heardFromAgent && providerStartingLabel == null;
   const { groupId } = row;
   const line = (
-    <span className="flex min-h-6 min-w-0 flex-1 flex-wrap items-center gap-x-1.5 px-0.5 text-sm leading-relaxed">
+    <span
+      className={cn(
+        "flex min-h-6 min-w-0 flex-1 items-center gap-x-1.5 px-0.5 text-sm leading-relaxed",
+        // Only the orange note drops to its own line, and only on a narrow screen.
+        silenceSince !== null && "max-sm:flex-wrap",
+      )}
+    >
       <span className="flex size-6 shrink-0 items-center justify-center">
         <LiveDotsGlyph waiting={waiting} />
       </span>

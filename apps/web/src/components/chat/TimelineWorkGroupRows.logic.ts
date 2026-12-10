@@ -35,6 +35,30 @@ export function formatAgentOutputSilence(
   return heardFromAgent ? `已 ${minutes} 分钟无输出` : `已 ${minutes} 分钟没有收到模型响应`;
 }
 
+/** Whether this turn has produced any output at all (sent, or still streaming in). */
+export function agentHeardFromAgent(input: {
+  readonly agentOutputAt: readonly string[];
+  readonly outputInFlight: boolean;
+}): boolean {
+  return input.outputInFlight || input.agentOutputAt.length > 0;
+}
+
+/** The live row's label and icon tone. Starting wins over the wait; the wait only before any output. */
+export function thinkingRowPresentation(input: {
+  readonly heardFromAgent: boolean;
+  readonly providerStartingLabel: string | null;
+  readonly liveAnswerPreview: string | null;
+}): { readonly label: string; readonly waiting: boolean } {
+  const waiting = !input.heardFromAgent && input.providerStartingLabel === null;
+  return {
+    label:
+      input.providerStartingLabel ??
+      input.liveAnswerPreview ??
+      (input.heardFromAgent ? "正在思考" : "等待模型响应"),
+    waiting,
+  };
+}
+
 export function agentOutputSilenceSince(input: {
   readonly turnStartedAt: string | null;
   readonly agentOutputAt: readonly string[];

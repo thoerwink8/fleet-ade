@@ -2,8 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   AGENT_OUTPUT_SILENCE_MS,
+  agentHeardFromAgent,
   agentOutputSilenceSince,
   formatAgentOutputSilence,
+  thinkingRowPresentation,
 } from "./TimelineWorkGroupRows.logic";
 
 const since = "2026-01-01T00:00:00.000Z";
@@ -54,5 +56,50 @@ describe("agent output silence", () => {
         outputInFlight: false,
       }),
     ).toBeNull();
+  });
+});
+
+describe("whether the turn has been heard from", () => {
+  it("is no until some output was sent or is streaming, whatever the timestamps say", () => {
+    expect(agentHeardFromAgent({ agentOutputAt: [], outputInFlight: false })).toBe(false);
+    expect(
+      agentHeardFromAgent({ agentOutputAt: ["2026-01-01T00:00:20.000Z"], outputInFlight: false }),
+    ).toBe(true);
+    // An output stamped at the turn start is still output; the clock value cannot tell them apart.
+    expect(agentHeardFromAgent({ agentOutputAt: [since], outputInFlight: false })).toBe(true);
+    expect(agentHeardFromAgent({ agentOutputAt: [], outputInFlight: true })).toBe(true);
+    // No turn start and no output: nothing to count from, and still not heard.
+    expect(
+      agentOutputSilenceSince({ turnStartedAt: null, agentOutputAt: [], outputInFlight: false }),
+    ).toBeNull();
+    expect(agentHeardFromAgent({ agentOutputAt: [], outputInFlight: false })).toBe(false);
+  });
+});
+
+describe("the live row label", () => {
+  it("waits for the model until output, starting wins and is not a wait", () => {
+    const none = { providerStartingLabel: null, liveAnswerPreview: null };
+    expect(thinkingRowPresentation({ ...none, heardFromAgent: false })).toEqual({
+      label: "等待模型响应",
+      waiting: true,
+    });
+    expect(thinkingRowPresentation({ ...none, heardFromAgent: true })).toEqual({
+      label: "正在思考",
+      waiting: false,
+    });
+    expect(
+      thinkingRowPresentation({
+        heardFromAgent: false,
+        providerStartingLabel: "正在启动 Grok",
+        liveAnswerPreview: "在",
+      }),
+    ).toEqual({ label: "正在启动 Grok", waiting: false });
+    expect(
+      thinkingRowPresentation({
+        heardFromAgent: false,
+        providerStartingLabel: null,
+        liveAnswerPreview: "好的",
+      }),
+    ).toEqual({ label: "好的", waiting: true });
   });
 });
