@@ -1243,6 +1243,45 @@ describe("MessagesTimeline failure record", () => {
   });
 });
 
+describe("MessagesTimeline failure that is not the network", () => {
+  it("shows what a refused request was told, not a connection problem", async () => {
+    await using screen = await renderTimeline(
+      failureEntries({
+        class: "provider_error",
+        message:
+          "unexpected status 404 Not Found: magpie knows no model gpt-6.1-sol, url: http://127.0.0.1:1/v1/responses",
+        code: "responseStreamConnectionFailed",
+        retryable: null,
+      }),
+      { agentName: "Codex" },
+    );
+    const row = screen.getByRole("button", { name: "Codex 的请求被拒绝了" });
+    expect(screen.text()).not.toContain("连不上");
+    await userEvent.click(row);
+    expect(screen.text()).toContain("magpie knows no model gpt-6.1-sol");
+    expect(screen.text()).toContain("这不是网络问题");
+    expect(screen.text()).not.toContain("检查网络");
+  });
+
+  it("names an agent process that ended, not a network failure", async () => {
+    await using screen = await renderTimeline(
+      failureEntries({
+        class: "provider_error",
+        message:
+          "The provider process exited after signal SIGKILL. Check the server logs for the provider's output, then retry the turn.",
+        code: "process_killed_by_signal",
+        retryable: null,
+      }),
+      { agentName: "Grok" },
+    );
+    const row = screen.getByRole("button", { name: "Grok 进程意外退出了" });
+    expect(screen.text()).not.toContain("连不上");
+    await userEvent.click(row);
+    expect(screen.text()).toContain("被信号 SIGKILL 终止");
+    expect(screen.text()).toContain("不是网络问题");
+  });
+});
+
 describe("MessagesTimeline usage limit notice", () => {
   it("labels the retry time with the viewer's timezone", async () => {
     await using screen = await renderTimeline(usageLimitEntries("2026-03-17T19:30:00.000Z"));
