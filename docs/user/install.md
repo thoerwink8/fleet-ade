@@ -228,7 +228,15 @@ For agent-specific setup and accounts, see [Codex](./providers-codex.md),
 
 ### Grok and Claude MCP servers
 
-Fleet ADE starts Grok with `GROK_CLAUDE_MCPS_ENABLED=false`, so Grok does not import the MCP servers from `~/.claude.json`. To turn the import back on, add the environment variable `GROK_CLAUDE_MCPS_ENABLED` with the value `true` to the Grok instance in Settings → Agents.
+Fleet ADE starts Grok with `GROK_CLAUDE_MCPS_ENABLED=false`, so Grok does not
+import the MCP servers from `~/.claude.json`. To turn the import back on, add
+`GROK_CLAUDE_MCPS_ENABLED=true` under **Environment variables** in the Grok agent
+settings in **Settings → Agents**, on the computer that runs Grok. This variable
+takes precedence over `[compat.claude] mcps` in Grok's own `config.toml`.
+
+With the import on, Grok may again finish a reply without ending the turn. To use
+those MCP tools in Grok, it is more reliable to add the servers to Grok's own
+`config.toml`.
 
 ### Agent check timeouts
 

@@ -22,9 +22,8 @@ import { makeXAiPromptCompletionRuntime } from "./xaiAcpExtension.ts";
 const GROK_API_KEY_ENV = "XAI_API_KEY";
 const GROK_OAUTH2_REFERRER_ENV = "GROK_OAUTH2_REFERRER";
 const T3_CODE_OAUTH_REFERRER = "t3code";
-// Grok imports every MCP server in ~/.claude.json by default; with them on, a plain reply
-// finished streaming but session/prompt never returned. Fleet passes its own MCP servers
-// per session, so the Claude import is switched off unless the user set it explicitly.
+// Importing Claude's MCP servers together with the rest of Claude's config can leave a finished
+// reply without a session/prompt response. Fleet passes its own MCP servers, so the import is off.
 const GROK_CLAUDE_MCPS_ENV = "GROK_CLAUDE_MCPS_ENABLED";
 const GROK_AUTH_METHOD_API_KEY = "xai.api_key";
 const GROK_AUTH_METHOD_CACHED_TOKEN = "cached_token";
