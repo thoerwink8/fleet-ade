@@ -48,14 +48,14 @@ describe.skipIf(isWindows)("toWslDrivePath on a Linux host", () => {
 
     it.effect("returns the path as written when wslpath never answers", () =>
       Effect.gen(function* () {
-        const underLinux = yield* makeLinuxHost("exec /bin/sleep 30");
+        const underLinux = yield* makeLinuxHost("exec /bin/sleep 3600");
         const fiber = yield* underLinux(toWslDrivePath(drivePath)).pipe(
           Effect.forkScoped({ startImmediately: true }),
         );
         // Let the spawn begin so the one-second timer is registered before the clock moves.
         yield* Effect.yieldNow;
         yield* TestClock.adjust("1 second");
-        // Without the timeout this join waits on the 30s sleep and the test times out.
+        // Without the timeout this join waits on the hour-long sleep and the test times out.
         expect(yield* Fiber.join(fiber)).toBe(drivePath);
       }),
     );
