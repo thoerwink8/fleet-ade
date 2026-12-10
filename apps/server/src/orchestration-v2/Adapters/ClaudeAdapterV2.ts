@@ -9529,13 +9529,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               completedAt: yield* DateTime.now,
               ...(interrupted
                 ? {}
-                : {
-                    failure: makeProviderFailure({
-                      cause: cause === undefined ? undefined : Cause.squash(cause),
-                      ...(cause === undefined ? {} : claudeProcessExitFailure(cause)),
-                      class: "transport_error",
-                    }),
-                  }),
+                : (() => {
+                    // An exited process is the agent ending, not the network dropping; its code
+                    // lets clients say so. Any other closed-query cause stays a transport error.
+                    const exit = cause === undefined ? undefined : claudeProcessExitFailure(cause);
+                    return {
+                      failure: makeProviderFailure({
+                        cause: cause === undefined ? undefined : Cause.squash(cause),
+                        ...exit,
+                        class: exit === undefined ? "transport_error" : "provider_error",
+                      }),
+                    };
+                  })()),
             });
           } else {
             yield* resetBackgroundTaskStateForNativeThreadProcess(closedQuery.nativeThreadId);

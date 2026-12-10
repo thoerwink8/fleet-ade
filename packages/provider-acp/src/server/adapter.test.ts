@@ -78,6 +78,16 @@ describe("classifyAcpFailure", () => {
       retryable: true,
     });
 
+    // An exited process is the agent ending, not the connection dropping.
+    expect(
+      classifyAcpFailure(new EffectAcpErrors.AcpProcessExitedError({ code: 1, pid: 42 })),
+    ).toEqual({
+      class: "provider_error",
+      requiresSignIn: false,
+      notInstalled: false,
+      retryable: true,
+    });
+
     expect(
       classifyAcpFailure(new Error("custom missing runtime"), {
         notInstalled: (cause) =>

@@ -268,6 +268,164 @@ describe("classifyProviderError", () => {
       expectedVariant: "error",
     },
     {
+      name: "tells a refused request (404, unknown model) from a network failure",
+      input: {
+        agentName: "Codex",
+        errorClass: "provider_error",
+        rawError:
+          'unexpected status 404 Not Found: magpie knows no model "gpt-6.1-sol"; did you mean gpt-6.1, url: http://127.0.0.1:1/v1/responses, request id: abc',
+      },
+      expectedCategory: "rejected",
+      expectedMessage: "Codex 的请求被拒绝了",
+      expectedActionLabel: null,
+      expectedVariant: "error",
+    },
+    {
+      name: "reads a refusal in an older failure stored as transport_error by its text",
+      input: {
+        agentName: "Codex",
+        errorClass: "transport_error",
+        retryCount: 5,
+        rawError: "unexpected status 404 Not Found: magpie knows no model",
+      },
+      expectedCategory: "rejected",
+      expectedMessage: "Codex 的请求被拒绝了",
+      expectedActionLabel: null,
+      expectedVariant: "error",
+    },
+    {
+      name: "keeps a 502 reply a network failure",
+      input: {
+        agentName: "Codex",
+        errorClass: "transport_error",
+        rawError: "unexpected status 502 Bad Gateway: upstream down",
+      },
+      expectedCategory: "network_unavailable",
+      expectedMessage: "连不上 Codex",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
+      name: "keeps a 429 reply a usage limit",
+      input: {
+        agentName: "Codex",
+        errorClass: "provider_error",
+        rawError: "unexpected status 429 Too Many Requests: slow down",
+      },
+      expectedCategory: "usage_limit",
+      expectedMessage: "Codex 用量到上限了",
+      expectedActionLabel: null,
+      expectedVariant: "warning",
+    },
+    {
+      name: "does not read a 404 inside tool output as a refused request",
+      input: { agentName: "Codex", rawError: "Tool output: curl returned HTTP 404 for /missing" },
+      expectedCategory: "other",
+      expectedMessage: "Codex 出错了",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
+      name: "tells an agent process that exited mid-turn from a network failure by its code",
+      input: {
+        agentName: "Grok",
+        errorClass: "provider_error",
+        errorCode: "process_exited_nonzero",
+        rawError: "The provider process exited with code 1. Check the server logs, then retry.",
+      },
+      expectedCategory: "process_exited",
+      expectedMessage: "Grok 进程意外退出了",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
+      name: "reads a refusal the server already judged provider_error by its structure, not as a connection code",
+      input: {
+        agentName: "Codex",
+        errorClass: "provider_error",
+        errorCode: "httpConnectionFailed",
+        rawError: "Provider turn failed.",
+      },
+      expectedCategory: "rejected",
+      expectedMessage: "Codex 的请求被拒绝了",
+      expectedActionLabel: null,
+      expectedVariant: "error",
+    },
+    {
+      name: "keeps a connection code with the transport class a network failure",
+      input: {
+        agentName: "Codex",
+        errorClass: "transport_error",
+        errorCode: "responseStreamConnectionFailed",
+        rawError: "Provider turn failed.",
+      },
+      expectedCategory: "network_unavailable",
+      expectedMessage: "连不上 Codex",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
+      name: "keeps a 408 reply a network failure",
+      input: {
+        agentName: "Codex",
+        errorClass: "transport_error",
+        rawError: "unexpected status 408 Request Timeout: slow",
+      },
+      expectedCategory: "network_unavailable",
+      expectedMessage: "连不上 Codex",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
+      name: "does not read another agent's MCP failure that quotes the words as a refused request",
+      input: {
+        agentName: "Gemini",
+        errorClass: "provider_error",
+        rawError: "MCP server failed: unexpected status 404 Not Found: no route",
+      },
+      expectedCategory: "other",
+      expectedMessage: "Gemini 出错了",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
+      name: "does not read a stderr line under a process failure as a refused request",
+      input: {
+        agentName: "Claude",
+        errorClass: "transport_error",
+        rawError: "Claude Code process closed the stream.\nunexpected status 404 Not Found: x",
+      },
+      expectedCategory: "network_unavailable",
+      expectedMessage: "连不上 Claude",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
+      name: "does not read a Cursor request error that mentions the words as a refused request",
+      input: {
+        agentName: "Cursor",
+        errorClass: "provider_error",
+        rawError: "Request failed with unexpected status 404",
+      },
+      expectedCategory: "other",
+      expectedMessage: "Cursor 出错了",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
+      name: "tells an agent process that ended with exit code 0 from a network failure by its code",
+      input: {
+        agentName: "Grok",
+        errorClass: "provider_error",
+        errorCode: "process_exited",
+        rawError: "The provider process exited with code 0. Check the server logs, then retry.",
+      },
+      expectedCategory: "process_exited",
+      expectedMessage: "Grok 进程意外退出了",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
       name: "falls back to other when error text is ambiguous",
       input: {
         agentName: "Claude",
@@ -344,6 +502,97 @@ describe("classifyProviderError", () => {
       },
       description: /退出码 1.*不是网络问题/,
       detail: "进程输出的最后几行：\nfailed to open <路径>\nboom",
+    },
+    {
+      name: "says what the far end refused and that it is not the network",
+      input: {
+        agentName: "Codex",
+        errorClass: "provider_error",
+        rawError:
+          "unexpected status 404 Not Found: magpie knows no model gpt-6.1-sol, url: http://127.0.0.1:1/v1/responses, request id: abc",
+      },
+      description:
+        /^对方回复了 404 Not Found，说：magpie knows no model gpt-6.1-sol。这不是网络问题/,
+      detail:
+        "unexpected status 404 Not Found: magpie knows no model gpt-6.1-sol, url: http://127.0.0.1:1/v1/responses, request id: abc",
+    },
+    {
+      name: "gives no advice for a 400 beyond what it says and that it is not the network",
+      input: {
+        agentName: "Codex",
+        errorClass: "provider_error",
+        rawError:
+          "unexpected status 400 Bad Request: This model's maximum context length is 400000 tokens",
+      },
+      description:
+        /^对方回复了 400 Bad Request，说：This model's maximum context length is 400000 tokens。这不是网络问题.*精简后再试。$/,
+      detail:
+        "unexpected status 400 Bad Request: This model's maximum context length is 400000 tokens",
+    },
+    {
+      name: "does not tell a 413 to check the model name",
+      input: {
+        agentName: "Codex",
+        errorClass: "provider_error",
+        rawError: "unexpected status 413 Payload Too Large: body too big",
+      },
+      description:
+        /^对方回复了 413 Payload Too Large，说：body too big。这不是网络问题.*精简后再试。$/,
+      detail: "unexpected status 413 Payload Too Large: body too big",
+    },
+    {
+      name: "says only that the request was refused for a status it cannot advise on",
+      input: {
+        agentName: "Codex",
+        errorClass: "provider_error",
+        rawError: "unexpected status 418 I'm a teapot: no coffee",
+      },
+      description:
+        /^对方拒绝了这次请求（418 I'm a teapot），说：no coffee。这不是网络问题，原样重试不会有变化。$/,
+      detail: "unexpected status 418 I'm a teapot: no coffee",
+    },
+    {
+      name: "leaves out a web page returned in place of a reason",
+      input: {
+        agentName: "Codex",
+        errorClass: "provider_error",
+        rawError: "unexpected status 404 Not Found: <html><body>nope</body></html>",
+      },
+      description: /^对方回复了 404 Not Found。这不是网络问题.*请检查模型名和账号设置。$/,
+      detail: "unexpected status 404 Not Found: <html><body>nope</body></html>",
+    },
+    {
+      name: "says only that the request was refused when the status is not in the text",
+      input: {
+        agentName: "Codex",
+        errorClass: "provider_error",
+        errorCode: "responseStreamConnectionFailed",
+        rawError: "Provider turn failed.",
+      },
+      description: /^对方拒绝了这次请求。这不是网络问题，原样重试不会有变化。$/,
+      detail: "Provider turn failed.",
+    },
+    {
+      name: "names the exit status 0 of an agent process",
+      input: {
+        agentName: "Grok",
+        errorClass: "provider_error",
+        errorCode: "process_exited",
+        rawError: "The provider process exited with code 0. Check the server logs.",
+      },
+      description: /退出码 0.*不是网络问题/,
+      detail: null,
+    },
+    {
+      name: "names the signal when an agent process was killed",
+      input: {
+        agentName: "Grok",
+        errorClass: "provider_error",
+        errorCode: "process_killed_by_signal",
+        rawError: "The provider process exited after signal SIGKILL. Check the server logs.",
+      },
+      description: /被信号 SIGKILL 终止.*不是网络问题/,
+      detail: null,
     },
     {
       name: "tells a network failure it is the connection",

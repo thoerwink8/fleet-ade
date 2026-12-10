@@ -181,6 +181,38 @@ function curatedCauseMessages(cause: unknown): {
   return { known: undefined, category: categoryMessage() };
 }
 
+/**
+ * The code clients read to tell a process that ended mid-turn from a dropped connection. A signal
+ * and a nonzero exit use the codes a Claude exit carries, so one client rule covers every provider.
+ * An exit with code 0, or with no status at all, is "process_exited": "nonzero" would be untrue.
+ */
+export function providerProcessExitCode(
+  cause: unknown,
+): "process_exited" | "process_exited_nonzero" | "process_killed_by_signal" | undefined {
+  const seen = new Set<unknown>();
+  for (let depth = 0; depth < 16 && cause != null && !seen.has(cause); depth++) {
+    seen.add(cause);
+    try {
+      if (Cause.isCause(cause)) {
+        cause = Cause.squash(cause);
+        continue;
+      }
+      if (typeof cause !== "object") return undefined;
+      const record = cause as Record<string, unknown>;
+      if (record._tag === "AcpProcessExitedError") {
+        if (typeof record.signal === "string") return "process_killed_by_signal";
+        return typeof record.code === "number" && record.code !== 0
+          ? "process_exited_nonzero"
+          : "process_exited";
+      }
+      cause = record.cause;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 // Only the structured status; stderr and the spawner cause can carry provider output.
 function processExitStatus(exited: object): string {
   const { signal, code } = exited as Record<string, unknown>;
