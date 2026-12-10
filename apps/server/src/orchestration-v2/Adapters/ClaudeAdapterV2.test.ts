@@ -21373,6 +21373,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         "Claude Code process terminated by signal SIGABRT.\nnoise 2\nnoise 3\nnoise 4\nopen <路径> failed\nfork failed: Resource temporarily unavailable",
       );
       assert.equal(terminal.failure.code, "process_killed_by_signal");
+      // A killed process is the agent ending, not the network dropping.
+      assert.equal(terminal.failure.class, "provider_error");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
