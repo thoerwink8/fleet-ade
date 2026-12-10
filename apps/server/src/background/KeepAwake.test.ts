@@ -48,6 +48,22 @@ function linuxHelperArgs(pid: number): ReadonlyArray<string> {
 }
 
 describe("KeepAwake.inhibitorCommand", () => {
+  it("inside WSL holds the Windows host awake through powershell.exe on a stdin pipe", () => {
+    const command = KeepAwake.inhibitorCommand("linux", 4242, true);
+    expect(command?.command).toBe("powershell.exe");
+    expect(command?.stdin).toBe("pipe");
+    const script = command?.args.at(-1) ?? "";
+    expect(script).toContain("SetThreadExecutionState([uint32]2147483649)");
+    expect(script).toContain("[Console]::In.ReadToEnd()");
+    // Windows cannot wait on a Linux pid.
+    expect(script).not.toContain("Wait-Process");
+    expect(script).not.toContain("4242");
+  });
+
+  it("outside WSL no command needs a stdin pipe", () => {
+    expect(KeepAwake.inhibitorCommand("linux", 4242, false)?.stdin).toBeUndefined();
+  });
+
   it("linux waits with a sh loop, not tail --pid on /dev/null (uutils tail spins on it)", () => {
     const command = KeepAwake.inhibitorCommand("linux", 4242);
     expect(command?.command).toBe("systemd-inhibit");
