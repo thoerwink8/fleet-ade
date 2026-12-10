@@ -226,6 +226,10 @@ For agent-specific setup and accounts, see [Codex](./providers-codex.md),
 [Claude](./providers-claude.md), and
 [Antigravity](./providers-antigravity.md).
 
+### Grok and Claude MCP servers
+
+Fleet ADE starts Grok with `GROK_CLAUDE_MCPS_ENABLED=false`, so Grok does not import the MCP servers from `~/.claude.json`. To turn the import back on, add the environment variable `GROK_CLAUDE_MCPS_ENABLED` with the value `true` to the Grok instance in Settings → Agents.
+
 ### Agent check timeouts
 
 If an agent works in its CLI but Fleet ADE reports a timeout while checking it,
