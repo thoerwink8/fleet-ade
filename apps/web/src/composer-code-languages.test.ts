@@ -8,4 +8,6 @@ it("recognizes plain-text fence info strings without treating metadata as the la
   );
 
   expect(entries).toEqual(Array.from({ length: 4 }, () => ({ id: "", label: "纯文本" })));
+  expect(codeLanguageEntry("constructor")).toBeNull();
+  expect(codeLanguageEntry("__proto__")).toBeNull();
 });
