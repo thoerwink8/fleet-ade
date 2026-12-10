@@ -52,7 +52,10 @@ const makeSuccessfulProcess = (stdout: string) => {
   });
 };
 
-const makeRunningProcess = (onKill: () => void) => {
+const makeRunningProcess = (
+  onKill: () => void,
+  isRunning: Effect.Effect<boolean> = Effect.succeed(true),
+) => {
   let finish: ((exitCode: ChildProcessSpawner.ExitCode) => void) | null = null;
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(123),
@@ -65,7 +68,7 @@ const makeRunningProcess = (onKill: () => void) => {
         finish = null;
       });
     }),
-    isRunning: Effect.succeed(true),
+    isRunning,
     kill: () =>
       Effect.sync(() => {
         onKill();
@@ -748,80 +751,110 @@ describe("ssh tunnel scripts", () => {
     { condition: "server stalls for 20 seconds", reconnectResponseMs: 20_000 },
     // ssh closes the forwarded connection when nothing listens on the remote port.
     { condition: "server is gone", reconnectResponseMs: 0, serverGone: true },
-  ])("connects and reuses a tunnel whose $condition", ({ reconnectResponseMs, serverGone }) =>
-    Effect.gen(function* () {
-      const RESPONSE_MS = 2_500;
-      const tunnelSpawned = yield* Deferred.make<void>();
-      const reconnectProbed = yield* Deferred.make<void>();
-      const forwardReplaced = yield* Deferred.make<void>();
-      let forwards = 0;
-      let connected = false;
-      const spawner = ChildProcessSpawner.make((command) =>
-        commandArgs(command).includes("-N")
-          ? Effect.sync(() => ++forwards).pipe(
-              Effect.flatMap((count) =>
-                Deferred.succeed(count === 1 ? tunnelSpawned : forwardReplaced, undefined),
-              ),
-              Effect.as(makeRunningProcess(() => undefined)),
-            )
-          : Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n')),
-      );
-      const httpClient = HttpClient.make((request) =>
-        Effect.gen(function* () {
-          if (connected) yield* Deferred.succeed(reconnectProbed, undefined);
-          yield* Effect.sleep(Duration.millis(connected ? reconnectResponseMs : RESPONSE_MS));
-          if (connected && serverGone) {
-            return yield* new HttpClientError.HttpClientError({
-              reason: new HttpClientError.TransportError({
-                request,
-                description: "socket hang up",
+    // A forward that is no longer running cannot be kept just because the probe went unanswered.
+    {
+      condition: "ssh forward has exited while the probe times out",
+      reconnectResponseMs: 20_000,
+      forwardExited: true,
+    },
+    // Nothing listening on the local port means no forward is there to keep.
+    {
+      condition: "local port has no listener while the probe times out",
+      reconnectResponseMs: 20_000,
+      noListener: true,
+    },
+  ])(
+    "connects and reuses a tunnel whose $condition",
+    ({ reconnectResponseMs, serverGone, forwardExited, noListener }) =>
+      Effect.gen(function* () {
+        const RESPONSE_MS = 2_500;
+        const tunnelSpawned = yield* Deferred.make<void>();
+        const reconnectProbed = yield* Deferred.make<void>();
+        const forwardReplaced = yield* Deferred.make<void>();
+        let forwards = 0;
+        let connected = false;
+        const spawner = ChildProcessSpawner.make((command) =>
+          commandArgs(command).includes("-N")
+            ? Effect.sync(() => ++forwards).pipe(
+                Effect.flatMap((count) =>
+                  Deferred.succeed(count === 1 ? tunnelSpawned : forwardReplaced, undefined),
+                ),
+                Effect.as(
+                  makeRunningProcess(
+                    () => undefined,
+                    Effect.sync(() => !(connected && forwardExited)),
+                  ),
+                ),
+              )
+            : Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n')),
+        );
+        const net = NetService.NetService.of({
+          ...testNetService,
+          hasListenerOnHost: () => Effect.sync(() => !(connected && noListener)),
+        });
+        const httpClient = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            if (connected) yield* Deferred.succeed(reconnectProbed, undefined);
+            yield* Effect.sleep(Duration.millis(connected ? reconnectResponseMs : RESPONSE_MS));
+            if (connected && serverGone) {
+              return yield* new HttpClientError.HttpClientError({
+                reason: new HttpClientError.TransportError({
+                  request,
+                  description: "socket hang up",
+                }),
+              });
+            }
+            return HttpClientResponse.fromWeb(request, new Response("", { status: 200 }));
+          }),
+        );
+        const layer = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Layer.succeed(HttpClient.HttpClient, httpClient),
+          Layer.succeed(NetService.NetService, net),
+          SshAuth.SshPasswordPrompt.disabledLayer,
+          SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+        );
+        yield* Effect.gen(function* () {
+          const manager = yield* SshTunnel.SshEnvironmentManager;
+          const ensure = yield* Effect.forkChild(
+            Effect.result(
+              manager.ensureEnvironment({
+                alias: "devbox",
+                hostname: "devbox",
+                username: null,
+                port: null,
               }),
-            });
-          }
-          return HttpClientResponse.fromWeb(request, new Response("", { status: 200 }));
-        }),
-      );
-      const layer = Layer.mergeAll(
-        NodeServices.layer,
-        NodeCrypto.layer,
-        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Layer.succeed(HttpClient.HttpClient, httpClient),
-        Layer.succeed(NetService.NetService, testNetService),
-        SshAuth.SshPasswordPrompt.disabledLayer,
-        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
-      );
-      yield* Effect.gen(function* () {
-        const manager = yield* SshTunnel.SshEnvironmentManager;
-        const ensure = yield* Effect.forkChild(
-          Effect.result(
-            manager.ensureEnvironment({
-              alias: "devbox",
-              hostname: "devbox",
-              username: null,
-              port: null,
-            }),
-          ),
-        );
-        yield* Deferred.await(tunnelSpawned);
-        yield* TestClock.adjust(Duration.seconds(60));
-        const result = yield* Fiber.join(ensure);
-        assert.isTrue(
-          Result.isSuccess(result),
-          Result.isFailure(result) ? result.failure.message : undefined,
-        );
-        if (Result.isFailure(result)) return;
+            ),
+          );
+          yield* Deferred.await(tunnelSpawned);
+          yield* TestClock.adjust(Duration.seconds(60));
+          const result = yield* Fiber.join(ensure);
+          assert.isTrue(
+            Result.isSuccess(result),
+            Result.isFailure(result) ? result.failure.message : undefined,
+          );
+          if (Result.isFailure(result)) return;
 
-        connected = true;
-        const reconnect = yield* Effect.forkChild(manager.ensureEnvironment(result.success.target));
-        yield* Deferred.await(reconnectProbed);
-        yield* TestClock.adjust(Duration.seconds(60));
-        const outcome = yield* Effect.raceFirst(
-          Fiber.join(reconnect).pipe(Effect.map((environment) => environment.httpBaseUrl)),
-          Deferred.await(forwardReplaced).pipe(Effect.as("replaced the forward")),
-        );
-        assert.equal(outcome, serverGone ? "replaced the forward" : result.success.httpBaseUrl);
-      }).pipe(Effect.provide(layer), Effect.scoped);
-    }),
+          connected = true;
+          const reconnect = yield* Effect.forkChild(
+            manager.ensureEnvironment(result.success.target),
+          );
+          yield* Deferred.await(reconnectProbed);
+          yield* TestClock.adjust(Duration.seconds(60));
+          const outcome = yield* Effect.raceFirst(
+            Fiber.join(reconnect).pipe(Effect.map((environment) => environment.httpBaseUrl)),
+            Deferred.await(forwardReplaced).pipe(Effect.as("replaced the forward")),
+          );
+          assert.equal(
+            outcome,
+            serverGone || forwardExited || noListener
+              ? "replaced the forward"
+              : result.success.httpBaseUrl,
+          );
+        }).pipe(Effect.provide(layer), Effect.scoped);
+      }),
   );
 
   it.effect("reconnects a saved alias through the port its ssh config names now", () =>
@@ -1426,6 +1459,62 @@ server.listen(Number(flag("--port") ?? 0), "127.0.0.1", () => {
 // desktop app with network access on) listens on *:<port>. Linux refuses that
 // bind unless both sockets set SO_REUSEPORT, so on Linux the preload adds it to
 // the picker's probe and the holder sets it too.
+
+describe("launcher ID in the remote command", () => {
+  const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
+  const validId = "0123456789abcdef0123456789abcdef";
+
+  // The ID is interpolated into a remote shell command, so anything but 32 lowercase hex
+  // must not reach it.
+  const remoteCommandFor = (launcherId: string | null) =>
+    Effect.gen(function* () {
+      const stateKey = yield* remoteStateKey(target);
+      let remoteCommand = "";
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.sync(() => {
+          remoteCommand = commandArgs(command).slice(-1)[0] ?? "";
+          return makeSuccessfulProcess('{"remotePort":3773}\n');
+        }),
+      );
+      yield* SshTunnel.launchOrReuseRemoteServer(target, undefined, ARCHIVE, launcherId).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      return { remoteCommand, stateKey };
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+  it.effect.each([
+    "x; touch pwned",
+    "$(touch pwned)",
+    validId.slice(1),
+    `${validId}0`,
+    validId.toUpperCase(),
+    `${validId}\n`,
+    "",
+  ])("passes only the state key when the launcher ID is %j", (launcherId) =>
+    Effect.gen(function* () {
+      const { remoteCommand, stateKey } = yield* remoteCommandFor(launcherId);
+      assert.include(remoteCommand, `exec sh -s -- ${stateKey}"`);
+      assert.include(remoteCommand, `exec sh -l -s -- ${stateKey} ;;`);
+      assert.notInclude(remoteCommand, "touch");
+      if (launcherId !== "") assert.notInclude(remoteCommand, launcherId.trim());
+    }),
+  );
+
+  it.effect.each([null, undefined] as const)("passes only the state key for %s", (launcherId) =>
+    Effect.gen(function* () {
+      const { remoteCommand, stateKey } = yield* remoteCommandFor(launcherId ?? null);
+      assert.include(remoteCommand, `exec sh -s -- ${stateKey}"`);
+    }),
+  );
+
+  it.effect("carries a valid launcher ID after the state key", () =>
+    Effect.gen(function* () {
+      const { remoteCommand, stateKey } = yield* remoteCommandFor(validId);
+      assert.include(remoteCommand, `exec sh -s -- ${stateKey} ${validId}"`);
+      assert.include(remoteCommand, `exec sh -l -s -- ${stateKey} ${validId} ;;`);
+    }),
+  );
+});
 
 describe("SSH launch", () => {
   it.effect.each(["managed", "external"] as const)(
