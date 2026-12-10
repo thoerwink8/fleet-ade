@@ -200,6 +200,103 @@ describe("server ownership", () => {
     }).pipe(Effect.provide(layerOwnership)),
   );
 
+  describe("lock file check off the event loop", () => {
+    // The check must go through the async stat: a synchronous one freezes the whole server while
+    // a slow volume answers. A stat that never answers stands in for the stalled volume.
+    const stubLockStat = (answer: (calls: number) => Promise<unknown>) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const called = Promise.withResolvers<void>();
+          const spy = vi.spyOn(NodeFS.promises, "stat").mockImplementation(((
+            target: NodeFS.PathLike,
+          ) => {
+            if (!String(target).endsWith("server-owner.sqlite")) {
+              return Promise.reject(new Error("unexpected stat"));
+            }
+            called.resolve();
+            return answer(spy.mock.calls.length);
+          }) as unknown as typeof NodeFS.promises.stat);
+          return { spy, called };
+        }),
+        ({ spy }) => Effect.sync(() => spy.mockRestore()),
+      );
+
+    it.effect("asks the async stat, without blocking while it has no answer yet", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-async-stat-" });
+        const statePath = path.join(root, "server-runtime.json");
+        yield* ServerOwnership.acquireServerOwnership(statePath);
+        const { spy, called } = yield* stubLockStat(() => new Promise(() => undefined));
+        yield* TestClock.adjust("5 seconds");
+        yield* Effect.promise(() => called.promise);
+        assert.lengthOf(spy.mock.calls, 1);
+        // The unanswered stat leaves the clock and the rest of the server running.
+        yield* TestClock.adjust("5 seconds");
+        assert.lengthOf(spy.mock.calls, 1);
+      }).pipe(Effect.provide(layerOwnership)),
+    );
+
+    it.effect.each(["ENOENT", "ENOTDIR"] as const)(
+      "reports the lock lost when the async stat says %s",
+      (code) => {
+        const lost = Promise.withResolvers<void>();
+        const logger = Logger.make(({ message }) => {
+          if (String(message).includes("was deleted or replaced")) lost.resolve();
+        });
+        return Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-async-lost-" });
+          const statePath = path.join(root, "server-runtime.json");
+          yield* ServerOwnership.acquireServerOwnership(statePath);
+          yield* stubLockStat(() => Promise.reject(Object.assign(new Error(code), { code })));
+          yield* TestClock.adjust("5 seconds");
+          yield* Effect.promise(() => lost.promise);
+        }).pipe(
+          Effect.provide(
+            Layer.merge(layerOwnership, Logger.layer([logger], { mergeWithExisting: false })),
+          ),
+        );
+      },
+    );
+
+    it.effect("warns once and keeps the lock when the async stat fails for another reason", () => {
+      const warned = Promise.withResolvers<void>();
+      const lost: unknown[] = [];
+      const warnings: unknown[] = [];
+      const logger = Logger.make(({ message, logLevel }) => {
+        if (logLevel === "Warn") {
+          warnings.push(message);
+          warned.resolve();
+        } else lost.push(message);
+      });
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-async-eacces-" });
+        const statePath = path.join(root, "server-runtime.json");
+        yield* ServerOwnership.acquireServerOwnership(statePath);
+        const second = Promise.withResolvers<void>();
+        yield* stubLockStat((calls) => {
+          if (calls === 2) second.resolve();
+          return Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" }));
+        });
+        yield* TestClock.adjust("5 seconds");
+        yield* Effect.promise(() => warned.promise);
+        yield* TestClock.adjust("5 seconds");
+        yield* Effect.promise(() => second.promise);
+        assert.lengthOf(warnings, 1);
+        assert.deepEqual(lost, []);
+      }).pipe(
+        Effect.provide(
+          Layer.merge(layerOwnership, Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      );
+    });
+  });
+
   describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("lock file checks", () => {
     it.effect.each([
       "unchanged",
@@ -212,9 +309,14 @@ describe("server ownership", () => {
     ] as const)("monitors ownership after %s", (operation) => {
       const messages: unknown[] = [];
       const warnings: unknown[] = [];
-      const logger = Logger.make(({ message, logLevel }) =>
-        (logLevel === "Warn" ? warnings : messages).push(message),
-      );
+      // The lock check stats off the event loop, so a clock step returns before its answer: wait
+      // for the log line the answer produces instead of reading the logs right away.
+      const warned = Promise.withResolvers<void>();
+      const lost = Promise.withResolvers<void>();
+      const logger = Logger.make(({ message, logLevel }) => {
+        (logLevel === "Warn" ? warnings : messages).push(message);
+        (logLevel === "Warn" ? warned : lost).resolve();
+      });
       return Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -248,7 +350,8 @@ describe("server ownership", () => {
         }
         if (operation === "stat error") {
           yield* fs.chmod(root, 0);
-          yield* TestClock.adjust("15 seconds").pipe(
+          yield* TestClock.adjust("5 seconds").pipe(
+            Effect.andThen(Effect.promise(() => warned.promise)),
             Effect.ensuring(fs.chmod(root, 0o700).pipe(Effect.orDie)),
           );
           assert.deepEqual(warnings, [
@@ -259,6 +362,7 @@ describe("server ownership", () => {
           yield* fs.remove(lockPath);
         }
         yield* TestClock.adjust("5 seconds");
+        if (operation !== "unchanged") yield* Effect.promise(() => lost.promise);
         const expected =
           operation === "unchanged"
             ? []
