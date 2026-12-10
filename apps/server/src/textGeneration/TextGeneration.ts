@@ -16,6 +16,7 @@ import { TextGenerationError } from "@t3tools/contracts";
 
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderInstanceUse from "../provider/ProviderInstanceUse.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
@@ -70,6 +71,7 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const textGenerators = yield* TextGenerators.TextGenerators;
+  const instanceUse = yield* ProviderInstanceUse.ProviderInstanceUse;
   const generate = Effect.fn("TextGeneration.generate")(function* <A>(
     operation: TextGenerationOp,
     selection: ModelSelection,
@@ -133,10 +135,14 @@ export const make = Effect.gen(function* () {
         ) ?? selection;
     }
 
-    return yield* installationGate.execute(
+    // Outermost, so the instance is read only after it is counted as in use.
+    return yield* instanceUse.track(
       selection.instanceId,
-      resolveInstance(registry, operation, selection.instanceId).pipe(
-        Effect.flatMap((service) => invoke(service, selection)),
+      installationGate.execute(
+        selection.instanceId,
+        resolveInstance(registry, operation, selection.instanceId).pipe(
+          Effect.flatMap((service) => invoke(service, selection)),
+        ),
       ),
     );
   });

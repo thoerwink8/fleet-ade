@@ -381,6 +381,7 @@ export const makeAntigravityAuth = Effect.fn("makeAntigravityAuth")(function* <
   });
 
   const controller: ProviderAuthController = {
+    isChangingCredentials: Effect.sync(() => operation !== "idle"),
     start: (ownerSessionId, stopSessions = Effect.void) =>
       lock.withPermits(1)(
         Effect.uninterruptible(

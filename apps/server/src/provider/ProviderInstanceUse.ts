@@ -39,21 +39,27 @@ export const make = Effect.gen(function* () {
       else updated.delete(instanceId);
       return updated;
     });
-  return ProviderInstanceUse.of({
-    track: (instanceId, effect) =>
-      Effect.acquireUseRelease(
-        lifecycle.withPermits(1)(adjust(instanceId, 1)),
-        () => effect,
-        () => adjust(instanceId, -1),
-      ),
-    exclusive: (use) =>
-      lifecycle.withPermits(1)(
-        Effect.gen(function* () {
-          const inUse = new Set((yield* Ref.get(counts)).keys());
-          return yield* use(inUse);
-        }),
-      ),
+  const track = Effect.fn("ProviderInstanceUse.track")(function* <A, E, R>(
+    instanceId: ProviderInstanceId,
+    effect: Effect.Effect<A, E, R>,
+  ) {
+    return yield* Effect.acquireUseRelease(
+      lifecycle.withPermits(1)(adjust(instanceId, 1)),
+      () => effect,
+      () => adjust(instanceId, -1),
+    );
   });
+  const exclusive = Effect.fn("ProviderInstanceUse.exclusive")(function* <A, E, R>(
+    use: (inUse: ReadonlySet<ProviderInstanceId>) => Effect.Effect<A, E, R>,
+  ) {
+    return yield* lifecycle.withPermits(1)(
+      Effect.gen(function* () {
+        const inUse = new Set((yield* Ref.get(counts)).keys());
+        return yield* use(inUse);
+      }),
+    );
+  });
+  return ProviderInstanceUse.of({ track, exclusive });
 });
 
 export const layer = Layer.effect(ProviderInstanceUse, make);

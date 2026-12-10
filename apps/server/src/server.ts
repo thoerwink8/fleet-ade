@@ -668,9 +668,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
   // reference, so the runtime layer shares it.
-  Layer.provideMerge(ProviderInstallationGate.layer),
-  // The only place it is provided, so every one-off call and the PATH rebuild see one lock.
-  Layer.provideMerge(ProviderInstanceUse.layer),
+  // The use lock goes with the gate, so every one-off call and the PATH rebuild see one lock.
+  Layer.provideMerge(Layer.merge(ProviderInstallationGate.layer, ProviderInstanceUse.layer)),
   Layer.provideMerge(
     Layer.mergeAll(
       AntigravityInstallation.AntigravityInstallation.layer.pipe(

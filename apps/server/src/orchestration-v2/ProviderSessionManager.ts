@@ -469,6 +469,7 @@ export const layerWithOptions = (
   | ProviderEventIngestor.ProviderEventIngestorV2
   | ProviderAdapterRegistry.ProviderAdapterRegistryV2
   | ProviderInstallationGate.ProviderInstallationGate
+  | ProviderInstanceUse.ProviderInstanceUse
 > =>
   Layer.effect(
     ProviderSessionManagerV2,

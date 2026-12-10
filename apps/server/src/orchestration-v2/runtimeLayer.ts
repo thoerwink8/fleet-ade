@@ -17,6 +17,7 @@ import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.t
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceUse from "../provider/ProviderInstanceUse.ts";
 import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../project/AgentSessionScanner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -149,12 +150,19 @@ const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
       layerProviderEventIngestorProvided,
       ProjectionStore.layer,
       ProviderInstallationGate.layer,
+      ProviderInstanceUse.layer,
     ),
   ),
 );
 
 const layerProviderAuthServiceProvided = ProviderAuthService.layer.pipe(
-  Layer.provide(Layer.merge(ProjectionStore.layer, layerProviderSessionManagerProvided)),
+  Layer.provide(
+    Layer.mergeAll(
+      ProjectionStore.layer,
+      layerProviderSessionManagerProvided,
+      ProviderInstanceUse.layer,
+    ),
+  ),
 );
 
 const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
@@ -272,6 +280,7 @@ const layerAgentSessionImporterProvided = AgentSessionImporter.layer.pipe(
       ProviderSessionRuntime.layer,
       ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
       ThreadCommandExecutor.layer,
+      ProviderInstanceUse.layer,
     ),
   ),
 );
@@ -341,9 +350,14 @@ const layerProviderContinuationWorkerProvided = ProviderContinuationService.laye
     ),
   ),
 );
+// One lock and one gate across the server: layers memoize by reference.
+const layerProviderInstallationUse = Layer.merge(
+  ProviderInstallationGate.layer,
+  ProviderInstanceUse.layer,
+);
 const layerCommandAssist = CommandAssist.layer.pipe(
   Layer.provide(CommandAssist.layerModel),
-  Layer.provide(TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer))),
+  Layer.provide(TextGeneration.layer.pipe(Layer.provide(layerProviderInstallationUse))),
 );
 
 const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.layer.pipe(
@@ -351,7 +365,7 @@ const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.laye
     Layer.mergeAll(
       layerThreadManagementProvided,
       ProjectStore.layer,
-      TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer)),
+      TextGeneration.layer.pipe(Layer.provide(layerProviderInstallationUse)),
     ),
   ),
 );
