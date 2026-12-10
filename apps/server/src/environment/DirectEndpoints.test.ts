@@ -255,6 +255,15 @@ describe("resolveBoundEndpoints", () => {
         interfaces: INTERFACES,
       }),
     ).toEqual([{ kind: "tailnet", httpBaseUrl: "http://[fd7a:115c:a1e0::1]:3773/" }]);
+    // A hostname can resolve differently per client, so it is never advertised.
+    expect(
+      resolveBoundEndpoints({
+        platform: "linux",
+        host: "host-a.tail1234.ts.net",
+        port: 3773,
+        interfaces: INTERFACES,
+      }),
+    ).toEqual([]);
   });
 
   it("never reports an IPv4-mapped host, which can name the client's own loopback", () => {

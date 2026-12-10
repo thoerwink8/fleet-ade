@@ -74,6 +74,16 @@ it("skips NixOS container and systemd-nspawn veths for a private-network pairing
   ).toBe("http://192.168.0.18:3773");
 });
 
+it("keeps a Windows adapter named like a container veth for a private-network pairing URL", () => {
+  expect(
+    resolveHeadlessConnectionString("0.0.0.0", 3773, {
+      interfaces: { "ve-office": [ipv4("192.168.1.30")] },
+      privateNetworkOnly: true,
+      platform: "win32",
+    }),
+  ).toBe("http://192.168.1.30:3773");
+});
+
 it("targets the bound interface when the listener binds a specific address", () => {
   const hostFor = (ip: string) =>
     loopbackUrlHostForAddress(NetAddress.inetAddressFromIpStringUnsafe(ip, 3773));

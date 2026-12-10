@@ -38,6 +38,19 @@ describe("deriveAuthClientMetadata", () => {
 
     expect(metadata.ipAddress).toBe("100.64.0.2");
 
+    const addressFor = (remoteAddress: string, forwardedFor: string) =>
+      deriveAuthClientMetadata({
+        request: {
+          headers: { "x-forwarded-for": forwardedFor },
+          source: { remoteAddress },
+        } as never,
+      }).ipAddress;
+    // Only the entry Serve appended counts; earlier entries are client-supplied.
+    expect(addressFor("127.0.0.1", "203.0.113.9, 100.64.0.2")).toBe("100.64.0.2");
+    expect(addressFor("127.0.0.1", "not-an-ip")).toBe("127.0.0.1");
+    // A server bound to ::1 is reached over the IPv6 loopback.
+    expect(addressFor("::1", "fd7a:115c:a1e0::2")).toBe("fd7a:115c:a1e0::2");
+
     const direct = deriveAuthClientMetadata({
       request: {
         headers: { "x-forwarded-for": "100.64.0.2" },
