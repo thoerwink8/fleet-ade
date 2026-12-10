@@ -23,6 +23,7 @@ export type ClassifiedProviderErrorCategory =
   | "process_exited"
   | "no_response"
   | "relay"
+  | "rejected"
   | "other";
 
 export type ClassifiedProviderErrorAction =
@@ -89,6 +90,11 @@ const AUTH_ERROR_PATTERN =
   /(?:status(?:\s+code)?|http|code|error)\W{0,3}401\b|\b401\s+(?:unauthorized|error)\b|\bunauthorized\b|invalid_api_key|invalid api key|token(?:\s+has)?\s+expired|expired\s+token|authentication[_\s]+failed|authentication[_\s]+required|credentials?\s+expired|not signed in|please sign in|run `claude auth login`|重新登录|未登录|需要登录/i;
 const USAGE_LIMIT_PATTERN =
   /(?:status(?:\s+code)?|http|code|error)\W{0,3}429\b|\b429\s+too many|rate[_ ]limit|usage[_ ]limit|quota[_ ]exhausted|QUOTA_EXHAUSTED|too many requests|用量(?:已)?到?上限|已达到.*用量上限/i;
+// Codex words an HTTP reply it did not expect this way. Only a 4xx counts: the far end answered and
+// said no (unknown model, bad request), so the network worked. 401, 403, 408 and 429 have their own
+// meaning (sign-in, permission, retry later, limit) and are not read as a refusal here.
+const REJECTED_REPLY_PATTERN = /\bunexpected status (4\d\d)\b([^:\n]*)(?::\s*([^\n]*))?/i;
+const NOT_A_REFUSAL_STATUSES = new Set(["401", "403", "408", "429"]);
 const NETWORK_ERROR_PATTERN =
   /\b(?:ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b|fetch failed|network error|connection closed|stream disconnected|(?:status(?:\s+code)?|http|code|error)\W{0,3}(?:502|503|504|529)\b|\((?:502|503|504|529)\)|service unavailable|overloaded/i;
 
@@ -132,6 +138,20 @@ function isAntigravityUnknownAuthStatus(
  * Rules are ordered from most specific (missing binary, authentication, quota limit) to
  * transient network failures; anything ambiguous falls through to `"other"`.
  */
+/** The status and the reason the far end gave, when the text is a 4xx reply that is a refusal. */
+function rejectedReply(raw: string): { readonly status: string; readonly reason: string } | null {
+  const match = REJECTED_REPLY_PATTERN.exec(raw);
+  const status = match?.[1];
+  if (status === undefined || NOT_A_REFUSAL_STATUSES.has(status)) return null;
+  // Codex appends the address and request id after the reason; neither helps the reader.
+  const reason = (match?.[3] ?? "").split(/,\s*(?:url|request[ _]id|cf-ray)\b/i)[0]?.trim() ?? "";
+  const statusText = (match?.[2] ?? "").trim();
+  return {
+    status: statusText.length > 0 ? `${status} ${statusText}` : status,
+    reason: reason.length > 200 ? `${reason.slice(0, 200)}…` : reason,
+  };
+}
+
 const PROVIDER_ERROR_CLASSIFICATION_RULES: ReadonlyArray<ClassificationRule> = [
   {
     category: "process_exited",
@@ -182,6 +202,10 @@ const PROVIDER_ERROR_CLASSIFICATION_RULES: ReadonlyArray<ClassificationRule> = [
       USAGE_LIMIT_PATTERN.test(ctx.normalizedRawError),
   },
   {
+    category: "rejected",
+    matches: (ctx) => rejectedReply(ctx.normalizedRawError) !== null,
+  },
+  {
     category: "network_unavailable",
     matches: (ctx) =>
       ctx.errorClass === "transport_error" ||
@@ -228,7 +252,7 @@ function describeProcessExit(raw: string): {
 } {
   const [first = "", ...rest] = raw.split("\n");
   const code = /exited with code (\d+)/.exec(first)?.[1];
-  const signal = /terminated by signal (SIG[A-Z0-9]+)/.exec(first)?.[1];
+  const signal = /(?:terminated by|after) signal (SIG[A-Z0-9]+)/.exec(first)?.[1];
   return {
     status:
       code !== undefined ? `退出码 ${code}` : signal !== undefined ? `被信号 ${signal} 终止` : null,
@@ -350,6 +374,18 @@ export function classifyProviderError(input: ClassifyProviderErrorInput): Classi
         description: "网络连接中断或不稳定，重试后仍然没有恢复。检查网络后再试一次。",
         rawDetail,
         action: { kind: "retry", label: "再试一次" },
+      };
+    }
+    case "rejected": {
+      const reply = rejectedReply(trimmedRaw);
+      const reason = reply?.reason ? cleanDetail(reply.reason) : null;
+      return {
+        category,
+        variant: "error",
+        message: nameInSentence(input.agentName, "", "的请求被拒绝了"),
+        description: `对方回复了 ${reply?.status ?? "4xx"}，${reason === null ? "" : `说：${reason}。`}这不是网络问题，原样重试不会有变化，请检查模型名和账号设置。`,
+        rawDetail,
+        action: null,
       };
     }
     case "other": {

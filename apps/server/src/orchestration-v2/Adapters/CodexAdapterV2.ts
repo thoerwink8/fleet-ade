@@ -1262,6 +1262,11 @@ function classifyCodexFailureClass(input: {
   const status =
     codexErrorHttpStatus(input.errorInfo) ?? codexExhaustionHttpStatus(input.errorInfo);
   if (status === 403) return "permission_error";
+  // Any other 4xx is the far end refusing this request (unknown model, bad body), not a broken
+  // connection. 408 and 429 are the two the protocol defines as "try again", so they keep their path.
+  if (status !== null && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+    return "provider_error";
+  }
   if (
     input.code?.startsWith("httpConnection") === true ||
     input.code?.startsWith("responseStream") === true ||

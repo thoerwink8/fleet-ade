@@ -131,6 +131,7 @@ import {
 import {
   makeProviderFailure,
   makeProviderRetryTurnItem,
+  providerProcessExitCode,
 } from "@t3tools/provider-core/server/failure";
 import { isCommandMissingCause } from "@t3tools/provider-core/server/snapshotProbe";
 import * as Predicate from "effect/Predicate";
@@ -1971,11 +1972,17 @@ export function classifyAcpFailure(
         };
       }
     }
-    if (
-      Predicate.isObject(node) &&
-      "_tag" in node &&
-      (node._tag === "AcpTransportError" || node._tag === "AcpProcessExitedError")
-    ) {
+    // An exited process is the agent ending, not the connection dropping: its class stays
+    // provider_error so clients do not call it a network problem; the exit code is added to the failure.
+    if (Predicate.isObject(node) && "_tag" in node && node._tag === "AcpProcessExitedError") {
+      return {
+        class: "provider_error",
+        requiresSignIn: false,
+        notInstalled: false,
+        retryable: true,
+      };
+    }
+    if (Predicate.isObject(node) && "_tag" in node && node._tag === "AcpTransportError") {
       return {
         class: "transport_error",
         requiresSignIn: false,
@@ -2678,7 +2685,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ? notePromptProgress()
               : Effect.void,
           );
-        const handleRuntimeTerminationAtGeneration = (runtimeGeneration: number) =>
+        const handleRuntimeTerminationAtGeneration = (
+          runtimeGeneration: number,
+          terminationError?: EffectAcpErrors.AcpError,
+        ) =>
           runRuntimeCallbackAtGeneration(
             runtimeGeneration,
             Effect.gen(function* () {
@@ -2708,7 +2718,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* finalizeTurn(
                   context,
                   "failed",
-                  makeProviderFailure({ class: "transport_error" }),
+                  // An exited process is the agent ending, not the network dropping; its code lets
+                  // clients say so. A dropped connection stays a transport error.
+                  terminationError?._tag === "AcpProcessExitedError"
+                    ? makeProviderFailure({
+                        cause: terminationError,
+                        code: providerProcessExitCode(terminationError),
+                        class: "provider_error",
+                      })
+                    : makeProviderFailure({ class: "transport_error" }),
                 );
             }),
           ).pipe(Effect.asVoid);
@@ -2717,8 +2735,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           agentRequests: Set<string>,
           mcpContext: AcpMcpContext,
           resumeSessionId?: string,
-          onTermination: AcpAdapterV2RuntimeInput["onTermination"] = () =>
-            handleRuntimeTerminationAtGeneration(runtimeGeneration),
+          onTermination: AcpAdapterV2RuntimeInput["onTermination"] = (error) =>
+            handleRuntimeTerminationAtGeneration(runtimeGeneration, error),
           runtimePolicy = input.runtimePolicy,
         ): AcpAdapterV2RuntimeInput => {
           return {
@@ -7407,7 +7425,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               candidateLifecycle,
               (current): readonly [Effect.Effect<void>, CandidateLifecycle] => {
                 if (current._tag === "Committed") {
-                  return [handleRuntimeTerminationAtGeneration(replacementGeneration), current];
+                  return [
+                    handleRuntimeTerminationAtGeneration(replacementGeneration, error),
+                    current,
+                  ];
                 }
                 return [
                   Effect.void,
@@ -9207,6 +9228,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       flavor.promptFailure?.(failure) ??
                         makeProviderFailure({
                           cause: failure,
+                          code: providerProcessExitCode(failure),
                           class: classifiedFailure.class,
                           ...(classifiedFailure.retryable === undefined
                             ? {}

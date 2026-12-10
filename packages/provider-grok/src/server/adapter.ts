@@ -1,4 +1,7 @@
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import {
+  makeProviderFailure,
+  providerProcessExitCode,
+} from "@t3tools/provider-core/server/failure";
 import {
   parseXAiTurnUsage,
   XAiPromptFailureText,
@@ -130,6 +133,7 @@ export function grokPromptFailure(cause: unknown) {
   }
   return makeProviderFailure({
     cause,
+    code: providerProcessExitCode(cause),
     class: isAcpTransportError(cause) ? "transport_error" : "provider_error",
   });
 }

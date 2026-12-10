@@ -30,7 +30,10 @@ import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeL
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import {
+  makeProviderFailure,
+  providerProcessExitCode,
+} from "@t3tools/provider-core/server/failure";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriver,
@@ -72,7 +75,7 @@ export function acpRegistryPromptFailure(_agentId: string, cause: unknown) {
     cause,
     ...(isAcpRequestError(cause)
       ? { message: cause.errorMessage, code: String(cause.code), class: "provider_error" as const }
-      : { class: "provider_error" as const }),
+      : { code: providerProcessExitCode(cause), class: "provider_error" as const }),
   });
 }
 

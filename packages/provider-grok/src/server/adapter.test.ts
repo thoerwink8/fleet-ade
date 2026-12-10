@@ -299,6 +299,16 @@ describe("grok failure classification", () => {
     });
     assert.equal(grokPromptFailure(transportErr).class, "transport_error");
 
+    // A killed or exited process is the agent ending, not the network dropping; the code says so.
+    const exited = grokPromptFailure(new EffectAcpErrors.AcpProcessExitedError({ code: 1 }));
+    assert.equal(exited.class, "provider_error");
+    assert.equal(exited.code, "process_exited_nonzero");
+    const killed = grokPromptFailure(
+      new EffectAcpErrors.AcpProcessExitedError({ signal: "SIGKILL" }),
+    );
+    assert.equal(killed.code, "process_killed_by_signal");
+    assert.equal(grokPromptFailure(transportErr).code, null);
+
     assert.equal(grokPromptFailure(new Error("unknown error")).class, "provider_error");
   });
 });

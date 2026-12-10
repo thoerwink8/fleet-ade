@@ -18,6 +18,7 @@ import {
   knownProviderFailureMessage,
   makeProviderFailure,
   makeProviderFailureTurnItem,
+  providerProcessExitCode,
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
   ContextHandoffBudgetError,
   ContextHandoffBackgroundWorkError,
@@ -314,3 +315,22 @@ it.effect("keys terminal failure items by provider turn across retries and fallb
     assert.equal(firstAttempt.ordinal, 101);
   }).pipe(Effect.provide(IdAllocator.layer)),
 );
+
+it("names a process that ended mid-turn by code, and nothing else", () => {
+  assert.equal(
+    providerProcessExitCode({ _tag: "AcpProcessExitedError", code: 1 }),
+    "process_exited_nonzero",
+  );
+  assert.equal(
+    providerProcessExitCode(Cause.fail({ _tag: "AcpProcessExitedError", signal: "SIGKILL" })),
+    "process_killed_by_signal",
+  );
+  assert.equal(
+    providerProcessExitCode({ _tag: "Wrapper", cause: { _tag: "AcpProcessExitedError" } }),
+    "process_exited_nonzero",
+  );
+  // A dropped connection and unrelated errors carry no exit code.
+  assert.isUndefined(providerProcessExitCode({ _tag: "AcpTransportError", detail: "reset" }));
+  assert.isUndefined(providerProcessExitCode(new Error("boom")));
+  assert.isUndefined(providerProcessExitCode(undefined));
+});

@@ -473,6 +473,20 @@ describe("AcpRegistryAdapterV2", () => {
       code: "-31001",
       retryable: null,
     });
+    // An agent process that ended is not a dropped connection: the code lets clients say so.
+    const exited = acpRegistryPromptFailure(
+      "registry-agent",
+      new EffectAcpErrors.AcpProcessExitedError({ code: 1 }),
+    );
+    assert.equal(exited.class, "provider_error");
+    assert.equal(exited.code, "process_exited_nonzero");
+    assert.equal(
+      acpRegistryPromptFailure(
+        "registry-agent",
+        new EffectAcpErrors.AcpProcessExitedError({ signal: "SIGKILL" }),
+      ).code,
+      "process_killed_by_signal",
+    );
     assert.equal(
       acpRegistryPromptFailure("registry-agent", new Error("private defect")).message,
       "Provider turn failed.",

@@ -268,6 +268,77 @@ describe("classifyProviderError", () => {
       expectedVariant: "error",
     },
     {
+      name: "tells a refused request (404, unknown model) from a network failure",
+      input: {
+        agentName: "Codex",
+        errorClass: "provider_error",
+        rawError:
+          'unexpected status 404 Not Found: magpie knows no model "gpt-6.1-sol"; did you mean gpt-6.1, url: http://127.0.0.1:1/v1/responses, request id: abc',
+      },
+      expectedCategory: "rejected",
+      expectedMessage: "Codex 的请求被拒绝了",
+      expectedActionLabel: null,
+      expectedVariant: "error",
+    },
+    {
+      name: "reads a refusal in an older failure stored as transport_error by its text",
+      input: {
+        agentName: "Codex",
+        errorClass: "transport_error",
+        retryCount: 5,
+        rawError: "unexpected status 404 Not Found: magpie knows no model",
+      },
+      expectedCategory: "rejected",
+      expectedMessage: "Codex 的请求被拒绝了",
+      expectedActionLabel: null,
+      expectedVariant: "error",
+    },
+    {
+      name: "keeps a 502 reply a network failure",
+      input: {
+        agentName: "Codex",
+        errorClass: "transport_error",
+        rawError: "unexpected status 502 Bad Gateway: upstream down",
+      },
+      expectedCategory: "network_unavailable",
+      expectedMessage: "连不上 Codex",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
+      name: "keeps a 429 reply a usage limit",
+      input: {
+        agentName: "Codex",
+        errorClass: "provider_error",
+        rawError: "unexpected status 429 Too Many Requests: slow down",
+      },
+      expectedCategory: "usage_limit",
+      expectedMessage: "Codex 用量到上限了",
+      expectedActionLabel: null,
+      expectedVariant: "warning",
+    },
+    {
+      name: "does not read a 404 inside tool output as a refused request",
+      input: { agentName: "Codex", rawError: "Tool output: curl returned HTTP 404 for /missing" },
+      expectedCategory: "other",
+      expectedMessage: "Codex 出错了",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
+      name: "tells an agent process that exited mid-turn from a network failure by its code",
+      input: {
+        agentName: "Grok",
+        errorClass: "provider_error",
+        errorCode: "process_exited_nonzero",
+        rawError: "The provider process exited with code 1. Check the server logs, then retry.",
+      },
+      expectedCategory: "process_exited",
+      expectedMessage: "Grok 进程意外退出了",
+      expectedActionLabel: "再试一次",
+      expectedVariant: "error",
+    },
+    {
       name: "falls back to other when error text is ambiguous",
       input: {
         agentName: "Claude",
@@ -344,6 +415,30 @@ describe("classifyProviderError", () => {
       },
       description: /退出码 1.*不是网络问题/,
       detail: "进程输出的最后几行：\nfailed to open <路径>\nboom",
+    },
+    {
+      name: "says what the far end refused and that it is not the network",
+      input: {
+        agentName: "Codex",
+        errorClass: "provider_error",
+        rawError:
+          "unexpected status 404 Not Found: magpie knows no model gpt-6.1-sol, url: http://127.0.0.1:1/v1/responses, request id: abc",
+      },
+      description:
+        /^对方回复了 404 Not Found，说：magpie knows no model gpt-6.1-sol。这不是网络问题/,
+      detail:
+        "unexpected status 404 Not Found: magpie knows no model gpt-6.1-sol, url: http://127.0.0.1:1/v1/responses, request id: abc",
+    },
+    {
+      name: "names the signal when an agent process was killed",
+      input: {
+        agentName: "Grok",
+        errorClass: "provider_error",
+        errorCode: "process_killed_by_signal",
+        rawError: "The provider process exited after signal SIGKILL. Check the server logs.",
+      },
+      description: /被信号 SIGKILL 终止.*不是网络问题/,
+      detail: null,
     },
     {
       name: "tells a network failure it is the connection",
