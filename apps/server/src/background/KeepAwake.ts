@@ -18,7 +18,7 @@ import * as Settings from "../serverSettings.ts";
 const RELEASE_GRACE = Duration.seconds(60);
 
 /** Each command holds its inhibitor until it exits, and exits on its own if the server dies. */
-function inhibitorCommand(
+export function inhibitorCommand(
   platform: NodeJS.Platform,
   serverPid: number,
 ): { readonly command: string; readonly args: ReadonlyArray<string> } | undefined {
@@ -33,10 +33,12 @@ function inhibitorCommand(
           "--who=Fleet ADE",
           "--why=Agents are working",
           "--mode=block",
-          "tail",
-          `--pid=${serverPid}`,
-          "-f",
-          "/dev/null",
+          // Not `tail --pid -f /dev/null`: uutils tail (Ubuntu 25.10+) watches /dev/null with
+          // inotify and wakes on every write any process makes to it. The pid is passed as $0.
+          "sh",
+          "-c",
+          'while kill -0 "$0" 2>/dev/null; do sleep 5; done',
+          String(serverPid),
         ],
       };
     case "win32":
