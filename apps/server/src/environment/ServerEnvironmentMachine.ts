@@ -4,9 +4,9 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import * as ProcessRunner from "../processRunner.ts";
+import { KERNEL_RELEASE_PATH, isWslKernelRelease } from "./wsl.ts";
 
 const DMI_ROOT = "/sys/class/dmi/id";
-const KERNEL_RELEASE_PATH = "/proc/sys/kernel/osrelease";
 
 // SMBIOS 3.x System Enclosure types (table 17).
 const DMI_CHASSIS_KINDS: Readonly<Record<string, EnvironmentMachineKind>> = {
@@ -136,7 +136,7 @@ const detectLinuxMachineKind = Effect.fn("detectLinuxMachineKind")(function* () 
     readOptionalFile(`${DMI_ROOT}/product_name`),
   ]);
   // Check WSL first; WSL 2 presents as a Hyper-V VM in DMI.
-  if (kernelRelease?.toLowerCase().includes("microsoft")) {
+  if (kernelRelease !== null && isWslKernelRelease(kernelRelease)) {
     return "linux";
   }
   return machineKindFromDmi({ chassisType, sysVendor, productName });

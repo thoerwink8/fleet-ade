@@ -1,6 +1,5 @@
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -11,6 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import { detectWsl } from "../environment/wsl.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
@@ -82,6 +82,16 @@ export function inhibitorCommand(
   }
 }
 
+/** The process that holds the inhibitor: stdin is a pipe only when the command waits on it. */
+export const inhibitorProcess = (command: NonNullable<ReturnType<typeof inhibitorCommand>>) =>
+  ChildProcess.make(command.command, command.args, {
+    detached: false,
+    shell: false,
+    stdin: command.stdin ?? "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+
 /**
  * Runs `hold` while `wanted` is true and for `grace` after it turns false; a true inside the
  * grace keeps the same hold. `hold` runs until interrupted.
@@ -124,14 +134,7 @@ class KeepAwakeInhibitorExited extends Schema.TaggedError<KeepAwakeInhibitorExit
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const platform = yield* HostProcess.Platform;
-    const fileSystem = yield* FileSystem.FileSystem;
-    // Services started by systemd lack WSL_DISTRO_NAME and WSL_INTEROP; the kernel release does not.
-    const isWsl =
-      platform === "linux" &&
-      (yield* fileSystem.readFileString("/proc/sys/kernel/osrelease").pipe(
-        Effect.map((release) => release.toLowerCase().includes("microsoft")),
-        Effect.orElseSucceed(() => false),
-      ));
+    const isWsl = yield* detectWsl(platform);
     const command = inhibitorCommand(platform, process.pid, isWsl);
     if (command === undefined) return;
     const settings = yield* Settings.ServerSettingsService;
@@ -189,29 +192,19 @@ export const layer = Layer.effectDiscard(
       }),
     );
 
-    const holdOnce = spawner
-      .spawn(
-        ChildProcess.make(command.command, command.args, {
-          detached: false,
-          shell: false,
-          stdin: command.stdin ?? "ignore",
-          stdout: "ignore",
-          stderr: "ignore",
-        }),
-      )
-      .pipe(
-        Effect.tap((child) =>
-          Effect.logInfo("keep-awake holding sleep inhibitor", { pid: Number(child.pid) }),
-        ),
-        Effect.tap(() =>
-          Effect.addFinalizer(() => Effect.logInfo("keep-awake released sleep inhibitor")),
-        ),
-        Effect.flatMap((child) => child.exitCode),
-        Effect.flatMap((exitCode) =>
-          Effect.fail(new KeepAwakeInhibitorExited({ exitCode: Number(exitCode) })),
-        ),
-        Effect.scoped,
-      );
+    const holdOnce = spawner.spawn(inhibitorProcess(command)).pipe(
+      Effect.tap((child) =>
+        Effect.logInfo("keep-awake holding sleep inhibitor", { pid: Number(child.pid) }),
+      ),
+      Effect.tap(() =>
+        Effect.addFinalizer(() => Effect.logInfo("keep-awake released sleep inhibitor")),
+      ),
+      Effect.flatMap((child) => child.exitCode),
+      Effect.flatMap((exitCode) =>
+        Effect.fail(new KeepAwakeInhibitorExited({ exitCode: Number(exitCode) })),
+      ),
+      Effect.scoped,
+    );
     const hold = holdOnce.pipe(
       retryWithBackoff("keep-awake sleep inhibitor stopped"),
       Effect.ignore,

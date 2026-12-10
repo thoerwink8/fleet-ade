@@ -2,12 +2,15 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as PlatformError from "effect/PlatformError";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as Wsl from "../environment/wsl.ts";
 import * as KeepAwake from "./KeepAwake.ts";
 
 describe("KeepAwake.holdWhileWanted", () => {
@@ -37,6 +40,83 @@ describe("KeepAwake.holdWhileWanted", () => {
       expect(yield* Queue.size(transitions)).toBe(0);
     }),
   );
+});
+
+describe("WSL detection", () => {
+  it.each([
+    ["6.6.87.2-microsoft-standard-WSL2", true],
+    ["4.4.0-19041-Microsoft", true],
+    ["6.8.0-45-generic", false],
+  ])("kernel release %s is WSL: %s", (release, expected) => {
+    expect(Wsl.isWslKernelRelease(release)).toBe(expected);
+  });
+
+  const detect = (platform: NodeJS.Platform, release: string | undefined) => {
+    const reads: Array<string> = [];
+    const layer = FileSystem.layerNoop({
+      readFileString: (path) => {
+        reads.push(path);
+        return release === undefined
+          ? Effect.fail(
+              PlatformError.systemError({
+                _tag: "NotFound",
+                module: "FileSystem",
+                method: "readFileString",
+              }),
+            )
+          : Effect.succeed(release);
+      },
+    });
+    return Wsl.detectWsl(platform).pipe(
+      Effect.provide(layer),
+      Effect.map((isWsl) => ({ isWsl, reads })),
+    );
+  };
+
+  it.effect("reads the kernel release on linux and reports WSL only for a Microsoft kernel", () =>
+    Effect.gen(function* () {
+      expect(yield* detect("linux", "6.6.87.2-microsoft-standard-WSL2")).toEqual({
+        isWsl: true,
+        reads: ["/proc/sys/kernel/osrelease"],
+      });
+      expect((yield* detect("linux", "6.8.0-45-generic")).isWsl).toBe(false);
+    }),
+  );
+
+  it.effect("falls back to not WSL when the kernel release cannot be read", () =>
+    Effect.gen(function* () {
+      expect((yield* detect("linux", undefined)).isWsl).toBe(false);
+    }),
+  );
+
+  it.effect("never reads the file, and is not WSL, on other platforms", () =>
+    Effect.gen(function* () {
+      for (const platform of ["win32", "darwin"] as const) {
+        expect(yield* detect(platform, "6.6.87.2-microsoft-standard-WSL2")).toEqual({
+          isWsl: false,
+          reads: [],
+        });
+      }
+    }),
+  );
+});
+
+describe("KeepAwake.inhibitorProcess", () => {
+  const stdinOf = (platform: NodeJS.Platform, isWsl: boolean) => {
+    const command = KeepAwake.inhibitorCommand(platform, 4242, isWsl);
+    if (command === undefined) throw new Error("no command");
+    const process = KeepAwake.inhibitorProcess(command);
+    if (process._tag !== "StandardCommand") throw new Error("not a standard command");
+    return process.options.stdin;
+  };
+
+  // The WSL hold ends when stdin closes, so an ignored stdin ends it at once.
+  it("spawns the WSL hold with a stdin pipe and every other hold with stdin ignored", () => {
+    expect(stdinOf("linux", true)).toBe("pipe");
+    expect(stdinOf("linux", false)).toBe("ignore");
+    expect(stdinOf("darwin", false)).toBe("ignore");
+    expect(stdinOf("win32", false)).toBe("ignore");
+  });
 });
 
 const WAIT_LOOP = 'while kill -0 "$0" 2>/dev/null; do sleep 5; done';

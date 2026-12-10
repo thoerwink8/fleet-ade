@@ -4,10 +4,10 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as CliError from "effect/cli/CliError";
 
+import { KERNEL_RELEASE_PATH, isWslKernelRelease } from "../environment/wsl.ts";
 import { queryWindowsTcpListeners } from "../process/windowsTcpListeners.ts";
 import * as ProcessRunner from "../processRunner.ts";
 
-const KERNEL_RELEASE_PATH = "/proc/sys/kernel/osrelease";
 const WINDOWS_NETSTAT_PATH = String.raw`C:\Windows\System32\netstat.exe`;
 const FALLBACK_ATTEMPTS = 8;
 
@@ -24,7 +24,7 @@ export const make = Effect.gen(function* () {
   // Services started by systemd lack WSL_DISTRO_NAME and WSL_INTEROP; the kernel release does not.
   // Hosts without this file (macOS, Windows) are not WSL.
   const isWsl = fs.readFileString(KERNEL_RELEASE_PATH).pipe(
-    Effect.map((release) => release.toLowerCase().includes("microsoft")),
+    Effect.map(isWslKernelRelease),
     Effect.orElseSucceed(() => false),
   );
 
