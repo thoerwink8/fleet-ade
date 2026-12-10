@@ -12,6 +12,7 @@ describe("Pierre file icons", () => {
     const fileName = syntheticFileNameForLanguageId(id);
     assert.equal(fileName, `file.${id}`);
     assert.equal(resolvePierreIconForEntry(fileName, "file")?.token, "default");
+    assert.equal(resolvePierreIconForEntry(id, "file", "text/plain")?.token, "default");
     assert.isFalse(hasSpecificPierreIconForFileName(fileName));
   });
   it.each(["photo.heic", "photo.heif", "PHOTO.HEIC", "folder/photo.HEIF"])(
