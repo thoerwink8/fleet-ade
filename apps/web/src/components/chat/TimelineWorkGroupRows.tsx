@@ -16,6 +16,7 @@ import {
 } from "./MessagesTimeline.logic";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Spinner } from "../ui/spinner";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorktreeSetupCard } from "./WorktreeSetupCard";
 import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
@@ -47,7 +48,11 @@ import {
   toolGroupSummaryIconName,
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
-import { formatAgentOutputSilence, formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import {
+  formatAgentOutputSilence,
+  formatWorkingTimerNow,
+  thinkingRowPresentation,
+} from "./TimelineWorkGroupRows.logic";
 import { describeWorkStep, formatCoarseElapsed } from "./workStepSentence.logic";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
@@ -134,30 +139,79 @@ function LiveElapsed({ startIso }: { startIso: string }) {
   );
 }
 
-/** The right end of the one-line live status: minutes used, and the step list's toggle. */
-function LiveStatusTrailing({
+/** Follows the live label inline: `· time used`, an optional note, and the step list's toggle. */
+function LiveStatusTail({
   startIso,
   expanded,
   expandable,
+  children,
 }: {
   startIso: string | null;
   expanded: boolean;
   expandable: boolean;
+  children?: ReactNode;
 }) {
   return (
-    <span className="flex shrink-0 items-center gap-1 ps-2 text-meta text-muted-foreground">
-      {startIso ? <LiveElapsed startIso={startIso} /> : null}
-      {expandable ? (
-        <>
-          <span aria-hidden>·</span>
-          <span>{expanded ? "收起" : "展开"}</span>
-          <ChevronRightIcon
-            aria-hidden
-            className={cn("size-3.5 shrink-0 opacity-75", expanded && "rotate-90")}
-          />
-        </>
+    <>
+      {startIso ? (
+        <span className="shrink-0 text-meta text-muted-foreground tabular-nums before:me-1.5 before:content-['·']">
+          <WorkingTimer createdAt={startIso} />
+        </span>
       ) : null}
-    </span>
+      {children}
+      {expandable ? (
+        <ChevronRightIcon
+          aria-hidden
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground opacity-75",
+            expanded && "rotate-90",
+          )}
+        />
+      ) : null}
+    </>
+  );
+}
+
+const LIVE_DOT_RING = [
+  [3, 3],
+  [8, 3],
+  [13, 3],
+  [13, 8],
+  [13, 13],
+  [8, 13],
+  [3, 13],
+  [3, 8],
+] as const;
+
+/** 3×3 dots: waiting for the model pulses the centre, thinking walks the ring. */
+function LiveDotsGlyph({ waiting, animated }: { waiting: boolean; animated: boolean }) {
+  const ringAnimated = animated && !waiting;
+  return (
+    <svg
+      ref={animated ? observeVisibleAnimation : undefined}
+      viewBox="0 0 16 16"
+      aria-hidden
+      className={cn("size-3.5 shrink-0", waiting ? "text-muted-foreground" : "text-info")}
+    >
+      {LIVE_DOT_RING.map(([cx, cy], index) => (
+        <circle
+          key={`${cx}-${cy}`}
+          cx={cx}
+          cy={cy}
+          r={1.4}
+          fill="currentColor"
+          className={ringAnimated ? "live-dot-ring" : "opacity-25"}
+          style={ringAnimated ? { animationDelay: `${index * 0.2}s` } : undefined}
+        />
+      ))}
+      <circle
+        cx={8}
+        cy={8}
+        r={1.4}
+        fill="currentColor"
+        className={animated && waiting ? "live-dot-pulse" : "opacity-25"}
+      />
+    </svg>
   );
 }
 
@@ -300,11 +354,28 @@ function CompactingLabel({ createdAt }: { createdAt: string | null }) {
   );
 }
 
-function AgentSilenceLabel({ since, fallback }: { since: string; fallback: string }) {
+/** Empty until the turn has been quiet for a minute; the activity label beside it stays. */
+function AgentSilenceNote({ since, heardFromAgent }: { since: string; heardFromAgent: boolean }) {
   return (
-    <span
-      ref={tickTextContent((nowMs) => formatAgentOutputSilence(since, nowMs) ?? fallback, true)}
-    />
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            role="status"
+            ref={tickTextContent(
+              (nowMs) => formatAgentOutputSilence(since, nowMs, heardFromAgent) ?? "",
+              true,
+            )}
+            className="min-w-0 text-sm leading-relaxed text-warning before:me-1.5 before:text-muted-foreground before:content-['·'] empty:hidden max-sm:order-last max-sm:basis-full max-sm:ps-8 max-sm:before:hidden"
+          />
+        }
+      />
+      <TooltipPopup side="top">
+        {heardFromAgent
+          ? "这一轮已经一段时间没有新输出，会话仍在运行。等太久可以按输入框右下角的停止。"
+          : "这一轮还没有收到模型的任何响应，会话仍在运行。等太久可以按输入框右下角的停止。"}
+      </TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -320,36 +391,44 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
   if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
   // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
   const live = ctx.pendingApprovals.size === 0;
-  const fallback = providerStartingLabel ?? liveAnswerPreview ?? "正在思考";
-  const showSilence = live && liveAnswerPreview == null && row.silenceSince !== null;
-  const activity = (
-    <LiveActivityRow
-      label={
-        showSilence && row.silenceSince !== null ? (
-          <AgentSilenceLabel
-            since={row.silenceSince}
-            fallback={providerStartingLabel ?? "正在思考"}
-          />
-        ) : (
-          fallback
-        )
-      }
-      iconName="brain"
-      active={live}
-      shimmer={live}
-      wrapLabel={showSilence}
-    />
-  );
+  const { heardFromAgent } = row;
+  const { label, waiting, animated } = thinkingRowPresentation({
+    heardFromAgent,
+    live,
+    providerStartingLabel,
+    liveAnswerPreview,
+  });
+  const silenceSince = live && liveAnswerPreview == null ? row.silenceSince : null;
   const { groupId } = row;
   const line = (
-    <>
-      <span className="min-w-0 flex-1">{activity}</span>
-      <LiveStatusTrailing
+    <span
+      className={cn(
+        "flex min-h-6 min-w-0 flex-1 items-center gap-x-1.5 px-0.5 text-sm leading-relaxed",
+        // Only the orange note drops to its own line, and only on a narrow screen.
+        silenceSince !== null && "max-sm:flex-wrap",
+      )}
+    >
+      <span className="flex size-6 shrink-0 items-center justify-center">
+        <LiveDotsGlyph waiting={waiting} animated={animated} />
+      </span>
+      <span
+        className={cn(
+          "min-w-0 truncate",
+          waiting ? "text-muted-foreground" : "text-secondary-label",
+        )}
+      >
+        {label}
+      </span>
+      <LiveStatusTail
         startIso={turnStartedAt ?? row.createdAt}
         expanded={row.expanded === true}
         expandable={groupId !== undefined}
-      />
-    </>
+      >
+        {silenceSince !== null ? (
+          <AgentSilenceNote since={silenceSince} heardFromAgent={heardFromAgent} />
+        ) : null}
+      </LiveStatusTail>
+    </span>
   );
   if (groupId === undefined) {
     return <div className="flex min-h-6 w-full max-w-full items-center">{line}</div>;
@@ -373,7 +452,6 @@ function LiveActivityRow({
   failed = false,
   active = false,
   shimmer = false,
-  wrapLabel = false,
 }: {
   label: ReactNode;
   iconName?: WorkEntryIconName;
@@ -381,17 +459,13 @@ function LiveActivityRow({
   failed?: boolean;
   active?: boolean;
   shimmer?: boolean;
-  wrapLabel?: boolean;
 }) {
   const animated = active && !failed;
   const showShimmer = animated && shimmer;
   return (
     <div
       ref={animated ? observeVisibleAnimation : undefined}
-      className={cn(
-        "relative min-h-6 max-w-full min-w-0 rounded-md text-sm leading-relaxed",
-        wrapLabel ? "w-full" : "w-fit overflow-hidden",
-      )}
+      className="relative min-h-6 w-fit max-w-full min-w-0 overflow-hidden rounded-md text-sm leading-relaxed"
     >
       <LiveActivityContent
         label={label}
@@ -400,17 +474,10 @@ function LiveActivityRow({
         failed={failed}
         announceFailure={failed}
         active={animated && !shimmer}
-        wrapLabel={wrapLabel}
       />
       {showShimmer ? (
         <ActivityShimmerOverlay>
-          <LiveActivityContent
-            label={label}
-            iconName={iconName}
-            toolIcon={toolIcon}
-            highlighted
-            wrapLabel={wrapLabel}
-          />
+          <LiveActivityContent label={label} iconName={iconName} toolIcon={toolIcon} highlighted />
         </ActivityShimmerOverlay>
       ) : null}
     </div>
@@ -425,7 +492,6 @@ function LiveActivityContent({
   announceFailure = false,
   active = false,
   highlighted = false,
-  wrapLabel = false,
 }: {
   label: ReactNode;
   iconName: WorkEntryIconName | undefined;
@@ -434,14 +500,12 @@ function LiveActivityContent({
   announceFailure?: boolean;
   active?: boolean;
   highlighted?: boolean;
-  wrapLabel?: boolean;
 }) {
   const showTrailingFailureMark =
     failed && iconName !== undefined && !toolIconAcceptsTint(toolIcon);
 
   return (
     <WorkLogRow
-      wrapLabel={wrapLabel}
       icon={
         iconName ? (
           <span
@@ -468,8 +532,7 @@ function LiveActivityContent({
       label={
         <span
           className={cn(
-            "block",
-            wrapLabel ? "whitespace-normal break-words" : "truncate",
+            "block truncate",
             highlighted && "text-foreground",
             active && "live-tool-shine",
           )}
@@ -517,7 +580,7 @@ export function LiveWorkEntryTimelineRow({
         aria-expanded={row.expanded}
         onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id, row.runId)}
       >
-        <span className="flex min-w-0 flex-1 flex-col items-start justify-center">
+        <span className="flex min-w-0 items-center gap-1.5">
           <LiveActivityRow
             label={
               row.entry.itemType === "reasoning" ? (
@@ -545,23 +608,13 @@ export function LiveWorkEntryTimelineRow({
             failed={failed}
             active={row.active}
           />
-        </span>
-        {/* A finished-but-not-live step leaves the status line to the thinking row below it. */}
-        {row.active ? (
-          <LiveStatusTrailing
-            startIso={turnStartedAt ?? row.createdAt}
+          {/* A finished-but-not-live step leaves the time used to the thinking row below it. */}
+          <LiveStatusTail
+            startIso={row.active ? (turnStartedAt ?? row.createdAt) : null}
             expanded={row.expanded}
             expandable
           />
-        ) : (
-          <ChevronRightIcon
-            aria-hidden
-            className={cn(
-              "size-3.5 shrink-0 text-muted-foreground opacity-75",
-              row.expanded && "rotate-90",
-            )}
-          />
-        )}
+        </span>
       </button>
       {row.expanded ? null : <CollapsedFailedSteps steps={row.failedSteps} groupId={row.groupId} />}
     </>

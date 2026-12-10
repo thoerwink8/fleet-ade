@@ -523,6 +523,42 @@
   }
 }
 
+@keyframes live-dot-blink {
+  0% {
+    opacity: 1;
+  }
+  12.5%,
+  100% {
+    opacity: 0.25;
+  }
+}
+
+@keyframes live-dot-pulse {
+  0% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0.35;
+  }
+}
+
+/* Stepped so each dot repaints only when it changes, a few times a second. */
+@utility live-dot-ring {
+  opacity: 0.25;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: live-dot-blink 1.6s steps(1, end) infinite;
+    animation-play-state: var(--visible-animation-state, paused);
+  }
+}
+
+@utility live-dot-pulse {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: live-dot-pulse 1.6s steps(1, end) infinite;
+    animation-play-state: var(--visible-animation-state, paused);
+  }
+}
+
 @utility visible-animate-spin {
   animation: var(--animate-spin);
   animation-play-state: var(--visible-animation-state, paused);

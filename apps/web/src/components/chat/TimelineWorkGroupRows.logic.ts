@@ -21,13 +21,45 @@ export function formatWorkingTimerNow(startIso: string): string {
 
 export const AGENT_OUTPUT_SILENCE_MS = 60_000;
 
-export function formatAgentOutputSilence(silenceSinceIso: string, nowMs: number): string | null {
+export function formatAgentOutputSilence(
+  silenceSinceIso: string,
+  nowMs: number,
+  heardFromAgent: boolean,
+): string | null {
   const startedAtMs = Date.parse(silenceSinceIso);
   if (!Number.isFinite(startedAtMs)) return null;
   const silentMs = nowMs - startedAtMs;
   if (silentMs < AGENT_OUTPUT_SILENCE_MS) return null;
   // Whole minutes, so the line changes once a minute and never claims the agent is stuck.
-  return `已 ${Math.floor(silentMs / 60_000)} 分钟无输出`;
+  const minutes = Math.floor(silentMs / 60_000);
+  return heardFromAgent ? `已 ${minutes} 分钟无输出` : `已 ${minutes} 分钟没有收到模型响应`;
+}
+
+/** Whether this turn has produced any output at all (sent, or still streaming in). */
+export function agentHeardFromAgent(input: {
+  readonly agentOutputAt: readonly string[];
+  readonly outputInFlight: boolean;
+}): boolean {
+  return input.outputInFlight || input.agentOutputAt.length > 0;
+}
+
+/** The live row's label and icon tone. Starting wins over the wait; the wait only before any output. */
+export function thinkingRowPresentation(input: {
+  readonly heardFromAgent: boolean;
+  readonly providerStartingLabel: string | null;
+  readonly liveAnswerPreview: string | null;
+  /** False while an approval waits: nothing is running, so the icon must not animate. */
+  readonly live: boolean;
+}): { readonly label: string; readonly waiting: boolean; readonly animated: boolean } {
+  const waiting = !input.heardFromAgent && input.providerStartingLabel === null;
+  return {
+    label:
+      input.providerStartingLabel ??
+      input.liveAnswerPreview ??
+      (input.heardFromAgent ? "正在思考" : "等待模型响应"),
+    waiting,
+    animated: input.live,
+  };
 }
 
 export function agentOutputSilenceSince(input: {

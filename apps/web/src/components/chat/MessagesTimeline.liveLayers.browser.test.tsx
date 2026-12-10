@@ -112,13 +112,11 @@ describe("the live turn's three layers", () => {
       "height: min(600px, 100vh); width: 900px; display: flex; flex-direction: column;";
     await using screen = await render(<MessagesTimeline {...liveTurn()} />, { container });
 
-    // Layer 1: one line, in progressive tense, with minutes used and the expand control.
+    // Layer 1: one line, in progressive tense, with time used and the expand control.
     const statusLine = screen.getByRole("button", { name: /正在运行 pnpm run step-400/ });
     await expect.element(statusLine).toBeVisible();
     const status = statusLine.element();
-    // The minute figure itself is covered by the formatCoarseElapsed unit test.
-    expect(status.textContent).toMatch(/已用.*(分钟|小时)/);
-    expect(status.textContent).toContain("展开");
+    expect(status.textContent).toMatch(/\d+ (秒|分|小时)/);
     expect(status.getAttribute("aria-expanded")).toBe("false");
     expect(status.getBoundingClientRect().height).toBeLessThan(40);
 
@@ -134,7 +132,6 @@ describe("the live turn's three layers", () => {
     (status as HTMLElement).click();
     await vi.waitFor(() => expect(stepRows().length).toBeGreaterThan(3));
     expect(status.getAttribute("aria-expanded")).toBe("true");
-    expect(status.textContent).toContain("收起");
     const list = page.getByRole("region", { name: "工具调用" });
     await expect.element(list.getByText("安装依赖")).toBeVisible();
     expect(list.element().textContent).not.toContain("pnpm run step-0");

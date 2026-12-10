@@ -1828,6 +1828,7 @@ describe("deriveMessagesTimelineRows", () => {
     expect(deriveMessagesTimelineRows(input).at(-1)).toMatchObject({
       kind: "thinking",
       silenceSince: "2026-01-01T00:00:00Z",
+      heardFromAgent: false,
     });
     const ended = deriveMessagesTimelineRows({
       ...input,
@@ -1855,7 +1856,11 @@ describe("deriveMessagesTimelineRows", () => {
         },
       ],
     });
-    expect(streaming.at(-1)).toMatchObject({ kind: "thinking", silenceSince: null });
+    expect(streaming.at(-1)).toMatchObject({
+      kind: "thinking",
+      silenceSince: null,
+      heardFromAgent: true,
+    });
 
     const answered = deriveMessagesTimelineRows({
       ...input,
@@ -1880,7 +1885,49 @@ describe("deriveMessagesTimelineRows", () => {
     expect(answered.at(-1)).toMatchObject({
       kind: "thinking",
       silenceSince: "2026-01-01T00:00:40Z",
+      heardFromAgent: true,
     });
+
+    // Output stamped exactly at the turn start is still output.
+    const atStart = deriveMessagesTimelineRows({
+      ...input,
+      timelineEntries: [
+        ...input.timelineEntries,
+        {
+          id: "assistant-entry",
+          kind: "message" as const,
+          createdAt: "2026-01-01T00:00:00Z",
+          message: {
+            id: "assistant" as never,
+            role: "assistant" as const,
+            text: "在",
+            runId: "turn-1" as never,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+            streaming: false,
+          },
+        },
+      ],
+    });
+    expect(atStart.at(-1)).toMatchObject({
+      kind: "thinking",
+      silenceSince: "2026-01-01T00:00:00Z",
+      heardFromAgent: true,
+    });
+    // Same clock, new flag: a reused row would keep saying the model never answered.
+    const stable = computeStableMessagesTimelineRows(deriveMessagesTimelineRows(input), {
+      result: [],
+      byId: new Map(),
+    });
+    expect(computeStableMessagesTimelineRows(atStart, stable).result.at(-1)).toMatchObject({
+      kind: "thinking",
+      heardFromAgent: true,
+    });
+
+    // No turn start and no output: no clock, and not heard.
+    expect(
+      deriveMessagesTimelineRows({ ...input, activeTurnStartedAt: null }).at(-1),
+    ).toMatchObject({ kind: "thinking", silenceSince: null, heardFromAgent: false });
   });
 
   it("keeps a promptless restart in one active visual response", () => {

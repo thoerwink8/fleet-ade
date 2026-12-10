@@ -77,7 +77,7 @@ import {
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivity";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
-import { agentOutputSilenceSince } from "./TimelineWorkGroupRows.logic";
+import { agentHeardFromAgent, agentOutputSilenceSince } from "./TimelineWorkGroupRows.logic";
 import {
   failedActionSteps,
   orderStepsByStart,
@@ -130,11 +130,11 @@ function agentOutputInFlight(entry: TimelineEntry): boolean {
   return entry.kind === "work" && workEntryIsActiveTurnActivity(entry.entry);
 }
 
-function silenceSinceForActiveTurn(
+function silenceForActiveTurn(
   entries: ReadonlyArray<TimelineEntry>,
   runId: RunId | null,
   turnStartedAt: string | null,
-): string | null {
+): { silenceSince: string | null; heardFromAgent: boolean } {
   const agentOutputAt: string[] = [];
   let outputInFlight = false;
   for (const entry of entries) {
@@ -144,7 +144,10 @@ function silenceSinceForActiveTurn(
     if (stamp !== null) agentOutputAt.push(stamp);
     if (agentOutputInFlight(entry)) outputInFlight = true;
   }
-  return agentOutputSilenceSince({ turnStartedAt, agentOutputAt, outputInFlight });
+  return {
+    silenceSince: agentOutputSilenceSince({ turnStartedAt, agentOutputAt, outputInFlight }),
+    heardFromAgent: agentHeardFromAgent({ agentOutputAt, outputInFlight }),
+  };
 }
 
 function singleToolCallLabel(entry: WorkLogEntry): string {
@@ -581,6 +584,8 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string | null;
       silenceSince: string | null;
+      /** The turn has produced some output; before that the row says it is waiting for the model. */
+      heardFromAgent: boolean;
       runId?: RunId | null;
       groupId?: string;
       expanded?: boolean;
@@ -2609,7 +2614,7 @@ export function deriveMessagesTimelineRows(input: {
     !compactionOnlyRunFinished &&
     (latestToolFailed || (!hasActivityRow && !input.pendingApprovalRequestIds?.size))
   ) {
-    const silenceSince = silenceSinceForActiveTurn(
+    const { silenceSince, heardFromAgent } = silenceForActiveTurn(
       timelineEntries,
       input.latestRun?.runId ?? null,
       input.activeTurnStartedAt ?? null,
@@ -2624,6 +2629,7 @@ export function deriveMessagesTimelineRows(input: {
         id: LIVE_ACTIVITY_ROW_ID,
         createdAt: input.activeTurnStartedAt ?? null,
         silenceSince,
+        heardFromAgent,
         runId: foldKeyFor(failedGroupAnchor),
         groupId,
         expanded,
@@ -2638,6 +2644,7 @@ export function deriveMessagesTimelineRows(input: {
         id: LIVE_ACTIVITY_ROW_ID,
         createdAt: input.activeTurnStartedAt ?? null,
         silenceSince,
+        heardFromAgent,
       });
     }
   }
@@ -2918,14 +2925,16 @@ function replaceStreamingMessageRows(
     return patched;
   };
   const patchedLiveThoughtIds = new Set<string>();
-  const silenceSince = silenceSinceForActiveTurn(
+  const { silenceSince, heardFromAgent } = silenceForActiveTurn(
     timelineEntries,
     latestRun?.runId ?? null,
     input.activeTurnStartedAt ?? null,
   );
   const rows = previous.rows.map((row): MessagesTimelineRow => {
     if (row.kind === "thinking") {
-      return row.silenceSince === silenceSince ? row : { ...row, silenceSince };
+      return row.silenceSince === silenceSince && row.heardFromAgent === heardFromAgent
+        ? row
+        : { ...row, silenceSince, heardFromAgent };
     }
     if (row.kind === "proposed-plan") {
       const proposedPlan = plans.get(row.id);
@@ -3041,7 +3050,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.runId === bt.runId &&
         a.groupId === bt.groupId &&
         a.expanded === bt.expanded &&
-        a.silenceSince === bt.silenceSince
+        a.silenceSince === bt.silenceSince &&
+        a.heardFromAgent === bt.heardFromAgent
       );
     }
     case "worktree-setup":
