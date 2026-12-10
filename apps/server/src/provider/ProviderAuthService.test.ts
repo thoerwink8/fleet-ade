@@ -216,6 +216,9 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
       flowOwner = undefined;
       return state;
     }),
+    importProfile: () =>
+      Effect.sync(() => void actions.push("import-profile")).pipe(Effect.as(idle)),
+    removeMethod: () => Effect.sync(() => void actions.push("remove-method")).pipe(Effect.as(idle)),
     subscribe: (ownerSessionId) =>
       Stream.fromEffect(Effect.sync(() => (ownerSessionId === flowOwner ? state : idle))),
     isLogoutPrompt: (text, hasAttachments) => !hasAttachments && text.trim() === "/logout",
@@ -441,11 +444,11 @@ describe("ProviderAuthService", () => {
       assert.deepStrictEqual(yield* inUse, []);
     }),
   );
-  it.effect.each(["start", "logout", "prompt"] as const)(
+  it.effect.each(["start", "logout", "prompt", "import", "removeMethod"] as const)(
     "%s waits for a rebuild of the instance before taking its controller",
     (action) =>
       Effect.gen(function* () {
-        const { service, instanceUse, actions } = yield* makeHarness();
+        const { service, instanceUse, actions, replaceAuth, auth } = yield* makeHarness();
         const rebuilding = yield* Deferred.make<void>();
         const finishRebuild = yield* Deferred.make<void>();
         const rebuild = yield* instanceUse
@@ -461,11 +464,15 @@ describe("ProviderAuthService", () => {
             ? service.start({ instanceId }, owner)
             : action === "logout"
               ? service.logout({ instanceId })
-              : service.tryHandlePromptCommand({
-                  instanceId,
-                  text: "/logout",
-                  hasAttachments: false,
-                });
+              : action === "import"
+                ? service.importProfile({ instanceId, profile: {} as never })
+                : action === "removeMethod"
+                  ? service.removeMethod({ instanceId, methodId: "saved" })
+                  : service.tryHandlePromptCommand({
+                      instanceId,
+                      text: "/logout",
+                      hasAttachments: false,
+                    });
         const running = yield* operation.pipe(Effect.forkChild);
         const outcome = yield* Fiber.await(running).pipe(
           Effect.as("finished"),
@@ -476,10 +483,23 @@ describe("ProviderAuthService", () => {
         assert.equal(yield* Fiber.join(outcome), "waiting");
         assert.deepStrictEqual(actions, []);
 
+        // The rebuild swaps in a new controller while the operation waits: the operation must
+        // take its controller after the wait, so it is the new one that runs.
+        const replacedRuns: string[] = [];
+        const ran = (name: string) =>
+          Effect.sync(() => void replacedRuns.push(name)).pipe(Effect.as(idleAuthState));
+        replaceAuth({
+          ...auth,
+          start: () => ran("start"),
+          logout: () => ran("logout"),
+          importProfile: () => ran("import"),
+          removeMethod: () => ran("removeMethod"),
+        });
         yield* Deferred.succeed(finishRebuild, undefined);
         yield* Fiber.join(rebuild);
         yield* Fiber.join(running);
-        assert.include(actions, action === "start" ? "start-sign-in" : "native-logout");
+        assert.deepStrictEqual(replacedRuns, [action === "prompt" ? "logout" : action]);
+        assert.deepStrictEqual(actions, []);
       }),
   );
   it.effect("rejects overlapping changes to a shared sign-in", () =>
