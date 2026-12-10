@@ -48,7 +48,9 @@ export function thinkingRowPresentation(input: {
   readonly heardFromAgent: boolean;
   readonly providerStartingLabel: string | null;
   readonly liveAnswerPreview: string | null;
-}): { readonly label: string; readonly waiting: boolean } {
+  /** False while an approval waits: nothing is running, so the icon must not animate. */
+  readonly live: boolean;
+}): { readonly label: string; readonly waiting: boolean; readonly animated: boolean } {
   const waiting = !input.heardFromAgent && input.providerStartingLabel === null;
   return {
     label:
@@ -56,6 +58,7 @@ export function thinkingRowPresentation(input: {
       input.liveAnswerPreview ??
       (input.heardFromAgent ? "正在思考" : "等待模型响应"),
     waiting,
+    animated: input.live,
   };
 }
 

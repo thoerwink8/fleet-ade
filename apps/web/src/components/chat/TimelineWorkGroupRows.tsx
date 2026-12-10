@@ -184,10 +184,11 @@ const LIVE_DOT_RING = [
 ] as const;
 
 /** 3×3 dots: waiting for the model pulses the centre, thinking walks the ring. */
-function LiveDotsGlyph({ waiting }: { waiting: boolean }) {
+function LiveDotsGlyph({ waiting, animated }: { waiting: boolean; animated: boolean }) {
+  const ringAnimated = animated && !waiting;
   return (
     <svg
-      ref={observeVisibleAnimation}
+      ref={animated ? observeVisibleAnimation : undefined}
       viewBox="0 0 16 16"
       aria-hidden
       className={cn("size-3.5 shrink-0", waiting ? "text-muted-foreground" : "text-info")}
@@ -199,8 +200,8 @@ function LiveDotsGlyph({ waiting }: { waiting: boolean }) {
           cy={cy}
           r={1.4}
           fill="currentColor"
-          className={waiting ? "opacity-25" : "live-dot-ring"}
-          style={waiting ? undefined : { animationDelay: `${index * 0.2}s` }}
+          className={ringAnimated ? "live-dot-ring" : "opacity-25"}
+          style={ringAnimated ? { animationDelay: `${index * 0.2}s` } : undefined}
         />
       ))}
       <circle
@@ -208,7 +209,7 @@ function LiveDotsGlyph({ waiting }: { waiting: boolean }) {
         cy={8}
         r={1.4}
         fill="currentColor"
-        className={waiting ? "live-dot-pulse" : "opacity-25"}
+        className={animated && waiting ? "live-dot-pulse" : "opacity-25"}
       />
     </svg>
   );
@@ -391,8 +392,9 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
   // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
   const live = ctx.pendingApprovals.size === 0;
   const { heardFromAgent } = row;
-  const { label, waiting } = thinkingRowPresentation({
+  const { label, waiting, animated } = thinkingRowPresentation({
     heardFromAgent,
+    live,
     providerStartingLabel,
     liveAnswerPreview,
   });
@@ -407,7 +409,7 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
       )}
     >
       <span className="flex size-6 shrink-0 items-center justify-center">
-        <LiveDotsGlyph waiting={waiting} />
+        <LiveDotsGlyph waiting={waiting} animated={animated} />
       </span>
       <span
         className={cn(

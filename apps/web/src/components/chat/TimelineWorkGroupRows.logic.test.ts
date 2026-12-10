@@ -78,28 +78,45 @@ describe("whether the turn has been heard from", () => {
 
 describe("the live row label", () => {
   it("waits for the model until output, starting wins and is not a wait", () => {
-    const none = { providerStartingLabel: null, liveAnswerPreview: null };
+    const none = { providerStartingLabel: null, liveAnswerPreview: null, live: true };
     expect(thinkingRowPresentation({ ...none, heardFromAgent: false })).toEqual({
       label: "等待模型响应",
       waiting: true,
+      animated: true,
     });
     expect(thinkingRowPresentation({ ...none, heardFromAgent: true })).toEqual({
       label: "正在思考",
       waiting: false,
+      animated: true,
     });
     expect(
       thinkingRowPresentation({
         heardFromAgent: false,
         providerStartingLabel: "正在启动 Grok",
         liveAnswerPreview: "在",
+        live: true,
       }),
-    ).toEqual({ label: "正在启动 Grok", waiting: false });
+    ).toEqual({ label: "正在启动 Grok", waiting: false, animated: true });
     expect(
       thinkingRowPresentation({
         heardFromAgent: false,
         providerStartingLabel: null,
         liveAnswerPreview: "好的",
+        live: true,
       }),
-    ).toEqual({ label: "好的", waiting: true });
+    ).toEqual({ label: "好的", waiting: true, animated: true });
+  });
+
+  it("does not animate the icon while an approval waits (live=false)", () => {
+    for (const heardFromAgent of [false, true]) {
+      expect(
+        thinkingRowPresentation({
+          heardFromAgent,
+          providerStartingLabel: null,
+          liveAnswerPreview: null,
+          live: false,
+        }).animated,
+      ).toBe(false);
+    }
   });
 });
