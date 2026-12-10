@@ -59,6 +59,10 @@ const spawnHook = vi.hoisted(() => ({
   current: undefined as ((child: NodeChildProcess.ChildProcess) => void) | undefined,
 }));
 
+const standardFdWrites = vi.hoisted(() => ({
+  current: undefined as ((fd: number, text: string) => void) | undefined,
+}));
+
 const failRm = vi.hoisted(() => ({ path: undefined as string | undefined }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -68,6 +72,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       ? Promise.reject(Object.assign(new Error("EACCES"), { code: "EACCES" }))
       : actual.rm(path, options);
   return { ...actual, rm };
+});
+
+// Appends to the process's own fd 1 and 2 are caught instead of reaching the test runner's output.
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFS>();
+  const write = ((fd: number, data: unknown, ...rest: Array<unknown>) => {
+    const callback = rest.at(-1);
+    if ((fd === 1 || fd === 2) && standardFdWrites.current !== undefined) {
+      standardFdWrites.current(fd, String(data));
+      (callback as (error: null) => void)(null);
+      return;
+    }
+    return (actual.write as (...args: Array<unknown>) => void)(fd, data, ...rest);
+  }) as unknown as typeof actual.write;
+  return { ...actual, write };
 });
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -1998,7 +2017,7 @@ setInterval(() => {}, 1_000);
   );
 
   it.effect(
-    "gives the server a pipe, not the log file itself, when the launcher's output is a regular file",
+    "appends the server's stdout to fd 1 and its stderr to fd 2 when the launcher's output is a regular file",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -2009,7 +2028,11 @@ setInterval(() => {}, 1_000);
           fs,
           path,
           path.join(root, "runtime", "versions", "1.0.0"),
-          'process.send("up"); setInterval(() => {}, 1_000);',
+          [
+            'if (process.env.T3_TEST_PRINT) { process.stdout.write("out-marker"); process.stderr.write("err-marker"); }',
+            'process.send("up");',
+            "setInterval(() => {}, 1_000);",
+          ].join("\n"),
         );
         yield* Effect.promise(() =>
           writeServiceState(statePath, {
@@ -2021,26 +2044,40 @@ setInterval(() => {}, 1_000);
         const start = (isRegularFile: boolean) =>
           Effect.gen(function* () {
             const up = Promise.withResolvers<NodeChildProcess.ChildProcess>();
+            const seen = Promise.withResolvers<void>();
+            const appended: Array<readonly [number, string]> = [];
+            standardFdWrites.current = (fd, text) => {
+              appended.push([fd, text]);
+              if (appended.length === 2) seen.resolve();
+            };
             spawnHook.current = (child) => child.once("message", () => up.resolve(child));
             const launcher = new Launcher(root, state, {
               isRegularFile: () => isRegularFile,
-              appendOutput: () => undefined,
+              environment: { ...process.env, ...(isRegularFile ? { T3_TEST_PRINT: "1" } : {}) },
             });
             const running = launcher.run();
             const child = yield* Effect.promise(() => up.promise);
             const piped = [child.stdout !== null, child.stderr !== null];
+            if (isRegularFile) yield* Effect.promise(() => seen.promise);
             yield* Effect.promise(() => launcher.stop("SIGTERM"));
             yield* Effect.promise(() => running);
-            return piped;
+            return { piped, appended: appended.toSorted((x, y) => x[0] - y[0]) };
           }).pipe(
             Effect.ensuring(
               Effect.sync(() => {
                 spawnHook.current = undefined;
+                standardFdWrites.current = undefined;
               }),
             ),
           );
-        assert.deepEqual(yield* start(true), [true, true]);
-        assert.deepEqual(yield* start(false), [false, false]);
+        assert.deepEqual(yield* start(true), {
+          piped: [true, true],
+          appended: [
+            [1, "out-marker"],
+            [2, "err-marker"],
+          ],
+        });
+        assert.deepEqual(yield* start(false), { piped: [false, false], appended: [] });
       }),
   );
 
