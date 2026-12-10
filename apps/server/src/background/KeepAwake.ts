@@ -25,7 +25,7 @@ const WINDOWS_HOLD_SCRIPT = `$t = Add-Type -Name Power -Namespace T3 -PassThru -
 export function inhibitorCommand(
   platform: NodeJS.Platform,
   serverPid: number,
-  isWsl = false,
+  isWsl: boolean,
 ):
   | {
       readonly command: string;

@@ -123,7 +123,7 @@ const WAIT_LOOP = 'while kill -0 "$0" 2>/dev/null; do sleep 5; done';
 
 /** What systemd-inhibit runs: everything after `--mode=block`. */
 function linuxHelperArgs(pid: number): ReadonlyArray<string> {
-  const args = KeepAwake.inhibitorCommand("linux", pid)?.args ?? [];
+  const args = KeepAwake.inhibitorCommand("linux", pid, false)?.args ?? [];
   return args.slice(args.indexOf("--mode=block") + 1);
 }
 
@@ -145,18 +145,18 @@ describe("KeepAwake.inhibitorCommand", () => {
   });
 
   it("linux waits with a sh loop, not tail --pid on /dev/null (uutils tail spins on it)", () => {
-    const command = KeepAwake.inhibitorCommand("linux", 4242);
+    const command = KeepAwake.inhibitorCommand("linux", 4242, false);
     expect(command?.command).toBe("systemd-inhibit");
     expect(command?.args).not.toContain("tail");
     expect(linuxHelperArgs(4242)).toEqual(["sh", "-c", WAIT_LOOP, "4242"]);
   });
 
   it("darwin and win32 commands are unchanged", () => {
-    expect(KeepAwake.inhibitorCommand("darwin", 4242)).toEqual({
+    expect(KeepAwake.inhibitorCommand("darwin", 4242, false)).toEqual({
       command: "caffeinate",
       args: ["-i", "-w", "4242"],
     });
-    expect(KeepAwake.inhibitorCommand("win32", 4242)).toEqual({
+    expect(KeepAwake.inhibitorCommand("win32", 4242, false)).toEqual({
       command: "powershell.exe",
       args: [
         "-NoProfile",
